@@ -269,6 +269,22 @@ class Spelled:
         }
         return Counter(name for _line, _col, name in held)
 
+    def _text(self, site: SiteKey) -> str:
+        """*site*'s callee as today's record cut it; a site the build kept no text for is a view of another build's
+        records, which would spell it wrong (auditor A41 d): raised, not spelled empty."""
+        try:
+            return self.texts[site]
+        except KeyError:
+            raise LookupError(f"no callee text for {site.kind} at {site.span.module.path}:{site.span.line}") from None
+
+    def _route(self, span: Span, handler: DefKey) -> str:
+        """The route of the send at *span* to *handler* (today's sent edge's callee); none is raised, as a text is."""
+        try:
+            return self.routes[(span, handler)]
+        except KeyError:
+            where = f"{span.module.path}:{span.line}"
+            raise LookupError(f"no route for the send at {where} to {handler.qualname}") from None
+
     def _classes(self, keys: Iterable[DefKey]) -> tuple[str, ...]:
         return tuple(self.spell(one) for one in keys)
 
@@ -288,11 +304,7 @@ class Spelled:
                     thread = target.mode in ("thread", "process")
                     key = (self.spell(target.def_), edge_how, self._classes(outcome.for_classes),
                            self._classes(target.runs_as), thread)  # fmt: skip
-                    text = (
-                        self.routes.get((span, target.def_), "")
-                        if edge_how == "sent"
-                        else self.texts.get(one.site, "")
-                    )
+                    text = self._route(span, target.def_) if edge_how == "sent" else self._text(one.site)
                     met = _met_first(edge_how, kind, span)
                     found = held.get(key)
                     if found is None:
@@ -325,7 +337,7 @@ class Spelled:
                 else:
                     continue
                 classes = self._classes(outcome.for_classes)
-                hole = Hole(one.site.span.line, self.texts.get(one.site, ""), why, list(classes))
+                hole = Hole(one.site.span.line, self._text(one.site), why, list(classes))
                 held.setdefault((hole.line, hole.callee, hole.why, classes), hole)
         holes = sorted(held.values(), key=lambda one: (one.line, one.callee, one.why, one.for_classes))
         self._holes[owner] = holes
@@ -347,7 +359,7 @@ class Spelled:
 
     def _stop(self, one: CallSite, reason: str) -> Stop:
         span = one.site.span
-        return Stop(reason, span.module.path, span.line, self.spell(one.scope), self.texts.get(one.site, ""))
+        return Stop(reason, span.module.path, span.line, self.spell(one.scope), self._text(one.site))
 
     def stops(self) -> list[Stop]:
         """The resolver's stops (:meth:`Sites.resolver_stops`), as today's ``CallStop``."""

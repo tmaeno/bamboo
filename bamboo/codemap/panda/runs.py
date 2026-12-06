@@ -591,13 +591,15 @@ def _method_name(owner: str) -> str:
     return owner.rpartition("::")[2].rpartition(".")[2]
 
 
-def _literal_class(key: RunKey, ended: list[object]) -> list[str]:
+def _literal_class(key: RunKey, ended: list[object], own: list[KeyStop]) -> list[str]:
     """What a hole prints, where every way of its value ends at a literal (*ended*, :meth:`_Reader._key`) and it reads
     no column: each literal's text, sorted; none otherwise.  A way stopping anywhere else -- a name, a call, a
-    parameter no caller is read for -- leaves it any text."""
+    parameter no caller is read for -- leaves it any text.  Only the value's own ways count (*own*,
+    :meth:`keycolumns.Reader.read`): where it is used -- handed to an open call (``__import__(moduleName)``), a cut --
+    does not change what a literal prints (auditor A41 S4 / A42)."""
     if key.columns or not ended:
         return []
-    if not all(stop.kind == "no_use" or (stop.kind == "value" and stop.what == "a literal") for stop in key.stops):
+    if not all(stop.kind == "value" and stop.what == "a literal" for stop in own):
         return []
     return sorted({str(one) for one in ended})
 
@@ -996,6 +998,7 @@ class _Reader:
         states: int = objects.MAX_STATES,
         literals: Optional[list[object]] = None,
         listed: Optional[list[str]] = None,
+        own: Optional[list[KeyStop]] = None,
     ) -> RunKey:
         """The columns one hole of a mark holds: ``JediTaskSpec.jediTaskID`` for ``taskSpec.jediTaskID`` declared so,
         else what the value's uses and bindings say (:mod:`bamboo.codemap.panda.keycolumns`), its uses followed
@@ -1007,7 +1010,9 @@ class _Reader:
         made: list[MadeString] = []
         uses: list[KeyUse] = []
         transformed: list[RunKey] = []
-        columns, stops = self.keys.read(file, func, expression, states, literals, made, listed, uses, transformed)
+        columns, stops = self.keys.read(
+            file, func, expression, states, literals, made, listed, uses, transformed, own
+        )
         return RunKey(
             expression=ast.unparse(expression),
             columns=columns,
@@ -1037,8 +1042,9 @@ class _Reader:
                         if at not in read:
                             ended: list[object] = []
                             listing: list[str] = []
-                            key = self._hole_key(node.owner, file, func, *at, literals=ended, listed=listing)
-                            read[at] = (key, _literal_class(key, ended), bool(listing))
+                            own: list[KeyStop] = []
+                            key = self._hole_key(node.owner, file, func, *at, literals=ended, listed=listing, own=own)
+                            read[at] = (key, _literal_class(key, ended, own), bool(listing))
                         hole.columns = list(read[at][0].columns)
                         hole.stops = list(read[at][0].stops)
                         hole.literals = list(read[at][1])
@@ -1090,6 +1096,7 @@ class _Reader:
         expression: str,
         literals: Optional[list[object]] = None,
         listed: Optional[list[str]] = None,
+        own: Optional[list[KeyStop]] = None,
     ) -> RunKey:
         """:meth:`_key` of the expression spelled *expression* in a statement of *func* starting at *line*."""
         for site in walk(func):
@@ -1103,12 +1110,14 @@ class _Reader:
                     None,
                 )
                 if found is not None:
-                    return self._key(found, file, func, HOLE_STATES, literals, listed)
+                    return self._key(found, file, func, HOLE_STATES, literals, listed, own)
         stop = KeyStop(
             kind="not_found",
             name=expression,
             at=[f"{owner.rpartition('::')[2]}:{line}"],
         )
+        if own is not None:
+            own.append(stop)
         return RunKey(expression=expression, stops=[stop])
 
     def _printed_through(

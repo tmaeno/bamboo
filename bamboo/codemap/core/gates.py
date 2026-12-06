@@ -3142,6 +3142,13 @@ def call_sites_are_well_formed(fragment: MapFragment) -> GateResult:
     defined = {canon(one["key"]) for one in fragment.defs}
     registered = {rule.name for rule in closing.rules()}
     failures: list[str] = []
+    # From step 5 the CallSite records are every reader's calls: a map with definitions or rows and no site is one
+    # whose readers would follow nothing, and pass every gate on calls (auditor A41 S6).
+    if not fragment.call_sites and (fragment.defs or fragment.reach_graph):
+        failures.append(
+            f"no call site recorded, though the map holds {len(fragment.defs)} definition(s) and"
+            f" {len(fragment.reach_graph)} row(s)"
+        )
     for site in fragment.call_sites:
         span = site["site"]["span"]
         where = f"{span['module']['path']}:{span['line']}:{span['col']} {site['site']['kind']}"
@@ -3224,7 +3231,7 @@ def run_all(fragment: MapFragment) -> list[GateResult]:
         results.append(must_prints_resolve(fragment))
     if any(branch.history is not None or branch.history_hole for junction in fragment.junctions for branch in junction.branches):
         results.append(history_pairs_resolve(fragment))
-    if fragment.call_sites:
+    if fragment.call_sites or fragment.defs or fragment.reach_graph:
         results.append(call_sites_are_well_formed(fragment))
     if fragment.reach_graph:
         results.append(reach_records_resolve(fragment))

@@ -3,13 +3,14 @@ spellings (step 5, x13_cx/p219/design_step5.md)."""
 
 from __future__ import annotations
 
-import re
+import ast
 import textwrap
 from pathlib import Path
 
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import callsites as callsites_mod
 from bamboo.codemap.core import reach, view
 from bamboo.codemap.core.callsites import Builder, build_index
 from bamboo.codemap.core.keys import Corpus, DefKey, Module
@@ -104,10 +105,75 @@ def test_a_row_read_from_a_dump_has_no_view():
         view.edges_of(row)
 
 
-# --- carried to step 9 (the auditor's A38): the interim views go with today's spellings ---------------------------
+# --- carried to step 9 (the auditor's A38, A41 S3): the interim views go with today's spellings ------------------
 
-_INTERIM = ("Spelled", "Edge", "Hole", "Stop", "edges_of", "holes_in", "settled_of", "pruned", "edited", "bind",
-            "attach", "of", "spell_for", "reach_rows", "reach_record")  # fmt: skip
+#: What ``core.view`` may hold once records carry keys: spec 2.3's views (an allow-list, so an interim name added
+#: later is caught without being listed).
+_SPEC_VIEWS = frozenset({"Sites", "Scope"})
+_VIEW_MODULE = "bamboo.codemap.core.view"
+
+
+def _view_names_used(tree: ast.Module, package: str) -> set[str]:
+    """Every name of ``core.view`` *tree* imports or reads off it, in any form.
+
+    *package* is the dotted package the module sits in, against which a relative import is resolved.
+    """
+    used: set[str] = set()
+    bound: dict[str, str] = {}  # a local name -> the module it holds
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = package.split(".")
+                base = ".".join(parts[: len(parts) - node.level + 1] + ([node.module] if node.module else []))
+            if base == _VIEW_MODULE:
+                used |= {alias.name for alias in node.names}
+            bound |= {alias.asname or alias.name: f"{base}.{alias.name}" for alias in node.names}
+        elif isinstance(node, ast.Import):
+            for alias in node.names:  # ``import a.b.c`` binds ``a``; ``import a.b.c as m`` binds ``m`` to a.b.c
+                top = alias.name.split(".")[0]
+                bound[alias.asname or top] = alias.name if alias.asname else top
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        head, _, rest = ast.unparse(node.value).partition(".")
+        if head in bound and ".".join(filter(None, (bound[head], rest))) == _VIEW_MODULE:
+            used.add(node.attr)
+    return {name for name in used if not name.startswith("__")}  # a module's own dunders are no view
+
+
+def _package_of(path: Path, root: Path) -> str:
+    """The package a relative import in *path* starts from: its directory, for a module and an ``__init__`` alike."""
+    return ".".join(path.relative_to(root).parent.parts)
+
+
+@pytest.mark.parametrize(
+    ("package", "source", "names"),
+    [
+        ("tests", "from bamboo.codemap.core.view import Spelled", {"Spelled"}),
+        ("tests", "from bamboo.codemap.core import view\nview.edges_of(x)", {"edges_of"}),
+        ("tests", "from bamboo.codemap.core import view as V\nV.edges_of(x)", {"edges_of"}),
+        ("tests", "import bamboo.codemap.core.view as v\nv.built_view()", {"built_view"}),
+        ("tests", "import bamboo.codemap.core.view\nbamboo.codemap.core.view.Spelled", {"Spelled"}),
+        ("tests", "from bamboo.codemap import core\ncore.view.edges_of(x)", {"edges_of"}),
+        ("bamboo.codemap.core", "from . import view\nview.edges_of(x)", {"edges_of"}),
+        ("bamboo.codemap.core", "from .view import Spelled", {"Spelled"}),
+        ("bamboo.codemap.panda", "from ..core import view as V\nV.edges_of(x)", {"edges_of"}),
+        ("bamboo.codemap.panda", "from ..core.view import built_view", {"built_view"}),
+        ("bamboo.codemap", "from .core import view\nview.Sites", {"Sites"}),
+        ("bamboo.codemap.panda", "from . import view\nview.edges_of(x)", set()),  # panda's own view, not core's
+        ("tests", "import bamboo.codemap.core.view as v\nimport os\nos.path.join(a)", set()),
+    ],
+)
+def test_the_step9_scan_reads_every_import_form(package, source, names):
+    assert _view_names_used(ast.parse(source), package) == names
+
+
+def test_a_file_s_package_is_its_directory():
+    root = Path("/r")
+    assert _package_of(root / "bamboo/codemap/core/view.py", root) == "bamboo.codemap.core"
+    assert _package_of(root / "bamboo/codemap/core/__init__.py", root) == "bamboo.codemap.core"
+    assert _package_of(root / "tests/test_codemap_view.py", root) == "tests"
 
 
 @pytest.mark.xfail(
@@ -115,16 +181,32 @@ _INTERIM = ("Spelled", "Edge", "Hole", "Stop", "edges_of", "holes_in", "settled_
     raises=AssertionError,
     reason="carried to step 9: the interim views with today's owner spellings are deleted when records carry keys",
 )
-def test_step9_no_interim_owner_views():
-    assert [name for name in _INTERIM if hasattr(view, name)] == []
-    root = Path(view.__file__).parents[2]
-    pattern = re.compile(r"\bview\.(" + "|".join(_INTERIM) + r")\b")
+def test_step9_no_interim_owner_views(tmp_path):
+    from bamboo.codemap.core.models import MapFragment, ReachNode
+
+    view_tree = ast.parse(Path(view.__file__).read_text())
+    defined: set[str] = set()
+    for node in view_tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            defined.add(node.name)
+        elif isinstance(node, ast.Assign):
+            defined |= {one.id for one in node.targets if isinstance(one, ast.Name)}
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            defined.add(node.target.id)
+    assert sorted(name for name in defined if not name.startswith("_")) == sorted(_SPEC_VIEWS)
+    root = Path(view.__file__).parents[3]
     users = sorted(
-        str(path.relative_to(root))
-        for path in root.rglob("*.py")
-        if "querier" not in path.parts and pattern.search(path.read_text())
+        (str(path.relative_to(root)), name)
+        for top in ("bamboo", "tests")
+        for path in (root / top).rglob("*.py")
+        if "querier" not in path.parts and path.name != "test_querier.py" and path != Path(view.__file__)
+        for name in _view_names_used(ast.parse(path.read_text()), _package_of(path, root)) - _SPEC_VIEWS
     )
     assert users == []
+    builder = _sites(tmp_path)[2]
+    assert [name for name in ("texts", "routes") if hasattr(builder, name)] == []
+    assert not hasattr(callsites_mod, "_text_node")  # it cuts today's callee texts only
+    assert [model.__name__ for model in (ReachNode, MapFragment) if "_spelled" in model.__private_attributes__] == []
 
 
 # --- the reach record's gate on lambdas (tmaeno, 2026-12-06) ----------------------------------------------------------
@@ -170,6 +252,22 @@ def test_an_edge_into_a_lambda_needs_no_row_but_a_hole_in_a_lambda_fails_the_gat
     ]
 
 
+def test_a_map_with_rows_and_no_call_site_fails_the_call_site_gate(tmp_path):
+    """From step 5 the CallSite records are every reader's calls: a build writing none would pass every gate on calls
+    with nothing to check (auditor A41 S6)."""
+    from bamboo.codemap.core import gates
+    from bamboo.codemap.core.models import MapFragment
+
+    record, _calls = _lambda_record(tmp_path)
+    fragment = MapFragment(map_id="m", derived_from="v", reach_graph=list(record.rows.values()))
+    result = gates.call_sites_are_well_formed(fragment)
+    assert (result.passed, result.failures) == (
+        False,
+        ["no call site recorded, though the map holds 0 definition(s) and 4 row(s)"],
+    )
+    assert "call-sites-are-well-formed" in {one.gate for one in gates.run_all(fragment)}
+
+
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
@@ -185,5 +283,47 @@ def test_step9_a_line_of_a_lambda_is_asked_by_its_own_scope(tmp_path):
         node for node in ast.walk(tree)
         if isinstance(node, ast.Call) and ast.unparse(node.func) == "unknown.step"
     ]  # fmt: skip
-    # Line 8 holds risky's own call (items.sort) and its lambda's (unknown.step): the hole is the lambda's.
-    assert record.hole_at(f"{PACKAGE}/m.py", inside) is not None
+    # Line 8 holds risky's own call (items.sort) and its lambda's (unknown.step): the hole is the lambda's, not one of
+    # the function around it (auditor A41 b).
+    assert record.hole_at(f"{PACKAGE}/m.py", inside) == (f"{PACKAGE}/m.py::risky.<locals>.<lambda>", 8, "unknown.step")
+
+
+# --- carried to step 9b (T12 iii; auditor A41 S5): a decorator factory's wrapper runs on every call -------------------
+
+_DECORATED = """\
+def check(role):
+    pass
+
+def validated(role):
+    def decorator(func):
+        def wrapper(*args, **kwargs):
+            check(role)
+            return func(*args, **kwargs)
+        return wrapper
+    return decorator
+
+@validated("production")
+def endpoint():
+    pass
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="carried to step 9b: a function a corpus decorator factory decorates runs the wrapper the factory returns",
+)
+def test_step9b_a_decorated_function_reaches_its_wrapper_s_calls_or_says_it_cannot(tmp_path):
+    """``@request_validation(...)`` (pandaserver/api/v1/common.py) returns a wrapper that runs on every request --
+    ``get_dn``, ``has_production_role``, a SELECT on JEDI_Tasks -- before the endpoint.  From step 5 the factory's
+    call is the module body's (class A), and the endpoint's record shows neither the wrapper's calls nor a hole."""
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(_DECORATED)
+    record = view.reach_record(calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {})))
+    endpoint = f"{PACKAGE}/m.py::endpoint"
+    reached = {owner for owner, _cls in record.closure([endpoint])}
+    holes = [hole.callee for hole in view.holes_in(record.rows[endpoint])]
+    assert f"{PACKAGE}/m.py::check" in reached or any("validated" in callee for callee in holes)
+

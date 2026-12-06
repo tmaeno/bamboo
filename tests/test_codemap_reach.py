@@ -66,14 +66,6 @@ def _record(tmp_path: Path, leaves=None, **files: str) -> reach.ReachGraph:
     return view.reach_record(calls, "m", "v", leaves)
 
 
-def _settled_today(row) -> dict[str, int]:
-    """The row's closes by today's rules only: the rules the reach record had no record of (class F, step 5) left
-    out."""
-    today = {"outside_returns_outside", "no_runtime_methods", "queue_given_back", "runner_runs_only_sql",
-             "runner_runs_callers_sql", "runner_runs_callees_sql", "driver_talks_only_to_db", "select_reads_only"}
-    return {name: count for name, count in view.settled_of(row).items() if name in today}
-
-
 def _to(record: reach.ReachGraph, owner: str, how: str = "") -> list[str]:
     return sorted(
         call.to for call in view.edges_of(record.rows[owner]) if not how or call.how == how
@@ -294,8 +286,12 @@ def test_a_value_given_back_to_the_queue_it_was_taken_from_is_no_hole(tmp_path):
 
     put_back, locked, handed = (record.rows[f"pkg/mod.py::Pool.{one}"] for one in ("putProxy", "locked", "hand"))
 
-    assert (view.holes_in(put_back), _settled_today(put_back)) == ([], {"queue_given_back": 1})
-    assert (view.holes_in(locked), _settled_today(locked)) == ([], {"queue_given_back": 1})
+    assert (view.holes_in(put_back), view.settled_of(put_back)) == ([], {"queue_given_back": 1})
+    # F (step 5): self.locks.get() on a queue.Queue calls back nothing (python:outside-receiver).
+    assert (view.holes_in(locked), view.settled_of(locked)) == (
+        [],
+        {"queue_given_back": 1, "outside_calls_back_only_handed": 1},
+    )
     assert [(hole.line, hole.why) for hole in view.holes_in(handed)] == [(29, reach.HOLE_QUEUE)]
 
 
@@ -345,7 +341,8 @@ def test_a_call_on_a_builtin_value_is_closed_by_a_premise_and_one_on_an_outside_
     row = record.rows["pkg/mod.py::fetch"]
 
     assert view.holes_in(row) == []
-    assert _settled_today(row) == {"outside_returns_outside": 1}
+    # F (step 5): rows.append and requests.get call back nothing they are not handed (python:outside-receiver).
+    assert view.settled_of(row) == {"outside_returns_outside": 1, "outside_calls_back_only_handed": 2}
 
 
 def test_what_json_makes_of_a_value_handed_it_is_a_builtin_inside_and_out(tmp_path):
@@ -553,7 +550,7 @@ def test_a_statement_every_text_of_which_begins_select_is_the_database_unrendere
 
     answer, change = (record.rows[f"pkg/db.py::Batch.{one}"] for one in ("answer", "change"))
 
-    assert (view.holes_in(answer), _settled_today(answer)) == ([], {"select_reads_only": 1})
+    assert (view.holes_in(answer), view.settled_of(answer)) == ([], {"select_reads_only": 1})
     assert [hole.why.partition(":")[0] for hole in view.holes_in(change)] == [reach.HOLE_STATEMENT_NOT_READ]
 
 
@@ -595,7 +592,7 @@ def test_a_field_declared_as_an_outside_class_is_that_class_s_object_whatever_it
     loose = record.rows["pkg/mod.py::Module.push_loose"]
 
     assert [hole.callee for hole in view.holes_in(pushed)] == []
-    assert _settled_today(pushed).get("outside_returns_outside") == 1
+    assert view.settled_of(pushed) == {"no_runtime_methods": 1, "outside_returns_outside": 1}
     assert [hole.callee for hole in view.holes_in(loose)] == ["self.loose.send"]
 
 
@@ -746,7 +743,7 @@ def test_a_method_no_class_of_the_corpus_defines_is_closed_by_assuming_none_is_a
 
     row = record.rows["pkg/mod.py::tidy"]
 
-    assert _settled_today(row) == {"no_runtime_methods": 1}
+    assert view.settled_of(row) == {"no_runtime_methods": 1}
     assert [hole.callee for hole in view.holes_in(row)] == ["x.flush"]
 
 
@@ -767,8 +764,9 @@ def test_a_method_a_class_lacks_is_closed_by_a_premise_where_it_has_an_outside_b
         ),
     )
 
-    assert _settled_today(record.rows["pkg/mod.py::Worker.tell"]) == {}
-    assert _settled_today(record.rows["pkg/mod.py::Plain.tell"]) == {"no_runtime_methods": 1}
+    # F (step 5): Thread's getName calls back nothing (python:outside-base); today's record kept no close for it.
+    assert view.settled_of(record.rows["pkg/mod.py::Worker.tell"]) == {"outside_calls_back_only_handed": 1}
+    assert view.settled_of(record.rows["pkg/mod.py::Plain.tell"]) == {"no_runtime_methods": 1}
 
 
 def test_a_method_one_declared_class_lacks_and_has_no_outside_base_for_rests_on_an_assumption(
@@ -788,7 +786,7 @@ def test_a_method_one_declared_class_lacks_and_has_no_outside_base_for_rests_on_
         ),
     )
 
-    assert _settled_today(record.rows["pkg/mod.py::tell"]) == {"no_runtime_methods": 1}
+    assert view.settled_of(record.rows["pkg/mod.py::tell"]) == {"no_runtime_methods": 1}
 
 
 def test_a_base_named_through_a_subscript_is_the_corpus_class_and_generic_supplies_no_method(
@@ -818,8 +816,8 @@ def test_a_base_named_through_a_subscript_is_the_corpus_class_and_generic_suppli
     assert _to(record, "pkg/mod.py::JobBroker.doBrokerage") == [
         "pkg/mod.py::FactoryBase.requireImpl"
     ]
-    assert _settled_today(broker) == {"no_runtime_methods": 1}
-    assert _settled_today(record.rows["pkg/mod.py::FactoryBase.requireImpl"]) == {
+    assert view.settled_of(broker) == {"no_runtime_methods": 1}
+    assert view.settled_of(record.rows["pkg/mod.py::FactoryBase.requireImpl"]) == {
         "no_runtime_methods": 1
     }
 
@@ -924,7 +922,8 @@ def test_an_operation_is_read_from_its_operands_and_from_what_the_corpus_s_dunde
     row = record.rows["pkg/mod.py::scale"]
 
     assert [hole.line for hole in view.holes_in(row)] == [9]
-    assert _settled_today(row) == {"outside_returns_outside": 1}
+    # F (step 5): (n * 2).flush() on an int runs no corpus code: int has no flush, so it raises (outside-receiver).
+    assert view.settled_of(row) == {"outside_returns_outside": 1, "outside_calls_back_only_handed": 1}
 
 
 def test_a_repeated_name_in_a_file_is_told_apart(tmp_path):
@@ -1147,9 +1146,9 @@ def test_a_statement_the_map_reads_is_the_database_and_one_it_cannot_read_is_a_h
     run_elsewhere = record.rows["pkg/db.py::Proxy.run_elsewhere"]
 
     assert update.database == [4, 5]
-    assert _settled_today(update) == {"driver_talks_only_to_db": 1, "runner_runs_only_sql": 1}
+    assert view.settled_of(update) == {"driver_talks_only_to_db": 1, "runner_runs_only_sql": 1}
     assert view.holes_in(update) == []
-    assert (run_any.database, _settled_today(run_any), view.holes_in(run_any)) == (
+    assert (run_any.database, view.settled_of(run_any), view.holes_in(run_any)) == (
         [8],
         {"runner_runs_callers_sql": 1},
         [],
@@ -1193,7 +1192,7 @@ def test_a_call_handing_a_runner_its_statement_is_the_database_unless_the_runner
 
     assert (
         site_info.database,
-        _settled_today(site_info),
+        view.settled_of(site_info),
         _to(record, "pkg/db.py::Proxy.getSiteInfo"),
     ) == (
         [10],
@@ -1204,7 +1203,7 @@ def test_a_call_handing_a_runner_its_statement_is_the_database_unless_the_runner
         [],
         ["pkg/db.py::Proxy.queryTasksToBePending_JEDI"],
     )
-    assert _settled_today(record.rows["pkg/db.py::Proxy.getClobObj"]) == {
+    assert view.settled_of(record.rows["pkg/db.py::Proxy.getClobObj"]) == {
         "runner_runs_callers_sql": 1
     }
     # Handing its caller's statement on to a runner that updates the tasks it picks is followed too.
@@ -1829,8 +1828,10 @@ def test_what_json_makes_at_a_key_keeps_its_elements_builtins_through_an_empty_d
     assert [hole.callee for hole in view.holes_in(record.rows["pkg/mod.py::extract_filled"])] == ["executor.get"]
 
 
-def test_a_hole_names_what_its_receiver_is_one_of_with_its_article(tmp_path):
-    """``for idx, item in enumerate(items)``: one of what an iterator holds -- "an iterator", not "a iterator"."""
+def test_an_element_enumerate_yields_from_an_undeclared_list_is_a_receiver_undeclared_hole(tmp_path):
+    """``for idx, item in enumerate(items)``: ``item.move()`` is a hole, its receiver undeclared.  Until step 5 the hole
+    also said what the receiver is ("an element of an iterator", with its article); the CallSite record keeps the
+    reason only (class W, design step 5 section 6; auditor A41 a)."""
     record = _record(
         tmp_path,
         mod=(
@@ -2073,6 +2074,24 @@ def test_step9b_each_line_of_a_call_says_the_tests_it_runs_under(tmp_path):
 
     calls = {call.to: call for call in view.edges_of(record.rows["pkg/jobs.py::archive"])}
     assert calls["pkg/jobs.py::record"].lines == [6, 15]
-    # The tests each line runs under left the record at step 5; 9b's path_conditions(site) gives them.
-    assert not hasattr(calls["pkg/jobs.py::propagate"], "conditions")
-    assert hasattr(view.Sites, "path_conditions"), "carried to step 9b"
+    # The tests each line runs under left the record at step 5; 9b's path_conditions(site) gives them, with the
+    # values today's record held (eedadcd1): propagate at 14 under [to_propagate, not (job.cloning)], record at 15
+    # under [not (job.cloning)], record at 6 under none (auditor A41 S1: the values, not the name, hold the lock).
+    from bamboo.codemap.core.keys import DefKey
+
+    sites = record.spelled.sites
+    path_conditions = getattr(sites, "path_conditions", None)
+    assert path_conditions is not None, "carried to step 9b"
+    at = {
+        (one.site.span.line, one.site.kind): one
+        for one in sites.found
+        if isinstance(one.scope, DefKey) and one.scope.qualname == "archive"
+    }
+    assert [
+        (line, list(path_conditions(at[(line, "call")])))
+        for line in (6, 14, 15)
+    ] == [
+        (6, []),
+        (14, ["to_propagate", "not (job.cloning)"]),
+        (15, ["not (job.cloning)"]),
+    ]

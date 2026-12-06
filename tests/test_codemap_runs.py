@@ -3519,6 +3519,59 @@ def test_a_message_hole_every_way_of_which_is_a_literal_prints_those_alone(tmp_p
     assert rows[_line(LITERALS, "L3")].holes[0].literals == []
 
 
+LITERALS_HANDED = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_logger = None
+
+
+class Launcher:
+    def launch(self, module_name: str):
+        tmp_log = LogWrapper(_logger, "<launch>")
+        mod = __import__(module_name)
+        tmp_log.debug(f"start {module_name}")  # H1
+        return mod
+
+    def start(self):
+        self.launch("pkg.alpha")
+        self.launch("pkg.beta")
+
+    def fetched(self, name):
+        tmp_log = LogWrapper(_logger, "<fetched>")
+        tmp_log.debug(f"got {name}")  # H2
+
+    def ask(self, text):
+        self.fetched("one")
+        self.fetched(eval(text))
+"""
+
+
+def test_a_literal_handed_to_an_open_call_still_prints_those_alone_but_one_an_open_call_returns_does_not(
+    tmp_path: Path,
+) -> None:
+    """``JediMaster.launcher`` prints the module name its callers hand after ``__import__(moduleName)``: the open call
+    is a use of the value, not one of its ways, and no call rebinds the caller's name, so the hole is still the texts
+    the callers hand (auditor A41 S4 / A42).  A value one of whose own ways is what an open call returns prints any
+    text, whatever its other ways."""
+    fragment = _build(tmp_path, [], spec=SPEC, proxy=PROXY, launch=LITERALS_HANDED)
+    rows = {
+        row.holes[-1].line: row
+        for node in fragment.function_prints
+        for st in node.statements
+        for row in st.rows
+        if row.holes
+    }
+    started = rows[_line(LITERALS_HANDED, "H1")].holes[0]
+    assert started.literals == ["pkg.alpha", "pkg.beta"]
+    assert "hole" in [stop.kind for stop in started.stops]  # the open call is still said where the use walk stops
+    # One caller hands a literal, the other what eval returns: a way of the value itself (with two literals: both).
+    fetched = rows[_line(LITERALS_HANDED, "H2")].holes[0]
+    assert (fetched.literals, [stop.what for stop in fetched.stops if stop.kind == "value"]) == (
+        [],
+        ["a literal", "what eval() returns"],
+    )
+
+
 ROWS = """\
 from pandacommon.pandalogger.LogWrapper import LogWrapper
 

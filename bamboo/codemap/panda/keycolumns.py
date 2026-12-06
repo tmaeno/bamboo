@@ -210,6 +210,7 @@ class Reader:
         listed: Optional[list[str]] = None,
         uses: Optional[list[KeyUse]] = None,
         transformed: Optional[list[RunKey]] = None,
+        own: Optional[list[KeyStop]] = None,
     ) -> tuple[list[str], list[KeyStop]]:
         """``(columns, stops)`` of the value *node* holds in *func*: the columns sorted; the stops where each reading
         ended without a row's column, what the value is bound to first, then its uses, each follow of them reading
@@ -222,7 +223,8 @@ class Reader:
         among the columns too -- a list of keys, each a row's.  With *uses*, each use naming the value a row's
         column is put in it, sorted, once (:class:`KeyUse`).  With *transformed*, each other value a way ends at a
         text string methods make of (:func:`transformed`) is put in it, read as a key is, with the transform
-        (:attr:`RunKey.transformed_from`).
+        (:attr:`RunKey.transformed_from`).  With *own*, the stops of the value's own ways alone are put in it
+        (:meth:`_read`).
 
         An attribute of a name declared as a class holding rows is that column
         and nothing else is read: the declaration says it.
@@ -236,7 +238,7 @@ class Reader:
         held_uses, self._uses = self._uses, found_uses
         held_through, self._through = self._through, through
         try:
-            found = self._read(file, func, node, states)
+            found = self._read(file, func, node, states, own)
         finally:
             self._literals = held
             self._made = held_made
@@ -300,8 +302,11 @@ class Reader:
         return MadeString(at=at, parts=parts)
 
     def _read(
-        self, file: str, func: ast.AST, node: ast.expr, states: int
+        self, file: str, func: ast.AST, node: ast.expr, states: int, own: Optional[list[KeyStop]] = None
     ) -> tuple[list[str], list[KeyStop]]:
+        """``(columns, stops)`` of :meth:`read`.  With *own*, the stops of the value's own ways (what it is bound to,
+        :meth:`_backward`) are put in it apart from its uses' (:meth:`_forward`): a use walk's stop -- an open call
+        the value is handed to, a cut -- says where the value goes, not what it holds (auditor A41 S4 / A42)."""
         found: set[str] = set()
         bound: list[KeyStop] = []
         uses: list[KeyStop] = []
@@ -309,11 +314,15 @@ class Reader:
         owner = self.names.of(func) or ""
         node = callfacts.unconverted(self.types, file, func, node)
         self._states = states
+        on_own_ways = True
         try:
             self._backward(file, func, owner, node, found, bound, seen)
+            on_own_ways = False
             if isinstance(node, ast.Attribute) and any(
                 self.holds_rows(one) for one in found
             ):
+                if own is not None:
+                    own.extend(_merged(bound))
                 return sorted(found), []
             used: set[str] = set()
             self._forward(owner, self.paths.of(func, node), used, uses)
@@ -323,7 +332,12 @@ class Reader:
                 uses.append(_stop("no_use", at=_short(owner)))
             found |= used
         except Exception as error:  # noqa: BLE001 -- a key unread, not the build's end
-            uses.append(_stop("failed", what=type(error).__name__))
+            failed = _stop("failed", what=type(error).__name__)
+            uses.append(failed)
+            if on_own_ways and own is not None:
+                own.append(failed)
+        if own is not None:
+            own.extend(_merged(bound))
         return sorted(found), _merged([*bound, *uses])
 
     # -- the readings --------------------------------------------------------- #
