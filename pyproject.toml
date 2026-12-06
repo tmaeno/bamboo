@@ -43,6 +43,9 @@ dependencies = [
     "beautifulsoup4>=4.12.0",
     "textual>=0.60.0",
     "sqlglot>=30.21,<31",
+    # The code map reads the corpus's types from mypy (bamboo/codemap/core/types_mypy.py): its answers are part of
+    # the map, so the version is pinned, with scripts/mypy_baseline.json's.
+    "mypy==2.4.1",
 ]
 
 [project.optional-dependencies]
@@ -68,7 +71,6 @@ dev = [
     "pytest-asyncio>=0.21.1",
     "black>=23.12.1",
     "ruff>=0.1.9",
-    "mypy>=1.8.0",
 ]
 # Documentation lives in website/ and is built with Astro Starlight (Node toolchain,
 # not Python). See website/README and .github/workflows/docs.yml.
