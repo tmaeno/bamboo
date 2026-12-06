@@ -60,10 +60,9 @@ from typing import (
     cast,
 )
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.astwalk import derived, of_kinds, walk
-from bamboo.codemap.panda import sqleval, sqltext
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.astwalk import derived, of_kinds, walk
+from bamboo.codemap.core.pathcond import (
     BIND_ANNOTATED,
     BIND_ASSIGN,
     BIND_FOR,
@@ -86,13 +85,14 @@ from bamboo.codemap.pathcond import (
     tested_values,
     written_value,
 )
-from bamboo.codemap.values import RETURN_HOPS, rendered_text
+from bamboo.codemap.core.values import RETURN_HOPS, rendered_text
+from bamboo.codemap.panda import sqleval, sqltext
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from bamboo.codemap.calls import Calls, Placed
-    from bamboo.codemap.reach import _Receivers
+    from bamboo.codemap.core.calls import Calls, Placed
+    from bamboo.codemap.core.reach import _Receivers
 
 logger = logging.getLogger(__name__)
 
@@ -254,7 +254,7 @@ _CLAUSE_JOIN = re.compile(r"\b(?:AND|OR)\b", re.IGNORECASE)
 #: placeholders as one string and their values as a map, and both are spliced
 #: in -- ``f"jobStatus IN ({names})"`` and ``varMap.update(values)``.  It is
 #: pandacommon's, read as outside the corpus
-#: (:data:`bamboo.codemap.callfacts.READ_OUTSIDE`), and what it does is
+#: (:data:`bamboo.codemap.core.callfacts.READ_OUTSIDE`), and what it does is
 #: stated here once.
 IN_LIST_HELPER = "get_sql_IN_bind_variables"
 
@@ -417,7 +417,7 @@ def _numbered_lists(func: ast.AST) -> list[InList]:
     after the bind.  The loop read is the last one before the join, by line, among *func*'s own (not a nested
     function's).  A name joined twice is two lists, one a join.  Any other loop or join is not read: a value that is
     not an element (a subscript of a row), a placeholder used alone (a ``CASE WHEN gshare=:leave{i}``)."""
-    from bamboo.codemap.calls import own_nodes
+    from bamboo.codemap.core.calls import own_nodes
 
     found: list[InList] = []
     nodes = list(own_nodes(func))
@@ -756,7 +756,7 @@ def _corpus_keys(func: ast.AST, name: str) -> Optional[frozenset[str]]:
         return None
     if _RECEIVERS is None or _RECEIVERS[0] is not _CALLS:
         # reach reads statements through this module: imported once a build runs.
-        from bamboo.codemap import reach
+        from bamboo.codemap.core import reach
 
         _RECEIVERS = (_CALLS, reach._Receivers(_CALLS, None))
     file = _CALLS.types.file_of(func)
@@ -856,7 +856,7 @@ def _at_slot(
 
 
 def _returns(func: ast.AST) -> list[ast.expr]:
-    from bamboo.codemap.calls import returns
+    from bamboo.codemap.core.calls import returns
 
     return returns(func)
 
@@ -2522,7 +2522,7 @@ def runners() -> dict[str, Runner]:
 
 
 def _corpus_runners(types) -> dict[str, Runner]:
-    from bamboo.codemap.calls import own_nodes
+    from bamboo.codemap.core.calls import own_nodes
 
     # Each function's calls by a name, and whether each runs one of the function's parameters as its statement.
     calling: list[tuple[str, list[tuple[str, bool]]]] = []
@@ -2700,7 +2700,7 @@ def written_back_at(path: Path, line: int) -> Optional[tuple[str, ...]]:
     """:func:`written_back` for the ``execute`` or ``executemany`` call on *line* of *path*.
 
     For a reader holding a file and a line and no tree.  It reads the tree the
-    rest of the map reads (:func:`~bamboo.codemap.calls.parsed`), so the call is
+    rest of the map reads (:func:`~bamboo.codemap.core.calls.parsed`), so the call is
     the node the statement was paired with, and through the calls the build
     reads through (:func:`across_calls`) unless the reader set its own:
     ``sql += JobSpec.bindValuesExpression()`` is a ``VALUES`` list only in the
@@ -2708,7 +2708,7 @@ def written_back_at(path: Path, line: int) -> Optional[tuple[str, ...]]:
     back answered ``None``.  ``None`` as well where the file does not parse or
     no such call starts on the line.
     """
-    from bamboo.codemap.calls import parsed
+    from bamboo.codemap.core.calls import parsed
 
     held = parsed(path)
     if held is None:
@@ -2745,8 +2745,8 @@ def _corpus_calls(path: Path, tree: ast.Module) -> Optional["Calls"]:
     the file changed since, and the corpus is read again.  A test module is
     not held, as the build holds none.
     """
-    from bamboo.codemap.calls import Calls, Types, parsed
-    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.core.calls import Calls, Types, parsed
+    from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.panda.plugin import PACKAGES
 
     package = next((one for one in path.parents if one.name in PACKAGES), None)
@@ -2894,7 +2894,7 @@ def tails(
     fill readers): a region also says whose logging and binds a line is, and the stretch after the ``if`` stays the
     last run's for those.
     """
-    from bamboo.codemap.calls import own_nodes
+    from bamboo.codemap.core.calls import own_nodes
 
     laid = regions(func, executions)
     lines = sorted(laid)
@@ -3746,7 +3746,7 @@ def _not_on_its_passes(
     carries into a pass is read apart -- kept where it reaches the top of the
     innermost loop holding the call and a value there reaches the call, cut
     so.  A ``for`` writes its target at the top of each pass, where
-    :func:`~bamboo.codemap.reaching.reaching` puts it, so the loop
+    :func:`~bamboo.codemap.core.reaching.reaching` puts it, so the loop
     stands for that value; a ``while`` has no such write, and what it carries
     is kept.  A map taken from a list is the one built where it was appended
     (:func:`_live_at`): its binds are kept where that ``for`` reaches the call.
@@ -3954,7 +3954,7 @@ def _rereads(write: ast.AST, varmap: str) -> bool:
 
     ``varMap[":diag"] = JobSpec.truncateStringAttr("supErrorDiag",
     varMap[":diag"])`` keeps the text above it, shortened, so it cancels
-    nothing -- as ``x += y`` does in :mod:`~bamboo.codemap.reaching`.  Read as
+    nothing -- as ``x += y`` does in :mod:`~bamboo.codemap.core.reaching`.  Read as
     a replacement it took ``updateJobStatus``'s diagnostic template with it.
     """
     targets = targets_of(write)
@@ -4353,7 +4353,7 @@ def _column_stops(reading: str, line: int, unresolved: tuple[Stop, ...]) -> tupl
 def _own_walk(func: ast.AST) -> Iterator[ast.AST]:
     """*func*'s nodes in :func:`ast.walk`'s order, without the bodies of the functions and classes it defines.
 
-    Those run elsewhere and are read as their own owners (:func:`bamboo.codemap.calls.own_nodes` reads the same
+    Those run elsewhere and are read as their own owners (:func:`bamboo.codemap.core.calls.own_nodes` reads the same
     nodes, depth first).  Walked into, ``datasetManager.main``'s thread classes made each of their statements a stop
     of ``main`` -- "no statement this function builds reaches this call" -- and a gap under ``main`` in the answer.
     The order is ``ast.walk``'s, because a statement run on two lines is named by the first run read.

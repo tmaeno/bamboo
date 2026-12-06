@@ -51,10 +51,10 @@ import ast
 import re
 from typing import NamedTuple, Optional
 
-from bamboo.codemap import values
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import def_name
-from bamboo.codemap.models import (
+from bamboo.codemap.core import values
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import def_name
+from bamboo.codemap.core.models import (
     REPORTS_DECISION,
     REPORTS_ROWS_CHANGED,
     Branch,
@@ -62,11 +62,7 @@ from bamboo.codemap.models import (
     JunctionNode,
     SourceModule,
 )
-from bamboo.codemap.panda import sql
-from bamboo.codemap.panda.attribution import SpecAttributor
-from bamboo.codemap.panda.recognizers import logfile
-from bamboo.codemap.panda.recognizers.selection import log_level
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core.pathcond import (
     ancestors,
     assigned_expressions,
     attach_parents,
@@ -80,6 +76,10 @@ from bamboo.codemap.pathcond import (
     targets_of,
     written_value,
 )
+from bamboo.codemap.panda import sql
+from bamboo.codemap.panda.attribution import SpecAttributor
+from bamboo.codemap.panda.recognizers import logfile
+from bamboo.codemap.panda.recognizers.selection import log_level
 
 #: ``runtime(<expr>)`` -- how a branch records an outcome it cannot value.
 #: The expression is the connection to a line that interpolates the same one.
@@ -167,10 +167,10 @@ def own_logging_arguments(func: ast.AST) -> list[ast.expr]:
     return found
 
 
-#: :attr:`~bamboo.codemap.models.PrintStatement.level` of a built-in ``print()``: no logger, a line written on the
+#: :attr:`~bamboo.codemap.core.models.PrintStatement.level` of a built-in ``print()``: no logger, a line written on the
 #: stream its ``file=`` names (:func:`print_stream`).
 PRINT_LEVEL = "print"
-#: :func:`print_stream`: the process's standard output or error, as a :class:`~bamboo.codemap.models.StreamRedirect`
+#: :func:`print_stream`: the process's standard output or error, as a :class:`~bamboo.codemap.core.models.StreamRedirect`
 #: names a stream.
 STREAM_STDOUT = "stdout"
 STREAM_STDERR = "stderr"

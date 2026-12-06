@@ -37,9 +37,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Iterable, Optional, cast
 
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import Anchor, CoverageStat, SourceModule, ValueEnumNode
-from bamboo.codemap.pathcond import targets_of
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import Anchor, CoverageStat, SourceModule, ValueEnumNode
+from bamboo.codemap.core.pathcond import targets_of
 
 SLICE_NAME = "value-enum"
 

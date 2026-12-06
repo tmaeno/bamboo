@@ -10,15 +10,15 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import reach, trace
-from bamboo.codemap.gates import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import reach, trace
+from bamboo.codemap.core.gates import (
     guard_parameters_are_read,
     guard_rows_are_read_sites,
     printed_holes_are_rows,
 )
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     VALUE_TEXT_CUT,
     Anchor,
     Branch,
@@ -3405,7 +3405,7 @@ def test_a_value_s_need_is_owned_by_the_function_it_was_read_in_and_its_paramete
     route's outermost function's (``periodic.interval``).  A junction's amount and a branch's kept bind name the
     junction's function: ``unlockJobOutputReport``'s ``lock_offset`` (AZ-2's Job_Output_Report.lockedTime at
     2348)."""
-    from bamboo.codemap.models import ConditionValue, PreconditionBind
+    from bamboo.codemap.core.models import ConditionValue, PreconditionBind
 
     built = _build(tmp_path, sources=NEEDS_SOURCES, arms=(), needed=True)
     (site,) = [one for one in built.read_sites if one.owner.endswith("::lockJobOutputReport")]
@@ -3492,7 +3492,7 @@ def test_a_parameter_an_added_term_s_test_reads_has_its_parameter_from(tmp_path:
     handed: its ParameterFrom says what the callers hand -- getTasksToBeProcessed_JEDI's own parameter, whose
     ParameterFrom holds JobGenerator's None and its computed value.  The receiver a test reads a field of is read
     through its fields: no ParameterFrom.  The gate asks it of every such parameter."""
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
 
     built = _build(tmp_path, sources=ADDED_SOURCES, arms=(), needed=True)
     (site,) = [one for one in built.read_sites if one.owner.endswith("::_select")]
@@ -3575,7 +3575,13 @@ def test_a_print_hole_says_whether_its_value_is_the_run_s_own_row_or_another_s(t
     field, as held.  The key terms are KeyFrom records as the build writes them (owner spelled without the class)."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import KeyFrom, KeySource, RunKey, RunStart, SkeletonHole
+    from bamboo.codemap.core.models import (
+        KeyFrom,
+        KeySource,
+        RunKey,
+        RunStart,
+        SkeletonHole,
+    )
 
     modules = []
     for rel, text in HOLES_SOURCES.items():
@@ -3766,7 +3772,13 @@ def test_a_print_hole_s_row_is_read_by_the_terms_its_function_fills_on_the_colum
     run is keyed by what selects its rows (vo, prodSourceLabel): every column of it is read."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import KeyFrom, KeySource, RunKey, RunStart, SkeletonHole
+    from bamboo.codemap.core.models import (
+        KeyFrom,
+        KeySource,
+        RunKey,
+        RunStart,
+        SkeletonHole,
+    )
 
     modules = []
     for rel, text in RETRY_SOURCES.items():

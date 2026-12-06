@@ -28,10 +28,10 @@ from __future__ import annotations
 import ast
 from typing import Optional
 
-from bamboo.codemap import callfacts, pathcond
-from bamboo.codemap.calls import own_nodes
-from bamboo.codemap.models import MapEntry
-from bamboo.codemap.reaching import reaching
+from bamboo.codemap.core import callfacts, pathcond
+from bamboo.codemap.core.calls import own_nodes
+from bamboo.codemap.core.models import MapEntry
+from bamboo.codemap.core.reaching import reaching
 
 #: A dict's methods that put entries into it.
 _PUTTING = frozenset(

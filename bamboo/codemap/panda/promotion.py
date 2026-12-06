@@ -75,8 +75,8 @@ import ast
 import re
 from collections import Counter
 
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import MapFragment, SourceModule
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import MapFragment, SourceModule
 from bamboo.codemap.panda.attribution import UNRESOLVED
 
 WHERE_GATE = "1:state-gate-in-where"

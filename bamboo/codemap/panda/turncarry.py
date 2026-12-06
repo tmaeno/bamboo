@@ -8,7 +8,7 @@ record said.
 
 A loop carries a name where a read of it in the loop is reached both by a binding in the loop's body off the name's
 own value (``x = f(x)``) or augmented (``x -= n``), and by a binding outside the loop or the function's entry
-(:func:`bamboo.codemap.pathcond.held_at`).  Its record (:func:`carry`): the bindings before, the prints before the loop
+(:func:`bamboo.codemap.core.pathcond.held_at`).  Its record (:func:`carry`): the bindings before, the prints before the loop
 of the value it starts with, each rebinding -- the loops and ``if``s of the turn holding it, the turn's prints around
 it (:class:`TurnPrints`), the calls every way to it passes, the ways of what it takes off (the value reader's, the
 carried name's own read left out) --, the tests reading it where a rebinding reaches, and the cuts among them.
@@ -25,8 +25,8 @@ import ast
 from collections import defaultdict
 from typing import Any, Optional
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.models import (
     CarryStep,
     HeldSource,
     KeyStop,

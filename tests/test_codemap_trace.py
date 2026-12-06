@@ -17,10 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import models, pathcond
-from bamboo.codemap import trace as trace_mod
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import models, pathcond
+from bamboo.codemap.core import trace as trace_mod
+from bamboo.codemap.core.models import (
     STOP_CONFIG,
     STOP_EXTERNAL,
     STOP_PARAMETER,

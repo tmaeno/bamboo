@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import reach
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import reach
+from bamboo.codemap.core.models import (
     SERVICE_JEDI,
     SERVICE_ROUTED,
     SERVICE_SERVER,

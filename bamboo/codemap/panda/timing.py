@@ -20,9 +20,9 @@ import ast
 import builtins
 from typing import NamedTuple, Optional, Sequence
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.models import ReadSiteNode, SourceModule, TimedBy
-from bamboo.codemap.pathcond import attach_parents
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.models import ReadSiteNode, SourceModule, TimedBy
+from bamboo.codemap.core.pathcond import attach_parents
 
 #: Modules whose functions compute a value and wait on nothing.
 _TIME_MODULES = frozenset({"datetime", "time", "calendar"}) | callfacts.COMPUTING_MODULES
@@ -49,7 +49,7 @@ class Timing(NamedTuple):
 
 
 def attach(read_sites: Sequence[ReadSiteNode], modules: Sequence[SourceModule]) -> int:
-    """Fill each read site's :attr:`~bamboo.codemap.models.ReadSiteNode.timed_by`; returns how many have a print."""
+    """Fill each read site's :attr:`~bamboo.codemap.core.models.ReadSiteNode.timed_by`; returns how many have a print."""
     trees = {module.rel_path: module.tree for module in modules}
     parented: set[str] = set()
     # Each file's method calls by line, walked once: a read site asks for the calls on its run's line.

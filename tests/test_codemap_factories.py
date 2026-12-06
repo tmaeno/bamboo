@@ -6,9 +6,9 @@ import ast
 import json
 from pathlib import Path
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap.calls import parsed
-from bamboo.codemap.models import SourceModule
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core.calls import parsed
+from bamboo.codemap.core.models import SourceModule
 from bamboo.codemap.panda.recognizers import factories
 
 _FILES = {
@@ -395,7 +395,7 @@ def test_a_route_from_a_plugin_restricts_the_rows_to_the_values_stamped_on_it(tm
     ``UserDog.act`` hand it their stamped ``self.vo`` and ``self.prodSourceLabel``.  Each route is read once per
     stamped label, which decides the test, and restricts the rows to its plugin's values; the statement's own
     reading, every run any call makes, restricts the vo alone.  Without the stamp nothing is known of either."""
-    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 

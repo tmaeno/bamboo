@@ -12,9 +12,9 @@ import ast
 import functools
 from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
-from bamboo.codemap import values
-from bamboo.codemap.calls import def_name
-from bamboo.codemap.models import (
+from bamboo.codemap.core import values
+from bamboo.codemap.core.calls import def_name
+from bamboo.codemap.core.models import (
     KEY_CONSTANT,
     SET_BIND,
     SET_LITERAL,
@@ -29,13 +29,13 @@ from bamboo.codemap.models import (
     TableRecord,
     TableReference,
 )
+from bamboo.codemap.core.pathcond import functions_with_owner
 from bamboo.codemap.panda import sql, sqltext
 from bamboo.codemap.panda.attribution import SpecAttributor
 from bamboo.codemap.panda.runs import HISTORY_TABLES
-from bamboo.codemap.pathcond import functions_with_owner
 
 if TYPE_CHECKING:
-    from bamboo.codemap.excluded import Excluder
+    from bamboo.codemap.core.excluded import Excluder
 
 #: The database's clocks a statement can write.
 _DATABASE_CLOCKS = sqltext.DATABASE_CLOCKS

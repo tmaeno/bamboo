@@ -9,8 +9,8 @@
 
 The print runs only where the ``UPDATE`` changed no row (or more than one): it says how the statement's run ended,
 not which value an arm of the function chose.  So it is no frame of the branches the block decides
-(:attr:`~bamboo.codemap.models.Branch.messages`); it is a print of the run, with what it says of the rows
-(:class:`~bamboo.codemap.models.CountPrint`), on each branch whose write lands at the statement.
+(:attr:`~bamboo.codemap.core.models.Branch.messages`); it is a print of the run, with what it says of the rows
+(:class:`~bamboo.codemap.core.models.CountPrint`), on each branch whose write lands at the statement.
 
 **The count.**  ``x.rowcount`` itself, or a name every binding of which reaching the read binds it to ``x.rowcount``.
 Its run is the one statement run (``execute`` / ``executemany``) reaching the place the count is read with no other
@@ -28,10 +28,10 @@ from __future__ import annotations
 import ast
 from typing import Optional
 
-from bamboo.codemap import calls as C
-from bamboo.codemap import pathcond
-from bamboo.codemap.models import ROWS_NONE, ROWS_NOT_ONE, ROWS_ONE, ROWS_SOME
-from bamboo.codemap.reaching import reaching, reaching_from
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.models import ROWS_NONE, ROWS_NOT_ONE, ROWS_ONE, ROWS_SOME
+from bamboo.codemap.core.reaching import reaching, reaching_from
 
 #: The calls that run a statement on a cursor.
 _RUNS = frozenset({"execute", "executemany"})
@@ -73,7 +73,7 @@ def _read_at(node: ast.expr, func: ast.AST, start: Optional[ast.AST] = None) -> 
     """Where the count *node* is read from its run: the test's statement for ``x.rowcount``, each binding reaching it
     for a name bound only to one; ``None`` where *node* is no count.  With *start*, a run's statement, only the
     bindings reaching the read on a way from *start* within one turn of the loops holding both
-    (:func:`bamboo.codemap.reaching.reaching_from`)."""
+    (:func:`bamboo.codemap.core.reaching.reaching_from`)."""
     if isinstance(node, ast.Attribute) and node.attr == "rowcount":
         return [pathcond.site_of(node)]
     if not isinstance(node, ast.Name):

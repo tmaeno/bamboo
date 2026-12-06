@@ -7,8 +7,8 @@ import textwrap
 
 import pytest
 
-from bamboo.codemap import gates, pathcond
-from bamboo.codemap.models import JunctionNode, MapFragment
+from bamboo.codemap.core import gates, pathcond
+from bamboo.codemap.core.models import JunctionNode, MapFragment
 from bamboo.codemap.orm.assemble import FieldWrite, assemble, write_condition
 from bamboo.codemap.orm.resolve import resolve, settler
 from bamboo.codemap.orm.schema import module_constants, read_models
@@ -376,8 +376,8 @@ def test_assembly_names_and_gates(project):
 
 
 def test_calls_settle_a_constant_another_module_declares(tmp_path):
-    from bamboo.codemap.calls import Calls, Types
-    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.core.calls import Calls, Types
+    from bamboo.codemap.core.gitsource import blob_sha
 
     sources = {
         "shop/__init__.py": "",

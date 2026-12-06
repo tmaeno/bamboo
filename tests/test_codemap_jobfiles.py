@@ -84,10 +84,10 @@ class JobGenerator:
 
 
 def _jf_build(tmp_path):
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import MapFragment, SourceModule
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import MapFragment, SourceModule
     from bamboo.codemap.panda import jobfiles
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
 

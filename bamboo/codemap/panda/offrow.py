@@ -3,20 +3,20 @@
 The querier's ask OS of 10-29 17:00, built on the map's side (tmaeno, 10-29
 23:20), in the form its reader asked for: a record on the branch.  An arm is
 an assignment of its subject's attribute, and a reader of a value a row holds
--- :meth:`~bamboo.codemap.lookup.CodeMap.producers_of`,
-:func:`~bamboo.codemap.strategy._reaching`,
-:func:`~bamboo.codemap.reach.moving_off` -- takes every arm as one that can
+-- :meth:`~bamboo.codemap.core.lookup.CodeMap.producers_of`,
+:func:`~bamboo.codemap.core.strategy._reaching`,
+:func:`~bamboo.codemap.core.reach.moving_off` -- takes every arm as one that can
 have written it.  Some assign on a spec their function makes only to ask it
 something or to carry values: ``getScoutJobData_JEDI``'s ``taskSpec`` is given
 ``outDiskCount`` to run ``getOutDiskSize()``, ``checkAllEventsDone``'s
 ``fileSpec`` the keys of a ``SELECT``.  No row is written from that object, and
-:attr:`~bamboo.codemap.models.Branch.off_row` says so where the records
+:attr:`~bamboo.codemap.core.models.Branch.off_row` says so where the records
 (:mod:`bamboo.codemap.panda.objects`) prove it, at every write of the branch:
 
 * the object is a local the arm's function binds to a new object of the
   subject's class -- what a call of the class's ``__init__`` returns, at every
   binding of the name the arm assigns on;
-* followed from there (:func:`bamboo.codemap.objects.follow`), it is not kept
+* followed from there (:func:`bamboo.codemap.core.objects.follow`), it is not kept
   on ``self``, and meets no hole, no cap and no cut;
 * returned, it is followed on into every call of its function the records hold
   (:meth:`_Reader.calls_of`), from the name the call binds its result to, and
@@ -52,8 +52,8 @@ something or to carry values: ``getScoutJobData_JEDI``'s ``taskSpec`` is given
 A class no table is learned for is not read: no row, so not this question.
 
 **What it rests on.**  The records, not the branch's own text as
-:func:`~bamboo.codemap.models.branch_excludes` reads it: the premises of
-:data:`bamboo.codemap.objects.PREMISES`, and what the records do not read
+:func:`~bamboo.codemap.core.models.branch_excludes` reads it: the premises of
+:data:`bamboo.codemap.core.objects.PREMISES`, and what the records do not read
 that the checks above do not see -- a lambda's or a nested function's use of
 a name, a ``with`` target, a container a module or a class names, which no
 path is rooted at (:mod:`bamboo.codemap.panda.objects` lists the rest).  The
@@ -62,7 +62,7 @@ statement's columns -- ``x = spec.splitRule``, then ``:splitRule`` bound to
 ``x`` -- is not read here.  For an object returned, that a function of the
 corpus whose name is met only as the name calls are made by is called at the
 calls the records hold and nowhere else: placed at it, or left open, as
-``closed_by_name`` reads an open call (:data:`bamboo.codemap.reach.PREMISES`).
+``closed_by_name`` reads an open call (:data:`bamboo.codemap.core.reach.PREMISES`).
 """
 
 from __future__ import annotations
@@ -72,9 +72,9 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Iterable, NamedTuple, Optional
 
-from bamboo.codemap import callfacts, objects, reach
-from bamboo.codemap import calls as C
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, objects, reach
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core.models import (
     BIND_RESULT,
     OFF_ROW_NO_WRITE,
     OFF_ROW_NOT_TAKEN,
@@ -158,7 +158,7 @@ class _Reader:
 
     def held_off(self, owner: str, path: str, found: "_Found", depth: int) -> bool:
         """Whether no row of *found*'s tables is written from what *owner* holds by *path*: the object followed
-        (:func:`~bamboo.codemap.objects.follow`), and where it is returned, on into the calls of *owner*
+        (:func:`~bamboo.codemap.core.objects.follow`), and where it is returned, on into the calls of *owner*
         (:meth:`returned`), *depth* calls up from the arm's function.  What it is held in, and the writes that do not
         take it, go into *found*."""
         if (owner, path) in found.seen:
@@ -212,7 +212,7 @@ class _Reader:
         self, function: str, ends: list[str], found: "_Found", depth: int
     ) -> bool:
         """Whether no row is written from what *function* returns as *ends*, in any call of it (:meth:`calls_of`):
-        the name a call binds its result to holds it, as :func:`~bamboo.codemap.objects.follow` hands a callee's
+        the name a call binds its result to holds it, as :func:`~bamboo.codemap.core.objects.follow` hands a callee's
         return back to a call it is followed in by -- ``x = f()[0]`` holds what is at ``[0]`` --, and
         :meth:`held_off` reads it there, or this again, where the caller returns the call's result in turn.  Not
         more than :data:`OUT_DEPTH` calls up."""
@@ -279,7 +279,7 @@ class _Reader:
 
     def left_by_a_parameter(self, owner: str, held: list[str], came: set[str]) -> bool:
         """Whether *owner* holds the object under a parameter other than ``self`` it did not come in by: it is then in
-        what the caller handed, which :func:`~bamboo.codemap.objects.follow` does not hand back."""
+        what the caller handed, which :func:`~bamboo.codemap.core.objects.follow` does not hand back."""
         if owner not in self.funcs:
             return True
         func = self.funcs[owner][1]

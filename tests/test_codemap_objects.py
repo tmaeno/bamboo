@@ -5,10 +5,10 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap import objects, pathcond, reach
-from bamboo.codemap.gates import object_records_resolve
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import objects, pathcond, reach
+from bamboo.codemap.core.gates import object_records_resolve
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     BIND_FILL,
     CallBinding,
     EntityNode,

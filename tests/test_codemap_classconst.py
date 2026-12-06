@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from bamboo.codemap.models import GuardFrom, MapFragment
+from bamboo.codemap.core.models import GuardFrom, MapFragment
 from tests.test_codemap_heldfrom import _build, _line
 
 SPEC = "pandaserver/taskbuffer/JediTaskSpec.py"

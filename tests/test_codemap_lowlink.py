@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from bamboo.codemap.lowlink import Lowlink
+from bamboo.codemap.core.lowlink import Lowlink
 
 #: Each key: its own part, and the keys its reading asks for.  ``a`` and ``b`` ask for each other; ``c`` asks for
 #: ``b`` from outside the cycle.

@@ -19,7 +19,7 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING, Optional
 
-from bamboo.codemap.models import HISTORY_AFTER, HistoryPair, KeyFrom, MapFragment
+from bamboo.codemap.core.models import HISTORY_AFTER, HistoryPair, KeyFrom, MapFragment
 from bamboo.codemap.panda import mustprints
 from bamboo.codemap.panda.runs import HISTORY_TABLES, _Arm
 

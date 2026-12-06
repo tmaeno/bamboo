@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap.evaluate import UNKNOWN
-from bamboo.codemap.models import Runnable
+from bamboo.codemap.core.evaluate import UNKNOWN
+from bamboo.codemap.core.models import Runnable
 from bamboo.codemap.panda import rundef
 
 RULES = "pandaserver/taskbuffer/task_split_rules.py"

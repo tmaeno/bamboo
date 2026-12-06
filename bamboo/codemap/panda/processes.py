@@ -15,8 +15,8 @@ import ast
 import re
 from typing import Optional, Sequence
 
-from bamboo.codemap import callfacts, pathcond, reach, reaching
-from bamboo.codemap.calls import (
+from bamboo.codemap.core import callfacts, pathcond, reach, reaching
+from bamboo.codemap.core.calls import (
     LAUNCHED_BY,
     MODULE_TARGET,
     Calls,
@@ -25,7 +25,7 @@ from bamboo.codemap.calls import (
     def_ids,
     own_nodes,
 )
-from bamboo.codemap.models import (
+from bamboo.codemap.core.models import (
     EXIT_BREAK,
     EXIT_END,
     EXIT_RAISE,

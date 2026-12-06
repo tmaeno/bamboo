@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import pytest
 
-from bamboo.codemap import evidence as evidence_mod
-from bamboo.codemap import models
-from bamboo.codemap import strategy as strategy_mod
-from bamboo.codemap.evidence import Evidence, GrepQuery, GrepResult
-from bamboo.codemap.lookup import CodeMap
-from bamboo.codemap.models import (
+from bamboo.codemap.core import evidence as evidence_mod
+from bamboo.codemap.core import models
+from bamboo.codemap.core import strategy as strategy_mod
+from bamboo.codemap.core.evidence import Evidence, GrepQuery, GrepResult
+from bamboo.codemap.core.lookup import CodeMap
+from bamboo.codemap.core.models import (
     ELIMINATED,
     SEEN,
     SYMPTOM_DISTRIBUTION,
@@ -767,7 +767,7 @@ async def test_the_gate_and_the_answer_read_a_guard_the_same_way():
     ``(subject, value)`` the gate compares names the same writers the answer
     lists, so neither can widen without the other.
     """
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
 
     fragment = _guarded_fragment()
     code_map = await _map(fragment)
@@ -824,9 +824,9 @@ async def test_the_gaps_are_the_gates_own_judgement(tmp_path):
     function and the gate's reading of the build must name the same gap."""
     import ast as ast_mod
 
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
+    from bamboo.codemap.core.pathcond import attach_parents
     from bamboo.codemap.panda.recognizers import sqlwrite
-    from bamboo.codemap.pathcond import attach_parents
 
     strategy = await _gaps_answer(tmp_path)
     tree = ast_mod.parse(_GET_JOBS_SOURCE)
@@ -857,7 +857,7 @@ def test_every_statement_the_map_could_not_read_is_said_not_only_the_first():
     where the rows go could not tell it from one that hides only which rows a statement takes."""
     from types import SimpleNamespace
 
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
     from bamboo.codemap.panda import sql
 
     def stop(statement, reason, detail):
@@ -3652,7 +3652,7 @@ def test_the_two_kinds_of_exit_are_read_back_apart():
 
 def test_a_fall_is_read_back_with_the_arms_its_other_way_writes():
     """``fall@1669``: the scouted task is set running on the way that does not hand it on (:class:`RowFall`)."""
-    from bamboo.codemap.models import RowFall
+    from bamboo.codemap.core.models import RowFall
 
     fall = RowFall(line=1669, kept="orelse", lines=[1670, 1685], writes=["JediTaskSpec.status@1673"])
     read = strategy_mod._statement_exit("fall@1669", {1669: fall})

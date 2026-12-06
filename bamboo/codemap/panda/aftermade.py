@@ -1,44 +1,44 @@
 """Arms that cannot leave a value other than the row's on a row made before them (AMW, the querier's PW-v).
 
 A reader comparing the value a row holds with the value an arm sets asks which arms can have changed the row after
-it was made.  An arm is not counted (:attr:`~bamboo.codemap.models.AfterMade.counted` false) where the records prove
+it was made.  An arm is not counted (:attr:`~bamboo.codemap.core.models.AfterMade.counted` false) where the records prove
 one of these; every other arm read is counted, with its reasons:
 
-* **No row yet** (:data:`~bamboo.codemap.models.AFTER_MADE_NO_ROW_YET`), an arm assigning on an object.  At each
+* **No row yet** (:data:`~bamboo.codemap.core.models.AFTER_MADE_NO_ROW_YET`), an arm assigning on an object.  At each
   statement of the arm:
 
   - the object is a local its function binds to a new object of the subject's class at every binding of the name
     (:func:`bamboo.codemap.panda.offrow._made_here`) -- not a row read, a parameter or a copy;
   - no place of the function that may make the object's row can come before the arm
-    (:meth:`bamboo.codemap.objects._Order.meets`, a loop's new object read as new): a write of a table of the class
+    (:meth:`bamboo.codemap.core.objects._Order.meets`, a loop's new object read as new): a write of a table of the class
     taking the object, whole or by a column of it; a call handed the object whose run may write one, or is not read
     to its end; a hole the object's follow meets there;
   - nothing gives the object a key: no assignment of a key attribute of the class (:attr:`TableRecord.identity_attrs`)
-    or of every attribute (``*``) where the object is followed (:attr:`~bamboo.codemap.objects.ObjectReach.assigned`,
+    or of every attribute (``*``) where the object is followed (:attr:`~bamboo.codemap.core.objects.ObjectReach.assigned`,
     ``pack`` from a row among them; a constructor's own defaults are not).
 
   So the row the value goes to is made after the arm.  It rests on two things of the class, read over the corpus
   once; where one breaks, no arm of the class is "no row yet"
-  (:data:`~bamboo.codemap.models.AFTER_MADE_KEY_ELSEWHERE`, the breaking places in *elsewhere*):
+  (:data:`~bamboo.codemap.core.models.AFTER_MADE_KEY_ELSEWHERE`, the breaking places in *elsewhere*):
 
   - K1, a new object gets no old key later: every arm of a key attribute on an object not made new in its function
     sets a new key -- the object is one an ``INSERT`` of that function makes (:attr:`KeyFrom.new_row`), or the value
-    is a sequence's (:data:`~bamboo.codemap.models.KEY_SEQUENCE`), read there or returned by the function a call
+    is a sequence's (:data:`~bamboo.codemap.core.models.KEY_SEQUENCE`), read there or returned by the function a call
     binding the value's name lands at -- or ``None``;
   - K2, a whole object is written to its own row: every ``UPDATE`` writing an object of the class whole, or by its
     changed attributes, names its row by that object's key (a KeyFrom of the statement on it).
 
-* **New row** (:data:`~bamboo.codemap.models.AFTER_MADE_NEW_ROW`), an arm with no object (an SQL arm's bind): every
+* **New row** (:data:`~bamboo.codemap.core.models.AFTER_MADE_NEW_ROW`), an arm with no object (an SQL arm's bind): every
   write of its function of a table of the class naming the column, or not read, is an ``INSERT`` making its row
   (:attr:`DbWrite.new_row`).
-* **Same value** (:data:`~bamboo.codemap.models.AFTER_MADE_SAME_VALUE_WHERE`): the branch's row precondition asks the
+* **Same value** (:data:`~bamboo.codemap.core.models.AFTER_MADE_SAME_VALUE_WHERE`): the branch's row precondition asks the
   column for the very value the arm sets.
 
 An arm ``off_row`` holds for is not read (its row is never written from it).  Nor is an arm of a class no table holds
 (:func:`~bamboo.codemap.panda.objects.column_classes`): the reach record keeps no assignments of it, so "no key is
 set" cannot be seen.
 
-**What it rests on.**  What :mod:`bamboo.codemap.panda.offrow` and :func:`bamboo.codemap.objects.follow` rest on; and
+**What it rests on.**  What :mod:`bamboo.codemap.panda.offrow` and :func:`bamboo.codemap.core.objects.follow` rest on; and
 that a value written after the arm on a row made after it is the object's value then, which differs from the arm's
 only where another arm changed the object -- one running on an object with a row, counted here.
 """
@@ -50,9 +50,9 @@ import re
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Optional
 
-from bamboo.codemap import calls as C
-from bamboo.codemap import objects
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import objects
+from bamboo.codemap.core.models import (
     AFTER_MADE_KEY_ELSEWHERE,
     AFTER_MADE_KEY_SET,
     AFTER_MADE_MADE_BEFORE,
@@ -75,7 +75,7 @@ from bamboo.codemap.models import (
 from bamboo.codemap.panda import mustprints, offrow
 
 if TYPE_CHECKING:
-    from bamboo.codemap.reach import ReachGraph
+    from bamboo.codemap.core.reach import ReachGraph
 
 #: How a constructor's own assignments are recorded: the defaults of a new object, not a key given to it.
 _CONSTRUCT = "construct"

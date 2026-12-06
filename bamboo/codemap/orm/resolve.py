@@ -31,8 +31,8 @@ from __future__ import annotations
 import ast
 from typing import Callable, NamedTuple, Optional
 
-from bamboo.codemap import pathcond, values
-from bamboo.codemap.calls import Calls
+from bamboo.codemap.core import pathcond, values
+from bamboo.codemap.core.calls import Calls
 from bamboo.codemap.orm.schema import DjangoModel, choice_values, dotted
 
 Settle = Callable[[ast.expr, Optional[ast.AST]], list[str]]
@@ -59,7 +59,7 @@ def settler(
     calls: Optional[Calls] = None,
 ) -> Settle:
     """A ``(expression, func) -> [value, ...]`` for one module: its own constants and the models'
-    enumerations first, then the shared :func:`bamboo.codemap.values.resolver`.
+    enumerations first, then the shared :func:`bamboo.codemap.core.values.resolver`.
 
     The models' first because the shared resolver reads a ``(value, label)`` list as both strings.
     *calls*, the corpus's, are handed to the shared resolver so it reads constants other modules declare
@@ -274,7 +274,7 @@ def resolve(
 ) -> list[Resolved]:
     """Every value *value*, written at *at*, can give its field (see the module docstring).
 
-    The trees must have parents attached (:func:`bamboo.codemap.pathcond.attach_parents`).
+    The trees must have parents attached (:func:`bamboo.codemap.core.pathcond.attach_parents`).
     """
     if value is None:
         return [Resolved("runtime(<objects' own values>)", 2, [])]

@@ -52,7 +52,7 @@ import ast
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
 if TYPE_CHECKING:
-    from bamboo.codemap.calls import Calls, Placed, Types
+    from bamboo.codemap.core.calls import Calls, Placed, Types
 
 #: Where a method puts one of what it is handed: as one element, its elements as elements, as a key, as the value
 #: under a key it is also handed, a mapping's keys and values merged, or the whole of it.
@@ -423,7 +423,7 @@ STARTERS = frozenset({("threading", "Thread"), ("multiprocessing", "Process")})
 #: of it, and the call of the function is the construction's (a callable handed is taken as called).
 RUNNERS = STARTERS | {("threading", "Timer")}
 START, RUN, JOIN = "start", "run", "join"
-#: The library's calls sending a process a signal (:class:`~bamboo.codemap.models.ProcessKill`): ``os.kill(pid, sig)``
+#: The library's calls sending a process a signal (:class:`~bamboo.codemap.core.models.ProcessKill`): ``os.kill(pid, sig)``
 #: and ``os.killpg(pgid, sig)`` -> the position of the signal; and the methods of a process object sending one, on the
 #: classes the standard library and psutil hold a process in -> the signal each sends, ``None`` for the one it is
 #: handed (``send_signal(sig)``): ``terminate()`` SIGTERM, ``kill()`` SIGKILL, as each documents them.
@@ -431,7 +431,7 @@ KILL_FUNCTIONS = {("os", "kill"): 1, ("os", "killpg"): 1}
 PSUTIL_PROCESS = ("psutil", "Process")
 PROCESS_CLASSES = frozenset({("multiprocessing", "Process"), ("subprocess", "Popen"), PSUTIL_PROCESS})
 KILL_METHODS = {"send_signal": None, "terminate": "signal.SIGTERM", "kill": "signal.SIGKILL"}
-#: The calls naming the process itself or its group (:attr:`~bamboo.codemap.models.ProcessKill.own`).
+#: The calls naming the process itself or its group (:attr:`~bamboo.codemap.core.models.ProcessKill.own`).
 OWN_PROCESS = frozenset({("os", "getpid"), ("os", "getpgrp")})
 #: ``signal.signal(sig, handler)``: sets *handler* to run when the process gets *sig*.
 SIGNAL_SETTER = ("signal", "signal")
@@ -491,8 +491,8 @@ READ_OUTSIDE = frozenset(
 #: The files of a package the corpus reads only in part, by package.  The pin holds panda-common's whole package, so
 #: the code run from the pin imports it; of it the corpus reads ``pandautils``' ``base``, ``PandaUtils``,
 #: ``thread_utils`` and ``net_utils`` and the package files above them.  It walks past the other files, as though the
-#: pin did not hold them (:func:`bamboo.codemap.calls.left_out`), and reads the logger, broker and configuration
-#: modules they define as outside, as before the package was in the corpus (:func:`bamboo.codemap.calls.read_outside`).
+#: pin did not hold them (:func:`bamboo.codemap.core.calls.left_out`), and reads the logger, broker and configuration
+#: modules they define as outside, as before the package was in the corpus (:func:`bamboo.codemap.core.calls.read_outside`).
 PACKAGE_FILES: dict[str, frozenset[str]] = {
     "pandacommon": frozenset(
         {
@@ -517,7 +517,7 @@ OPERATOR_DUNDERS: dict[type, tuple[str, ...]] = {
 } | {ast.USub: ("__neg__",), ast.UAdd: ("__pos__",), ast.Invert: ("__invert__",)}  # fmt: skip
 
 #: The dunders Python runs with no call naming them -- ``with``, ``for``, ``in``, ``x[k]``, ``str(x)``, an operator,
-#: comparing, hashing, pickling and copying (:data:`bamboo.codemap.reach.IMPLICIT_DUNDERS` says what the walk takes
+#: comparing, hashing, pickling and copying (:data:`bamboo.codemap.core.reach.IMPLICIT_DUNDERS` says what the walk takes
 #: of them).
 IMPLICIT_DUNDERS = frozenset(
     {
@@ -756,7 +756,7 @@ FACADES = {
 #: process or thread: a method looked up on it sends its name, and the far end calls the method of that name on the
 #: object it stands for.  Only the near end sends a name, so each call at a far end is a call the near end made, which
 #: the reach record holds there (an edge by the declared class, or a hole by the name): the far end is no way into a
-#: function of its own (:class:`bamboo.codemap.models.EnteredFrom`).  ``ConBridge`` sends ``self.name`` only from
+#: function of its own (:class:`bamboo.codemap.core.models.EnteredFrom`).  ``ConBridge`` sends ``self.name`` only from
 #: ``bridge_masterMethod.__call__``, its other sends being the child's answers; ``TaskBufferMethod`` sends its
 #: ``methodName``; ``CommandObject`` is built only by ``MethodClass``.
 FORWARDERS = {
@@ -811,7 +811,7 @@ SPEC_DECLARATION_NAMES = frozenset(
 )
 
 
-#: The assumptions a reading by this module rests on, as reach's are said (:data:`bamboo.codemap.reach.ASSUMPTIONS`).
+#: The assumptions a reading by this module rests on, as reach's are said (:data:`bamboo.codemap.core.reach.ASSUMPTIONS`).
 ASSUMPTIONS: dict[str, str] = {
     "builtin_by_name": (
         "A method whose receiver's class cannot be said -- or a value a call outside the corpus made -- is the "
@@ -1282,7 +1282,7 @@ def builtin_slot(types: "Types", file: str, func: Optional[ast.AST], call: ast.C
     import inspect
     import types as python_types
 
-    from bamboo.codemap.calls import BUILTIN_CLASSES
+    from bamboo.codemap.core.calls import BUILTIN_CLASSES
 
     called = call.func
     if not isinstance(called, ast.Attribute) or not isinstance(called.value, ast.Name):
@@ -1320,7 +1320,7 @@ def builtin_function(
 def builtin_function_at(call: ast.Call) -> Optional[Function]:
     """:func:`builtin_function` where a reader has no :class:`calls.Types` at hand: the scopes read off the call's
     parents (:func:`calls.is_builtin_at`)."""
-    from bamboo.codemap.calls import is_builtin_at
+    from bamboo.codemap.core.calls import is_builtin_at
 
     called = call.func
     if isinstance(called, ast.Attribute) and isinstance(called.value, ast.Name):
@@ -1575,8 +1575,8 @@ def meaning(
         # runs.  One that changes nothing puts nothing anywhere; one that changes the object it is handed first has no
         # receiver a Method could say it of (bamboo.codemap.panda.changes reads it).
         return Meaning(BUILTIN, Method()) if not slot.changes else _UNKNOWN
-    from bamboo.codemap.calls import BUILTIN as BUILTIN_CLASS
-    from bamboo.codemap.calls import UNPLACED_NO_METHOD
+    from bamboo.codemap.core.calls import BUILTIN as BUILTIN_CLASS
+    from bamboo.codemap.core.calls import UNPLACED_NO_METHOD
 
     if placed is None:
         try:

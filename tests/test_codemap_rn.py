@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import reach
-from bamboo.codemap.models import Anchor, Branch, JunctionNode
+from bamboo.codemap.core import reach
+from bamboo.codemap.core.models import Anchor, Branch, JunctionNode
 from bamboo.codemap.panda import attribution, heldfrom, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite

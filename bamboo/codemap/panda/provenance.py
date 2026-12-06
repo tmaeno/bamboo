@@ -35,13 +35,18 @@ import ast
 import builtins
 from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, cast
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import STOP_CLOCK, STOP_CONFIG, STOP_EXTERNAL, STOP_UPSTREAM
-from bamboo.codemap.pathcond import names_bound_by, targets_of, written_value
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import (
+    STOP_CLOCK,
+    STOP_CONFIG,
+    STOP_EXTERNAL,
+    STOP_UPSTREAM,
+)
+from bamboo.codemap.core.pathcond import names_bound_by, targets_of, written_value
 
 if TYPE_CHECKING:
-    from bamboo.codemap.calls import Types
+    from bamboo.codemap.core.calls import Types
 
 #: The class a receiver is declared to be -> the system on the other side of it.
 #:

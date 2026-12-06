@@ -13,10 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import pathcond, reach
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import LoopTarget, MapFragment, OrderDraw, SourceModule
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import LoopTarget, MapFragment, OrderDraw, SourceModule
 from bamboo.codemap.panda import attribution, heldfrom, orderdraw, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite

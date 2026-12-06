@@ -10,7 +10,7 @@ useJumbo={5}`` --, which no record tied to the put.
 For each change putting a value, wherever a record holds it: the prints of the change's turn -- the innermost loop
 holding it, else the call -- every way to it passes (:func:`bamboo.codemap.panda.mustprints._turn_prints`' *before*)
 whose holes read a name of the change's key or value text, or the attribute chain off one as spelled, that name held
-there by the bindings holding it at the change (:func:`bamboo.codemap.pathcond.held_at`): a name bound again between
+there by the bindings holding it at the change (:func:`bamboo.codemap.core.pathcond.held_at`): a name bound again between
 says another value.  One reading per
 change site and texts, shared by the records holding it.
 """
@@ -24,8 +24,8 @@ from typing import Any, Iterable
 
 from pydantic import BaseModel
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.models import HeldChange, MapFragment
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.models import HeldChange, MapFragment
 from bamboo.codemap.panda import flow, mustprints
 
 #: An identifier in a text cut short, where it does not parse.

@@ -13,8 +13,8 @@ import json
 from pathlib import Path
 from typing import Any, Optional
 
-from bamboo.codemap import models
-from bamboo.codemap.models import MapFragment
+from bamboo.codemap.core import models
+from bamboo.codemap.core.models import MapFragment
 
 
 def factored_json(fragment: MapFragment) -> str:

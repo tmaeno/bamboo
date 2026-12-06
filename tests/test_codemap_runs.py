@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import pathcond, reach, trace
-from bamboo.codemap.gates import history_pairs_resolve
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import pathcond, reach, trace
+from bamboo.codemap.core.gates import history_pairs_resolve
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     COPY_BEFORE,
     COPY_ROW,
     COPY_UNREAD,
@@ -4074,7 +4074,7 @@ def test_a_column_the_reach_record_keeps_no_assignment_of_is_said_not_read(
 
 
 def test_each_reason_may_change_leaves_open_has_its_kind() -> None:
-    from bamboo.codemap import objects
+    from bamboo.codemap.core import objects
 
     assert (
         rewrites.open_kind(
@@ -4320,7 +4320,7 @@ LOG_ENTITIES = [
 def test_a_write_of_a_table_with_no_class_is_not_a_later_write_on_the_object_s_row(
     tmp_path: Path,
 ) -> None:
-    from bamboo.codemap import objects
+    from bamboo.codemap.core import objects
 
     arms = [("logged", "Closer.close", "A1", "JobSpec.jobStatus")]
     fragment = _build(
@@ -9602,7 +9602,7 @@ def test_a_kept_recorder_under_a_flag_set_where_the_status_differed_is_taken_whe
     the callee's own reading takes it (*writes_taken_if_changed*): the recorder is taken where it changed.  Where the
     object's status is written between the flag's test and the flush, or the flag is set wherever the row was read,
     the flag says nothing of what the flush writes."""
-    from bamboo.codemap.models import KeptHop, KeptWrite, KeyFrom
+    from bamboo.codemap.core.models import KeptHop, KeptWrite, KeyFrom
     from bamboo.codemap.panda import keptrecorders
 
     root = tmp_path / PACKAGE
@@ -9866,7 +9866,7 @@ def test_a_print_says_the_literals_and_defaults_its_holes_parameters_are_handed(
     refiner ``'finish'`` and comment its default, both past the forwarder.  The commando hands each an expression, so
     its route is not said.  ``done {task_id}`` hears the task 42 the nightly call hands, and so does ``plain``,
     whose line holds the run's prefix."""
-    from bamboo.codemap.models import KEY_PARAMETER, HeldSource
+    from bamboo.codemap.core.models import KEY_PARAMETER, HeldSource
 
     fragment = _build(tmp_path, [], spec=SPEC, la=HANDED_LITERALS)
     nodes = {node.owner: node for node in fragment.function_prints}

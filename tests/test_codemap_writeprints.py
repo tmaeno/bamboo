@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import gates, reach, trace
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import gates, reach, trace
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     Anchor,
     Branch,
     EntityNode,
@@ -25,7 +25,7 @@ from bamboo.codemap.models import (
     WriteBind,
     WritePrint,
 )
-from bamboo.codemap.objects import across_records
+from bamboo.codemap.core.objects import across_records
 from bamboo.codemap.panda import attribution, sql
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.plugin import _DatabaseLeaves

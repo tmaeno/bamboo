@@ -51,9 +51,9 @@ from __future__ import annotations
 import ast
 from typing import Callable, Optional
 
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import def_name
-from bamboo.codemap.models import (
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import def_name
+from bamboo.codemap.core.models import (
     Anchor,
     Branch,
     CoverageStat,
@@ -61,9 +61,7 @@ from bamboo.codemap.models import (
     SourceModule,
     SubjectNode,
 )
-from bamboo.codemap.panda import sql
-from bamboo.codemap.panda.attribution import CERTAIN, SpecAttributor
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core.pathcond import (
     Callee,
     Replacement,
     additions,
@@ -83,6 +81,8 @@ from bamboo.codemap.pathcond import (
     unmarked,
     written_value,
 )
+from bamboo.codemap.panda import sql
+from bamboo.codemap.panda.attribution import CERTAIN, SpecAttributor
 
 SLICE_NAME = "write-alias"
 # The same relationship read the other way: a helper that returns the value.

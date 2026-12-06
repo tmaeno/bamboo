@@ -34,13 +34,13 @@ and how it left.
   reader reads are joined into one that knows only what all of them knew (:func:`widen`): joining can lose a
   verdict, never make one.  Beyond :data:`MAX_PATHS` the walk stops (:class:`TooMany`).
 
-Values are read with :mod:`bamboo.codemap.evaluate`.  A reader adds its own rules by subclassing
+Values are read with :mod:`bamboo.codemap.core.evaluate`.  A reader adds its own rules by subclassing
 :class:`Walker` and :class:`Path` at the methods marked as hooks: the querier adds its printed holes, a target
 held as an expression, rows rendered by the path and the calls it reads against a run.  A value a path knows only
 in part is a :class:`Partial`.
 
-The statements walked must be of one function of the corpus the walker's :class:`~bamboo.codemap.calls.Calls`
-reads, on the tree it reads (:func:`bamboo.codemap.calls.parsed`, parents attached): the map finds a definition by
+The statements walked must be of one function of the corpus the walker's :class:`~bamboo.codemap.core.calls.Calls`
+reads, on the tree it reads (:func:`bamboo.codemap.core.calls.parsed`, parents attached): the map finds a definition by
 its node.
 """
 
@@ -62,9 +62,9 @@ from typing import (
     Optional,
 )
 
-from bamboo.codemap import callfacts, evaluate, pathcond, reaching
-from bamboo.codemap.callfacts import LOG_LEVELS
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, evaluate, pathcond, reaching
+from bamboo.codemap.core.callfacts import LOG_LEVELS
+from bamboo.codemap.core.models import (
     CHANGE_DELETE,
     CHANGE_INNER,
     CHANGE_STORE,
@@ -74,7 +74,7 @@ from bamboo.codemap.panda import changes
 from bamboo.codemap.panda.recognizers.selection import log_level
 
 if TYPE_CHECKING:
-    from bamboo.codemap.calls import Calls
+    from bamboo.codemap.core.calls import Calls
 
 #: The walk stops where one statement leaves more paths than this (:class:`TooMany`).
 MAX_PATHS = 3000
@@ -120,7 +120,7 @@ READERS = frozenset(
         "frozenset",
     }
 )
-#: The source of a value the path bound itself, in the walk's :class:`~bamboo.codemap.evaluate.Env`.
+#: The source of a value the path bound itself, in the walk's :class:`~bamboo.codemap.core.evaluate.Env`.
 BOUND_ON_PATH = "bound on the path"
 #: How a test reads a chain (:func:`readings`): by its identity -- ``is``, against a literal, its type, as a key --,
 #: which only binding the chain anew changes; or by what it holds, which a change in place changes too.
@@ -206,7 +206,7 @@ def block_of(parent: ast.AST, child: ast.AST) -> Optional[tuple[str, list]]:
 
 
 def is_log_call(node: ast.AST) -> bool:
-    """Whether *node* is a logger's call writing one line at a level (:data:`~bamboo.codemap.callfacts.LOG_LEVELS`)."""
+    """Whether *node* is a logger's call writing one line at a level (:data:`~bamboo.codemap.core.callfacts.LOG_LEVELS`)."""
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -750,7 +750,7 @@ def target_of(stmt: ast.stmt) -> str:
 
 def unbound_before(func: ast.AST, s_star: ast.stmt, name: str) -> bool:
     """Whether a bare local can hold nothing at S*: only the function's entry reaches it, and the name is no
-    parameter (:func:`~bamboo.codemap.pathcond.held_at`)."""
+    parameter (:func:`~bamboo.codemap.core.pathcond.held_at`)."""
     if not name.isidentifier():
         return False
     held = pathcond.held_at(func, name, s_star)  # type: ignore[arg-type]
@@ -759,7 +759,7 @@ def unbound_before(func: ast.AST, s_star: ast.stmt, name: str) -> bool:
 
 def entry_state(func: ast.AST, s_star: ast.stmt, names: set[str]) -> dict[str, Any]:
     """Constants bare locals hold at S*: the one literal every way to it binds last
-    (:func:`~bamboo.codemap.pathcond.held_at`).
+    (:func:`~bamboo.codemap.core.pathcond.held_at`).
 
     ``isOK = True`` four lines above ``if not toSkip: if isOK:`` holds at the
     inner ``if`` whatever ran before, and a binding before a loop around S*
@@ -782,7 +782,7 @@ class Path:
     """One way through the region and what it knows.  A reader holding more on a path subclasses it, and extends
     :meth:`key`'s, :meth:`agree`'s and :meth:`join`'s readings with what it adds."""
 
-    #: texts bound on the path -> value (:data:`~bamboo.codemap.evaluate.UNKNOWN` when not known)
+    #: texts bound on the path -> value (:data:`~bamboo.codemap.core.evaluate.UNKNOWN` when not known)
     state: dict[str, Any] = field(default_factory=dict)
     arm: bool = False
     left: str = ""
@@ -911,7 +911,7 @@ def canon(v: Any) -> str:
     return repr(v)
 
 
-#: :func:`value_key` of :data:`~bamboo.codemap.evaluate.UNKNOWN`, the value a path's state holds most: its ``repr``
+#: :func:`value_key` of :data:`~bamboo.codemap.core.evaluate.UNKNOWN`, the value a path's state holds most: its ``repr``
 #: is a Python method, and NJ-starting-late's keys called it 212 million times (cProfile)
 _UNKNOWN_KEY = repr(evaluate.UNKNOWN)
 

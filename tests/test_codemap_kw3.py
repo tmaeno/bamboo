@@ -108,7 +108,7 @@ class Commands(DBProxy):
 def test_an_arm_binding_the_item_s_name_is_read_with_its_own_value(tmp_path, monkeypatch):
     """The turn comes to the arm with ``newStatus = "none"``; the arm binds it to the command's item, so kill
     (``"aborting"``) reaches the put under ``if newStatus != "none":`` and pause (``"none"``) does not."""
-    from bamboo.codemap.models import KeyFrom
+    from bamboo.codemap.core.models import KeyFrom
     from tests.test_codemap_lane2 import _kw_at, _kw_build
 
     arm = _kw_at(KW3_OWN, "# KW3_OWN_ARM")

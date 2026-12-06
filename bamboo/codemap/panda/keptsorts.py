@@ -1,18 +1,18 @@
 """How a container a kept object is handed on in was filled from what its function was handed
-(:attr:`KeptHop.sorts <bamboo.codemap.models.KeptHop.sorts>`).
+(:attr:`KeptHop.sorts <bamboo.codemap.core.models.KeptHop.sorts>`).
 
 The querier's HR-c (2), NJ-defined-stuck (pin s): the Setupper plugin's arms write ``job.jobStatus = "failed"``, and
 the jobs reach ``Setupper.update_jobs`` (setupper.py 132), whose loop over ``job_list`` sorts them into four lists by
 ``job.jobStatus`` and ``job.dispatchDBlock`` (161-175) and hands each list on -- ``updateJobs(failed_jobs, True)`` at
 224, ``keepJobs(waiting_jobs)`` at 227, ``activateJobs(activate_jobs)`` at 218 and others.  The kept hops of each
-arm's :class:`~bamboo.codemap.models.KeyFrom` go through every one of those calls; no record said which list each
+arm's :class:`~bamboo.codemap.core.models.KeyFrom` go through every one of those calls; no record said which list each
 call hands, or which tests put a job there.
 
 For each call of a hop's *via* that the corpus places in the function holding the next one, the container the next
 call hands on is traced back: a name the value reader holds to a list made empty in the function, filled by
 ``x.append(element)`` where *element* is the target of a loop over another such list (``new_activate_jobs`` filled
 from ``for job in activate_jobs``), or over a parameter of the function -- the sort; a ``[element]`` display under such
-a loop the same way.  Each way of fills is a :class:`~bamboo.codemap.models.KeptSort` with the ``if`` s around each
+a loop the same way.  Each way of fills is a :class:`~bamboo.codemap.core.models.KeptSort` with the ``if`` s around each
 fill and the handing call.  A container not traced so (another change of a list, a value not made empty there, a
 deeper chain) leaves the hop with no sort: nothing is said of what is not read.  The tests are recorded, not decided:
 the reader applies the value it holds -- an arm's literal, a case's status."""
@@ -22,8 +22,8 @@ from __future__ import annotations
 import ast
 from typing import Any, Optional, Sequence
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.models import (
     KEY_PARAMETER,
     KeptSort,
     MapFragment,

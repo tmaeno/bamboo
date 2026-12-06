@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from bamboo.codemap import strategy as strategy_mod
-from bamboo.codemap.lookup import CodeMap
-from bamboo.codemap.models import (
+from bamboo.codemap.core import strategy as strategy_mod
+from bamboo.codemap.core.lookup import CodeMap
+from bamboo.codemap.core.models import (
     LEAD_MAP,
     WALK_ASKED,
     WALK_BUDGET,

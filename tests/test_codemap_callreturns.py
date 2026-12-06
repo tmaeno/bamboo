@@ -125,10 +125,10 @@ class PostProcessor:
 def _ru_build(tmp_path, text):
     """Read *text* as the build does -- the reach rows, the value reader -- and fill MapFragment.call_returns.
     Returns the records by function name."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import MapFragment, SourceModule
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import MapFragment, SourceModule
     from bamboo.codemap.panda import callreturns
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
 

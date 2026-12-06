@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import callfacts
-from bamboo.codemap import calls as calls_mod
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core import calls as calls_mod
 
 PACKAGE = "pkg"
 
@@ -577,8 +577,8 @@ def test_every_reader_of_a_print_reads_its_level_from_one_table(method, level):
     selection's log_level (emit's prints, the selection and progress slices), loopcut's logging calls and
     score_trace's audit read the one table -- ``exception`` writes at ``error``, ``warn`` is ``warning``.  ``log``
     takes its level as an argument, and ``sendMsg`` sends to the HTTP logger: no print here."""
+    from bamboo.codemap.core.pathcond import attach_parents
     from bamboo.codemap.panda.recognizers import emit, loopcut, selection
-    from bamboo.codemap.pathcond import attach_parents
     from bamboo.scripts.panda import score_trace
 
     tree = ast.parse(f"def f(log, rows):\n    for row in rows:\n        log.{method}('skip ' + row)\n        continue")
@@ -674,7 +674,7 @@ def test_every_reader_of_a_container_name_reads_it_from_one_table(name, mapping,
     """What a container holds is said once (callfacts.CONTAINERS) and each reader asks it its own question: calls'
     loops and subscripts, reach's builtin values, sqlwrite's dicts and sequences, trace's empty constructors and
     attribution's records and contextmanager returns."""
-    from bamboo.codemap import calls, reach, trace
+    from bamboo.codemap.core import calls, reach, trace
     from bamboo.codemap.panda import attribution
     from bamboo.codemap.panda.recognizers import sqlwrite
 
@@ -701,7 +701,7 @@ def test_every_reader_of_a_str_method_reads_it_from_one_table(constant, folds, n
     """What a ``str`` method's value is is said once (callfacts.TEXT_METHODS): the trace folds a constant through one
     changing the receiver and handed nothing, and sqleval reads the text a text method's value is made of -- not a
     test's (``startswith``).  The evaluator runs methods of the table only."""
-    from bamboo.codemap import trace
+    from bamboo.codemap.core import trace
     from bamboo.codemap.panda import sqleval
 
     assert trace._fold(ast.parse(constant, mode="eval").body, {}) == folds
@@ -730,7 +730,7 @@ def test_how_a_call_in_a_hole_prints_is_read_from_the_facts(hole, prints):
     str method finding or counting), as a text with spaces where it is a text of a value or a container, a str method's
     joined or cut texts, a dict's view or traceback's text -- and as a token otherwise: ``text.strip()`` prints as
     ``text`` does, ``max(a, b)`` as one of them."""
-    from bamboo.codemap import trace
+    from bamboo.codemap.core import trace
 
     part = ast.parse(f'f"x={{{hole}}} y"', mode="eval").body.values[1]
     assert trace._hole_prints(part) == prints
@@ -739,7 +739,7 @@ def test_how_a_call_in_a_hole_prints_is_read_from_the_facts(hole, prints):
 def test_a_queue_and_a_thread_are_said_once():
     """A queue's put and get and a thread's start, run and join are callfacts' (QUEUES, STARTERS): reach's queue
     receivers, calls' started runs and trigger's dispatch read them there."""
-    from bamboo.codemap import calls, reach
+    from bamboo.codemap.core import calls, reach
     from bamboo.codemap.panda.recognizers import trigger
 
     assert (reach._QUEUES, reach._PUTS, reach._GETS) == (callfacts.QUEUES, callfacts.QUEUE_PUTS, callfacts.QUEUE_GETS)
@@ -828,7 +828,7 @@ def test_the_rest_of_the_library_facts_are_said_once():
     """The copy module, the calls reading a value again, the computing modules, the iterator helpers, the catch-all
     exceptions and the dunders are callfacts', and sqleval's changing methods are the containers' (callfacts.CHANGING)
     -- a set's ``add`` and ``discard`` among them, which its own list had not."""
-    from bamboo.codemap import calls, reach, reaching
+    from bamboo.codemap.core import calls, reach, reaching
     from bamboo.codemap.panda import sqleval
     from bamboo.codemap.panda.recognizers import sqlwrite
 

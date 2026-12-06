@@ -72,7 +72,7 @@ MOD = (
 
 
 def _corpus(tmp_path):
-    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap.core import calls as calls_mod
 
     (tmp_path / "pkg").mkdir(parents=True)
     (tmp_path / "pkg" / "__init__.py").write_text("")

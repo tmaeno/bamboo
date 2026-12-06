@@ -19,7 +19,7 @@ Per function with a write keyed by a name a ``for`` binds (:attr:`ReachNode.writ
 Each earlier write is a statement of the same turn writing a row keyed by the turn's key, before the place on every
 way of the turn -- read two ways, as neither reads every case: :func:`bamboo.codemap.panda.flow.passes_before` (a
 ``for`` over a non-empty display runs a turn: updateRelatedEventServiceJobs' ``for tableName in [...]``), else the
-flag walk from the turn's first statement with the write a stop (:func:`bamboo.codemap.pathcond.flag_reaches`: a test
+flag walk from the turn's first statement with the write a stop (:func:`bamboo.codemap.core.pathcond.flag_reaches`: a test
 its flags decide walks one arm -- 4529's way skipping 4487 sets ``sync_action_only = True``, which 4528 tests).  Every
 write keyed by the key is kept, with its table and its keys: which of them name the turn's row and which others under
 it (``JEDI_Datasets`` by ``jediTaskID`` and ``datasetID``) needs the schema, and is the reader's.
@@ -37,9 +37,9 @@ import re
 from collections import defaultdict
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
-from bamboo.codemap import calls as C
-from bamboo.codemap import pathcond
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.models import (
     HISTORY_AFTER,
     HISTORY_ROW_SAME,
     DbWrite,

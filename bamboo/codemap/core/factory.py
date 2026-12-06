@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 
-from bamboo.codemap.base import CodeMapPlugin
+from bamboo.codemap.core.base import CodeMapPlugin
 
 logger = logging.getLogger(__name__)
 

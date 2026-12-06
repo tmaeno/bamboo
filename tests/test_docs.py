@@ -135,7 +135,7 @@ def test_the_stated_interface_sizes_match_the_abstract_classes(
 GAPS_PAGE = SCHEMA_PAGE.parent / "code-map-gaps.md"
 #: The SQL reader and the call graph, whose reasons the gaps page quotes.
 _READER = Path(__file__).resolve().parent.parent / "bamboo" / "codemap"
-_READER_MODULES = ("panda/sql.py", "panda/sqltext.py", "panda/sqleval.py", "panda/recognizers/sqlwrite.py", "calls.py")
+_READER_MODULES = ("panda/sql.py", "panda/sqltext.py", "panda/sqleval.py", "panda/recognizers/sqlwrite.py", "core/calls.py")
 
 
 def _quoted_reasons(page: str) -> list[str]:

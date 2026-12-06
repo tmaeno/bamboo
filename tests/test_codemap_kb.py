@@ -8,9 +8,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     CHANGE_ROW,
     KEY_OBJECT,
     KEY_PARAMETER,

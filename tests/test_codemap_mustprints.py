@@ -8,9 +8,9 @@ from typing import Optional
 
 import pytest
 
-from bamboo.codemap import pathcond, trace
-from bamboo.codemap.gates import must_prints_resolve
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond, trace
+from bamboo.codemap.core.gates import must_prints_resolve
+from bamboo.codemap.core.models import (
     LOG_FILES_FOLLOWED,
     LOG_FILES_OF_MODULE,
     MUST_PART_BIND,
@@ -2050,7 +2050,7 @@ def test_the_handed_back_reading_asks_the_calls_of_no_node_parsed_from_a_hole(
     be answered for another that once had its id -- the same print, hole and key read differently by branch and by
     build (RI's first commit: insert_step_task's 858).  Every node the handed-back reading asks about is one of the
     function's tree."""
-    from bamboo.codemap.calls import Calls
+    from bamboo.codemap.core.calls import Calls
 
     asked: list[str] = []
     callees = Calls.callees

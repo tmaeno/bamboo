@@ -61,11 +61,11 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple, Optional, Sequence, cast
 
-from bamboo.codemap import astwalk, callfacts, pathcond
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap.calls import Types as _Types
-from bamboo.codemap.gitsource import blob_sha as git_blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import astwalk, callfacts, pathcond
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core.calls import Types as _Types
+from bamboo.codemap.core.gitsource import blob_sha as git_blob_sha
+from bamboo.codemap.core.models import (
     ARRIVES_BY_CALL,
     ARRIVES_BY_DISPATCH,
     MODULE_BODY,
@@ -93,6 +93,7 @@ from bamboo.codemap.models import (
     StepCall,
     TraceStep,
 )
+from bamboo.codemap.core.reading import containing_function
 from bamboo.codemap.panda import mapentries
 
 # ``logging_arguments`` is the build's own spelling of which calls are log
@@ -112,7 +113,6 @@ from bamboo.codemap.panda.recognizers.emit import (
 )
 from bamboo.codemap.panda.recognizers.selection import log_level
 from bamboo.codemap.panda.runnable import read_call
-from bamboo.codemap.reading import containing_function
 
 logger = logging.getLogger(__name__)
 
@@ -6023,7 +6023,7 @@ def walk(
 
     Also returns the skeleton: what this function prints, in source order,
     with the arms in place -- see
-    :class:`~bamboo.codemap.models.SkeletonLine`.  *observed* is the value the
+    :class:`~bamboo.codemap.core.models.SkeletonLine`.  *observed* is the value the
     record actually holds, and given one the rows whose hole it lands in carry
     the narrower pattern with it filled in as well.  Without one the skeleton
     still comes back, because a line that reports nothing about the value
@@ -6383,7 +6383,7 @@ def function_prints(
     The skeleton's print rows with nothing asked: no arm, so no row is placed
     beside one, and no observed value, so none is filled in.  What is left
     depends on the function alone, which is why the build can store it -- see
-    :class:`~bamboo.codemap.models.FunctionPrintsNode`.
+    :class:`~bamboo.codemap.core.models.FunctionPrintsNode`.
 
     One walk for every file, with the budget lifted: a budget bounds what one
     question may cost, and here nothing is asked.  The logger's prefix is the

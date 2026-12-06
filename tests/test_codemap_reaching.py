@@ -13,8 +13,8 @@ import re
 
 import pytest
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.reaching import reaching, reaching_end, reaching_exit
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.reaching import reaching, reaching_end, reaching_exit
 
 SHAPES = '''
 def s1_if_else_cover(c):

@@ -1,5 +1,5 @@
 """What may set an attribute chain other than an assignment to it: a call of the corpus on its root, or handed it,
-whose callee assigns the attribute -- one level, as :class:`bamboo.codemap.excluded.Excluder` reads it, and a reader
+whose callee assigns the attribute -- one level, as :class:`bamboo.codemap.core.excluded.Excluder` reads it, and a reader
 of a value carried through calls (:mod:`bamboo.codemap.panda.exitkeeps`) asks it too."""
 
 from __future__ import annotations
@@ -7,9 +7,9 @@ from __future__ import annotations
 import ast
 import builtins
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import Calls
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import Calls
 
 #: The builtins that may set an attribute of what they are handed: by name (``setattr``), by what they hand out to be
 #: called (``getattr(spec, "set" + key)(value)``), by a callable they call on it or its elements (``map``, ``sorted``),

@@ -6,9 +6,9 @@ from __future__ import annotations
 import ast
 import json
 
+from bamboo.codemap.core.pathcond import attach_parents
 from bamboo.codemap.panda import attribution, flow, heldfrom, keycolumns, sql
 from bamboo.codemap.panda.recognizers import loopcut, progress, sqlwrite
-from bamboo.codemap.pathcond import attach_parents
 from tests.test_codemap import _SPECS, MAP_ID, VERSION, _keyed_corpus, _module
 
 _REL = "pandaserver/daemons/scripts/datasetManager.py"
@@ -920,7 +920,7 @@ def test_a_negative_index_is_a_position_where_its_function_knows_the_length(tmp_
     position."""
     import ast
 
-    from bamboo.codemap import pathcond
+    from bamboo.codemap.core import pathcond
     from tests.test_codemap_runs import PROXY, SPEC
     from tests.test_codemap_runs import _build as _runs_build
 
@@ -1216,7 +1216,7 @@ def test_a_turn_calling_a_function_whose_run_is_keyed_by_the_turn_s_target_says_
     """reactivatePendingTasks_JEDI's loop calls checkParentTask_JEDI(parent_tid, jediTaskID) at 4705 under a test: the
     callee's run, marked ``<jediTaskID={jedi_task_id} parent={parent_task_id}>``, carries the turn's task -- on some
     turns only.  A call handing the run's keys no target value is none of the turn's."""
-    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.core.models import RunKey, RunStart
     from bamboo.codemap.panda import exitkeeps
 
     proxy = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
@@ -1238,7 +1238,7 @@ def test_a_turn_calling_a_function_whose_run_is_keyed_by_the_turn_s_target_says_
     )
     keyed = {(proxy, 10): (f"{proxy}::TaskModule.checkParent", [run])}
 
-    from bamboo.codemap.setters import Setters
+    from bamboo.codemap.core.setters import Setters
 
     turns = exitkeeps._TurnWalk(calls, keyed, Setters(calls), {})
     (found,) = exitkeeps._turn_runs(loop, {"jediTaskID", "parent_tid"}, proxy, func, turns)
@@ -1281,10 +1281,10 @@ def run(jobs):
 
 
 def _flagged_exits(tmp_path, text=None, markers=("F2", "F4")):
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import trace
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import trace
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         Anchor,
         FunctionPrintsNode,
         MapFragment,
@@ -1361,10 +1361,10 @@ class Feeder:
 
 
 def _handled_exit(tmp_path):
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach, trace
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach, trace
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         Anchor,
         FunctionPrintsNode,
         MapFragment,
@@ -1434,10 +1434,10 @@ class Feeder:
 def test_an_exception_no_handler_catches_says_the_turn_s_certain_prints_and_what_it_may_skip(tmp_path):
     """ContentsFeeder.feed_contents_to_tasks raises out to runImpl's except at 138: the turn's prints before its first
     call that may raise are certain, the prints after it a raise may skip -- the turn's end print at 790."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import trace
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import trace
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         Anchor,
         FunctionPrintsNode,
         MapFragment,
@@ -1636,7 +1636,7 @@ def main(res):
 
 def _handed_turn_runs(tmp_path, source, cut=None, looped=None):
     """The keyed runs of *source*'s loop in ``main``, the proxy's isValid and kill keyed by their parameters."""
-    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.core.models import RunKey, RunStart
     from bamboo.codemap.panda import exitkeeps
 
     proxy = "pandaserver/taskbuffer/handed.py"
@@ -1663,7 +1663,7 @@ def _handed_turn_runs(tmp_path, source, cut=None, looped=None):
         (proxy, at["kill"]): (f"{proxy}::Proxy.kill", [run("kill", "pandaID")]),
     }
 
-    from bamboo.codemap.setters import Setters
+    from bamboo.codemap.core.setters import Setters
 
     turns = exitkeeps._TurnWalk(calls, keyed, Setters(calls), {})
     found = exitkeeps._turn_runs(loop, {"pandaID", "jediTaskID"}, proxy, func, turns)
@@ -2024,10 +2024,10 @@ def _packed_reader(tmp_path, sources=None):
     """The reader over :data:`_PACKED` (or *sources*), as the build makes it, with the corpus's calls and trees."""
     import textwrap
 
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import sqltext
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
 
@@ -2120,7 +2120,7 @@ def test_a_run_key_is_read_to_its_ways_and_a_parameter_key_s_parameter_from_is_a
     ParameterFrom no guard asked is read and added, its callers' values read on."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.core.models import RunKey, RunStart
 
     reader, calls, trees, stack = _packed_reader(tmp_path)
     try:
@@ -2236,9 +2236,9 @@ def main(res, tasks):
 def _strict_turn_runs(tmp_path):
     """The keyed runs of :data:`_STRICT`'s two loops: Proxy.update keyed by its parameter, touch by ``taskSpec``'s
     task, insert by ``job``'s -- chains read off a parameter, no parameter of their own."""
-    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.core.models import RunKey, RunStart
+    from bamboo.codemap.core.setters import Setters
     from bamboo.codemap.panda import exitkeeps
-    from bamboo.codemap.setters import Setters
 
     rel = "pandaserver/taskbuffer/strict.py"
     modules, calls, _record = _keyed_corpus(tmp_path, {rel: _STRICT})
@@ -2358,9 +2358,9 @@ def test_a_call_s_value_the_turn_binds_is_the_turn_s_where_its_ways_end_at_the_t
     counted by why."""
     import textwrap
 
-    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.core.models import RunKey, RunStart
+    from bamboo.codemap.core.setters import Setters
     from bamboo.codemap.panda import exitkeeps
-    from bamboo.codemap.setters import Setters
 
     rel = "pandaserver/taskbuffer/bound.py"
     reader, calls, trees, stack = _packed_reader(tmp_path, _CALL_BOUND)
@@ -2473,9 +2473,9 @@ def test_a_target_bound_again_otherwise_in_the_turn_is_not_the_turn_s_where_that
     turn's name's.  Each binding again is said in kept_out."""
     import textwrap
 
-    from bamboo.codemap.models import RunKey, RunStart
+    from bamboo.codemap.core.models import RunKey, RunStart
+    from bamboo.codemap.core.setters import Setters
     from bamboo.codemap.panda import exitkeeps
-    from bamboo.codemap.setters import Setters
 
     rel = "pandaserver/taskbuffer/rebound.py"
     modules, calls, _record = _keyed_corpus(tmp_path, {rel: _REBOUND})
@@ -2922,7 +2922,7 @@ def test_a_route_key_is_a_run_s_key_where_the_run_s_binding_leads_to_the_call_un
     import textwrap
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import RouteKey, RunKey, RunStart
+    from bamboo.codemap.core.models import RouteKey, RunKey, RunStart
 
     rel = "pandaserver/dataservice/activated.py"
     marks = ("R1", "C1", "R2", "C2", "R3", "C3", "R4", "C4", "R5", "C5", "R6", "C6", "L7", "C7", "R7", "L8", "R8", "C8")
@@ -3230,7 +3230,7 @@ def test_flag_values_walks_only_the_arms_the_known_values_leave():
     """pathcond.flag_values from the unpacking with ``s`` failing: ``ok`` is False at ``if ok:`` on every way (779's
     ``else`` is not taken); with ``s`` unknown it is not known there; a flag no test reads is not walked; ``s`` bound
     again is no longer known."""
-    from bamboo.codemap import pathcond
+    from bamboo.codemap.core import pathcond
 
     tree = ast.parse(
         "def f(items):\n"
@@ -3262,7 +3262,7 @@ def test_flag_values_reads_a_case_body_a_finally_left_by_a_jump_and_no_flag_a_ne
     """A flag a ``case`` sets is walked (the case bodies and the way past them all), so ``ok`` is not False at ``if
     ok:``; a ``break`` leaving a ``try`` whose ``finally`` sets the flag leaves it unknown; a name a nested function
     binds (``nonlocal``) is no flag."""
-    from bamboo.codemap import pathcond
+    from bamboo.codemap.core import pathcond
 
     tree = ast.parse(
         "def f(items, kind):\n"
@@ -3373,10 +3373,10 @@ def test_an_uncaught_exception_may_skip_what_any_raising_call_reaches_a_later_tr
     (R2) is not the first by line -- what an exception may skip is read from every such call; the prints under the
     later try catching all (P3, P4) are skipped all the same, that try not catching a raise from before it.  *before*:
     the prints on every way to every such call (P0)."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import trace
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import trace
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         Anchor,
         FunctionPrintsNode,
         MapFragment,
@@ -3418,9 +3418,9 @@ def test_a_handler_mark_says_the_statements_of_its_try_that_may_raise_into_it(tm
     """AdderGen.run's handler at 126 catches what ``self.process_job_report()`` at 114 raises: its mark's *raised_by*.
     A builtin's call and a print raise nothing here; a call an inner try catching all holds is that try's (H2), one
     an inner try naming a class holds is both (H3, H1)."""
-    from bamboo.codemap import pathcond as pathcond_mod
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core import pathcond as pathcond_mod
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import handlermarks
 
     package = "pkg"
@@ -4120,7 +4120,7 @@ class AtlasQueueFillerWatchDog(WatchDogBase):
 def _own_read(tmp_path, rel, source, function, text, name):
     """The ways the reader gives *name*, read on the first line of *function* in *source* holding *text*: each
     ``(kind, name, line)``, stops ``(stop, what, at)``; and the lines of *source* by text, for the asserts."""
-    from bamboo.codemap import pathcond
+    from bamboo.codemap.core import pathcond
 
     reader, calls, trees, stack = _packed_reader(tmp_path, {rel: source})
     try:
@@ -5060,10 +5060,10 @@ class ConBridge(object):
 
 def _aa2_keeps(tmp_path, files):
     """The exit_keeps of *files* (rel path -> text), read as the build reads them, with the corpus's calls."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach, trace
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach, trace
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         Anchor,
         FunctionPrintsNode,
         MapFragment,
@@ -5119,7 +5119,7 @@ def test_every_way_from_a_flag_s_binding_takes_the_arm_its_literal_decides():
     ``tmpLog.info(tmpMsg)``: 740's ``if taskBroken or taskToFinish:`` has no way past its body (its skip edge is not
     taken), the dataset loop going round as often as it may.  From the handler's end with the arm not decided,
     taskBroken is not known there, and 746 is on no every-way."""
-    from bamboo.codemap import pathcond
+    from bamboo.codemap.core import pathcond
     from bamboo.codemap.panda import exitkeeps
 
     tree = ast.parse(_AA2_FEEDER)
@@ -5413,7 +5413,7 @@ def test_a_print_in_the_other_arm_is_not_the_print_of_a_run():
 def test_a_stored_statement_s_key_record_says_where_it_is_stored(tmp_path):
     """record_job_status_change's insert (pin s, pasted whole): the key record of the run at the append says
     ``extracted_sqls['state_change']``, the one of the ``execute`` nothing."""
-    from bamboo.codemap.models import KeyFrom
+    from bamboo.codemap.core.models import KeyFrom
 
     rel = "pandaserver/taskbuffer/db_proxy_mods/base_module.py"
     modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _X_STATUS})
@@ -6234,8 +6234,8 @@ def test_a_save_of_a_stored_statement_names_where_it_is_stored_and_the_run_that_
     under ``elif extracted_sqls is not None:`` -- a save that says where it is stored and names bulk_insert_new_jobs'
     ``executemany`` at 3732, which runs what each insertNewJob stores (:attr:`ReachNode.runs_stored`).  The run at
     3200 says neither."""
-    from bamboo.codemap import reach, saves
-    from bamboo.codemap.models import MapFragment
+    from bamboo.codemap.core import reach, saves
+    from bamboo.codemap.core.models import MapFragment
     from bamboo.codemap.panda import objects as panda_objects
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
     from tests.test_codemap import _flushed
@@ -6315,8 +6315,8 @@ class MetaFlusher(JobComplexModule):
 def _x_stored_rows(tmp_path, more=None):
     """The reach record of :data:`_X_BULK_BASED`, :data:`_X_STATUS` (and *more* modules), read with the objects'
     reading: ``(fragment, rows by owner)``."""
-    from bamboo.codemap import reach
-    from bamboo.codemap.models import MapFragment
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.models import MapFragment
     from bamboo.codemap.panda import objects as panda_objects
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
 
@@ -6340,7 +6340,7 @@ def test_a_storer_handed_the_mapping_by_a_storer_names_the_runner_that_runs_its_
     record_job_status_change (pin s, the three pasted whole): the ``executemany`` at 3732 runs what both store, and
     each names it on its row (:attr:`ReachNode.stored_run_by`) -- record_job_status_change two calls away -- as a save
     of its store reads it (:attr:`saves.RowSave.run_by`)."""
-    from bamboo.codemap import saves
+    from bamboo.codemap.core import saves
 
     rel = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
     base = "pandaserver/taskbuffer/db_proxy_mods/base_module.py"
@@ -6358,7 +6358,7 @@ def test_a_runner_calling_a_storer_without_handing_it_the_mapping_does_not_run_i
     """flush_meta runs what stash_meta stores in the mapping it hands it, and calls insertNewJob handing none: it runs
     stash_meta's store, not insertNewJob's, though it reaches insertNewJob by a call.  insertNewJob's runner is
     bulk_insert_new_jobs' alone."""
-    from bamboo.codemap import saves
+    from bamboo.codemap.core import saves
 
     rel = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
     flusher = "pandaserver/taskbuffer/db_proxy_mods/meta_flusher.py"
@@ -6377,7 +6377,7 @@ def test_a_runner_calling_a_storer_without_handing_it_the_mapping_does_not_run_i
 def _br_fragment():
     """A fragment whose ways hold one put's value three times -- two parameters' ways, and an ``after`` change of the
     same put -- with a put nested inside it (the value's own store), and a second value at the same site."""
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core.models import (
         CHANGE_METHOD,
         CHANGE_STORE,
         KEY_CONSTANT,
@@ -6422,8 +6422,8 @@ def test_a_dump_holds_each_put_s_value_once_and_reads_back_as_built():
     and the fragment writes the dump it was built as, byte for byte.  A change's stops stay its own."""
     import json
 
-    from bamboo.codemap import store
-    from bamboo.codemap.models import MapFragment
+    from bamboo.codemap.core import store
+    from bamboo.codemap.core.models import MapFragment
 
     built = _br_fragment()
     plain = built.model_dump_json()
@@ -6450,8 +6450,8 @@ def test_a_put_s_id_holds_while_its_value_does():
     one's id, so two builds' dumps name an unchanged value alike."""
     import json
 
-    from bamboo.codemap import store
-    from bamboo.codemap.models import KEY_CONSTANT, HeldSource
+    from bamboo.codemap.core import store
+    from bamboo.codemap.core.models import KEY_CONSTANT, HeldSource
 
     built = _br_fragment()
     before = set(json.loads(store.factored_json(built))["puts"])
@@ -6473,8 +6473,8 @@ def test_a_dump_naming_its_values_is_no_fragment_to_a_reader_without_its_puts():
     import pytest
     from pydantic import BaseModel, ValidationError
 
-    from bamboo.codemap import store
-    from bamboo.codemap.models import MapFragment, ParameterFrom
+    from bamboo.codemap.core import store
+    from bamboo.codemap.core.models import MapFragment, ParameterFrom
 
     class Before(BaseModel):
         map_id: str
@@ -6707,7 +6707,7 @@ def test_a_spread_pairs_a_parameter_only_where_its_place_is_known(tmp_path):
     """``**params`` of a dict display the function spells hands each key's value and leaves the others to their
     defaults; ``*rest`` before another argument, ``*d`` of a dict display (its keys) and ``*whole[1:]`` (a slice the
     reading takes whole) place no parameter -- the spread stays where the reading stops."""
-    from bamboo.codemap import calls as C
+    from bamboo.codemap.core import calls as C
     from tests.test_codemap import _module
 
     proxy = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
@@ -6837,7 +6837,7 @@ def _bulk_mark(tmp_path, caller_source: str, proxy_source: str = _BULK_PROXY):
     """insertNewJob's INSERT mark after the births, its object handed by bulk_insert_new_jobs' spread from the list
     *caller_source*'s storeJobs builds -- as test_codemap's _handed_built reads it, the modules handed to the births.
     ``(new_row, new_row_by, new_row_at)``."""
-    from bamboo.codemap.models import KeyFrom
+    from bamboo.codemap.core.models import KeyFrom
     from bamboo.codemap.panda import sqltext
     from tests.test_codemap import _MAPPED_SPECS, _records_held
 
@@ -6991,8 +6991,8 @@ def test_a_display_a_route_hands_decides_what_its_length_decides():
     evaluator reads every display as a list, so the other's kind is not known.  ``labels != []`` on copyArchive
     718's ``["managed", "test"]`` is true; ``[]`` against ``[]`` is left open (``()`` reads as ``[]`` too); a set
     display is never empty; containment in a display spelling an item is left open, in an empty one false."""
-    from bamboo.codemap import pathcond
-    from bamboo.codemap.calls import _displayed
+    from bamboo.codemap.core import pathcond
+    from bamboo.codemap.core.calls import _displayed
 
     def decided(test: str, handed: str) -> object:
         got = pathcond.decided(ast.parse(test, mode="eval").body, {"labels": _displayed(ast.parse(handed, mode="eval").body)})
@@ -7039,8 +7039,8 @@ def test_a_route_handing_a_list_of_labels_restricts_the_rows_to_them(tmp_path):
     []``.  copyArchive 718 hands ``["managed", "test"]`` and 765 ``["managed"]``: on each route the term is built on
     every run, so the route's rows hold one of its labels -- a user job's is refused there (AZ-4).  The cloud term,
     under ``clouds != []`` with ``[]`` handed, is left open and asks no value."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution
     from tests.test_codemap_calls import PACKAGE, _tree
 
@@ -7113,8 +7113,8 @@ def test_a_route_s_display_once_changed_or_of_the_same_length_leaves_the_test_op
     -- one item for its passes, which may be two --, a display joined to another list, and a display against a
     list of its own length (its items decide) leave the test open: the term is built on some runs, not restricting
     the rows."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution
     from tests.test_codemap_calls import PACKAGE, _tree
 
@@ -7451,7 +7451,7 @@ def test_a_message_hole_printing_an_item_the_route_s_tables_both_hold_is_their_a
     lists holding a second item, of either table -- the table picked by the statuses' items, open on the route.  The
     print's hole is the attribute both tables' column is, ``JobSpec.jobStatus``: the texts it is named from are the
     route's lists', not every run's, one of which has no second item."""
-    from bamboo.codemap.models import EntityNode
+    from bamboo.codemap.core.models import EntityNode
     from tests.test_codemap_runs import ENTITIES, PROXY, SPEC, _build, _line
 
     defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
@@ -7499,7 +7499,7 @@ def test_an_item_taken_inside_and_returned_by_a_route_over_two_tables_is_their_a
     """The item taken in the callee, over three tables every run may read -- jobsArchived4 among them, which no class
     holds here --, comes back by a route (``archived`` false) reading two, jobsDefined4 and jobsActive4: the texts
     the print's hole is named from are those two's, ``JobSpec.jobStatus``, not every run's three."""
-    from bamboo.codemap.models import EntityNode
+    from bamboo.codemap.core.models import EntityNode
     from tests.test_codemap_runs import ENTITIES, PROXY, SPEC, _build, _line
 
     defined = EntityNode(name="jobsdefined4", map_id="m", derived_from="v", spec_class="JobSpec", tables=["jobsDefined4"])
@@ -8129,7 +8129,7 @@ def test_a_read_on_a_route_ruled_out_at_a_call_is_not_run_and_carries_nothing(tm
     """The read under ``if oldPandaIDs is not None`` on P87's routes: on the two ruled out at a call (455 on
     JobGenerator's, 510 on job_api's) its statement is not run, the reading says where and carries no field; on the
     two entering insertNewJob it is read as the statement is."""
-    from bamboo.codemap.models import CallReading
+    from bamboo.codemap.core.models import CallReading
 
     _froms, read, at = _p87(tmp_path)
     generator_direct, api_direct, generator_bulk, api_bulk = _p87_routes(at)
@@ -8153,7 +8153,7 @@ def test_a_route_goes_on_through_a_part_of_a_callers_parameter_where_a_call_s_wa
     """B1b: bulk_insert_new_jobs hands insertNewJob a loop's target over its ``arg_list`` (``*args, **kwargs``), and
     storeJobs hands bulk_insert_new_jobs ``jobs[0].jediTaskID``: with *parts* the route goes on out to storeJobs'
     callers.  Without, as the readers asking a route's constants alone read it, it stops at 3697."""
-    from bamboo.codemap.calls import Target
+    from bamboo.codemap.core.calls import Target
 
     files = {
         "pandaserver/taskbuffer/JobSpec.py": _SPECS,
@@ -8252,7 +8252,7 @@ def test_a_part_handed_on_a_route_hands_no_constant(tmp_path):
     true and ``go`` false -- a list display, which a parameter handed whole carries on (:class:`calls.Displayed`).  A
     part hands no constant on: ``flag`` is not read true, so the write is not out on the route and the read under ``if
     flag:`` is read on it with no constant, and ``go`` is not read false, so ``middle``'s call is not ruled out."""
-    from bamboo.codemap.calls import Target
+    from bamboo.codemap.core.calls import Target
 
     rel = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
     modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _PART_HOP})
@@ -8281,7 +8281,7 @@ def test_a_part_of_a_parameter_is_an_item_or_field_of_it_or_of_a_loop_s_target_o
     """What a route goes on through with *parts*: an item or field of a parameter, a loop's target over one (or a
     method's value of one) and a part of that, either side of a spread's ``IfExp``.  Not the parameter whole (a
     route goes on through it anyway), one the function binds again, a local, a loop over a local, a call's value."""
-    from bamboo.codemap.calls import _part_of_parameter
+    from bamboo.codemap.core.calls import _part_of_parameter
 
     func = _function(
         "def f(self, jobs, arg_list, specs, flag, rebound):\n"
@@ -8507,10 +8507,10 @@ class JobComplexModule:
 
 def _d1_prints(tmp_path):
     """:data:`_D1_JOBS`'s modules and FunctionPrintsNodes, as the build reads them (:func:`trace.function_prints`)."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import trace
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import FunctionPrintsNode, SourceModule
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import trace
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import FunctionPrintsNode, SourceModule
 
     rel = "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py"
     path = tmp_path / rel
@@ -8539,7 +8539,7 @@ def test_a_print_says_every_test_whose_branch_holds_it_and_the_side(tmp_path):
     """P87 (D1): insertNewJob's print at 3560 sits under 3555's ``useJEDI and ...`` and 3559's ``no_late_bulk_exec``,
     3564 under 3555 alone, 3650 under 3646 (not under 3648's ``if not self._commit():``, whose body only raises);
     a print in the ``try`` under no ``if`` says none.  In a loop's turn, the ``else`` side and the loop are said."""
-    from bamboo.codemap.models import EnclosingTest
+    from bamboo.codemap.core.models import EnclosingTest
     from bamboo.codemap.panda import exitkeeps
 
     prints, modules = _d1_prints(tmp_path)
@@ -8697,7 +8697,7 @@ def test_a_field_of_a_method_s_own_self_is_no_part_a_route_goes_on_through():
     """B1b's (a): in a method, ``self``'s fields and items, and a loop's target over one, are the object's state, not a
     part of a parameter; ``cls``'s too.  A static method's first parameter, and any other function's, is a parameter
     like the rest."""
-    from bamboo.codemap.calls import _part_of_parameter
+    from bamboo.codemap.core.calls import _part_of_parameter
 
     tree = ast.parse(
         "class C:\n"
@@ -8880,9 +8880,9 @@ _BD2_FILES = {
 def _bd2(tmp_path, master: str = BD2_MASTER):
     """:data:`_BD2_FILES` (the master's text *master*) written under *tmp_path*: their modules, the corpus's calls read
     with :data:`BD2_RECORD`, the reach record, and ``target(file, name)``, the Target of a function or method."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.calls import Target
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.calls import Target
     from bamboo.codemap.panda import plugin
 
     files = {**_BD2_FILES, "pandajedi/jediorder/JediMaster.py": master}
@@ -8936,7 +8936,7 @@ def test_a_launcher_by_a_module_s_name_calls_the_module_each_call_names(tmp_path
     ``launcher`` with the arguments after the name -- JobGenerator's from the ``ProcessWrapper`` line, TaskRefiner's
     from the ``Process`` line, each with its own arguments.  The call inside, placed nowhere, says why and is no stop
     for a module's ``launcher``: every call of the master's is read."""
-    from bamboo.codemap.calls import UNPLACED_BY_MODULE
+    from bamboo.codemap.core.calls import UNPLACED_BY_MODULE
 
     _modules, calls, _record, target = _bd2(tmp_path)
     generator = target("pandajedi/jediorder/JobGenerator.py", "launcher")
@@ -8967,7 +8967,7 @@ def test_a_launcher_by_a_module_s_name_calls_the_module_each_call_names(tmp_path
 def test_a_launcher_handed_a_name_it_cannot_read_leaves_its_module_call_a_stop(tmp_path):
     """The counter-case: a call of the master's ``launcher`` handing a name no constant spells -- ``again(name)`` --
     may start any module's ``launcher``, so the call inside stays a stop for each, by its reason."""
-    from bamboo.codemap.calls import UNPLACED_BY_MODULE
+    from bamboo.codemap.core.calls import UNPLACED_BY_MODULE
 
     named = BD2_MASTER + "\n    def again(self, name):\n        self.launcher(name, None)\n"
     _modules, calls, _record, target = _bd2(tmp_path, named)
@@ -8980,7 +8980,7 @@ def test_a_starter_s_args_by_a_name_are_read_by_position_only_through_one_displa
     """``args=`` a name is handed as ``*name``: ``run_one``'s ``args = (x, 1, 2)`` is read by position, ``b`` the
     constant 1; ``run_any``'s parameter ``rest`` holds positions no reading says, and no constant reaches ``loop``'s
     parameters from it."""
-    from bamboo.codemap.calls import UNSET
+    from bamboo.codemap.core.calls import UNSET
 
     _modules, calls, _record, target = _bd2(tmp_path)
     loop = target("pandajedi/jediorder/loops.py", "loop")
@@ -8998,7 +8998,7 @@ def test_a_launched_parameter_ends_at_the_recorded_process_list_s_field(tmp_path
     ``cloud``: the field ``[3]`` of the items of the recorded ``jobgen`` list the loop walks -- read nowhere but in
     ``process_items`` --, or a list holding that field at ``[0]`` (``cloud = [cloud]``).  ``vos`` is the field
     ``[0]``; ``loopCycle`` the field ``[4]`` or ``None`` -- the field is the subscript, not its statement."""
-    from bamboo.codemap.astwalk import walk as tree_walk
+    from bamboo.codemap.core.astwalk import walk as tree_walk
 
     modules, calls, record, target = _bd2(tmp_path)
     generator = target("pandajedi/jediorder/JobGenerator.py", "launcher")
@@ -9034,7 +9034,7 @@ def test_a_print_hole_naming_no_column_is_read_to_its_ways(tmp_path):
     and its steps the call beside it hands on."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import SkeletonHole
+    from bamboo.codemap.core.models import SkeletonHole
 
     text = (
         "class Thread:\n"
@@ -9070,7 +9070,7 @@ def test_a_record_with_more_sources_than_the_reader_keeps_says_how_many(tmp_path
     one names no place its constants are set at (``at_conditions`` empty), the uncapped one each."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import SkeletonHole
+    from bamboo.codemap.core.models import SkeletonHole
 
     text = (
         "def report(log, a, b, c):\n"
@@ -9169,7 +9169,7 @@ def test_a_record_past_the_cap_keeps_each_end_once_per_f_string_it_is_made_throu
     At the cap nothing is merged; past it still after merging, the record keeps none."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import SkeletonHole
+    from bamboo.codemap.core.models import SkeletonHole
 
     rel = "pandajedi/jedibrokerage/Broker.py"
     modules, calls, record = _keyed_corpus(tmp_path, {rel: BD2_BROKER})
@@ -9276,7 +9276,7 @@ def _bb4(tmp_path, owner: str, mark: str, expressions: tuple[str, ...]):
     :func:`heldfrom.hole_ways`, and the reader after, its parameters read on (``reader.parameters``)."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import SkeletonHole
+    from bamboo.codemap.core.models import SkeletonHole
 
     rel = "pandaserver/taskbuffer/TaskBuffer.py"
     files = {
@@ -9423,7 +9423,7 @@ def _p58_objects(tmp_path) -> list:
     ``return_list`` (:func:`heldfrom.hole_ways`), with the change each was found in."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import SkeletonHole
+    from bamboo.codemap.core.models import SkeletonHole
 
     rel = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
     files = {"pandaserver/taskbuffer/JediTaskSpec.py": P58_SPEC, rel: P58_PROXY}
@@ -9532,7 +9532,7 @@ def test_a_key_put_into_a_container_carries_its_own_changes_by_identity(tmp_path
     change's) and a stop ``uncarried``; a Key object its store (NAMED), read where the key is put, the same way."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import SkeletonHole
+    from bamboo.codemap.core.models import SkeletonHole
 
     rel = "pandaserver/dataservice/ddm.py"
     modules, calls, record = _keyed_corpus(tmp_path, {rel: P58_DDM})
@@ -9612,7 +9612,7 @@ def test_an_inner_put_a_stored_element_carries_by_identity_has_its_value_not_rea
     out), a stop ``uncarried`` on each."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import SkeletonHole
+    from bamboo.codemap.core.models import SkeletonHole
 
     rel = "pandaserver/dataservice/event_picker.py"
     modules, calls, record = _keyed_corpus(tmp_path, {rel: P58_PICKER})
@@ -9894,7 +9894,7 @@ def _bd3(tmp_path, owner: str, mark: str, expressions: tuple[str, ...]) -> dict:
     """The sources and way stops of *owner*'s print at *mark*, holes *expressions*, read by hole_ways."""
     from types import SimpleNamespace
 
-    from bamboo.codemap.models import SkeletonHole
+    from bamboo.codemap.core.models import SkeletonHole
 
     rel = "pandajedi/jedirefine/RefinerUtils.py"
     modules, calls, record = _keyed_corpus(tmp_path, {rel: BD3_SHARES})
@@ -10241,7 +10241,7 @@ def test_an_arm_on_what_a_call_returned_pairs_with_the_history_keyed_by_what_its
     jediTaskID taskSpec's row was selected by: the same row (runs' alias step back).  Another row where the arm's object
     is the parent's spec (A3), the key is bound again between (A4), a return holds no tie (A5), the row is selected
     by a local (A6), a setattr may set the key after the pack (A7), or a second pack sets it from another row (A8)."""
-    from bamboo.codemap.models import HISTORY_ROW_SAME
+    from bamboo.codemap.core.models import HISTORY_ROW_SAME
     from bamboo.codemap.panda import runs
     from tests.test_codemap_runs import _line
 
@@ -11081,7 +11081,7 @@ def _kw_commands(tmp_path, monkeypatch, old="", new="", arms=("# KW_ARM",)):
     """getTasksToExecCommand_JEDI pasted whole from pin s (tests.test_codemap_runs.COMMANDS), *old* read as *new*, its
     arm at 4436 (``newTaskStatus = taskOldStatus``) a junction's, and the key from of 4487's ``UPDATE`` saying it
     writes the arms on the lines holding *arms*, as the build's does."""
-    from bamboo.codemap.models import KeyFrom
+    from bamboo.codemap.core.models import KeyFrom
     from tests.test_codemap_runs import COMMANDS
 
     commands = COMMANDS.replace(old, new, 1) if old else COMMANDS
@@ -11108,7 +11108,7 @@ def test_a_put_of_a_turn_s_key_says_the_writes_of_its_row_every_way_of_the_turn_
     nRow != 1:`` sets ``toSkip = True``, which 4517's ``if not toSkip:`` holding the put is shut by; its ``comment``
     is the ``errorDialog`` 4487 writes; 4514 recorded the change.  The orphans' put at 4615 is under 4614's test of
     4612's count itself."""
-    from bamboo.codemap.models import EarlierWrite, PutTie, PutWrites, WriteArm
+    from bamboo.codemap.core.models import EarlierWrite, PutTie, PutWrites, WriteArm
 
     fragment, commands = _kw_commands(tmp_path, monkeypatch)
     handed = _kw_at(commands, 'if commandStr not in ["pause", "resume"] and not sync_action_only:')
@@ -11957,10 +11957,10 @@ def _tc_build(tmp_path, text, targets=()):
     """Read *text* (and the runs tests' SPEC / PROXY) as the build does -- the loop cuts, the function prints, the reach
     rows and their call bindings, the value reader -- with the LoopTargets of *targets*' lines, and fill
     LoopTarget.carried.  Returns the fragment's loop targets by line."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach, trace
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach, trace
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         FunctionPrintsNode,
         LoopTarget,
         MapFragment,
@@ -12187,7 +12187,7 @@ def test_an_arm_a_literal_flag_s_test_shuts_or_one_before_the_loop_reaches_the_c
     'exhausted' reaches it, those writing 'scouted', 'tobroken', 'defined', 'registered' and 'prepared' are shut at
     the test; the put into ``ret_list`` at 4082 is under none, so each reaches it.  The text's
     ``modificationTime=CURRENT_DATE`` (3838, before the loop) runs before every turn, and reaches both."""
-    from bamboo.codemap.models import KeyFrom
+    from bamboo.codemap.core.models import KeyFrom
     from tests.test_codemap_runs import SCOUT_FINISH
 
     scout = SCOUT_FINISH + "\n    def setDeftStatus_JEDI(self, jedi_task_id, status):\n        return None\n"
@@ -12362,7 +12362,7 @@ def test_a_flag_set_on_the_arm_s_way_shuts_the_put_or_the_calls_of_the_other_way
     (4715 / 4722, sqlTO 4723) where the task timed out (``timeoutFlag = True``), else sqlTU (4728).  The put into
     ``msg_driven_taskid_set`` at 4738 sits in ``if timeoutFlag:``'s ``else``: the timeout's arms are shut there and
     4728 reaches it; the calls 4744 / 4746 / 4747 under ``if timeoutFlag:`` are the other way round."""
-    from bamboo.codemap.models import KeyFrom
+    from bamboo.codemap.core.models import KeyFrom
 
     text = KW2_PENDING
     run = _kw_at(text, "self.cur.execute(sql + comment, varMap)")
@@ -12553,10 +12553,10 @@ def _jm_text(old="", new=""):
 def _jm_build(tmp_path, text):
     """Read *text* (and the runs tests' SPEC / PROXY) as the build does -- the function prints, the reach rows, the
     read sites, the guards on the way to the marked arm -- and fill HeldChange.prints.  Returns the fragment."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach, trace
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach, trace
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         Anchor,
         Branch,
         FunctionPrintsNode,
@@ -12801,10 +12801,10 @@ def test_a_put_value_s_stop_says_where_in_the_value_it_sits_and_a_read_of_anothe
     ``unprocessedMap`` from what insertNewJob returns (473), so the value's reading stops at each -- in the kwargs, at
     ``[1]['fileIDPool']`` and ``[1]['unprocessedMap']``.  The bulk insert reads ``args[1]``, the user, ``[*][0][1]``:
     held_elements with those steps leaves the container out; one reaching a stop's place, or none given, keeps it."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         Anchor,
         Branch,
         JunctionNode,
@@ -13097,10 +13097,10 @@ class Tasks(DBProxy):
 
 def _uc_read(tmp_path):
     """guard_froms and parameter_froms over UC_TASKS, a junction at each arm of ``run``."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import Anchor, Branch, JunctionNode, SourceModule
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import Anchor, Branch, JunctionNode, SourceModule
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
     from tests.test_codemap_runs import PROXY, SPEC
 
@@ -13184,7 +13184,7 @@ def test_held_elements_leaves_an_iterated_mapping_out_where_its_changes_reach_no
     (``task_map.items()``), which reads only what was put -- held_elements with *iterated* says the map stays not and
     gives the lists put; without *iterated*, a key maybe never put keeps it.  The map handed to a call not read before
     take_kept has it keeps it either way."""
-    from bamboo.codemap.models import HeldChange
+    from bamboo.codemap.core.models import HeldChange
 
     guards, parameters = _uc_read(tmp_path)
 
@@ -13387,7 +13387,7 @@ def test_a_recorder_keyed_by_an_object_packed_from_a_select_of_the_arms_key_reco
     otherwise" and the row 'can'; the pack ties ``job.PandaID`` to ``pandaID``, neither bound again before the
     recorder, so the row is the arm's, with the tie said.  Not where ``job`` or ``pandaID`` is bound again between
     the pack and the recorder."""
-    from bamboo.codemap.models import HISTORY_ROW_CAN, HISTORY_ROW_SAME
+    from bamboo.codemap.core.models import HISTORY_ROW_CAN, HISTORY_ROW_SAME
     from tests.test_codemap_runs import SPEC, _branch, _build, _line
 
     module = "pkg/reset.py"
@@ -13510,10 +13510,10 @@ def test_a_kept_write_at_a_flush_says_the_recorders_after_the_flushed_statement(
     statement that leads to a history row, read as a branch's pair there: the job's own recorder the arm's row, the
     downstream one another's, the one before the flush not at all.  A record writing no history column, or a write
     at no flush, has none."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         HISTORY_ROW_SAME,
         KeptHop,
         KeptWrite,
@@ -13655,10 +13655,10 @@ class Plugin:
 def _hre_recorder(tmp_path, text, own="job"):
     """The recorder HRE_FLOW's kept write at updateJobs' flush gets (keptrecorders over runs' pairs), the flushed
     function's own record naming the object *own*."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import (
         KeptHop,
         KeptWrite,
         KeyFrom,

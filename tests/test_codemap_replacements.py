@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import ast
 
-from bamboo.codemap import pathcond
+from bamboo.codemap.core import pathcond
 from bamboo.codemap.panda import sql
 
 

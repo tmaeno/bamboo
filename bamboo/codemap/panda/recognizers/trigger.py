@@ -50,10 +50,16 @@ import ast
 from collections import Counter
 from typing import Collection, Iterator, Optional, cast
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import bare_name, binding, bound_defs, def_name, def_names
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import (
+    bare_name,
+    binding,
+    bound_defs,
+    def_name,
+    def_names,
+)
+from bamboo.codemap.core.models import (
     ARRIVES_BY_CALL,
     ARRIVES_BY_DISPATCH,
     ARRIVES_THROUGH_DOOR,
@@ -67,6 +73,12 @@ from bamboo.codemap.models import (
     JunctionNode,
     SourceModule,
 )
+from bamboo.codemap.core.pathcond import (
+    bases_in,
+    functions_with_owner,
+    targets_of,
+    written_value,
+)
 from bamboo.codemap.panda import sql, sqltext
 from bamboo.codemap.panda.attribution import (
     annotated_class,
@@ -77,12 +89,6 @@ from bamboo.codemap.panda.attribution import (
 )
 from bamboo.codemap.panda.provenance import borrowed_proxies
 from bamboo.codemap.panda.recognizers.boundary import endpoint_decorator
-from bamboo.codemap.pathcond import (
-    bases_in,
-    functions_with_owner,
-    targets_of,
-    written_value,
-)
 
 # The trigger vocabulary is imported rather than declared here.  It lives with
 # the field that carries it because both halves of the map read it: this one to
@@ -531,7 +537,7 @@ def _functions_and_classes(
 ) -> Iterator[tuple[ast.FunctionDef | ast.AsyncFunctionDef, Optional[ast.ClassDef]]]:
     """Every function under *scope* with the class whose ``self`` it reads: its
     own, or that of the method it is nested in.  Under an ``if`` or a ``try``
-    too, as :func:`~bamboo.codemap.calls.bound_defs` reads a scope."""
+    too, as :func:`~bamboo.codemap.core.calls.bound_defs` reads a scope."""
     for node in bound_defs(scope):
         if isinstance(node, ast.ClassDef):
             yield from _functions_and_classes(node, node)
@@ -555,14 +561,14 @@ def _def_self_calls(tree: ast.Module) -> tuple[dict[str, set[str]], dict[str, se
     """Return ``({def: the defs it runs on self}, {def: the names it calls on self and runs nothing here by})``.
 
     :func:`_self_calls` per definition rather than per name, each by the map's
-    spelling of it (:func:`~bamboo.codemap.calls.def_name`), which is how a
+    spelling of it (:func:`~bamboo.codemap.core.calls.def_name`), which is how a
     junction names its owner.  A name is no identity in a module that defines it
     twice: ``hs_scrapers.py`` has an ``_insert`` in ``BaseHS06Scraper`` and
     another in ``HS23Ingestor``, and keyed by the name the second consulted the
     first's ``_insert_cpu_perf_rows``, which it never calls.
 
     ``self.<name>()`` runs the method that the caller's class, or the first of
-    its bases this module declares (:func:`~bamboo.codemap.pathcond.bases_in`),
+    its bases this module declares (:func:`~bamboo.codemap.core.pathcond.bases_in`),
     binds the name to.  A nested function reads the ``self`` of the method it
     is in, and its calls are the method's too, as :func:`_self_calls` walks
     whole bodies.  Measured on ``88de65c7`` before this was written, over the
@@ -1908,7 +1914,7 @@ def _consulted_targets(
 
     Qualified, because a bare name is not an identity in this corpus and the
     reader of this field joins on it.  Each function and each target is a
-    definition, by the map's spelling of it (:func:`~bamboo.codemap.calls.def_name`):
+    definition, by the map's spelling of it (:func:`~bamboo.codemap.core.calls.def_name`):
     the functions as :func:`_def_self_calls` keys them, and a target in another
     module that defines the name twice as each of the two -- the name says it
     is one of them and not which.  Two restrictions decide whether a name

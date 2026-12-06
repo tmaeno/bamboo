@@ -6,7 +6,7 @@ incident, which is what makes its stamp meaningful.
 
 The map is kept as a dump -- the whole fragment, written to a file -- and not in
 the graph database.  Every reading of it is a lookup in the dump itself
-(:class:`~bamboo.codemap.lookup.CodeMap` on :func:`~bamboo.codemap.store.load_dump`),
+(:class:`~bamboo.codemap.core.lookup.CodeMap` on :func:`~bamboo.codemap.core.store.load_dump`),
 with no database between; and each case is read against the map of the
 corpus that wrote its log, one file per pin, where the database held one build at
 a time.  Neo4j keeps the incident graph only.
@@ -29,9 +29,9 @@ from typing import Optional
 
 import click
 
-from bamboo.codemap import gates, store
-from bamboo.codemap.factory import available_map_ids, get_code_map_plugin
-from bamboo.codemap.models import SCOPE_OF_STOPS, MapFragment
+from bamboo.codemap.core import gates, store
+from bamboo.codemap.core.factory import available_map_ids, get_code_map_plugin
+from bamboo.codemap.core.models import SCOPE_OF_STOPS, MapFragment
 from bamboo.codemap.panda import sql, sqltext
 from bamboo.codemap.panda.attribution import AMBIGUOUS_FORM
 
@@ -674,7 +674,7 @@ def write_dump(fragment: MapFragment, path: Path) -> None:
     The whole fragment, not a summary of it: a baseline is only worth having
     if the comparison it feeds is the same one two live builds would get, and
     a field left out here reads afterwards as a difference the round made.
-    Each put's value is written once (:func:`~bamboo.codemap.store.factored_json`);
+    Each put's value is written once (:func:`~bamboo.codemap.core.store.factored_json`);
     read back, the fragment is the one built.
     """
     path.write_text(store.factored_json(fragment))
@@ -712,7 +712,7 @@ instance_record_option = click.option(
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help=(
         "One deployment's recorded values of module names -- for PanDA, the "
-        "plugin map its configuration made (bamboo.codemap.calls.read_recorded).  "
+        "plugin map its configuration made (bamboo.codemap.core.calls.read_recorded).  "
         "Another deployment may configure other values; without a record the "
         "names are read as the code says them.  The dump says which record."
     ),

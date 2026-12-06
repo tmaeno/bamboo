@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import reach
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import reach
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     Anchor,
     FunctionPrintsNode,
     ModuleDispatch,

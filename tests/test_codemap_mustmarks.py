@@ -6,9 +6,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import reach
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import reach
+from bamboo.codemap.core.models import (
     MUST_PART_MARK,
     MUST_ROW_WRITTEN,
     MapFragment,

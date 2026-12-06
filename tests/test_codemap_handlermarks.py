@@ -7,10 +7,10 @@ import ast
 
 import pytest
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.calls import Calls
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.calls import Calls
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     HANDLER_CONDITIONAL,
     HANDLER_MARKED,
     HANDLER_SILENT,

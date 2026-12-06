@@ -23,10 +23,17 @@ from __future__ import annotations
 import ast
 from typing import Callable, Optional
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import UNSET, Calls, CallSite, Route, Target, is_builtin_at
-from bamboo.codemap.setters import Setters
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import (
+    UNSET,
+    Calls,
+    CallSite,
+    Route,
+    Target,
+    is_builtin_at,
+)
+from bamboo.codemap.core.setters import Setters
 
 #: How many calls a value is followed up to its callers through.
 DEPTH = 4

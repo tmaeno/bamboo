@@ -5,9 +5,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap import callfacts, reach
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, reach
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core.models import (
     OFF_ROW_NO_WRITE,
     Anchor,
     Branch,
@@ -1082,9 +1082,9 @@ def test_a_build_s_record_is_the_same_twice(tmp_path):
 
 def _database(tmp_path, text: str) -> reach.ReachGraph:
     """The record of ``pkg/db.py`` as a build makes it: the plugin's database leaves, statements read through the module's calls."""
-    from bamboo.codemap import pathcond
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core import pathcond
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import sql
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
     from bamboo.codemap.panda.recognizers import sqlwrite
@@ -1200,7 +1200,7 @@ def test_a_call_handing_a_runner_its_statement_is_the_database_unless_the_runner
 
 
 def _fragment(record: reach.ReachGraph, junctions=()):
-    from bamboo.codemap.models import MapFragment
+    from bamboo.codemap.core.models import MapFragment
 
     return MapFragment(
         map_id="m",
@@ -1213,8 +1213,8 @@ def _fragment(record: reach.ReachGraph, junctions=()):
 def test_the_record_s_edges_and_writes_resolve_and_a_dropped_one_fails_the_gate(
     tmp_path,
 ):
-    from bamboo.codemap import gates
-    from bamboo.codemap.models import ReachCall
+    from bamboo.codemap.core import gates
+    from bamboo.codemap.core.models import ReachCall
 
     record = _record(tmp_path, **_WORKERS)
     junction = _junction("pkg/cmd.py::write_status", 12, [("done", [])])
@@ -1246,7 +1246,7 @@ def test_the_record_s_edges_and_writes_resolve_and_a_dropped_one_fails_the_gate(
 
 def test_a_dunder_python_runs_unasked_that_reaches_a_write_fails_the_gate(tmp_path):
     """``with Lock():`` runs ``__enter__`` with no call naming it: a write behind it is one no closure takes."""
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
 
     record = _record(
         tmp_path,
@@ -1316,7 +1316,7 @@ def test_an_attribute_store_runs_the_object_s_setattr_where_its_class_has_one(tm
 
 def test_a_dunder_the_record_has_edges_into_is_asked_as_any_function_is(tmp_path):
     """``JobSpec.__setattr__`` sets ``stateChangeTime``, and every store on a ``JobSpec`` enters it: not unasked."""
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
 
     record = _record(tmp_path, mod=_SPEC)
     result = gates.implicit_dunders_reach_no_write(
@@ -1382,7 +1382,7 @@ def test_an_operation_runs_the_operand_s_dunder_where_its_class_defines_one(tmp_
 def test_an_operator_s_dunder_no_operation_enters_is_run_by_none(tmp_path):
     """``Share.__mul__`` multiplies the share's ``value``, and nothing multiplies a ``Share``: the record reads each
     operation's dispatch, so a dunder of an operator that no edge enters is run by no operation, and is not unasked."""
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
 
     record = _record(tmp_path, mod=_SHARE)
     result = gates.implicit_dunders_reach_no_write(
@@ -1411,7 +1411,7 @@ def test_a_with_runs_its_manager_s_enter_and_exit(tmp_path):
     refreshing the result row there -- and ``__exit__`` leaving the block: edges, ``with``.  A manager no class of the
     corpus is (``open(path)``) has none.  Without them the gate finds an ``__enter__`` that writes and that nothing
     enters."""
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
 
     record = _record(
         tmp_path,

@@ -60,9 +60,9 @@ from typing import Optional
 
 import click
 
-from bamboo.codemap import evidence, gates
-from bamboo.codemap.factory import available_map_ids, get_code_map_plugin
-from bamboo.codemap.models import MapFragment
+from bamboo.codemap.core import evidence, gates
+from bamboo.codemap.core.factory import available_map_ids, get_code_map_plugin
+from bamboo.codemap.core.models import MapFragment
 from bamboo.scripts.build_map import instance_record_option, schema_root_option
 
 logger = logging.getLogger(__name__)

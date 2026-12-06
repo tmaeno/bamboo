@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import gates, reach
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import gates, reach
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     Anchor,
     Branch,
     JunctionNode,

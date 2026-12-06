@@ -44,10 +44,10 @@ from typing import Optional
 
 import click
 
-from bamboo.codemap import models as models_mod
-from bamboo.codemap import strategy as strategy_mod
-from bamboo.codemap.lookup import CodeMap
-from bamboo.codemap.models import REPORTS_DECISION, JunctionNode
+from bamboo.codemap.core import models as models_mod
+from bamboo.codemap.core import strategy as strategy_mod
+from bamboo.codemap.core.lookup import CodeMap
+from bamboo.codemap.core.models import REPORTS_DECISION, JunctionNode
 from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
 
 
@@ -141,7 +141,7 @@ async def _which_family_answers(code_map, evidence: Optional[Path]) -> None:
     Per term kind, because the kinds do not share a derivation: a value term
     goes through the arm tags, a cut or a step through the brokerage survey.
     """
-    from bamboo.codemap import evidence as evidence_mod
+    from bamboo.codemap.core import evidence as evidence_mod
 
     answers = evidence_mod.Evidence.load(evidence) if evidence is not None else None
     asked: Counter = Counter()
@@ -189,7 +189,7 @@ async def _run(
     evidence: Optional[Path],
     dump: Path,
 ) -> None:
-    from bamboo.codemap.store import load_dump
+    from bamboo.codemap.core.store import load_dump
 
     roots = PandaCodeMapPlugin._resolve_roots(source_root)
     code_map = CodeMap(load_dump(dump, source_root), map_id=map_id)

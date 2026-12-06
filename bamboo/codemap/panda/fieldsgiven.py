@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from bamboo.codemap.models import (
+from bamboo.codemap.core.models import (
     CHANGE_STORE,
     WRITE_OBJECT,
     WRITE_VALUE,

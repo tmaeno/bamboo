@@ -1,11 +1,11 @@
-"""Where each function holding a junction's arm is entered from (:class:`~bamboo.codemap.models.EnteredFrom`).
+"""Where each function holding a junction's arm is entered from (:class:`~bamboo.codemap.core.models.EnteredFrom`).
 
 A reader ruling an arm out by the tests its function was called under -- the querier's R3, which needs
 ``doGeneratePrePro``'s arms to say they run only under ``doGenerate`` 1150's ``taskSpec.usePrePro()`` -- asks two
 things of the map: the tests each call into the function sits under, and whether those calls are every way in.  The
-first is the reach record's edges into the function (:class:`~bamboo.codemap.models.ReachCall`, every ``how``), each
-read in its caller by :func:`~bamboo.codemap.pathcond.arm_condition`.  The second is every way in the record does
-not hold, each said as a record (:class:`~bamboo.codemap.models.EnteredOpen`):
+first is the reach record's edges into the function (:class:`~bamboo.codemap.core.models.ReachCall`, every ``how``), each
+read in its caller by :func:`~bamboo.codemap.core.pathcond.arm_condition`.  The second is every way in the record does
+not hold, each said as a record (:class:`~bamboo.codemap.core.models.EnteredOpen`):
 
 - a hole, or a call placed elsewhere and left open, made with the function's name: it may land there;
 - the function's value read where nothing calls it, outside a hand-off the record holds: whatever is handed it may
@@ -17,7 +17,7 @@ not hold, each said as a record (:class:`~bamboo.codemap.models.EnteredOpen`):
 - an endpoint or a handler: the server runs it for a request.
 
 A local or a parameter called runs a value handed to it or taken somewhere, both of which are said above, so it is no
-way in of its own.  Nor is the far end of a forwarder (:data:`~bamboo.codemap.callfacts.FORWARDERS`), which runs a call
+way in of its own.  Nor is the far end of a forwarder (:data:`~bamboo.codemap.core.callfacts.FORWARDERS`), which runs a call
 its near end made.
 """
 
@@ -28,9 +28,9 @@ import logging
 import weakref
 from typing import Iterable, Optional
 
-from bamboo.codemap import callfacts, pathcond, reach
-from bamboo.codemap.calls import UNPLACED_DYNAMIC, UNPLACED_OUTSIDE, Calls
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, pathcond, reach
+from bamboo.codemap.core.calls import UNPLACED_DYNAMIC, UNPLACED_OUTSIDE, Calls
+from bamboo.codemap.core.models import (
     ENTERED_ENDPOINT,
     ENTERED_HANDLER,
     ENTERED_HOLE,
@@ -56,7 +56,7 @@ _VALUE_CALLED = (reach.HOLE_LOCAL_CALLED, UNPLACED_DYNAMIC)
 _MODULE_MAKERS = frozenset({"__import__", "import_module", "importlib.import_module"})
 #: What a ``getattr`` with a name read at run time may take: a module's names, an object's of these classes, any.
 _MODULE, _ALL = "module", "all"
-#: What a plugin loader may build, read off :data:`~bamboo.codemap.callfacts.MODULE_TAKES`: any class, or these.
+#: What a plugin loader may build, read off :data:`~bamboo.codemap.core.callfacts.MODULE_TAKES`: any class, or these.
 _ANY_CLASS = "any class"
 _BUILDS = "builds"
 #: Why a site's conditions were not read.
@@ -230,7 +230,7 @@ class _RunTimeNames:
     """Each ``getattr`` whose name is read at run time, and what it may take: ``[(at, text, scope)]``, a scope being
     :data:`_MODULE` (a module's function or class: no reading says which), :data:`_ALL`, :data:`_ANY_CLASS`,
     ``(_BUILDS, classes)`` (one of these classes, built) or a frozenset of ``file::Class`` (a method of an object of
-    one of them).  Off a module, what the code says it takes (:data:`~bamboo.codemap.callfacts.MODULE_TAKES`);
+    one of them).  Off a module, what the code says it takes (:data:`~bamboo.codemap.core.callfacts.MODULE_TAKES`);
     :attr:`unlisted` holds the places off a module it does not say of."""
 
     def __init__(self, trees: dict[str, ast.AST], record: reach.ReachGraph, calls: Calls):

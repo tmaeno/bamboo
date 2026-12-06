@@ -708,7 +708,7 @@ class HistoryPair(BaseModel):
     on the way to the arm.  The call at ``call`` is in one pass with the
     point: one runs after the other with no run started between them and no
     turn of a loop holding both, read by
-    :func:`~bamboo.codemap.reaching.reaching`; a call after the point under an ``if`` those
+    :func:`~bamboo.codemap.core.reaching.reaching`; a call after the point under an ``if`` those
     literals decide against it (as for *taken*) is in none, and pairs with nothing: updateJobs'
     ``job.jobStatus = "finished"`` never reaches ``updateJob`` at 667.  The walk up stops on
     each way at the first level with a pair, and does not take a way the
@@ -726,7 +726,7 @@ class HistoryPair(BaseModel):
     made.  Whether the row is the arm's own (``row``) is read in place where
     both are in one function and the arm writes an attribute; otherwise the
     arm's object -- or its key, for an SQL arm -- is followed from the caller
-    into the call (:func:`bamboo.codemap.objects.follow`), and ``can`` says it
+    into the call (:func:`bamboo.codemap.core.objects.follow`), and ``can`` says it
     reaches the writer's key: on some way, an element of a list among the
     others, the bindings read without order and without what the calls on the
     way down hand -- a row the pass can write, not one it wrote.  Where the
@@ -1028,7 +1028,7 @@ class HistoryPair(BaseModel):
             "every way from its entry to its end, its own ``INSERT`` into a history table or a call that always "
             "writes one.  ``record_task_status_change`` does; ``updateTask_JEDI``, which records only where the "
             "status changed, does not.  The constants the call hands and the callee's literal defaults decide "
-            "the callee's tests of its parameters (:func:`~bamboo.codemap.pathcond.decided`): "
+            "the callee's tests of its parameters (:func:`~bamboo.codemap.core.pathcond.decided`): "
             "``record_job_status_change``'s ``if no_late_bulk_exec:`` runs its ``INSERT`` where the call hands "
             "nothing for it.  A parameter the call hands any other value is not read: its test can skip the "
             "write.  A test of configuration alone is a premise (*writes_given*).  Where the object reaches some of "
@@ -1204,7 +1204,7 @@ REWRITE_ROW_KEY = "row_key"
 REWRITE_RUN_TIME_COLUMNS = "columns_at_run_time"
 #: A statement the record does not read.
 REWRITE_STATEMENT_UNREAD = "statement_unread"
-#: The object's follow into a call was cut short (:attr:`bamboo.codemap.objects.ObjectReach.cut`, ``capped``).
+#: The object's follow into a call was cut short (:attr:`bamboo.codemap.core.objects.ObjectReach.cut`, ``capped``).
 REWRITE_CUT = "follow_cut"
 
 
@@ -1254,7 +1254,7 @@ class RewriteSite(BaseModel):
         default=True,
         description=(
             "For a store in a call: whether a write of the call's run takes it "
-            "(:attr:`bamboo.codemap.objects.Change.because`).  ``False``: assigned only, which a write later in the "
+            "(:attr:`bamboo.codemap.core.objects.Change.because`).  ``False``: assigned only, which a write later in the "
             "pass may still take."
         ),
     )
@@ -1573,10 +1573,10 @@ class Branch(BaseModel):
     dominating the write, of what each early exit above it says (``not (X)``
     under an ``if X: return``, ``continue``, ``break`` or ``raise``; ending in
     ``  [at <its line>]`` where a name it reads is given a new value before the
-    write -- :func:`~bamboo.codemap.pathcond.arm_condition`), the same of
+    write -- :func:`~bamboo.codemap.core.pathcond.arm_condition`), the same of
     the binding the value comes from, and of one entry for every other write of the same
     place that can replace the value before it is read
-    (:func:`~bamboo.codemap.pathcond.replacements`): ``not (<the tests
+    (:func:`~bamboo.codemap.core.pathcond.replacements`): ``not (<the tests
     that write is under and this one is not>)``, ``not any(<them> for <target>
     in <iter>)`` where it sits in a loop this one is not in, ending in ``  [in
     <method>()]`` where a setter's own tests decide it, or in ``  [at <line>]``
@@ -1774,7 +1774,7 @@ class Branch(BaseModel):
             "A run-time value as an amount, the way a read site's condition value is one: a base -- a clock, or "
             "``<function>.<parameter>`` -- plus an offset.  ``updateTask_JEDI``'s ``taskSpec.modificationTime = "
             "timeNow - datetime.timedelta(hours=1)`` after ``timeNow = naive_utcnow()`` is kind ``bind``, base "
-            "``naive_utcnow``, offset -3600 (:func:`bamboo.codemap.values.written`); a statement's own "
+            "``naive_utcnow``, offset -3600 (:func:`bamboo.codemap.core.values.written`); a statement's own "
             "``modificationTime=CURRENT_DATE-1`` is kind ``clock``, base ``CURRENT_DATE``, offset -86400.  So a "
             "reader holding the time the value was made reads the value.  ``None`` where the value reads as no "
             "base and offset (a constant the outcome states, a value only said), or as a parameter as it stands."
@@ -1785,7 +1785,7 @@ class Branch(BaseModel):
         description=(
             "Where the value written is the writing function's parameter as the call hands it -- "
             "``getTasksToBeFinished_JEDI``'s ``runtime(pid)`` -- that parameter and what its signature says of "
-            "``None`` (:func:`bamboo.codemap.values.written`), so a reader can tell an arm that writes a value from "
+            "``None`` (:func:`bamboo.codemap.core.values.written`), so a reader can tell an arm that writes a value from "
             "one that may write ``NULL``.  Apart from ``amount``, which is ``None`` there.  ``None`` for any other "
             "value, a local rebound before the write among them."
         ),
@@ -1941,7 +1941,7 @@ class Branch(BaseModel):
         description=(
             "On a passthrough arm copying an attribute of an object the function names -- ``updateJob``'s "
             "``job.stateChangeTime = job.modificationTime`` at 509 --: the lines of the function's assignments of "
-            "that attribute on that object the copy can read (:func:`bamboo.codemap.objects.assigns_reaching`, by "
+            "that attribute on that object the copy can read (:func:`bamboo.codemap.core.objects.assigns_reaching`, by "
             "the object's records, not its spelling), the copied subject's arms where they are one -- 506's "
             "``job.modificationTime = naive_utcnow()``; a copy through a name, the attribute its binding reads, at "
             "the binding.  ``[]`` where none can be; ``None`` on any other arm, or where not read (*copied_open*)."
@@ -1965,7 +1965,7 @@ class Branch(BaseModel):
             "that leaves it by no way and is written by no statement there -- "
             ":mod:`bamboo.codemap.panda.offrow`, which says what that rests on.  "
             "A reader of a value the row holds skips the arm "
-            "(:meth:`~bamboo.codemap.lookup.CodeMap.producers_of`).  ``None`` "
+            "(:meth:`~bamboo.codemap.core.lookup.CodeMap.producers_of`).  ``None`` "
             "where not proven: the arm may write its row, as every arm is read."
         ),
     )
@@ -2580,7 +2580,7 @@ class PluginFactory(BaseModel):
     ``WatchDog.__init__`` hands ``FactoryBase.__init__`` ``jedi_config.watchdog.modConfig``, and the object's
     ``getImpl(vo, label, subType)`` returns the plugin that string names for them
     (:attr:`MapFragment.plugin_choices`).  The string is the deployment's, so a row is read only where the
-    instance record holds it (:func:`~bamboo.codemap.calls.read_recorded`).
+    instance record holds it (:func:`~bamboo.codemap.core.calls.read_recorded`).
     """
 
     factory: str = Field(
@@ -3270,7 +3270,7 @@ class RouteKey(BaseModel):
             "Each run bound in the function holding *at* whose binding leads to the call there, a key of which is "
             "*expression* as the mark spells it, nothing on a way between changing it -- the root bound again, the "
             "chain or a part of it written, a setter of an attribute of it called on the root or handed it "
-            "(:class:`bamboo.codemap.setters.Setters`), a part of it handed to a call that may set the attribute "
+            "(:class:`bamboo.codemap.core.setters.Setters`), a part of it handed to a call that may set the attribute "
             "next in the chain: Activator.run's run at 65, key 1 ``self.dataset.name``, for activator.py:70's route "
             "into updateInFilesReturnPandaIDs.  A setter is read one level down: one reached through a second call "
             "is not read.  A run bound anew each turn counts only for a call in that loop's body; an object's run "
@@ -3486,7 +3486,7 @@ class Waker(BaseModel):
         default="",
         description=(
             "An insert's with no route: why -- the reasons the corpus's calls into its function may be missing "
-            "(:meth:`~bamboo.codemap.calls.Calls.routes`' stops), ``no call placed at it``, or ``its function not "
+            "(:meth:`~bamboo.codemap.core.calls.Calls.routes`' stops), ``no call placed at it``, or ``its function not "
             "read`` -- so a reader tells a function no caller is placed at from one not read.  Empty otherwise."
         ),
     )
@@ -4443,7 +4443,7 @@ class CallStop(BaseModel):
 class SwallowingManager(BaseModel):
     """A context manager of the corpus that may swallow what its ``with`` body raised.
 
-    The map's flow (:mod:`bamboo.codemap.reaching`, :mod:`~bamboo.codemap.panda.flow`) does not read that
+    The map's flow (:mod:`bamboo.codemap.core.reaching`, :mod:`~bamboo.codemap.panda.flow`) does not read that
     way on: a raise in a ``with`` body goes to the handlers around the ``with``, never past it.  So one such
     manager makes the flow's "no way" answers unsafe -- a reader would rule out a statement that ran -- and the
     ``with-exits-are-read`` gate fails on each.  Not a node: a check of the flow's premise over the corpus.
@@ -4556,7 +4556,7 @@ class ModuleDispatch(BaseModel):
 
     A function importing the module its parameter names and calling a function of it with its own arguments --
     ``JediMaster.launcher``'s ``mod = __import__(moduleName)``, ``mod = getattr(mod, sub)`` for each dotted part after
-    the first, ``mod.launcher(*args, **kwargs)`` (:meth:`~bamboo.codemap.calls.Calls.by_module`) -- has its record too,
+    the first, ``mod.launcher(*args, **kwargs)`` (:meth:`~bamboo.codemap.core.calls.Calls.by_module`) -- has its record too,
     and each of its calls naming a module of the corpus says the one function it runs (*named*): the knight
     ``JediMaster.start`` starts at 130 runs ``PostProcessor``'s ``launcher``.
     """
@@ -4619,7 +4619,7 @@ class HandlerMark(BaseModel):
     """What one ``except`` handler prints when it is entered: the marks a run's log shows it was entered by.
 
     A reader of a run hands the map's flow and walker the handlers the run entered
-    (:func:`bamboo.codemap.reaching.catching_try`), and it knows them by these marks: a statement of
+    (:func:`bamboo.codemap.core.reaching.catching_try`), and it knows them by these marks: a statement of
     the handler that prints (:attr:`prints`, rows of the owner's :class:`FunctionPrintsNode`) or a call that
     prints on every way (:attr:`calls`).  Any of them in the run says the handler was entered, since they
     are in its body.  Where every way from the handler's entry to its exits -- a ``return`` or ``raise`` of
@@ -4856,7 +4856,7 @@ HELD_KINDS = (*KEY_KINDS, KEY_OBJECT, KEY_GLOBAL, KEY_CALL, KEY_DATABASE, KEY_CO
 #: How a :class:`HeldChange` changes the object a way holds in place: an item or attribute stored or deleted, one
 #: changed inside (``m["a"]["b"] = v`` changes the item ``"a"``), a method of a builtin container changing it, the
 #: object put where the reading does not follow it, a call the reading cannot follow -- and ``row``: a spec's row
-#: read on it (:data:`bamboo.codemap.callfacts.ROW_READ`, ``datasetSpec.pack(resDs)``) sets every column from the
+#: read on it (:data:`bamboo.codemap.core.callfacts.ROW_READ`, ``datasetSpec.pack(resDs)``) sets every column from the
 #: row it is handed, the *value*: a field ``f`` holds the value with the step ``.f``.
 CHANGE_STORE = "store"
 CHANGE_DELETE = "delete"
@@ -4879,11 +4879,11 @@ HELD_CHANGES = (
     CHANGE_ROW,
 )
 #: What a call outside the corpus a way goes through makes of the value it is handed (:attr:`HeldThrough.gives`),
-#: as :mod:`bamboo.codemap.callfacts` says it: the value read again out of a text (``json.loads``), a copy of it
+#: as :mod:`bamboo.codemap.core.callfacts` says it: the value read again out of a text (``json.loads``), a copy of it
 #: (``copy.copy``, ``list``), the same value as another type (``int``, ``str``), a text of all of it
 #: (``json.dumps``), a value computed from it that holds none of it (``len``, ``math.ceil``), one of its elements
 #: (``max``), what tells only its class or identity (``type``), not said (``random.choice``).  A builtin
-#: :class:`~bamboo.codemap.callfacts.Function` says another word of is said with that word (``enumerate``'s
+#: :class:`~bamboo.codemap.core.callfacts.Function` says another word of is said with that word (``enumerate``'s
 #: ``numbered``).  A ``+`` (or ``+=``) of the value and others is said ``added``: a number or a text computed from
 #: them, or a sequence joined of them -- an element of its value is one of a side's, read without the ``+``.
 THROUGH_DECODED = "decoded"
@@ -5136,7 +5136,7 @@ class HeldThrough(BaseModel):
         default_factory=list,
         description=(
             "The functions a JSON maker is handed to make the values with (``object_hook=`` and the others of "
-            ":data:`bamboo.codemap.callfacts.JSON_HOOKS`): each definition of the corpus a keyword names, "
+            ":data:`bamboo.codemap.core.callfacts.JSON_HOOKS`): each definition of the corpus a keyword names, "
             "``file::name``; the keyword's value as written where it names none.  The value is what they make."
         ),
     )
@@ -5271,7 +5271,7 @@ class HeldSource(KeySource):
             "On a GuardFrom's or ParameterFrom's way: each call outside the corpus the value went through as its one "
             "positional argument, in the order run (``json.loads`` at ``pandajedi/jedirefine/RefinerUtils.py:34``), "
             "with what its value is of the value.  A literal that one of the standard functions the map runs raises "
-            "on (:data:`bamboo.codemap.evaluate.RUNS`: ``json.loads('')``, ``int(None)``) goes no further: "
+            "on (:data:`bamboo.codemap.core.evaluate.RUNS`: ``json.loads('')``, ``int(None)``) goes no further: "
             "not a way, a stop (``raises``)."
         ),
     )
@@ -5336,7 +5336,7 @@ class HeldSource(KeySource):
         default="",
         description=(
             "Where the way ends at a container made empty -- ``[]``, ``{}``, ``dict()``, ``WeightedLists(lock)`` "
-            "(:data:`bamboo.codemap.callfacts.LIBRARY_CONTAINERS`) --, what it holds: ``collection`` or ``mapping``.  "
+            "(:data:`bamboo.codemap.core.callfacts.LIBRARY_CONTAINERS`) --, what it holds: ``collection`` or ``mapping``.  "
             "What it holds is what *changes* put: a step taken past the end reads on into their *value* "
             "(:func:`bamboo.codemap.panda.heldfrom.held_elements`), as the map does where the way takes it.  Empty for "
             "any other end."
@@ -5451,7 +5451,7 @@ _PUTS_IN: contextvars.ContextVar[Optional[tuple[dict[str, Any], dict[str, Any]]]
     "_PUTS_IN", default=None
 )
 
-#: The form of a dump whose records name their put values (:func:`bamboo.codemap.store.factored_json`):
+#: The form of a dump whose records name their put values (:func:`bamboo.codemap.core.store.factored_json`):
 #: ``{"dump_format": 2, "fragment": {records}, "puts": {id: value}}``.  Not a fragment's top level, so a reader
 #: without the puts' reading fails on it (no ``map_id``, no ``junctions``) rather than reading every value empty.
 DUMP_FORMAT_PUTS = 2
@@ -5557,7 +5557,7 @@ class HeldChange(BaseModel):
         default="",
         exclude=True,
         description=(
-            "In a dump only: the id of *value* in the dump's puts (:func:`bamboo.codemap.store.factored_json`), "
+            "In a dump only: the id of *value* in the dump's puts (:func:`bamboo.codemap.core.store.factored_json`), "
             "*value* written empty.  Reading the dump puts the value back and clears this; never dumped from a model."
         ),
     )
@@ -5585,7 +5585,7 @@ class HeldChange(BaseModel):
         if held is None:
             raise ValueError(
                 f"{self.at}: a dump's change names its value ({self.value_ref}) and no puts are read with it -- read "
-                "the dump through MapFragment, or bamboo.codemap.store.resolve_puts first"
+                "the dump through MapFragment, or bamboo.codemap.core.store.resolve_puts first"
             )
         raw, read = held
         value = read.get(self.value_ref)
@@ -5634,15 +5634,15 @@ class KeptWrite(BaseModel):
         default_factory=list,
         description=(
             "The tests the call making the write runs under in the caller, outermost first "
-            "(:func:`bamboo.codemap.pathcond.arm_condition`)."
+            "(:func:`bamboo.codemap.core.pathcond.arm_condition`)."
         ),
     )
     ruled_out: bool = Field(
         default=False,
         description=(
             f"For a ``{HOP_HANDED}`` hop: whether the constants the calls of *via* hand "
-            "(:meth:`bamboo.codemap.calls.Calls.route_constant`) rule the write out "
-            "(:func:`bamboo.codemap.pathcond.ruled_out_by`): ``insertNewJob``'s write under ``if no_late_bulk_exec:`` "
+            "(:meth:`bamboo.codemap.core.calls.Calls.route_constant`) rule the write out "
+            "(:func:`bamboo.codemap.core.pathcond.ruled_out_by`): ``insertNewJob``'s write under ``if no_late_bulk_exec:`` "
             "on the way through ``bulk_insert_new_jobs``, which hands ``no_late_bulk_exec=False``."
         ),
     )
@@ -5899,7 +5899,7 @@ class KeyFrom(BaseModel):
         description=(
             "Where an assignment *writes* or the binds hold is on *object* only perhaps: the holes its object met "
             "(``owner:line why``) and where it stopped, *object* having come out of a call "
-            "(:func:`bamboo.codemap.objects.assigns_reaching`).  Empty where each is known to be on it."
+            "(:func:`bamboo.codemap.core.objects.assigns_reaching`).  Empty where each is known to be on it."
         ),
     )
     unread: str = Field(
@@ -6233,7 +6233,7 @@ class ColumnWrite(BaseModel):
         default_factory=list,
         description=(
             "Of its column's candidates (:attr:`ColumnValues.never`) not in *values*, those it cannot put although it "
-            "is open (:mod:`bamboo.codemap.excluded`): a test on the way rules the value out -- the table its text "
+            "is open (:mod:`bamboo.codemap.core.excluded`): a test on the way rules the value out -- the table its text "
             "names picked by one (``ppEventServiceJob`` 5327's jobsActive4 text never runs with ``defined``) --, or "
             "every way ends where it cannot hold it, up through the callers (``updateJobStatus`` 241's "
             "``jobStatus``, past ``pilot_api.update_job``'s ``VALID_JOB_STATES``).  Empty where it is not open."
@@ -6323,7 +6323,7 @@ class EndpointFill(BaseModel):
 
     Each way from the endpoint to the statement's function (every call between functions of the closure, not only
     :attr:`EndpointRead.way`), each call read where it is made -- the argument it hands the parameter, as the
-    arguments bind (:func:`bamboo.codemap.calls.bind`) -- and each name through the bindings that reach it
+    arguments bind (:func:`bamboo.codemap.core.calls.bind`) -- and each name through the bindings that reach it
     (:class:`PathBinding`), or the statement binding it where none is recorded.  A builtin conversion is the value
     it converts (``task_id = int(task_id)``), a builtin keeping the elements of what it is handed is those elements
     (``list(...)``, the keys of ``dict.fromkeys(...)``), an element of ``a + b`` is one of either's, and an empty
@@ -6452,16 +6452,16 @@ class EndpointWrite(BaseModel):
 
 class EndpointChange(BaseModel):
     """A call of an endpoint's closure that changes something beside PanDA's tables, as
-    :func:`bamboo.codemap.callfacts.change` reads it: a file made, changed or removed, a process started, a call into
+    :func:`bamboo.codemap.core.callfacts.change` reads it: a file made, changed or removed, a process started, a call into
     another system's package."""
 
     kind: str = Field(
-        description="``file``, ``process`` or ``system`` (:data:`bamboo.codemap.callfacts.CHANGE_FILE` ...)."
+        description="``file``, ``process`` or ``system`` (:data:`bamboo.codemap.core.callfacts.CHANGE_FILE` ...)."
     )
     system: str = Field(
         default="",
         description=(
-            "``system``: which, as :data:`bamboo.codemap.callfacts.OTHER_SYSTEMS` names it -- ``DDM / Rucio``, "
+            "``system``: which, as :data:`bamboo.codemap.core.callfacts.OTHER_SYSTEMS` names it -- ``DDM / Rucio``, "
             "``message broker``, ``iDDS``, ``HTTP``."
         ),
     )
@@ -6478,7 +6478,7 @@ HOLE_CLOSED, HOLE_MAY_CHANGE, HOLE_OPEN = "closed", "may_change", "open"
 
 class EndpointHole(BaseModel):
     """One of :attr:`Endpoint.holes`, bounded by its callee's name as the reach record bounds a mover's
-    (:meth:`bamboo.codemap.reach.ReachGraph.reach`, ``closed_by_name``): ``x.f(...)`` lands at a function of the
+    (:meth:`bamboo.codemap.core.reach.ReachGraph.reach`, ``closed_by_name``): ``x.f(...)`` lands at a function of the
     corpus named ``f``, if in the corpus at all -- here asked whether one may write a table or change something
     (:class:`EndpointChange`), not a mover's arm."""
 
@@ -6521,7 +6521,7 @@ class Endpoint(BaseModel):
 
     Read off the server's routing (:mod:`bamboo.codemap.panda.endpoints`): ``/api/v1/job/get_status_history``
     runs ``job_api.py``'s ``get_status_history``.  *reads* is what the reach record's closure from it holds, walked as
-    :meth:`~bamboo.codemap.reach.ReachGraph.reach` walks; a statement past one of *holes* is not in it.
+    :meth:`~bamboo.codemap.core.reach.ReachGraph.reach` walks; a statement past one of *holes* is not in it.
     """
 
     route: str = Field(description="``<module>/<method>`` as the URL names it: ``job/get_description_incl_archive``.")
@@ -6710,7 +6710,7 @@ class TurnKeeps(BaseModel):
         default_factory=list,
         description=(
             "The lines of the function's print statements on every way from the turn's start (the loop's header taking its next item; a way ends there) to it (mustprints' rule: no way "
-            "there passes none of them, :func:`bamboo.codemap.reaching.reaching` with the print as the killer): a "
+            "there passes none of them, :func:`bamboo.codemap.core.reaching.reaching` with the print as the killer): a "
             "run that reached it printed each."
         ),
     )
@@ -6803,7 +6803,7 @@ class ExitKeeps(BaseModel):
         default_factory=list,
         description=(
             "The lines of the function's print statements on every way from the function's entry to it (mustprints' rule: no way "
-            "there passes none of them, :func:`bamboo.codemap.reaching.reaching` with the print as the killer): a "
+            "there passes none of them, :func:`bamboo.codemap.core.reaching.reaching` with the print as the killer): a "
             "run that reached it printed each."
         ),
     )
@@ -6836,7 +6836,7 @@ class ExitKeeps(BaseModel):
         default=0,
         description=(
             "A raise's: the line of the handler catching it, of the innermost ``try`` of its function holding it in its "
-            "body with one that catches every exception (:func:`bamboo.codemap.reaching.catches_all`) or names the "
+            "body with one that catches every exception (:func:`bamboo.codemap.core.reaching.catches_all`) or names the "
             "raised class as the raise spells it (``raise KeyError(...)``, ``except KeyError``) -- a way the function "
             "goes on, not one out of it; 0 where none does, and for the other kinds."
         ),
@@ -6919,7 +6919,7 @@ class FallOff(BaseModel):
         default_factory=list,
         description=(
             "The lines of the function's print statements on every way from the function's entry -- for a loop's, the turn's start -- to it (mustprints' rule: no way "
-            "there passes none of them, :func:`bamboo.codemap.reaching.reaching` with the print as the killer): a "
+            "there passes none of them, :func:`bamboo.codemap.core.reaching.reaching` with the print as the killer): a "
             "run that reached it printed each."
         ),
     )
@@ -7130,7 +7130,7 @@ class WriteArm(BaseModel):
     ``sync_action_only = True`` after it, which 4528's ``not sync_action_only`` holding the put at 4529 reads -- a
     task whose status 4487 wrote from that arm is handed on by no way.
 
-    *reaches* is read by the function's flags alone (:func:`bamboo.codemap.pathcond.flag_shut`): a test of another
+    *reaches* is read by the function's flags alone (:func:`bamboo.codemap.core.pathcond.flag_shut`): a test of another
     value is open.  4469's ``SET status=oldStatus`` runs where ``newTaskStatus == 'dummy'``, which commandStatusMap
     gives resume, avalanche and release: *reaches* says true.  Where the turn reads a constant mapping's item by a key
     name (``newTaskStatus = commandStatusMap[commandStr]["doing"]`` at 4446), *keys* reads it once per key: avalanche
@@ -7163,7 +7163,7 @@ class WriteArm(BaseModel):
         description=(
             "The mapping's keys, in its order, for which a way from the turn's start comes to the arm and from it to "
             "the put, *keyed_by* holding the key and the names bound from the mapping's item followed "
-            "(:func:`bamboo.codemap.pathcond.flag_reaches` with values): 4446 by kill, finish, retry, incexec, "
+            "(:func:`bamboo.codemap.core.pathcond.flag_reaches` with values): 4446 by kill, finish, retry, incexec, "
             "reassign and break; 4469 by none.  A key the rows never hold is a key all the same: the mapping's keys "
             "are the commands any row may name."
         ),
@@ -7210,7 +7210,7 @@ class EarlierWrite(BaseModel):
     read: str = Field(
         description=(
             "How every way was read to pass it: ``flow`` (:func:`bamboo.codemap.panda.flow.passes_before`, which "
-            "runs a ``for`` over a non-empty display), else ``flags`` (:func:`bamboo.codemap.pathcond.flag_reaches`, "
+            "runs a ``for`` over a non-empty display), else ``flags`` (:func:`bamboo.codemap.core.pathcond.flag_reaches`, "
             "which walks one arm of a test the function's flags decide)."
         )
     )
@@ -7571,7 +7571,7 @@ class MapFragment(BaseModel):
     extraction is done, so a recognizer implemented with a different tool
     still composes -- fragments merge on the semantic signature.
 
-    A dump holds each put's value once, in its ``puts`` (:func:`bamboo.codemap.store.factored_json`); read, every
+    A dump holds each put's value once, in its ``puts`` (:func:`bamboo.codemap.core.store.factored_json`); read, every
     change has its value again, one object shared by the changes naming it, and the fragment is as built.
     """
 
@@ -7594,7 +7594,7 @@ class MapFragment(BaseModel):
     map_id: str
     derived_from: str
     #: The instance record the calls were read with -- ``<path>: <instance>, <n> value(s), <digest>``
-    #: (:func:`~bamboo.codemap.calls.read_recorded`) -- or ``""``, the code alone.  A reader computing at query
+    #: (:func:`~bamboo.codemap.core.calls.read_recorded`) -- or ``""``, the code alone.  A reader computing at query
     #: time reads module names the same way only with the same record.
     instance_record: str = ""
     subjects: list[SubjectNode] = Field(default_factory=list)
@@ -8987,7 +8987,7 @@ class FollowUp(BaseModel):
             "``{reader: where the map could not read its statements on these "
             "rows}``, a :class:`ReaderGap` per statement -- the same judgement "
             ":attr:`GuardReading.gaps` carries for the other half.  Only readers "
-            "with one are listed; :func:`bamboo.codemap.strategy.gap_texts` says "
+            "with one are listed; :func:`bamboo.codemap.core.strategy.gap_texts` says "
             "them."
         ),
     )
@@ -9551,10 +9551,10 @@ class SkeletonLine(BaseModel):
             "closed as ``pattern`` closes it, the leading ones kept and the last running to the end of the text.  "
             "Searched in a record's message with ``re.S``, so a last hole takes the record's continuation lines too "
             "-- ``str(varMap)`` after an SQL text, a traceback after ``f\"execute() : {e}\"``; or, after "
-            "``prefix_capture``, matched against the record whole (:func:`bamboo.codemap.trace.reads_whole`), which "
+            "``prefix_capture``, matched against the record whole (:func:`bamboo.codemap.core.trace.reads_whole`), which "
             "tells the row's own line from another row's holding its text as far as the holes' classes can: each a "
             "guess from the literal after it, so a record only its literals read is neither "
-            "(:func:`bamboo.codemap.trace.reads_literally`).  Apart from "
+            "(:func:`bamboo.codemap.core.trace.reads_literally`).  Apart from "
             "``pattern``, the text a search sends, which leaves out the holes at either end because an unanchored "
             "search asks nothing more with them.  Empty when refused."
         ),
@@ -10036,7 +10036,7 @@ class WayExit(BaseModel):
     function holds neither, the way leaves by a ``return`` (a callee's value handed back).  An exit is a ``return`` or a ``raise`` of the
     function, or a ``continue`` / ``break`` of a loop holding the place and that read, a run can reach from the
     place without passing the read or another binding of the name -- and, where the place binds a literal, not
-    ruled out by a test reading it (:func:`bamboo.codemap.pathcond.ruled_out_at`).  A ``raise`` a ``try`` of the
+    ruled out by a test reading it (:func:`bamboo.codemap.core.pathcond.ruled_out_at`).  A ``raise`` a ``try`` of the
     function takes is none (the run goes on in the handler): getUserParameter's ``raise RuntimeError(...)`` at 3003
     under 3006's ``except Exception:``, which returns the values at 3010.
     ``_check_task_with_unprocessed_inputs`` (pin s) sets ``to_skip = True`` at 2275; a run from there leaves by the
@@ -10058,7 +10058,7 @@ class WayExit(BaseModel):
     tests: list[str] = Field(
         default_factory=list,
         description=(
-            "The tests the exit runs under (:func:`bamboo.codemap.pathcond.arm_condition`) that the place's do not "
+            "The tests the exit runs under (:func:`bamboo.codemap.core.pathcond.arm_condition`) that the place's do not "
             "say: what a run from the place takes true to leave there."
         ),
     )
@@ -10152,7 +10152,7 @@ class GuardFrom(BaseModel):
             "test spells them: ``share.prodsourcelabel is not None and ... re.match(share.prodsourcelabel, "
             "task.prodSourceLabel)`` at ``compare_share_task`` 731 reads ``share`` by ``[\".prodsourcelabel\"]`` -- "
             "a reader takes them on from each way's end (a :class:`FieldFrom` of the class it ends at), and decides "
-            "the test by its text with those values (:mod:`bamboo.codemap.evaluate`).  A chain ends at the "
+            "the test by its text with those values (:mod:`bamboo.codemap.core.evaluate`).  A chain ends at the "
             "receiver of a method called on it and before a subscript: ``task.site.split(\",\")`` reads "
             "``[\".site\"]`` and ``task.Files[0].status`` ``[\".Files\"]``, so a method called on the name, "
             "or a name subscripted first, reads none; empty where the test reads the name whole only."
@@ -10178,7 +10178,7 @@ class GuardFrom(BaseModel):
             "container made empty that a way ends at (:attr:`HeldSource.changes`' *at*), and each place a way's value "
             "was chosen (:attr:`HeldSource.chosen`: a binding one of several, a return) -> the tests the statement "
             "there runs under, as a junction's path condition spells them "
-            "(:func:`bamboo.codemap.pathcond.arm_condition`, ``not (...)`` for an ``else``): which way of each test sets "
+            "(:func:`bamboo.codemap.core.pathcond.arm_condition`, ``not (...)`` for an ``else``): which way of each test sets "
             "the flag -- archiveJob's flag set at 1759 under ``isEventServiceJob(job)`` -- or adds to the container -- "
             "doForPreStaging's ``user_motion_to_keep_throttled.setdefault(userName, set()).add(transferType)`` under "
             "``userTotal > maxSize``.  A place whose statement is not read (a parameter's default) is not listed."
@@ -10312,7 +10312,7 @@ class ParameterFrom(BaseModel):
         description=(
             "What the function's own signature says of the parameter -- the annotation as written, and whether it "
             "admits ``None`` -- read as :attr:`Branch.handed` reads a written parameter's "
-            "(:func:`bamboo.codemap.values.declared`): ``ContentsFeederThread.__init__``'s ``pid: str`` excludes it, "
+            "(:func:`bamboo.codemap.core.values.declared`): ``ContentsFeederThread.__init__``'s ``pid: str`` excludes it, "
             "so a way through it holds no ``None`` as far as the annotation goes.  ``None`` for a ``*`` or ``**`` "
             "parameter."
         ),
@@ -10353,11 +10353,11 @@ WRITE_ROLES = (WRITE_OBJECT, WRITE_VALUE, WRITE_INPUT)
 
 #: How a :class:`FieldBinding` binds the field: ``self.f = v`` (with a tuple target at any depth), ``self.f: T = v``,
 #: ``self.f += v``, ``setattr(self, "f", v)`` in any spelling (``object.__setattr__(self, "f", v)``,
-#: :func:`bamboo.codemap.callfacts.named_write`) -- or by a computed name: ``setattr(self, key, value)`` in a ``for
+#: :func:`bamboo.codemap.core.callfacts.named_write`) -- or by a computed name: ``setattr(self, key, value)`` in a ``for
 #: key, value in P.items()`` where a caller hands ``f`` among P's keywords, a spec's write the names of which hold
 #: ``f`` (:mod:`bamboo.codemap.panda.specwrites`: ``__init__``'s first value, a copy of another object's ``f``) --
 #: ``f = v`` in the class's body, and ``row``: a column ``f`` the spec's row read sets from the row it is handed
-#: (:data:`bamboo.codemap.callfacts.ROW_READ`, ``pack(self, values)``), the row's item of the field's name -- the
+#: (:data:`bamboo.codemap.core.callfacts.ROW_READ`, ``pack(self, values)``), the row's item of the field's name -- the
 #: way the row parameter's, with the step ``.f``.
 FIELD_ASSIGN = "assign"
 FIELD_ANNOTATED = "annotated"
@@ -10639,7 +10639,7 @@ class SetFrom(BaseModel):
     under: list[str] = Field(
         default_factory=list,
         description=(
-            "The tests the write's statement runs under (:func:`bamboo.codemap.pathcond.arm_condition`): "
+            "The tests the write's statement runs under (:func:`bamboo.codemap.core.pathcond.arm_condition`): "
             "``reassignShare`` (pin s) runs its ``UPDATE`` at 500 only past ``if not self.is_valid_share(gshare): "
             "... return``, so ``not (not self.is_valid_share(gshare))``.  Which way of each a run took is the run's."
         ),
@@ -10848,7 +10848,7 @@ class EnteredSite(BaseModel):
     conditions: list[str] = Field(
         default_factory=list,
         description=(
-            ":func:`~bamboo.codemap.pathcond.arm_condition` of that statement's node in the caller: the caller's "
+            ":func:`~bamboo.codemap.core.pathcond.arm_condition` of that statement's node in the caller: the caller's "
             "tests, its marks the caller's lines.  They hold when that statement runs -- a hand-off's when it hands, "
             "not when what it handed runs."
         ),
@@ -10864,7 +10864,7 @@ class EnteredFrom(BaseModel):
     statement (:class:`EnteredSite`), and *open* each reason those may not be every way in (:class:`EnteredOpen`).
     Where *open* is empty, the function ran only from one of *sites*: with one site its conditions held whenever an
     arm of it ran; with several, one site's did.  ``doGeneratePrePro`` is entered from ``doGenerate`` 1151 alone, under
-    ``taskSpec.usePrePro()``.  The far end of a forwarder (:data:`bamboo.codemap.callfacts.FORWARDERS`) runs a call
+    ``taskSpec.usePrePro()``.  The far end of a forwarder (:data:`bamboo.codemap.core.callfacts.FORWARDERS`) runs a call
     its near end made, which the record holds already, so it is no way in.  One level: a caller's own ways in are its
     record, where it holds arms.
     """
@@ -10896,7 +10896,7 @@ class ProcessKill(BaseModel):
     """A call that sends a process a signal, and the process it is sent to, as far as the code says.
 
     The calls: ``os.kill`` and ``os.killpg``, and ``send_signal`` / ``terminate`` / ``kill`` of a process object
-    (:data:`bamboo.codemap.callfacts.PROCESS_CLASSES`).  The victim is read back from the call's argument -- through
+    (:data:`bamboo.codemap.core.callfacts.PROCESS_CLASSES`).  The victim is read back from the call's argument -- through
     the function's bindings and the parameters its callers hand -- to the calling process itself (``os.getpid()``,
     ``os.getpgrp()``), or to fields of an object holding a process (:attr:`fields`), and from those to the starts
     that built it (:attr:`started`): daemons' ``kill_proc_tree`` 72 sends SIGKILL to ``DaemonWorker.process``, the
@@ -10951,7 +10951,7 @@ class ProcessKill(BaseModel):
     conditions: list[str] = Field(
         default_factory=list,
         description=(
-            ":func:`~bamboo.codemap.pathcond.arm_condition` of the call: the owner's tests it sits under, its marks "
+            ":func:`~bamboo.codemap.core.pathcond.arm_condition` of the call: the owner's tests it sits under, its marks "
             "the owner's lines -- as a way's (:attr:`EnteredSite.conditions`)."
         ),
     )
@@ -10983,7 +10983,7 @@ class ProcessExit(BaseModel):
     kind: str = Field(description=f"{EXIT_BREAK!r}, {EXIT_RETURN!r}, {EXIT_RAISE!r} or {EXIT_END!r}.")
     line: int
     conditions: list[str] = Field(
-        default_factory=list, description=":func:`~bamboo.codemap.pathcond.arm_condition` of the statement."
+        default_factory=list, description=":func:`~bamboo.codemap.core.pathcond.arm_condition` of the statement."
     )
     prints: list[int] = Field(default_factory=list, description="The prints before it in its own block.")
 
@@ -11044,7 +11044,7 @@ class ProcessEnd(BaseModel):
     uncaught: list[int] = Field(
         default_factory=list,
         description=(
-            "The lines of the target's own statements that may raise (:func:`~bamboo.codemap.reaching.may_raise`) "
+            "The lines of the target's own statements that may raise (:func:`~bamboo.codemap.core.reaching.may_raise`) "
             "outside a ``try`` of it catching every exception."
         ),
     )
@@ -11097,7 +11097,7 @@ class FieldChange(BaseModel):
     how: str = Field(description=f"{CHANGE_STORE!r}, {CHANGE_CALL!r}, {CHANGE_ENTRY!r} or {CHANGE_DELETE!r}.")
     value: str = Field(description="The value stored, or the call, as written.")
     conditions: list[str] = Field(
-        default_factory=list, description=":func:`~bamboo.codemap.pathcond.arm_condition` of the statement."
+        default_factory=list, description=":func:`~bamboo.codemap.core.pathcond.arm_condition` of the statement."
     )
 
 
@@ -11456,7 +11456,7 @@ class RunKey(BaseModel):
     the hole is an attribute of a name declared as one class.  Elsewhere the
     value is read where it is used -- the key of a row a statement writes, a
     term a statement picks its rows by, in the function and wherever it is
-    followed from there (:func:`bamboo.codemap.objects.follow`: the calls it
+    followed from there (:func:`bamboo.codemap.core.objects.follow`: the calls it
     is handed to, whole or inside a list) -- and where a binding in the
     function gives it an attribute of a declared name
     (:mod:`bamboo.codemap.panda.keycolumns`).  ``TaskRefinerThread.runImpl``'s
@@ -11481,7 +11481,7 @@ class RunKey(BaseModel):
         default="",
         description=(
             "``<function>.<parameter>`` where the hole is the function's parameter as the call hands it, bound again "
-            "on no way to the mark (:func:`bamboo.codemap.values.parameter_as_handed`): "
+            "on no way to the mark (:func:`bamboo.codemap.core.values.parameter_as_handed`): "
             "``reactivatePendingTasks_JEDI``'s ``limit={timeLimit}`` is ``reactivatePendingTasks_JEDI.timeLimit``, "
             "as :attr:`ConditionValue.needs` and :attr:`HandedParameter.name` spell it, so a value a run's mark "
             "prints fills what an amount waits for.  Empty for any other value."
@@ -11626,15 +11626,15 @@ class RunCall(BaseModel):
         default_factory=list,
         description=(
             "The route's calls, ``file:line``, the call into the function first, out through each forwarder handing "
-            "one of its own parameters on (:meth:`bamboo.codemap.calls.Calls.routes`)."
+            "one of its own parameters on (:meth:`bamboo.codemap.core.calls.Calls.routes`)."
         ),
     )
     handed: list[RunHanded] = Field(default_factory=list, description="One per parameter the run's tests read.")
     ruled_out: bool = Field(
         default=False,
         description=(
-            "Whether the constants the call's route hands (:meth:`bamboo.codemap.calls.Calls.route_constant`) rule "
-            "the run's binding out (:func:`bamboo.codemap.pathcond.ruled_out_by`)."
+            "Whether the constants the call's route hands (:meth:`bamboo.codemap.core.calls.Calls.route_constant`) rule "
+            "the run's binding out (:func:`bamboo.codemap.core.pathcond.ruled_out_by`)."
         ),
     )
 
@@ -11674,7 +11674,7 @@ class RunStart(BaseModel):
     path_condition: list[str] = Field(
         default_factory=list,
         description=(
-            "The tests the binding statement runs under, outermost first (:func:`bamboo.codemap.pathcond.arm_condition`, "
+            "The tests the binding statement runs under, outermost first (:func:`bamboo.codemap.core.pathcond.arm_condition`, "
             "a branch's own): the run starts only on ways passing them."
         ),
     )
@@ -11929,7 +11929,7 @@ class CallWay(BaseModel):
     path_condition: list[str] = Field(
         description=(
             "The tests the call's statement runs under, outermost first: the ``if`` statements holding it and what "
-            "each early exit above it says (:func:`bamboo.codemap.pathcond.arm_condition`, a branch's own)."
+            "each early exit above it says (:func:`bamboo.codemap.core.pathcond.arm_condition`, a branch's own)."
         ),
     )
 
@@ -12060,7 +12060,7 @@ BIND_RETURN = "return"
 
 
 class PathAssign(BaseModel):
-    """An attribute assigned on an object a function names by a path -- read by :mod:`bamboo.codemap.objects`.
+    """An attribute assigned on an object a function names by a path -- read by :mod:`bamboo.codemap.core.objects`.
 
     A path is a name of the function -- a parameter, ``self`` or a local --
     then attributes and subscripts: ``[]`` for an element at a position not
@@ -12179,7 +12179,7 @@ class WrittenValue(BaseModel):
 class DbWrite(BaseModel):
     """A statement a function runs that writes rows: the columns it writes from what, and the row it picks.
 
-    The record :func:`bamboo.codemap.objects.may_change` reads beside the
+    The record :func:`bamboo.codemap.core.objects.may_change` reads beside the
     objects': a write takes its values from an object the function holds --
     the whole row of one (``job.valuesMap()``), its changed attributes
     (``onlyChanged=True``), one attribute bound by name -- or from another
@@ -12264,7 +12264,7 @@ class LineOrder(BaseModel):
 
     Before on one run: on one pass, by a way through the function with no
     jump away from the second line (``continue``, ``return``, ``break``) and
-    no test parting the two (:func:`bamboo.codemap.pathcond.parted`);
+    no test parting the two (:func:`bamboo.codemap.core.pathcond.parted`);
     or on a later pass of a loop holding both, by a way round it whose
     passes no test parts.  Most of it the lines' order says, and only the
     rest is here.  A line can run before another on one pass where its
@@ -12351,7 +12351,7 @@ class ReachNode(BaseNode):
     the one asked, and the facts per function do not depend on the subject
     or the value -- only where the closure ends does, and the junctions say
     that.  So the facts are recorded once per build and the question is
-    answered from the record (:func:`bamboo.codemap.reach.reach`), not by
+    answered from the record (:func:`bamboo.codemap.core.reach.reach`), not by
     placing every call again for each of the hundreds of movers one run asks
     about.
 
@@ -12363,7 +12363,7 @@ class ReachNode(BaseNode):
     :attr:`settled` where the rule is an assumption a reader must be able
     to name; or it is a :attr:`holes` entry.  A call recorded nowhere was
     closed by one of the premises every answer shares
-    (:data:`bamboo.codemap.reach.PREMISES`).
+    (:data:`bamboo.codemap.core.reach.PREMISES`).
 
     ``owner`` spells the nesting as :attr:`FunctionPrintsNode.owner` does,
     and a second definition of one name in a file -- a property's setter
@@ -12377,7 +12377,7 @@ class ReachNode(BaseNode):
     named_as: str = Field(
         default="",
         description=(
-            "The owner the other records name the function by (:func:`bamboo.codemap.calls.def_name`): "
+            "The owner the other records name the function by (:func:`bamboo.codemap.core.calls.def_name`): "
             "``file::name`` where its module defines one function of that name, an ``@overload`` stub not counted, "
             "else *owner* (``datasetManager.py::main.FinisherThr.run``).  A reader keyed on the definition finds it "
             "by its file and its ``def`` line, *anchor*'s ``line_start``."
@@ -12421,7 +12421,7 @@ class ReachNode(BaseNode):
         default_factory=dict,
         description=(
             "How many calls each assumption closed here, by its name in "
-            ":data:`bamboo.codemap.reach.ASSUMPTIONS`.  An answer lists the "
+            ":data:`bamboo.codemap.core.reach.ASSUMPTIONS`.  An answer lists the "
             "ones its closure relied on, so a reader dropping a mover can "
             "say what that rests on."
         ),
@@ -12437,7 +12437,7 @@ class ReachNode(BaseNode):
     )
     assigns: list[PathAssign] = Field(
         default_factory=list,
-        description="The columns it assigns on an object it names by a path (:mod:`bamboo.codemap.objects`).",
+        description="The columns it assigns on an object it names by a path (:mod:`bamboo.codemap.core.objects`).",
     )
     bindings: list[PathBinding] = Field(
         default_factory=list, description="Its names that hold what a path holds."
@@ -12447,7 +12447,7 @@ class ReachNode(BaseNode):
         description=(
             "The paths its calls hand on, receivers included, and the parameter each lands in.  "
             "A call into code outside the corpus is not here: that code assigns no attribute of what it is handed "
-            "(:data:`bamboo.codemap.objects.PREMISES`)."
+            "(:data:`bamboo.codemap.core.objects.PREMISES`)."
         ),
     )
     writes: list[DbWrite] = Field(
@@ -12458,7 +12458,7 @@ class ReachNode(BaseNode):
         default=None,
         description=(
             "Which lines of its assignments, writes and calls can run before which: read by "
-            ":func:`bamboo.codemap.objects.may_change`, an assignment changes a row at a write only before it.  "
+            ":func:`bamboo.codemap.core.objects.may_change`, an assignment changes a row at a write only before it.  "
             "None for a function with fewer than two."
         ),
     )
@@ -12492,7 +12492,7 @@ class ReachWrite(BaseModel):
 
 
 class Reach(BaseModel):
-    """What :func:`bamboo.codemap.reach.reach` answers for one start.
+    """What :func:`bamboo.codemap.core.reach.reach` answers for one start.
 
     Computed at use time from :class:`ReachNode` rows; not stored.
 
@@ -12719,7 +12719,7 @@ class ReaderGap(BaseModel):
 
     A record, not a sentence: the kind of gap, where it is, and what the
     build's reading said there; the text a reader prints is made from it when
-    read (:func:`bamboo.codemap.strategy.gap_texts`).  One per statement, so a
+    read (:func:`bamboo.codemap.core.strategy.gap_texts`).  One per statement, so a
     function with a statement read in no node and another read in part says
     both: a sentence per function named the first and hid the second.
     """
@@ -12810,11 +12810,11 @@ class GuardReading(BaseModel):
             "Where the map could not read this function's statements on these "
             "rows, as ``movers-of-a-value-agree`` judges it, a :class:`ReaderGap` "
             "per statement (said as ``@2391 sql_where_clause, sorting_sql -- "
-            "<why>`` by :func:`bamboo.codemap.strategy.gap_texts`).  ``getJobs`` "
+            "<why>`` by :func:`bamboo.codemap.core.strategy.gap_texts`).  ``getJobs`` "
             "is on this half because its ``SELECT`` is one the map could not "
             "read, and without this the answer named it and did not say so.  "
             "Filled at use time from the source, like the traces -- see "
-            ":func:`bamboo.codemap.strategy.attach_mover_gaps`."
+            ":func:`bamboo.codemap.core.strategy.attach_mover_gaps`."
         ),
     )
 

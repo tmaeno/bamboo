@@ -69,9 +69,9 @@ from typing import (
 
 from pydantic import BaseModel
 
-from bamboo.codemap import callfacts, objects, pathcond, values
-from bamboo.codemap.astwalk import derived, walk
-from bamboo.codemap.calls import (
+from bamboo.codemap.core import callfacts, objects, pathcond, values
+from bamboo.codemap.core.astwalk import derived, walk
+from bamboo.codemap.core.calls import (
     HANDS_PART,
     UNSET,
     Calls,
@@ -90,7 +90,7 @@ from bamboo.codemap.calls import (
     spells,
     tested_parameters,
 )
-from bamboo.codemap.models import (
+from bamboo.codemap.core.models import (
     CALL_READING_ROUTE,
     CHANGE_METHOD,
     CHANGE_STORE,
@@ -196,17 +196,7 @@ from bamboo.codemap.models import (
     pooled_cuts,
     pooled_frames,
 )
-from bamboo.codemap.panda import flow, mapentries, sql, sqleval, sqltext
-from bamboo.codemap.panda.attribution import SpecAttributor, loop_only_names
-
-# The block a decision records about itself reads the same way whichever slice
-# found the write, so it is read in one place and imported rather than copied.
-# Both halves of the map disagreeing about a fact is the failure this codebase
-# has spent the most effort undoing.
-from bamboo.codemap.panda.recognizers import progress
-from bamboo.codemap.panda.recognizers import tables as table_records
-from bamboo.codemap.panda.runs import HISTORY_KEYS, HISTORY_TABLES, ROW_KEYS
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core.pathcond import (
     ancestors,
     arm_condition,
     attach_parents,
@@ -225,10 +215,20 @@ from bamboo.codemap.pathcond import (
     surviving_writes,
     targets_of,
 )
-from bamboo.codemap.reaching import reaching
+from bamboo.codemap.core.reaching import reaching
+from bamboo.codemap.panda import flow, mapentries, sql, sqleval, sqltext
+from bamboo.codemap.panda.attribution import SpecAttributor, loop_only_names
+
+# The block a decision records about itself reads the same way whichever slice
+# found the write, so it is read in one place and imported rather than copied.
+# Both halves of the map disagreeing about a fact is the failure this codebase
+# has spent the most effort undoing.
+from bamboo.codemap.panda.recognizers import progress
+from bamboo.codemap.panda.recognizers import tables as table_records
+from bamboo.codemap.panda.runs import HISTORY_KEYS, HISTORY_TABLES, ROW_KEYS
 
 if TYPE_CHECKING:
-    from bamboo.codemap.reach import ReachGraph
+    from bamboo.codemap.core.reach import ReachGraph
 
 SLICE_NAME = "sql-write"
 
@@ -4000,7 +4000,7 @@ def corpus_calls(
 
     The trees are the modules' so that a caller :meth:`Calls.callers` finds is
     a function the build has already parsed and attached parents to.
-    *recorded* is the instance's record, where the build has one (:func:`~bamboo.codemap.calls.read_recorded`).
+    *recorded* is the instance's record, where the build has one (:func:`~bamboo.codemap.core.calls.read_recorded`).
     """
     if not roots:
         return None
@@ -9459,7 +9459,7 @@ def handed_births(
     the table's class handed in -- where the field was given a value on that object before the statement on every
     way, and none carried from another object's field (a passthrough arm).  In the function: the assignments of the
     field on the parameter that reach the statement, where the value it was handed does not
-    (:func:`bamboo.codemap.reaching.reaching`, the parameter list written on entry) -- ``ppEventServiceJob``'s
+    (:func:`bamboo.codemap.core.reaching.reaching`, the parameter list written on entry) -- ``ppEventServiceJob``'s
     ``jobSpec.PandaID = int(val)`` from its job's ``RETURNING`` or ``None``, then the ``jobParamsTable`` row keyed by
     it.  Where the handed value may reach, in each caller its :class:`ParameterFrom` reaches: the assignments there
     on the object it hands, before the call (``storeJobs``' ``job.PandaID = new_panda_ids[idxJob]`` for
@@ -10252,7 +10252,7 @@ class _Routed(NamedTuple):
 
 def _part_hops(calls: Calls, target: Target, routes: Sequence[Route]) -> list[int]:
     """For each of *routes* into *target*, the index of its first call handing its callee only a part of one of its own
-    function's parameters (:data:`~bamboo.codemap.calls.HANDS_PART`), the route going on past it; -1 where every call
+    function's parameters (:data:`~bamboo.codemap.core.calls.HANDS_PART`), the route going on past it; -1 where every call
     it goes on past hands one whole."""
     found = []
     for route in routes:

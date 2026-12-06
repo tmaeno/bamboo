@@ -85,7 +85,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from bamboo.codemap import store
+from bamboo.codemap.core import store
 from bamboo.scripts.panda.fieldtest.fetch import (
     FILES,
     JOB_WORKER_KEY,

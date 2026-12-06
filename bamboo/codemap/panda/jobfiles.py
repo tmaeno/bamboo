@@ -1,5 +1,5 @@
 """The files each function adds to a job it makes, with what the value reader says of each file's type and name at
-the call (:class:`~bamboo.codemap.models.JobFile`).
+the call (:class:`~bamboo.codemap.core.models.JobFile`).
 
 The querier's P58-files: which of JobGenerator's makers a job came from is told by its files -- doGenerateBuild adds
 the lib.tgz as an output (``lib_file_spec.type = "output"``, 2071 on pin s), doGenerate adds a copy of the build's run
@@ -18,7 +18,7 @@ import ast
 import copy
 from typing import Any, Sequence
 
-from bamboo.codemap.models import KEY_OBJECT, JobFile, MapFragment
+from bamboo.codemap.core.models import KEY_OBJECT, JobFile, MapFragment
 from bamboo.codemap.panda import mustprints
 
 #: The method of the job's class taking a file into the job's files, as the reach rows' owners spell it.

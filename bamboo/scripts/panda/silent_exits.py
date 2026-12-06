@@ -33,8 +33,8 @@ from typing import Optional
 
 import click
 
-from bamboo.codemap import pathcond, trace
-from bamboo.codemap.models import STOP_CONFIG, STOP_EXTERNAL, STOP_UPSTREAM
+from bamboo.codemap.core import pathcond, trace
+from bamboo.codemap.core.models import STOP_CONFIG, STOP_EXTERNAL, STOP_UPSTREAM
 from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
 from bamboo.codemap.panda.provenance import classify
 from bamboo.codemap.panda.recognizers.emit import logging_arguments

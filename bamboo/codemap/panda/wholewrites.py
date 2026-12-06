@@ -11,7 +11,7 @@ caller up a route (:meth:`Calls.routes`) while the object is the parameter it wa
 
 An attribute is set before the call where a store of it (``obj.attr = value``, ``setattr(obj, "attr", value)``) or
 a call of a method storing it on ``self`` (``obj.update_parameters(...)``) can reach the call with no binding of the
-object's name between (:func:`bamboo.codemap.reaching.reaching`): the value it holds there, as written.  A call
+object's name between (:func:`bamboo.codemap.core.reaching.reaching`): the value it holds there, as written.  A call
 handed the object (``self.cancel_request(dc_req_spec, ...)``) may set more: it is said, not read.
 """
 
@@ -20,10 +20,10 @@ from __future__ import annotations
 import ast
 from typing import Optional
 
-from bamboo.codemap import calls as C
-from bamboo.codemap import pathcond, reach
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import (
     SET_OBJECT,
     SPEC_SET_CALL,
     SPEC_SET_STORE,
@@ -32,7 +32,7 @@ from bamboo.codemap.models import (
     SpecWay,
     WholeWrite,
 )
-from bamboo.codemap.reaching import reaching
+from bamboo.codemap.core.reaching import reaching
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 

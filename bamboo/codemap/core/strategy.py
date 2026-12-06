@@ -74,11 +74,11 @@ import re
 from collections import Counter
 from typing import NamedTuple, Optional, Sequence, cast
 
-from bamboo.codemap import evidence, trace
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.evidence import GrepQuery
-from bamboo.codemap.lookup import CodeMap
-from bamboo.codemap.models import (
+from bamboo.codemap.core import evidence, trace
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.evidence import GrepQuery
+from bamboo.codemap.core.lookup import CodeMap
+from bamboo.codemap.core.models import (
     ACTS,
     ANSWER_ABSENT,
     ANSWER_INCONCLUSIVE,
@@ -354,12 +354,12 @@ def _reaching(junction: JunctionNode, observed: str, cut: Optional[int] = None) 
     a task holding ``1`` may have come either way, so offering only the stated
     arm turns two ways into a confident one.  Each arm keeps its own tier for a
     reader that ranks them.  The junction-level half of the same rule is
-    :meth:`~bamboo.codemap.lookup.CodeMap.producers_of`, and this is the same
+    :meth:`~bamboo.codemap.core.lookup.CodeMap.producers_of`, and this is the same
     test arm by arm, or a surviving junction would be offered with no arm to
     read.  *cut* is where the subject's spec cuts the field (``truncated_to``).
     An arm whose object the records prove is written to no row (``off_row``),
     or whose writes take the row only where it holds the arm's value already
-    (``unchanged``), is none of them (:func:`~bamboo.codemap.models.writes_its_value`).
+    (``unchanged``), is none of them (:func:`~bamboo.codemap.core.models.writes_its_value`).
     """
     return [
         b
@@ -2492,7 +2492,7 @@ async def _hold_what_the_movers_are_judged_with(
     owners = sorted(set(follow.selected_by) | {entry.owner for entry in follow.guarded_by})
     if not owners:
         return
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
 
     sites = await code_map.read_sites(owners)
     follow.mover_sites = {owner: list(found) for owner, found in sites.items()}
@@ -2546,12 +2546,12 @@ def attach_mover_gaps(strategy: Strategy, roots: dict) -> None:
 
 def _mover_gaps(owner: str, follow: FollowUp, roots: dict) -> list[ReaderGap]:
     """Every statement of one function the map could not read on these rows, or the function itself not read."""
-    from bamboo.codemap import gates
-    from bamboo.codemap.calls import Calls, Types, parsed, spells
-    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.core import gates
+    from bamboo.codemap.core.calls import Calls, Types, parsed, spells
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.pathcond import functions_with_owner
     from bamboo.codemap.panda import sql
     from bamboo.codemap.panda.recognizers import sqlwrite
-    from bamboo.codemap.pathcond import functions_with_owner
 
     file, sha = follow.mover_files.get(owner, (owner.partition("::")[0], ""))
     package, _sep, relative = file.partition("/")
@@ -2600,7 +2600,7 @@ def gap_texts(gaps: list[ReaderGap]) -> list[str]:
     The record is what is kept; the words are made here, so rewording them
     needs no new answer.
     """
-    from bamboo.codemap import gates
+    from bamboo.codemap.core import gates
 
     why = {GAP_UNNODED: gates.MOVER_UNNODED, GAP_HANDED_IN: gates.MOVER_HANDED_IN, GAP_PARTIAL: gates.MOVER_PARTIAL}
     texts = []

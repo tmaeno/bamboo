@@ -57,14 +57,14 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING, Iterator, NamedTuple, Optional, Sequence
 
-from bamboo.codemap import callfacts, pathcond
-from bamboo.codemap.calls import CallSite, Target, bind
-from bamboo.codemap.models import CHANGE_STORE
+from bamboo.codemap.core import callfacts, pathcond
+from bamboo.codemap.core.calls import CallSite, Target, bind
+from bamboo.codemap.core.models import CHANGE_STORE
+from bamboo.codemap.core.reaching import reaching
 from bamboo.codemap.panda import changes, objects, sql, sqltext
-from bamboo.codemap.reaching import reaching
 
 if TYPE_CHECKING:
-    from bamboo.codemap.calls import Calls
+    from bamboo.codemap.core.calls import Calls
 
 #: How a fill takes its row of what the fetch gives (:attr:`Fill.pick`): ``fetchone`` 's row; an element of the
 #: rows at a constant index; a ``for`` target over them, one row a pass.

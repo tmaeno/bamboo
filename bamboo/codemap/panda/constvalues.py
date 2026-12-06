@@ -15,8 +15,8 @@ from __future__ import annotations
 import ast
 from typing import Any, NamedTuple, Optional
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.calls import Calls, own_nodes
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.calls import Calls, own_nodes
 
 #: What :meth:`Constants.value` gives an expression it cannot read to one value.
 UNRESOLVED: Any = object()

@@ -5,9 +5,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap import pathcond, reach
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     OFF_ROW_NO_WRITE,
     OFF_ROW_NOT_TAKEN,
     Anchor,
@@ -18,11 +18,11 @@ from bamboo.codemap.models import (
     OffRow,
     SourceModule,
 )
+from bamboo.codemap.core.strategy import _candidate, _reaching
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda import offrow, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import sqlwrite
-from bamboo.codemap.strategy import _candidate, _reaching
 
 PACKAGE = "pkg"
 

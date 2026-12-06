@@ -5,9 +5,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap import pathcond, reach
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     AFTER_MADE_KEY_ELSEWHERE,
     AFTER_MADE_KEY_SET,
     AFTER_MADE_MADE_BEFORE,

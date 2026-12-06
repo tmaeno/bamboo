@@ -9,7 +9,7 @@ lacks it.
 **The rule.**  P must precede arm A when no path from the function's entry
 reaches A without passing P: ``reaching(A, [func.args], killers=[P])`` is
 empty while ``reaching(A, [func.args])`` is not.  The flow is
-:func:`~bamboo.codemap.reaching.reaching`'s -- both ways at every
+:func:`~bamboo.codemap.core.reaching.reaching`'s -- both ways at every
 branch, every loop any number of times including none, the state at every
 statement that can raise to its handlers, ``finally`` on every way out -- so
 a print inside a ``try`` whose handler goes on to the arm is not one, nor is
@@ -63,11 +63,11 @@ from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Sequence, cast
 
 from pydantic import BaseModel, Field
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.astwalk import of_kinds, walk
-from bamboo.codemap.callfacts import LOG_METHODS
-from bamboo.codemap.calls import CallSite, Target, def_named, spells
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.astwalk import of_kinds, walk
+from bamboo.codemap.core.callfacts import LOG_METHODS
+from bamboo.codemap.core.calls import CallSite, Target, def_named, spells
+from bamboo.codemap.core.models import (
     EXIT_LINE,
     KEY_CONSTANT,
     KEY_PARAMETER,
@@ -100,12 +100,12 @@ from bamboo.codemap.models import (
     TurnPrints,
     WriteFrom,
 )
+from bamboo.codemap.core.reaching import reaching, reaching_each, reaching_end
 from bamboo.codemap.panda import changes, flow, mapentries, order
 from bamboo.codemap.panda.recognizers import progress
-from bamboo.codemap.reaching import reaching, reaching_each, reaching_end
 
 if TYPE_CHECKING:
-    from bamboo.codemap.calls import Calls
+    from bamboo.codemap.core.calls import Calls
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _STATEMENTS = (ast.stmt,)
@@ -1252,7 +1252,7 @@ def _passes_on(value: ast.expr, func: ast.AST) -> ast.expr:
 
 def _hands_on(call: ast.Call, func: ast.AST) -> bool:
     """Whether *call* (one argument) gives back what it is handed, or an item of it (:func:`_passes_on`)."""
-    from bamboo.codemap.calls import is_builtin_at
+    from bamboo.codemap.core.calls import is_builtin_at
 
     if isinstance(call.func, ast.Name) and call.func.id in _KEY_CONVERSIONS:
         # Asked at the function: a hole's call is parsed from its text, with no parents to read scopes off.

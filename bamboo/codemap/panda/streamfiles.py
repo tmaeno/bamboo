@@ -21,9 +21,9 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional
 
-from bamboo.codemap import reach
-from bamboo.codemap.calls import Calls, Target, def_ids
-from bamboo.codemap.models import (
+from bamboo.codemap.core import reach
+from bamboo.codemap.core.calls import Calls, Target, def_ids
+from bamboo.codemap.core.models import (
     MODULE_BODY,
     FunctionPrintsNode,
     ModuleDispatch,

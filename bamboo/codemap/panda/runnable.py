@@ -47,10 +47,10 @@ import re
 import weakref
 from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple, Optional
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.calls import Calls, Target, bind, def_name, own_nodes, spells
-from bamboo.codemap.lowlink import Lowlink
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.calls import Calls, Target, bind, def_name, own_nodes, spells
+from bamboo.codemap.core.lowlink import Lowlink
+from bamboo.codemap.core.models import (
     CALL_CHANGES,
     CALL_CORPUS,
     CALL_DRAW,
@@ -91,8 +91,8 @@ from bamboo.codemap.models import (
     Runnable,
     RunStop,
 )
+from bamboo.codemap.core.pathcond import functions_with_owner
 from bamboo.codemap.panda import changes as changes_mod
-from bamboo.codemap.pathcond import functions_with_owner
 
 if TYPE_CHECKING:
     from bamboo.codemap.panda.attribution import SpecAttributor
@@ -285,7 +285,7 @@ class _Judge:
         """What *target* reads of what it is handed, run to its end: its own statements' reads, and each runnable
         definition of the corpus it calls carries its own into *target*'s terms through the call (:meth:`_carried`)
         -- ``JediTaskSpec.useBuild`` reads ``self.splitRule`` through ``self.check_split_rule("useBuild")``.  A
-        definition reached again on its own way adds nothing new (:class:`~bamboo.codemap.lowlink.Lowlink`)."""
+        definition reached again on its own way adds nothing new (:class:`~bamboo.codemap.core.lowlink.Lowlink`)."""
         return self._lowlink.read(self._reads, _key(target), lambda: self._reads_through(target), again=())
 
     def _reads_through(self, target: Target) -> tuple[str, ...]:

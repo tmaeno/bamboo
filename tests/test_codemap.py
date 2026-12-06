@@ -21,9 +21,9 @@ from types import SimpleNamespace
 import click.testing
 import pytest
 
-from bamboo.codemap import diff, evidence, gates, pathcond, saves, values
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import diff, evidence, gates, pathcond, saves, values
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     HOP_HANDED,
     HOP_KEPT,
     HOP_RETURNED,
@@ -380,7 +380,7 @@ def test_describe_returns_none_outside_a_git_checkout(tmp_path):
     An installed distribution has no repository; the caller falls back to the
     identity that form does offer rather than the build refusing to run.
     """
-    from bamboo.codemap.gitsource import describe
+    from bamboo.codemap.core.gitsource import describe
 
     assert describe(tmp_path) is None
 
@@ -4763,7 +4763,7 @@ def test_a_write_an_earlier_statement_s_row_count_gates_holds_that_statement_s_t
     them.  ``resetJob`` makes its job from the row it selects by ``pandaID``, deletes by ``pandaID`` and leaves where
     that removed no row: the same.  A gate naming its row by a value the object's row was not read by (``closeJob``'s
     ``pandaID``, its job handed in) says nothing of the arm's object."""
-    from bamboo.codemap.models import HeldChange, WriteFrom
+    from bamboo.codemap.core.models import HeldChange, WriteFrom
     from bamboo.codemap.panda import rowgates
 
     rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
@@ -6345,7 +6345,7 @@ def test_promotion_follows_a_passthrough_into_its_source():
 
 def _func(source: str, name: str = "f"):
     tree = ast.parse(source)
-    from bamboo.codemap.pathcond import attach_parents
+    from bamboo.codemap.core.pathcond import attach_parents
 
     attach_parents(tree)
     return next(
@@ -11901,7 +11901,7 @@ def _crossed(tmp_path, source, junctions, *, others=()):
     Through the corpus's calls and its reach record, as the build does: a crossing is placed, never named, so the
     fixtures are a corpus on disk whose receivers say what they are.
     """
-    from bamboo.codemap import reach
+    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import plugin
 
     files = {
@@ -12119,7 +12119,7 @@ def test_a_crossing_takes_the_values_its_own_routes_select(tmp_path, broker, gen
     ``Gen`` hands nothing.  Where both ways reach ``Setter.setCloud`` it takes the statement's values -- through
     ``relay`` too, which the walk goes through once: the second way in still counts.
     """
-    from bamboo.codemap import reach
+    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import plugin
 
     files = {
@@ -12175,7 +12175,7 @@ def test_an_answer_holds_the_rows_the_function_an_object_was_built_with_returned
     object keeps what the function returned where its ``__call__`` stores it.  So a function asked for its answer
     says where the rows are in what it returns -- ``get_status`` each row's first column under
     ``['data'][*]['status']`` -- and ``kill``, which counts them, returns none of them."""
-    from bamboo.codemap import reach
+    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import plugin
 
     api = (
@@ -12223,7 +12223,7 @@ def test_an_answer_takes_no_return_the_endpoint_s_constants_rule_out(tmp_path):
     that constant (``endpoints._shut``), which rules the return out (``endpoints._ruled_returns``): the walk asked for
     every endpoint's answer takes both returns, and the endpoint's read, read again taking no such return
     (``sqlwrite.returned_under``), says the rows are where the other return puts them alone."""
-    from bamboo.codemap import reach
+    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import endpoints, objects, plugin
 
     server = (
@@ -12314,7 +12314,7 @@ def test_an_answer_says_which_columns_of_a_read_reach_it_and_a_statement_with_it
     corpus does not say; ``params`` returns ``getClobObj``'s rows, no item of which is placed alone.  A statement whose
     ``FROM`` takes its tables through an interpolation reads rows no read says (``sql.FROM_IS_A_HOLE``, its reads
     not known): an ``open`` hole of each endpoint whose closure holds it -- ``count``'s."""
-    from bamboo.codemap import reach
+    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import endpoints, objects, plugin
 
     server = (
@@ -13918,7 +13918,7 @@ def test_gate_passes_a_statement_that_leads_nowhere():
 def test_gate_fails_an_open_crossing_the_reach_record_holds_no_hole_for():
     """``crosses_open`` says "the rows may go on here", and the why is the reach record's: an entry naming no hole
     of it is a claim no reader can look up."""
-    from bamboo.codemap.models import OpenCrossing, ReachHole, ReachNode
+    from bamboo.codemap.core.models import OpenCrossing, ReachHole, ReachNode
 
     hole = ReachHole(line=5, callee="spec.retryTask", why="the receiver's class is not declared")
     row = ReachNode(
@@ -14023,7 +14023,7 @@ async def test_the_read_site_kind_is_on_every_list_that_has_to_know_about_it():
     kind, and the two that matter most fail silently: a kind the reader does not
     take is read as nothing, and a kind ``_index`` skips compares equal to
     itself however much it changed."""
-    from bamboo.codemap import lookup
+    from bamboo.codemap.core import lookup
 
     assert NodeType.READ_SITE.value in diff.CONTENT_FIELDS
     assert lookup._MODELS[ReadSiteNode] is NodeType.READ_SITE
@@ -15510,7 +15510,7 @@ def _stored_kinds() -> dict[str, type]:
     """``{node kind: model}`` for every part of a fragment that holds the map's nodes."""
     import typing
 
-    from bamboo.codemap.models import MAP_NODE_GROUPS
+    from bamboo.codemap.core.models import MAP_NODE_GROUPS
 
     hints = typing.get_type_hints(MapFragment)
     kinds = {}
@@ -15547,7 +15547,7 @@ def test_every_field_of_a_branch_and_an_entry_is_compared_or_says_why_not():
 def test_every_part_of_a_fragment_is_stored_and_compared_or_says_why_not():
     """The reader and ``diff`` read one tuple of the parts holding nodes, and
     every other part of a fragment is named with the reason it is not compared."""
-    from bamboo.codemap.models import MAP_NODE_GROUPS
+    from bamboo.codemap.core.models import MAP_NODE_GROUPS
 
     assert not set(MAP_NODE_GROUPS) & set(diff.NOT_COMPARED_PARTS)
     assert set(MAP_NODE_GROUPS) | set(diff.NOT_COMPARED_PARTS) == set(MapFragment.model_fields)
@@ -17131,15 +17131,15 @@ def test_two_cuts_sharing_a_signature_fail_the_identity_gate():
 def test_the_new_node_kind_is_on_every_list_that_has_to_know_about_it():
     """A kind missing from ``CONTENT_FIELDS`` compares equal to itself no matter
     what changed, and one missing from the groups is read as nothing."""
-    from bamboo.codemap.models import MAP_NODE_GROUPS
+    from bamboo.codemap.core.models import MAP_NODE_GROUPS
 
     assert "loop_cuts" in MAP_NODE_GROUPS
     assert NodeType.LOOP_CUT.value in diff.CONTENT_FIELDS
 
 
 def test_the_function_prints_kind_is_on_every_list_that_has_to_know_about_it():
-    from bamboo.codemap import lookup
-    from bamboo.codemap.models import MAP_NODE_GROUPS, FunctionPrintsNode
+    from bamboo.codemap.core import lookup
+    from bamboo.codemap.core.models import MAP_NODE_GROUPS, FunctionPrintsNode
 
     assert NodeType.FUNCTION_PRINTS.value in diff.CONTENT_FIELDS
     assert "function_prints" in MAP_NODE_GROUPS
@@ -17193,7 +17193,7 @@ def test_a_print_has_no_logger_s_file_and_a_module_s_body_is_a_node_both_reading
     (basis ``stream``; a template's redirect places it), its stream kept.  The ``__main__`` block's prints are the
     node ``file::<module>``, anchored on the file; the calls off the syntax tree (``prints-are-counted``'s other
     reading) count both."""
-    from bamboo.codemap.models import LOG_FILES_STREAM, MODULE_BODY
+    from bamboo.codemap.core.models import LOG_FILES_STREAM, MODULE_BODY
     from bamboo.codemap.panda.plugin import PandaCodeMapPlugin, _print_calls
 
     rel = "pandajedi/jediorder/JediMaster.py"
@@ -17761,7 +17761,7 @@ def test_each_call_is_read_by_the_logger_it_is_made_on(tmp_path):
 
 
 def _prints(owner: str, *lines: int):
-    from bamboo.codemap.models import FunctionPrintsNode, PrintRow, PrintStatement
+    from bamboo.codemap.core.models import FunctionPrintsNode, PrintRow, PrintStatement
 
     return FunctionPrintsNode(
         map_id=MAP_ID,
@@ -18160,7 +18160,7 @@ def test_a_log_site_is_a_stored_kind():
     a question nobody put to it.  Which log will show a reader's query running
     is the point of the node; a build that moved it said nothing.
     """
-    from bamboo.codemap.models import MAP_NODE_GROUPS
+    from bamboo.codemap.core.models import MAP_NODE_GROUPS
 
     assert "log_sites" in MAP_NODE_GROUPS
     assert NodeType.LOG_SITE.value in diff.CONTENT_FIELDS
@@ -20863,7 +20863,7 @@ def test_a_function_running_its_own_parameter_as_the_statement_is_a_runner_read_
     """``getClobObj(sql, varMap)`` runs ``self.cur.execute(sql, varMap)``: a call of it runs the statement its caller
     writes, and is read there, as ``execute`` is; ``TaskBuffer.executemanySQL`` hands its own on to the proxy's, a
     list of maps as ``executemany`` takes.  A reading with no corpus knows the cursor's and the task buffer's."""
-    from bamboo.codemap.gitsource import blob_sha
+    from bamboo.codemap.core.gitsource import blob_sha
 
     root = tmp_path / "pandaserver"
     root.mkdir()
@@ -21000,7 +21000,7 @@ def test_a_write_naming_its_rows_by_a_helpers_in_list_keeps_the_list_beside_its_
 def _keyed_corpus(tmp_path, files: dict[str, str]):
     """Write *files* under *tmp_path*: their modules, the corpus's calls over them and the reach record, as the build
     reads a guarded write's keys (:func:`sqlwrite.attach_key_sources`)."""
-    from bamboo.codemap import reach
+    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import plugin
 
     modules = []
@@ -21034,9 +21034,9 @@ _SPEC_ENTITIES = tuple(
 def _records_held(modules, calls, record, entities=_SPEC_ENTITIES):
     """Hold the objects' records for the block, as the build holds them from before its SQL slice: made on *record*'s
     rows (:func:`bamboo.codemap.panda.objects.attach`), on *entities*' tables -- what the values a write takes are
-    read on (:func:`bamboo.codemap.objects.assigns_reaching`)."""
-    from bamboo.codemap import reach
-    from bamboo.codemap.objects import across_records
+    read on (:func:`bamboo.codemap.core.objects.assigns_reaching`)."""
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.objects import across_records
     from bamboo.codemap.panda import objects as panda_objects
 
     fragment = MapFragment(
@@ -21757,7 +21757,7 @@ def test_a_key_the_callee_makes_is_filled_in_the_callee_at_the_call():
     """``insert_workflow``'s INSERT takes ``workflow_spec`` whole, its key ``workflow_id`` a sequence's: nothing the
     call hands fills it, so the call's record says it is filled in the callee, not that no bind was found; a callee
     record saying why its key is not read says so at the call too."""
-    from bamboo.codemap.models import KEY_IN_CALLEE, KEY_NO_MAP
+    from bamboo.codemap.core.models import KEY_IN_CALLEE, KEY_NO_MAP
     from bamboo.codemap.panda.recognizers import flush as flush_mod
 
     tree = ast.parse("def caller(spec):\n    insert(spec)\n\n\ndef insert(spec):\n    pass\n")
@@ -21793,8 +21793,8 @@ def test_a_condition_s_call_says_the_class_of_each_argument(tmp_path):
     """``ppEventServiceJob`` tests ``not EventServiceUtils.isEventServiceJob(jobSpec, attempt)`` on the way to an arm,
     ``jobSpec`` a copy of its ``job: JobSpec``: the helper's record says, at that call, that its first argument is a
     ``JobSpec`` and its second in no class the build knows -- a reader runs it with the job row's columns."""
-    from bamboo.codemap import reach as reach_mod
-    from bamboo.codemap.models import AskedCall
+    from bamboo.codemap.core import reach as reach_mod
+    from bamboo.codemap.core.models import AskedCall
     from bamboo.codemap.panda import plugin, runnable
 
     utils = """
@@ -22741,7 +22741,7 @@ def test_a_row_put_into_a_map_read_after_the_loop_is_handed_on_with_the_prints_e
     ``varMap``, bound again before the read after the loop.  ``got jediTaskID=...`` follows PUT2 on every way and
     names the key it puts under (:attr:`HandOn.sure_prints`); PUT1 has no print in its turn.  The test before PUT2,
     whose other way hands nothing on, is a fall."""
-    from bamboo.codemap import trace
+    from bamboo.codemap.core import trace
 
     rel = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
     modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _HANDED_INTO})
@@ -22839,7 +22839,7 @@ def test_a_statement_says_each_loop_over_its_rows_and_the_prints_of_a_list_holdi
     first loop that print every element of the list it puts each row into (:attr:`ReadSiteNode.list_prints`): whole
     under ``if len(tasks):`` (WHOLE), by slices in a walk over the whole list (SLICE); a slice printed once (ONCE)
     prints the first hundred only."""
-    from bamboo.codemap import trace
+    from bamboo.codemap.core import trace
 
     rel = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
     modules, calls, record = _keyed_corpus(tmp_path, {"pandaserver/taskbuffer/Specs.py": _SPECS, rel: _LISTED})
@@ -25588,7 +25588,7 @@ def test_a_count_s_written_status_says_its_filling_branches_and_a_test_of_a_fetc
     the job statuses writing each value off those branches; and the attempt test of nFilesFailed's ``+= 1`` compares
     locals the guards read from the row fetched after the select (``maxAttempt > newAttemptNr``, ``resAttNr is not
     None``): read atoms, a premise on the row read, not the run's write."""
-    from bamboo.codemap.models import KEY_ROWS, GuardFrom
+    from bamboo.codemap.core.models import KEY_ROWS, GuardFrom
 
     rel = "pandaserver/taskbuffer/Proxy.py"
     owner = f"{rel}::propagate"
@@ -25810,7 +25810,7 @@ def test_a_log_file_is_written_by_the_services_whose_processes_import_its_logger
     does not count, and ``importlib.import_module`` of a literal name does."""
     from pathlib import Path as _Path
 
-    from bamboo.codemap import calls as calls_mod
+    from bamboo.codemap.core import calls as calls_mod
 
     sources = {
         "pandaserver/__init__.py": "",

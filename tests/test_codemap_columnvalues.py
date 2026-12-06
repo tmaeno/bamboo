@@ -5,8 +5,8 @@ from __future__ import annotations
 import ast
 from typing import cast
 
-from bamboo.codemap.excluded import Excluder
-from bamboo.codemap.models import (
+from bamboo.codemap.core.excluded import Excluder
+from bamboo.codemap.core.models import (
     KEY_CONSTANT,
     KEY_PARAMETER,
     KEY_ROWS,

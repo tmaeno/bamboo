@@ -7,9 +7,9 @@ import ast
 
 import pytest
 
-from bamboo.codemap import pathcond, reaching
-from bamboo.codemap.gates import with_exits_are_read
-from bamboo.codemap.models import MapFragment
+from bamboo.codemap.core import pathcond, reaching
+from bamboo.codemap.core.gates import with_exits_are_read
+from bamboo.codemap.core.models import MapFragment
 from bamboo.codemap.panda import flow
 
 FLOW = """\

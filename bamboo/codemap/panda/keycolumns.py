@@ -8,7 +8,7 @@ records the build already keeps.
 
 **Forward, where it is used** -- each use a column of the rows a statement
 writes or reads, so a column is what the value is there.  The value is
-followed as an object is (:func:`bamboo.codemap.objects.follow`): through
+followed as an object is (:func:`bamboo.codemap.core.objects.follow`): through
 the names the function gives it, the calls it is handed to -- whole, inside
 a list or a dict, or as a part of an object -- and what a call hands back.
 In each function it is held in, by any path:
@@ -63,7 +63,7 @@ read backward there, and each method reading it, read forward there:
 ``Closer.__init__``'s ``self.panda_id = job.PandaID``.
 
 **Spelled as the class declares it.**  A table's column is the attribute of
-the class the table holds (:func:`bamboo.codemap.objects.table_classes`)
+the class the table holds (:func:`bamboo.codemap.core.objects.table_classes`)
 declared by that name, case aside (``jeditaskid`` is
 ``JediTaskSpec.jediTaskID``).  A table no class holds, or a column its class
 does not declare, gives no column: no history row has it, and the why names
@@ -76,9 +76,9 @@ import ast
 import re
 from typing import TYPE_CHECKING, Callable, Optional, cast
 
-from bamboo.codemap import callfacts, objects, pathcond, reach
-from bamboo.codemap import calls as C
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, objects, pathcond, reach
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core.models import (
     BIND_ELEMENT,
     KEY_USE_INSERT,
     KEY_USE_KEY,
@@ -93,11 +93,11 @@ from bamboo.codemap.models import (
     SourceModule,
     StringPart,
 )
+from bamboo.codemap.core.reaching import reaching
 from bamboo.codemap.panda import changes, sql, sqltext
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.objects import is_parameter
 from bamboo.codemap.panda.recognizers import progress
-from bamboo.codemap.reaching import reaching
 
 if TYPE_CHECKING:
     from bamboo.codemap.panda import heldfrom

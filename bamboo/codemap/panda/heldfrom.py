@@ -53,9 +53,9 @@ import re
 import weakref
 from typing import Any, Callable, Iterable, NamedTuple, Optional, Sequence
 
-from bamboo.codemap import callfacts, evaluate, pathcond, values
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import (
+from bamboo.codemap.core import callfacts, evaluate, pathcond, values
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import (
     Calls,
     CallSite,
     Target,
@@ -67,8 +67,8 @@ from bamboo.codemap.calls import (
     returns,
     spells,
 )
-from bamboo.codemap.lowlink import Lowlink
-from bamboo.codemap.models import (
+from bamboo.codemap.core.lowlink import Lowlink
+from bamboo.codemap.core.models import (
     CHANGE_DELETE,
     CHANGE_ESCAPED,
     CHANGE_INNER,
@@ -151,12 +151,12 @@ from bamboo.codemap.models import (
     WayExit,
     WriteFrom,
 )
+from bamboo.codemap.core.reaching import reaching, reaching_end
+from bamboo.codemap.core.setters import Setters, setting_none
 from bamboo.codemap.panda import changes as changes_mod
 from bamboo.codemap.panda import exitkeeps, flow, specwrites, sqltext
 from bamboo.codemap.panda.constvalues import UNRESOLVED, Constants
 from bamboo.codemap.panda.recognizers import factories
-from bamboo.codemap.reaching import reaching, reaching_end
-from bamboo.codemap.setters import Setters, setting_none
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 #: The classes ``self`` can be in the function a reading is in, where the call entering it says
@@ -387,7 +387,7 @@ def _returned_name_literal(func: ast.AST, name: ast.Name) -> Any:
 
 
 def _returns_from(func: ast.AST) -> list[tuple[ast.expr, Optional[ast.Return]]]:
-    """Each value *func* hands back (:func:`~bamboo.codemap.calls.returns`), with its ``return`` where *func* has more
+    """Each value *func* hands back (:func:`~bamboo.codemap.core.calls.returns`), with its ``return`` where *func* has more
     than one: a way that left the callee by one of several came from it as from one of several bindings
     (:func:`_chosen`) -- which return a run made is the tests on the way to it (``return retWaiting`` under each
     throttle test of ``doBrokerage``, ``return retTmpError`` under the others)."""
@@ -2958,7 +2958,7 @@ class _Reader:
         or untouched since the object was made or filled puts nothing -- it is not among the changed attributes
         (``peekJob`` packs the row, then sets ``jobParameters`` and adds files, not ``jobStatus``); a ``None`` the
         attribute is read off raises there, so its way reaches no write.  None where a way is none of these
-        (:meth:`bamboo.codemap.excluded.Excluder.by_own_text`)."""
+        (:meth:`bamboo.codemap.core.excluded.Excluder.by_own_text`)."""
         if not isinstance(chain, ast.Attribute):
             return None, "not an attribute"
         ways = self._safely(chain, at, file, func)
@@ -3649,7 +3649,7 @@ class _Reader:
         (``e.fatal`` from FileRegistrationError's ``self.fatal = fatal``, from each raise's ``fatal=``).  Placed at
         the handler: the raise is not the handler's to name.  Empty where a class caught is not the corpus's
         (``except Exception as e``): what the carry says then.  A subclass's object caught is X's too: X's
-        :class:`~bamboo.codemap.models.FieldFrom` reads its corpus subclasses' bindings."""
+        :class:`~bamboo.codemap.core.models.FieldFrom` reads its corpus subclasses' bindings."""
         caught = handler.type
         named = caught.elts if isinstance(caught, ast.Tuple) else [caught] if caught is not None else []
         found: list[_Way] = []
@@ -7319,7 +7319,7 @@ def _literal_bound(statement: ast.stmt, constant: Optional[str]) -> Optional[tup
 
 def _exit_statements(func: ast.AST, statement: ast.stmt, reads: Sequence[ast.stmt]) -> list[tuple[ast.stmt, str]]:
     """The ``return`` and ``raise`` statements of *func*, and its ``continue`` / ``break`` whose loop holds
-    *statement* and one of *reads*, in line order, each with its kind (:data:`~bamboo.codemap.models.EXIT_KINDS`)."""
+    *statement* and one of *reads*, in line order, each with its kind (:data:`~bamboo.codemap.core.models.EXIT_KINDS`)."""
     found: list[tuple[ast.stmt, str]] = []
     for node in walk(func):
         if not isinstance(node, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
@@ -7418,7 +7418,7 @@ def run_key_ways(
     trees: dict[str, ast.AST],
     calls: Optional[Calls],
 ) -> tuple[int, int, int]:
-    """Fill each run key's :attr:`~bamboo.codemap.models.RunKey.sources` and ``way_stops``: its expression read where
+    """Fill each run key's :attr:`~bamboo.codemap.core.models.RunKey.sources` and ``way_stops``: its expression read where
     the run's logger is bound, by the reader the guards were read with (:func:`value_reader`).  AtlasAnalWatchDog's
     ``jediTaskID={tmpFileSpec.jediTaskID}`` at 84 is the column of the rows getLibForWaitingRunJob_JEDI reads at 2666
     (:meth:`_Reader._row_field`); bulk_insert_new_jobs' ``jediTaskID={jedi_task_id}`` ends at its parameter, whose
@@ -7475,14 +7475,14 @@ _KEY_TERM = re.compile(r"^\s*(?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*)\s*=")
 
 
 def hole_ways(fragment: MapFragment, reader: Optional[_Reader], trees: dict[str, ast.AST]) -> collections.Counter:
-    """Fill each :attr:`~bamboo.codemap.models.SkeletonHole.sources` and ``way_stops`` of a hole with an expression --
+    """Fill each :attr:`~bamboo.codemap.core.models.SkeletonHole.sources` and ``way_stops`` of a hole with an expression --
     its expression read at the statement printing it, by the reader the run keys were read with (:func:`run_key_ways`;
     the records the ways reach are not read on: no ParameterFrom or FieldFrom is added) -- and its
-    :attr:`~bamboo.codemap.models.SkeletonHole.rows` (:func:`_hole_rows`).  A hole naming no column too: JobGenerator
+    :attr:`~bamboo.codemap.core.models.SkeletonHole.rows` (:func:`_hole_rows`).  A hole naming no column too: JobGenerator
     627's ``cloud={cloudName}`` is a position of ``tmpInputItem`` to keycolumns, and to the reader the item ``[1]`` of
     the elements of ``self.inputList``'s ``dataList``, as doGenerate's ``cloudName`` handed at 772 is.  Returns the
     count of each row said."""
-    from bamboo.codemap.objects import table_classes
+    from bamboo.codemap.core.objects import table_classes
 
     said: collections.Counter = collections.Counter()
     if reader is None:
@@ -7536,7 +7536,7 @@ def _hole_rows(
     terms: dict[tuple[str, int], list[KeyFrom]],
     classes: dict[str, Optional[str]],
 ) -> list[HoleRow]:
-    """:attr:`~bamboo.codemap.models.SkeletonHole.rows` of a hole whose value has *sources*, printed through *runs*
+    """:attr:`~bamboo.codemap.core.models.SkeletonHole.rows` of a hole whose value has *sources*, printed through *runs*
     (the function's own; *handed*: a run of a logger the function is handed too).  A rows source's statement is read
     by its key terms (*terms*: a read statement's KeyFroms, by its file and line), read where the statement is in
     *func* of *file*, against each run key's expression of the rows' class (*classes*: a table's spec class); an

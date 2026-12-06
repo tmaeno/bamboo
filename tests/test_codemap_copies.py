@@ -100,10 +100,10 @@ class JobGenerator:
 def _cp_ways(tmp_path, function, read):
     """The value reader's ways of *read* (``"addFile.type"``: the field ``type`` of the file handed to *function*'s
     addFile call; ``"return"``: the value *function* returns), read at that statement."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import MapFragment, SourceModule
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import MapFragment, SourceModule
     from bamboo.codemap.panda import mustprints
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
 

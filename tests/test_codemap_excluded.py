@@ -5,9 +5,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import pathcond
-from bamboo.codemap.excluded import Excluder
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.excluded import Excluder
 
 #: pilot_api.update_job's way to the proxy's updateJobStatus (pin s): an exit on a module's list, a local bound twice,
 #: TimedMethod running the task buffer's method in a thread, which hands the status on unchanged.

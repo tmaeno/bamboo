@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import ast
 
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import LOCK_NOWAIT, LOCK_SKIP_LOCKED, LOCK_WAIT, SourceModule
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
+    LOCK_NOWAIT,
+    LOCK_SKIP_LOCKED,
+    LOCK_WAIT,
+    SourceModule,
+)
 from bamboo.codemap.panda import transactions
 
 PROXY = '''

@@ -17,7 +17,7 @@ base calls
   delegates to the shared value machinery (``pathcond.reaching_values``,
   ``values.resolver``) and adds narrowing by a membership guard, and
 * :func:`~bamboo.codemap.orm.assemble.assemble` for the subjects, entities and
-  junctions of its :class:`~bamboo.codemap.models.MapFragment`.
+  junctions of its :class:`~bamboo.codemap.core.models.MapFragment`.
 
 What stays in the plugin is what is project-specific: which packages are read,
 raw-SQL forms, boundaries to other systems.

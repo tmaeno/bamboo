@@ -68,7 +68,7 @@ is above the pair is not walked.
 (:attr:`HistoryPair.row`) is read in place where both are in one function and
 the arm writes an attribute: the writer handed an attribute of the object the
 arm writes, the object not bound again between the two.  Elsewhere the arm's
-object is followed (:func:`bamboo.codemap.objects.follow`, on the records
+object is followed (:func:`bamboo.codemap.core.objects.follow`, on the records
 :mod:`bamboo.codemap.panda.objects` keeps) from the pair's caller into the
 pair's call, with its key (:data:`HISTORY_KEYS`), and ``can`` says it reaches
 the key the writer is handed:
@@ -140,7 +140,7 @@ writes there.
 
 **Not read.**  What the calls on the way down to the writer hand: the
 object is followed without the values calls hand
-(:data:`bamboo.codemap.objects.PREMISES` ``handed_values_not_read``), so a
+(:data:`bamboo.codemap.core.objects.PREMISES` ``handed_values_not_read``), so a
 branch a constant rules out there is read as one that runs.  A key
 the run holds by another name than the object's is tied to it only where a
 binding says so, and one way -- what a function is handed is not handed back
@@ -174,11 +174,11 @@ from typing import (
     cast,
 )
 
-from bamboo.codemap import callfacts, objects, pathcond, reach, values
-from bamboo.codemap import calls as C
-from bamboo.codemap import trace as trace_mod
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, objects, pathcond, reach, values
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import trace as trace_mod
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import (
     BIND_ALIAS,
     BIND_ELEMENT,
     BIND_FILL,
@@ -221,6 +221,12 @@ from bamboo.codemap.models import (
     RunStart,
     SourceModule,
 )
+from bamboo.codemap.core.reaching import (
+    reaching,
+    reaching_each,
+    reaching_end,
+    reaching_from,
+)
 from bamboo.codemap.panda import (
     flow,
     keycolumns,
@@ -232,7 +238,6 @@ from bamboo.codemap.panda import (
 )
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.recognizers import logfile
-from bamboo.codemap.reaching import reaching, reaching_each, reaching_end, reaching_from
 
 #: The tables PanDA keeps a subject's past values in, lower-cased, each with
 #: the subject it records: one row per change, stamped when it is written.
@@ -3728,7 +3733,7 @@ class _Reader:
         without: frozenset[tuple[str, int]] = frozenset(),
     ) -> Optional[list[_WayStep]]:
         """Each step the object takes from the caller's *start* to *holder* in *target*: bindings and calls, by the
-        states it is in (:func:`bamboo.codemap.objects.way_to`), from the first of *target*'s that reaches *holder*;
+        states it is in (:func:`bamboo.codemap.core.objects.way_to`), from the first of *target*'s that reaches *holder*;
         ``None`` where, with the bindings *without* names left out, a function on it does not take the object on."""
         into = self._reached(owner, start, handed, whole, without)
         if into is None:

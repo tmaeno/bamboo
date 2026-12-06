@@ -14,7 +14,7 @@ import textwrap
 
 import pytest
 
-from bamboo.codemap import pathcond
+from bamboo.codemap.core import pathcond
 from bamboo.codemap.panda import sql, sqleval, sqltext
 
 
@@ -1355,8 +1355,8 @@ def _run_sql(src: str, name: str = "f") -> list[str]:
 
 def _read_side(tmp_path, text: str) -> dict:
     """``sqlwrite.read_side`` over one module, ``pkg/db.py``, as a build reads it."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -1771,8 +1771,8 @@ def test_a_run_whose_where_names_nothing_still_reads_its_table_whichever_run_com
 
 def _corpus_executions(tmp_path, text: str, name: str) -> list:
     """``sql.executions`` of *name* in ``pkg/db.py``, through the module's own calls."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda.recognizers import sqlwrite
 
     root = tmp_path / "pkg"

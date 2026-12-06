@@ -1,8 +1,8 @@
-"""bamboo.codemap.astwalk: ast.walk held for each tree it is asked of."""
+"""bamboo.codemap.core.astwalk: ast.walk held for each tree it is asked of."""
 
 import ast
 
-from bamboo.codemap.astwalk import changing, derived, of_kinds, walk
+from bamboo.codemap.core.astwalk import changing, derived, of_kinds, walk
 
 SOURCE = """
 def f(a: int, b) -> dict:

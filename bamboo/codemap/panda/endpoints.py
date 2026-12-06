@@ -1,4 +1,4 @@
-"""The API's endpoints, and the statements reading rows each one's calls reach (:class:`~bamboo.codemap.models.Endpoint`).
+"""The API's endpoints, and the statements reading rows each one's calls reach (:class:`~bamboo.codemap.core.models.Endpoint`).
 
 The live-case harness's EP (to-map-33, 10-28; to-map-44, 10-31): a reader asking PanDA for an object's rows through
 its API, rather than the database, needs per endpoint the rows it reads -- their tables, the terms naming them, and
@@ -13,7 +13,7 @@ under ``"creds"``) -- and every public function defined in that module is a meth
 own globals: each name its ``"allowed_methods"`` lists, bound by the server's imports --
 ``panda/put_file_recovery_request`` is ``UserIF.put_file_recovery_request`` (:func:`_globals_routes`).
 
-From each, the reach record's closure (:meth:`~bamboo.codemap.reach.ReachGraph.closure`, as a mover's reach walks
+From each, the reach record's closure (:meth:`~bamboo.codemap.core.reach.ReachGraph.closure`, as a mover's reach walks
 it), and each read site whose statement a function of it holds -- placed by its anchor, so a method's owner spelled
 with or without its class does not matter -- with its read terms (:attr:`KeyFrom.reads`).  A statement past a hole of
 the closure is not there: :attr:`Endpoint.holes` says where one may be.
@@ -26,9 +26,9 @@ import logging
 import re
 from typing import TYPE_CHECKING, Callable, Iterator, Optional, cast
 
-from bamboo.codemap import callfacts, pathcond, reach
-from bamboo.codemap import calls as C
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, pathcond, reach
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core.models import (
     BIND_ALIAS,
     BIND_ELEMENT,
     BIND_FILL,
@@ -89,7 +89,7 @@ ASYNC = "async"
 
 
 #: The corpus's client of the API: the class and what each of its methods sends, as the server reads it back
-#: (:attr:`~bamboo.codemap.models.HeldThrough.gives`).  ``post``'s body is JSON, read back as it was sent but a tuple
+#: (:attr:`~bamboo.codemap.core.models.HeldThrough.gives`).  ``post``'s body is JSON, read back as it was sent but a tuple
 #: a list; ``get``'s query is text, cast to the parameter's annotated type; ``post_files`` sends a file's contents,
 #: not the value it is handed (a path).
 HTTP_CLIENT = "pandaserver/api/v1/http_client.py"

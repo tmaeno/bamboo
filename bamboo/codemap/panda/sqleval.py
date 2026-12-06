@@ -87,9 +87,9 @@ import re
 import string
 from typing import Callable, NamedTuple, Optional, cast
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.astwalk import derived, walk
-from bamboo.codemap.pathcond import positive
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.astwalk import derived, walk
+from bamboo.codemap.core.pathcond import positive
 
 HOLE = "\x00"
 MAX_ENVS = 512
@@ -359,7 +359,7 @@ class Cat:
 
 
 class Lst:
-    """A list; *spelled* where it is a display a route hands (:class:`bamboo.codemap.calls.Displayed`, read by
+    """A list; *spelled* where it is a display a route hands (:class:`bamboo.codemap.core.calls.Displayed`, read by
     :func:`from_py`): as many items as it holds, though none is read -- a list any operation makes, a loop's appends
     among them (one item for the passes), is not."""
 

@@ -21,9 +21,9 @@ import builtins
 import functools
 from typing import Callable, Iterator, NamedTuple, Optional, Sequence, cast
 
-from bamboo.codemap import evaluate
-from bamboo.codemap.astwalk import derived, walk
-from bamboo.codemap.reaching import reaching, reaching_exit
+from bamboo.codemap.core import evaluate
+from bamboo.codemap.core.astwalk import derived, walk
+from bamboo.codemap.core.reaching import reaching, reaching_exit
 
 
 def functions_with_owner(
@@ -1019,7 +1019,7 @@ def decided(test: ast.expr, values: dict[str, object], fixed: Optional[dict[str,
     """``True`` or ``False`` where *values* settle *test*, else :data:`UNDECIDED`.
 
     The test read by the one evaluator a run's reader reads it by
-    (:func:`bamboo.codemap.evaluate.truth`), its names holding *values*
+    (:func:`bamboo.codemap.core.evaluate.truth`), its names holding *values*
     -- the constants a caller hands a flag parameter, by its bare name --
     and the comparisons spelled in *fixed* holding what it says (by their
     text: ``newTaskStatus != taskOldStatus`` False after ``newTaskStatus =
@@ -2047,7 +2047,7 @@ def clause_binding(clause: ast.comprehension, name: str) -> Optional[Binding]:
 
 def held_at(func: ast.FunctionDef | ast.AsyncFunctionDef, name: str, at: ast.AST) -> Held:
     """What the local *name* holds where *at* reads it -- an ``if`` or ``while`` at its test: the bindings of it
-    that can reach the read (:func:`bamboo.codemap.reaching.reaching`, the function's entry among them).
+    that can reach the read (:func:`bamboo.codemap.core.reaching.reaching`, the function's entry among them).
 
     One binding of a literal reaching it is the value whatever ran before: ``isOK = True`` four lines above
     ``if not toSkip: if isOK:``.  A binding outside a loop around *at* is the value as long as nothing in the loop
@@ -2245,7 +2245,7 @@ def surviving_writes(
     within one of those shapes would keep a tuple-bound ``res`` alive against
     the assignment that replaced it.
 
-    Two steps.  :func:`~bamboo.codemap.reaching.reaching` follows the
+    Two steps.  :func:`~bamboo.codemap.core.reaching.reaching` follows the
     function the way it runs and keeps the writes that some path brings to
     the read with nothing overwriting them on the way; *rereads* add to what
     is there and overwrite nothing, *killers* overwrite and are never an

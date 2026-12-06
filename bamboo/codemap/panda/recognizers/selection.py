@@ -38,11 +38,16 @@ import hashlib
 import re
 from typing import Iterator, Optional
 
-from bamboo.codemap import callfacts, values
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import def_name
-from bamboo.codemap.models import Anchor, CoverageStat, FilterStageNode, SourceModule
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core import callfacts, values
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import def_name
+from bamboo.codemap.core.models import (
+    Anchor,
+    CoverageStat,
+    FilterStageNode,
+    SourceModule,
+)
+from bamboo.codemap.core.pathcond import (
     attach_parents,
     enclosing_function,
     functions_with_owner,

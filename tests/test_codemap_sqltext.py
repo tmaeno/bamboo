@@ -11,8 +11,8 @@ import ast
 
 import pytest
 
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import SourceModule
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import SourceModule
 from bamboo.codemap.panda import attribution, sql, sqltext
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -1553,7 +1553,7 @@ def test_unread_columns_are_stops_on_the_statement_and_not_on_the_rows_it_picks(
         "    self.cur.execute(sqlA, job.valuesMap())\n"
     )
     tree = ast.parse(source)
-    from bamboo.codemap.pathcond import attach_parents
+    from bamboo.codemap.core.pathcond import attach_parents
 
     attach_parents(tree)
     func = tree.body[0]

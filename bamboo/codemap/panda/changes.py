@@ -93,10 +93,10 @@ import weakref
 from collections import deque
 from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, cast
 
-from bamboo.codemap import callfacts, pathcond
-from bamboo.codemap.astwalk import derived, of_kinds
-from bamboo.codemap.calls import BUILTIN as BUILTIN_CLASS
-from bamboo.codemap.calls import (
+from bamboo.codemap.core import callfacts, pathcond
+from bamboo.codemap.core.astwalk import derived, of_kinds
+from bamboo.codemap.core.calls import BUILTIN as BUILTIN_CLASS
+from bamboo.codemap.core.calls import (
     UNPLACED_FORWARDED,
     UNPLACED_GETATTRIBUTE,
     UNPLACED_NO_INIT,
@@ -109,8 +109,8 @@ from bamboo.codemap.calls import (
     own_nodes,
     returns,
 )
-from bamboo.codemap.lowlink import Lowlink
-from bamboo.codemap.models import (
+from bamboo.codemap.core.lowlink import Lowlink
+from bamboo.codemap.core.models import (
     CHANGE_DELETE,
     CHANGE_ESCAPED,
     CHANGE_INNER,
@@ -122,7 +122,7 @@ from bamboo.codemap.models import (
 from bamboo.codemap.panda import flow, specwrites, sql
 
 if TYPE_CHECKING:
-    from bamboo.codemap.calls import Calls, Placed
+    from bamboo.codemap.core.calls import Calls, Placed
 
 #: :attr:`Change.name` where every name may be written.
 EVERY = "*"

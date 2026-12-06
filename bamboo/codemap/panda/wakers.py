@@ -4,23 +4,23 @@ ContentsFeeder takes a task at ``defined`` only when one of its datasets is ``de
 getDatasetsToFeedContents_JEDI's 130 reads ``(tabT.status=:ts_defined AND tabD.status IN (:dsStatus___in)) OR
 (...)``.  A task left at ``defined`` may never have been taken because nothing made its datasets so, and
 restartTasksForContentsUpdate_JEDI is what does, at 1844, for the tasks its 1830 selects at ``defined``.  Each of those
-facts was in the map -- the term in :attr:`~bamboo.codemap.models.ReadSiteNode.condition_trees`, the write in a
-junction's branch, where the write's key comes from in a :class:`~bamboo.codemap.models.KeyFrom` -- but nothing joined
+facts was in the map -- the term in :attr:`~bamboo.codemap.core.models.ReadSiteNode.condition_trees`, the write in a
+junction's branch, where the write's key comes from in a :class:`~bamboo.codemap.core.models.KeyFrom` -- but nothing joined
 them, so a reader asking why a row was not moved could name the mover and not what wakes it (the querier's ask, MV
 item 6 b of 10-25; tmaeno: "put it in the build", 10-30).
 
 For each pair ``S=V`` the statement selects, a term of a conjunction admitting ``V`` -- one every term on ``S`` of
 which can hold ``V``, the condition read as an ``any`` of ``all``s -- that tests another subject ``T`` for equality
 with settled values is asked of a row at ``V``; so is a plain conjunct on ``T``, which no tree holds --
-:attr:`~bamboo.codemap.models.ReadSiteNode.conditions` are the terms ``selects`` does not say -- but
-:attr:`~bamboo.codemap.models.ReadSiteNode.restricts` does: restartTasksForContentsUpdate_JEDI's 1830 asks
+:attr:`~bamboo.codemap.core.models.ReadSiteNode.conditions` are the terms ``selects`` does not say -- but
+:attr:`~bamboo.codemap.core.models.ReadSiteNode.restricts` does: restartTasksForContentsUpdate_JEDI's 1830 asks
 ``tabD.state=:dsState`` of every row, spelled as its pair ``JediDatasetSpec.state=mutable`` (the first build read
 the trees alone, and missed 88 such terms on 56 statements).  Each branch that can write one of those values to
-``T`` is a :class:`~bamboo.codemap.models.Waker`: one whose outcome states it, or a run-time one whose own frames
-do not rule it out (:func:`~bamboo.codemap.models.branch_excludes`, the rule ``strategy._reaching`` reads an
+``T`` is a :class:`~bamboo.codemap.core.models.Waker`: one whose outcome states it, or a run-time one whose own frames
+do not rule it out (:func:`~bamboo.codemap.core.models.branch_excludes`, the rule ``strategy._reaching`` reads an
 observed value by), and
-none whose object no row is written from (:attr:`~bamboo.codemap.models.Branch.off_row`) or whose writes leave its
-column as it was (:attr:`~bamboo.codemap.models.Branch.unchanged`).  Its ``keyed_by`` are the
+none whose object no row is written from (:attr:`~bamboo.codemap.core.models.Branch.off_row`) or whose writes leave its
+column as it was (:attr:`~bamboo.codemap.core.models.Branch.unchanged`).  Its ``keyed_by`` are the
 statements whose rows fill a key of the write holding the branch -- the KeyFroms with a ``rows`` source, and the
 branches at their ``writes`` lines, as the KeyFrom's docstring reads them -- and ``keyed_at`` the pairs one of those
 other than the statement itself selects as well, read through its ``crossing_selects`` for the write's function: the
@@ -32,10 +32,10 @@ task writes).
 selects from PRODSYS_COMM, ``comm_cmd IN (commandStatusMap().keys())``, and those rows are made by
 sendCommandTaskPanda's ``INSERT`` (4038), no branch: ``COMM_CMD`` takes its parameter ``comStr``, which
 TypicalWatchDogBase hands ``"finish"`` for the tasks getAchievedTasks_JEDI's 3297 selects.  So, given the corpus's
-calls, an ``INSERT`` of a reach record (:attr:`~bamboo.codemap.models.ReachNode.writes`) whose column is the term's is a
+calls, an ``INSERT`` of a reach record (:attr:`~bamboo.codemap.core.models.ReachNode.writes`) whose column is the term's is a
 waker of kind ``insert`` where it writes the value as a literal, or takes a parameter the function does not bind
-again and some route into it hands the value (:meth:`~bamboo.codemap.calls.Calls.route_constant`, as
-:attr:`~bamboo.codemap.models.KeyFrom.out_on` reads routes): ``routes`` are those, and a waker stated ``False`` holds
+again and some route into it hands the value (:meth:`~bamboo.codemap.core.calls.Calls.route_constant`, as
+:attr:`~bamboo.codemap.core.models.KeyFrom.out_on` reads routes): ``routes`` are those, and a waker stated ``False`` holds
 the routes whose constant is not known.  Its ``keyed_by`` are the statements whose rows the function's other
 parameter columns come from on those routes: the ``rows`` sources of the function's KeyFroms that read such a
 parameter, each whose ``via`` ends with a route's calls, outward-in -- 3297 for ``COMM_TASK``'s ``jediTaskID`` on the
@@ -66,8 +66,8 @@ from typing import (
     cast,
 )
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.models import (
     BORN_AFTER,
     BORN_DEFAULT,
     BORN_NOT,
@@ -90,7 +90,7 @@ from bamboo.codemap.models import (
 )
 
 if TYPE_CHECKING:
-    from bamboo.codemap.calls import Calls
+    from bamboo.codemap.core.calls import Calls
 
 # A condition whose ``any`` of ``all``s grows past this many conjunctions is read whole: each of its terms is taken as
 # asked of every pair.  None does on pin m.
@@ -333,7 +333,7 @@ class _Inserts:
         """``(owner, line, stated, routes, keyed_by, routes_none, keyed_stops, keyed_fields)`` for each ``INSERT``
         that can give
         *subject* the *value*: a literal's on every route into its function, and where none is placed, why
-        (:attr:`~bamboo.codemap.models.Waker.routes_none`)."""
+        (:attr:`~bamboo.codemap.core.models.Waker.routes_none`)."""
         cls, _, attr = subject.partition(".")
         out = []
         for table in self.tables.get(cls) or {cls.lower()}:
@@ -398,7 +398,7 @@ class _Inserts:
         """``([(chain, {parameter: constant})], parameters, stops)`` for the reach node's function, read once."""
         if node.owner in self.held:
             return self.held[node.owner]
-        from bamboo.codemap.calls import UNSET, Target
+        from bamboo.codemap.core.calls import UNSET, Target
 
         self.held[node.owner] = None
         file = node.owner.split("::")[0]
@@ -497,7 +497,7 @@ class _Inserts:
         handed in on *route* -- each call a way went through, the last first, the route's as far as both go (any
         caller's past the route) --, a statement's rows by its name, a caller's parameter through that caller's
         ParameterFrom on the rest of the route, an object by the row a row read filled it from (a change
-        :data:`~bamboo.codemap.models.CHANGE_ROW`), up to :data:`HANDED_HOPS` callers out; and where a ParameterFrom
+        :data:`~bamboo.codemap.core.models.CHANGE_ROW`), up to :data:`HANDED_HOPS` callers out; and where a ParameterFrom
         gives no way there, its stops, said with the function and the parameter.  Each hop's steps are carried
         (*tail*: what the hops after it take of the value, ``.target_id`` of cancel_target's
         ``int(step_spec.target_id)``); where a way ends at an object a row filled through a step, *fields* gets, by
@@ -626,7 +626,7 @@ def _admits(term: ConditionNode, value: str) -> bool:
 
 # -- a row born taken ----------------------------------------------------------- #
 
-#: The database's clocks, as a :class:`~bamboo.codemap.models.ConditionValue`'s ``base`` names them.
+#: The database's clocks, as a :class:`~bamboo.codemap.core.models.ConditionValue`'s ``base`` names them.
 _DATABASE_CLOCKS = ("CURRENT_DATE", "SYSDATE", "CURRENT_TIMESTAMP", "SYSTIMESTAMP")
 #: Python's, by what the call resolves to, as the base names them.
 _PYTHON_CLOCKS = ("naive_utcnow", "datetime.utcnow", "datetime.now")

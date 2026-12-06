@@ -80,8 +80,8 @@ import ast
 from collections import OrderedDict
 from typing import Collection, Iterator, Optional, Sequence
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.astwalk import walk
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.astwalk import walk
 
 #: The nodes whose body is a scope of its own.
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)

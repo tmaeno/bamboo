@@ -9,15 +9,15 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import pathcond, reach
-from bamboo.codemap.gates import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core.gates import (
     guard_fields_are_read,
     guard_parameters_are_read,
     runnable_fields_are_read,
 )
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     Anchor,
     Branch,
     FieldFrom,

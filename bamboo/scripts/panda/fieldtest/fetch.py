@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from bamboo.codemap import store
+from bamboo.codemap.core import store
 from bamboo.scripts.panda.fieldtest.run import FieldTestError, load_case, sha256
 from bamboo.utils import panda_client as PC
 

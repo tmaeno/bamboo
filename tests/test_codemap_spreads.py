@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 
-from bamboo.codemap.models import SPREAD_EVERY, SourceModule
+from bamboo.codemap.core.models import SPREAD_EVERY, SourceModule
 from bamboo.codemap.panda.spreads import spread_sets
 
 # JobSpec's own shapes (pin s): __init__ over _attributes, __setattr__ writing its caller's name, pack through locals

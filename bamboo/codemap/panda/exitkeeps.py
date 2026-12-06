@@ -1,5 +1,5 @@
 """What each exit of a function keeps a run from: the junction arms, the prints and the calls into arms a run leaving
-there can no longer reach, and could have reached had it gone on past it (:class:`~bamboo.codemap.models.ExitKeeps`);
+there can no longer reach, and could have reached had it gone on past it (:class:`~bamboo.codemap.core.models.ExitKeeps`);
 and what a run reaching each exit, or falling off a body's end, passed on every way there.
 
 A reader of a pass that ran none of a junction's arms has two reasons to tell apart: the pass left by an exit before
@@ -8,21 +8,21 @@ the function's own ``return``, ``raise``, ``continue`` and ``break`` statements;
 question on the flow the map reads values by (:func:`bamboo.codemap.panda.flow.kept_from`) -- a ``return`` or a
 raise over the call's pass, a ``continue`` or a ``break`` over one turn of its loop -- and over one turn of each loop
 holding it, for a reader whose pass is one turn of the loop its entry row's print is in (each print's loops are said
-too, :class:`~bamboo.codemap.models.PrintLoops`).
+too, :class:`~bamboo.codemap.core.models.PrintLoops`).
 
 A reader of a pass that stopped printing asks the other side: which way out did it take?  Each exit says the prints
 on every way from the entry to it (mustprints' rule: no way there passes none of them) and the callees every way, or
 some way, runs a call of; each turn of a loop holding it the same from the turn's start, with the print holes holding
-the loop's target (:class:`~bamboo.codemap.models.TargetName`) -- the row key a turn's lines carry; the ``if`` it sits
+the loop's target (:class:`~bamboo.codemap.core.models.TargetName`) -- the row key a turn's lines carry; the ``if`` it sits
 under; and, for a raise, the handler of its own function catching it.  The ends a run falls off with no exit
-statement are read the same way (:class:`~bamboo.codemap.models.FallOff`), so every way a pass or a turn ends is a
+statement are read the same way (:class:`~bamboo.codemap.core.models.FallOff`), so every way a pass or a turn ends is a
 record; a loop's turn ends at its body's end too.  A turn's prints on every way are the entry's that its body holds:
 every way from the entry to a point in the body passes the turn's start, and a way from the start skipping a print,
 prefixed by the entry's way to the start, would skip it from the entry.  A callee is read per turn: its call before
 the loop is on every way from the entry, not from the turn's start.
 
 The functions read are those holding an arm (located as :mod:`mustprints` locates a branch's statements) or a print
-(:class:`~bamboo.codemap.models.FunctionPrintsNode`); every exit of each is listed, keeping a run from nothing or not.
+(:class:`~bamboo.codemap.core.models.FunctionPrintsNode`); every exit of each is listed, keeping a run from nothing or not.
 A call into arms is an edge of the reach record whose callee holds an arm -- the function the record places an arm's
 line in -- or reaches one through the record's edges.  The flow is path-insensitive: every branch both ways, every
 loop any number of times; an exception out of a call is not an exit -- any call may raise one --, and a reader whose
@@ -39,10 +39,10 @@ from typing import NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel
 
-from bamboo.codemap import callfacts, pathcond, reach
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import def_name, own_nodes
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, pathcond, reach
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import def_name, own_nodes
+from bamboo.codemap.core.models import (
     TURN_ENDS_LOOP,
     TURN_ENDS_TURN,
     ChangePoint,
@@ -62,8 +62,8 @@ from bamboo.codemap.models import (
     TurnKeeps,
     TurnRun,
 )
+from bamboo.codemap.core.reaching import catches_all, reaching
 from bamboo.codemap.panda import flow, mapentries, mustprints, sql
-from bamboo.codemap.reaching import catches_all, reaching
 
 logger = logging.getLogger(__name__)
 
@@ -95,9 +95,9 @@ class _Function:
 def attach(
     fragment: MapFragment, modules: Sequence[SourceModule], record: Optional[reach.ReachGraph] = None, calls=None
 ) -> int:
-    """Fill *fragment*'s :attr:`~bamboo.codemap.models.MapFragment.exit_keeps`,
-    :attr:`~bamboo.codemap.models.MapFragment.print_loops`, :attr:`~bamboo.codemap.models.MapFragment.fall_offs` and
-    :attr:`~bamboo.codemap.models.MapFragment.loop_targets`; the calls into arms from *record*, none without it.
+    """Fill *fragment*'s :attr:`~bamboo.codemap.core.models.MapFragment.exit_keeps`,
+    :attr:`~bamboo.codemap.core.models.MapFragment.print_loops`, :attr:`~bamboo.codemap.core.models.MapFragment.fall_offs` and
+    :attr:`~bamboo.codemap.core.models.MapFragment.loop_targets`; the calls into arms from *record*, none without it.
     *calls*, the corpus's, resolves the classes a caught raise's handler tests (:func:`_class_arms`), none without
     it.  Returns how many exits keep a run from an arm."""
     trees = {module.rel_path: module.tree for module in modules}
@@ -125,12 +125,12 @@ def attach(
 
 
 def attach_turn_runs(fragment: MapFragment, modules: Sequence[SourceModule], calls, reader=None) -> int:
-    """Fill each loop's :attr:`~bamboo.codemap.models.LoopTarget.keyed_runs`: the calls in a turn into functions
-    whose run is keyed by what the call hands them of the turn's value (:class:`~bamboo.codemap.models.TurnRun`).
+    """Fill each loop's :attr:`~bamboo.codemap.core.models.LoopTarget.keyed_runs`: the calls in a turn into functions
+    whose run is keyed by what the call hands them of the turn's value (:class:`~bamboo.codemap.core.models.TurnRun`).
     Read after the runs are (:func:`bamboo.codemap.panda.runs.attach` keys them by parameters); *reader*, the value
     reader the guards were read with (:func:`bamboo.codemap.panda.heldfrom.value_reader`), reads what a call's value the
     turn binds is (:func:`_admitted`), none without it.  Returns how many loops have one."""
-    from bamboo.codemap.setters import Setters
+    from bamboo.codemap.core.setters import Setters
 
     trees = {module.rel_path: module.tree for module in modules}
     # By the function's file and first line: a call's target and the prints' owner spell the function apart.
@@ -207,7 +207,7 @@ class _TurnWalk:
 
 class _Held(NamedTuple):
     """What a parameter holds of the turn: the turn's expression as its code spells it, and the loop target's
-    expression it equals where the ways say so (:attr:`~bamboo.codemap.models.TurnRun.same_as`), else ``None``."""
+    expression it equals where the ways say so (:attr:`~bamboo.codemap.core.models.TurnRun.same_as`), else ``None``."""
 
     text: str
     same: Optional[str] = None
@@ -342,7 +342,7 @@ def _turn_runs(loop: ast.AST, names: set[str], file: str, func: ast.AST, turns: 
     (:func:`_handed_on`).  *names*: the turn's (:func:`_turn_names`), each where it holds the turn's value at the call
     (:class:`_TurnHeld`); a value of another name the body binds by a call is the turn's where its ways say so
     (:func:`_admitted`)."""
-    from bamboo.codemap.calls import bind
+    from bamboo.codemap.core.calls import bind
 
     inside = {id(one) for one in walk(loop)}
     bound = {
@@ -504,7 +504,7 @@ def _handed_on(
     (*chain*: each function's file and line).  A chain read off holds only where nothing on a way to its read may
     change it (:func:`_changed_before`).  TaskBuffer.isValidMergeJob hands pandaID and jediTaskID to the proxy's
     isValidMergeJob, whose run is keyed by them; *route* is the calls the value went through, in its order."""
-    from bamboo.codemap.calls import bind
+    from bamboo.codemap.core.calls import bind
 
     func = target.func
     callee, runs = turns.keyed.get((target.file, getattr(func, "lineno", 0)), ("", []))
@@ -637,7 +637,7 @@ def _spelled(value: ast.expr, root: str, given: str) -> str:
 def _changed_before(file: str, func: ast.AST, chain: ast.expr, node: ast.AST, setters) -> bool:
     """Whether something in *func* may change the chain *chain* (``taskSpec.jediTaskID``) on a way to *node*: a
     statement assigning it or a part of it (:func:`pathcond.chain_writes`), or a call on its root or handed it that is
-    not placed or assigns its attribute (:meth:`bamboo.codemap.setters.Setters.on`)."""
+    not placed or assigns its attribute (:meth:`bamboo.codemap.core.setters.Setters.on`)."""
     statement = node if isinstance(node, ast.stmt) else next(
         (one for one in pathcond.ancestors(node) if isinstance(one, ast.stmt)), None
     )
@@ -797,7 +797,7 @@ def _reaching(holding: set[str], callers: dict[str, set[str]]) -> set[str]:
 
 def _writers(fragment: MapFragment, trees: dict[str, ast.AST], record: reach.ReachGraph) -> set[str]:
     """The reach record's owners of the functions a table's INSERT, UPDATE or DELETE is in
-    (:attr:`~bamboo.codemap.models.EntityNode.created_by`, ``updated_by``, ``deleted_by``)."""
+    (:attr:`~bamboo.codemap.core.models.EntityNode.created_by`, ``updated_by``, ``deleted_by``)."""
     named = {
         owner for entity in fragment.entities for owner in (*entity.created_by, *entity.updated_by, *entity.deleted_by)
     }
@@ -1166,7 +1166,7 @@ def _literals_on(way: Sequence[ast.stmt]) -> dict[str, object]:
 def _class_arms(file: str, node: ast.AST, handler: ast.ExceptHandler, calls) -> dict[int, bool]:
     """The ``if``s of *handler* whose test of the caught exception's class the class *node* raises decides, by ``id``,
     with the arm it takes: ``type(e) == C`` / ``is C`` / ``in (C, ...)`` (and their negations) by whether the raised
-    class is C, both resolved to their definitions (:meth:`~bamboo.codemap.calls.Types.class_named`, a class
+    class is C, both resolved to their definitions (:meth:`~bamboo.codemap.core.calls.Types.class_named`, a class
     outside the corpus by its module and name); ``isinstance(e, C)`` true where C is in the raised class's lineage,
     false only where C is a corpus class and the raised class is defined outside it (an outside class cannot derive
     from a corpus one).  ContentsFeeder 415's ``raise Interaction.JEDIFatalError(...)`` takes 457's ``if type(e) ==
@@ -1437,7 +1437,7 @@ def _after_handler(
 def _handled_by(
     functions: dict[int, _Function], found: list[ExitKeeps], ends: list[FallOff], record: reach.ReachGraph, calls=None
 ) -> None:
-    """Fill each caught raise's :attr:`~bamboo.codemap.models.ExitKeeps.handled_by`: the functions its handler calls on
+    """Fill each caught raise's :attr:`~bamboo.codemap.core.models.ExitKeeps.handled_by`: the functions its handler calls on
     every way through its body that print on every way through themselves -- every end of theirs (a ``return``, a
     raise no handler of theirs catches, a fall off the body) has the print before it, or, where no one print does,
     has one of their prints before it."""
@@ -1555,7 +1555,7 @@ def _tests(node: ast.stmt, ran: bool = False, within: Optional[ast.AST] = None) 
 
 
 def attach_print_tests(function_prints: Sequence[FunctionPrintsNode], modules: Sequence[SourceModule]) -> int:
-    """Fill each print's :attr:`~bamboo.codemap.models.PrintStatement.tests`: every ``if`` of its function whose branch
+    """Fill each print's :attr:`~bamboo.codemap.core.models.PrintStatement.tests`: every ``if`` of its function whose branch
     holds it, outermost first (:func:`_tests`), the statement located as the loop prints locate it
     (:func:`mustprints._statement_at`).  Returns how many prints an ``if`` holds."""
     trees = {module.rel_path: module.tree for module in modules}
@@ -1666,7 +1666,7 @@ def _exception_class(file: str, expression: ast.expr, calls) -> Optional[tuple]:
 
 def _derives(raised: tuple, tested: tuple, calls) -> Optional[bool]:
     """Whether *raised* is *tested* or derives from it: a builtin by Python's own classes; a corpus class through its
-    lineage (:meth:`~bamboo.codemap.calls.Types.lineage`), false where every base outside the corpus it reaches is a
+    lineage (:meth:`~bamboo.codemap.core.calls.Types.lineage`), false where every base outside the corpus it reaches is a
     builtin none of which derives from *tested*; a class of a library only where it is *tested* (``None`` else -- its
     bases are not read)."""
     if _same_class(raised, tested):

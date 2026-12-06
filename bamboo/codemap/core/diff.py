@@ -28,7 +28,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
-from bamboo.codemap.models import MAP_NODE_GROUPS, MapFragment
+from bamboo.codemap.core.models import MAP_NODE_GROUPS, MapFragment
 from bamboo.models.graph_element import NodeType
 
 # Keyed off the enum rather than spelled out, because spelling them out is how

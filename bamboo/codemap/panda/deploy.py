@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
-from bamboo.codemap.models import (
+from bamboo.codemap.core.models import (
     SERVICE_ROUTED,
     SERVICE_STARTED_IN,
     SOURCE_TAKEN,
@@ -35,8 +35,8 @@ from bamboo.codemap.panda import endpoints, streamfiles
 from bamboo.codemap.panda.recognizers.logfile import SERVICE_PACKAGES
 
 if TYPE_CHECKING:
-    from bamboo.codemap import reach
-    from bamboo.codemap.calls import Calls
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.calls import Calls
 
 #: Where the corpus keeps its templates, and its systemd units' (pyproject: installed under ``etc/systemd/system``).
 TEMPLATES = streamfiles.TEMPLATES

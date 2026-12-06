@@ -40,10 +40,10 @@ import ast
 import re
 from typing import Any, Callable, Iterator, NamedTuple, Optional, Sequence, cast
 
-from bamboo.codemap import callfacts, evaluate, pathcond, values
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import def_name, def_named
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, evaluate, pathcond, values
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import def_name, def_named
+from bamboo.codemap.core.models import (
     KEY_ROWS,
     Accumulation,
     Anchor,
@@ -62,16 +62,7 @@ from bamboo.codemap.models import (
     SourceModule,
     SubjectNode,
 )
-from bamboo.codemap.panda import rowcounts, sql
-from bamboo.codemap.panda.attribution import (
-    NOT_A_SPEC,
-    UNRESOLVED_CLASS,
-    SpecAttributor,
-    class_bases,
-)
-from bamboo.codemap.panda.recognizers.alias import find_aliases, setters_of
-from bamboo.codemap.panda.recognizers.selection import log_level
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core.pathcond import (
     arm_condition,
     assigned_expressions,
     assigned_targets,
@@ -88,6 +79,15 @@ from bamboo.codemap.pathcond import (
     reaching_values,
     targets_of,
 )
+from bamboo.codemap.panda import rowcounts, sql
+from bamboo.codemap.panda.attribution import (
+    NOT_A_SPEC,
+    UNRESOLVED_CLASS,
+    SpecAttributor,
+    class_bases,
+)
+from bamboo.codemap.panda.recognizers.alias import find_aliases, setters_of
+from bamboo.codemap.panda.recognizers.selection import log_level
 
 SLICE_NAME = "progress"
 
@@ -733,7 +733,7 @@ def _resolve(
     The rung that needs stating is the one for a bare name.  A local is resolved
     by reaching definitions -- every one that reaches the write, a binding that
     settles nothing read as the right-hand side it binds is read
-    (:func:`~bamboo.codemap.pathcond.reaching_values`) -- and, where none
+    (:func:`~bamboo.codemap.core.pathcond.reaching_values`) -- and, where none
     settles, becomes ``runtime(<name>)`` -- **not** ``passthrough(<name>)``.  ``passthrough(X)`` claims the value lives
     in X and the backward walk continues there, which is only true when X is a
     qualified field name: a spec attribute, or a table column.  A local variable

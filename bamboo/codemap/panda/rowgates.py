@@ -13,21 +13,21 @@ job into ``jobsActive4`` only where that ``DELETE`` removed a row::
         self.cur.execute(sql2 + comment, job.valuesMap())   # INSERT INTO jobsActive4
 
 So the arm writes the job only where its row held ``assigned`` or ``defined``: the gating statement's term on the
-column the arm writes is the arm's :attr:`~bamboo.codemap.models.Branch.row_precondition`, as a statement testing the
+column the arm writes is the arm's :attr:`~bamboo.codemap.core.models.Branch.row_precondition`, as a statement testing the
 column it writes gives one.
 
 **The gate.**  A ``DELETE`` or an ``UPDATE`` whose row count a test reads (:mod:`rowcounts`), the write running only
 on the side of the test that says the statement changed a row -- inside it, or after an ``if`` whose other side
 leaves (``resetJob``'s ``if retD != 1: return``).  Its terms are the ones written on every way it runs.  One written,
 or its binds filled, only under tests of the function the statement does not run under holds where they do: the arm
-gets it as :attr:`~bamboo.codemap.models.Branch.row_precondition_when`.  ``archiveJob`` deletes from ``jobsDefined4``
+gets it as :attr:`~bamboo.codemap.core.models.Branch.row_precondition_when`.  ``archiveJob`` deletes from ``jobsDefined4``
 where the job is ``assigned`` or ``defined`` under ``if fromJobsDefined or fromJobsWaiting``, filling the binds under
 ``if fromJobsDefined``, and from ``jobsActive4`` by ``PandaID`` alone else.
 
 **The same row.**  The gate names its row by a value its key's bind is filled with, and the arm's object is that row's
 when the value is the object's own attribute of that name (``job.PandaID``), or the value the statement whose rows
 filled the object was keyed by (``resetJob`` makes ``job`` from the row it selects by ``pandaID``, then deletes by
-``pandaID``: the object's :class:`~bamboo.codemap.models.WriteFrom` says which statement's rows filled it).
+``pandaID``: the object's :class:`~bamboo.codemap.core.models.WriteFrom` says which statement's rows filled it).
 """
 
 from __future__ import annotations
@@ -36,10 +36,10 @@ import ast
 import re
 from typing import NamedTuple, Optional, Sequence
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import pathcond, values
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import pathcond, values
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import (
     KEY_ROWS,
     ROWS_ONE,
     ROWS_SOME,
@@ -48,16 +48,16 @@ from bamboo.codemap.models import (
     SourceModule,
     WriteFrom,
 )
-from bamboo.codemap.panda import rowcounts, sql, sqltext
-from bamboo.codemap.panda.attribution import SpecAttributor
-from bamboo.codemap.panda.recognizers import sqlwrite
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core.pathcond import (
     attach_parents,
     functions_with_owner,
     path_condition,
     site_of,
     targets_of,
 )
+from bamboo.codemap.panda import rowcounts, sql, sqltext
+from bamboo.codemap.panda.attribution import SpecAttributor
+from bamboo.codemap.panda.recognizers import sqlwrite
 
 #: What a side of a row-count test says where the statement changed a row.
 _CHANGED = frozenset({ROWS_SOME, ROWS_ONE})

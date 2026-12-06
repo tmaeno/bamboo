@@ -6,9 +6,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import (
     Anchor,
     ConditionNode,
     ConditionReading,
@@ -128,7 +128,7 @@ def test_a_literal_insert_wakes_on_every_route_into_its_function_and_says_why_no
 
 def test_a_born_waker_with_no_route_says_why(tmp_path: Path) -> None:
     """A born insert in a function no call reaches (the insert test's ``kill_one``): no route, and why."""
-    from bamboo.codemap.models import WrittenValue as Written
+    from bamboo.codemap.core.models import WrittenValue as Written
     from tests.test_codemap_wakers_insert import _corpus, _poll, _report
 
     _modules, calls = _corpus(tmp_path)

@@ -1,11 +1,11 @@
 """Files one function writes into a directory and another lists by a pattern holding their names -- a channel
-between two processes the calls do not show (:class:`~bamboo.codemap.models.FileChannel`).
+between two processes the calls do not show (:class:`~bamboo.codemap.core.models.FileChannel`).
 
 ``file_server_api.put_file_recovery_request`` writes ``f"{panda_config.cache_dir}/recov.{str(uuid.uuid4())}"`` and
 ``recover_lost_files_daemon.main`` lists ``panda_config.cache_dir + "/" + prefixEVP + "*"`` (``prefixEVP =
 "recov."``) and hands each file to ``RecoverLostFilesCore.main``: the daemon's run starts where the API's ended.
 
-Each side's path is read as pieces (:class:`~bamboo.codemap.models.PathPiece`): the text the code spells, a
+Each side's path is read as pieces (:class:`~bamboo.codemap.core.models.PathPiece`): the text the code spells, a
 configuration value (:data:`callfacts.CONFIGURATION`, spelled through the module's imports), and a hole for anything
 else -- a name followed to each of its bindings that can reach the call (in the function, then the functions and the
 module around it), each a spelling of its own.  A pair is a channel where both start from one configuration value and
@@ -20,9 +20,9 @@ import fnmatch
 import re
 from typing import TYPE_CHECKING, Iterable, Optional
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.calls import def_name, own_nodes
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.calls import def_name, own_nodes
+from bamboo.codemap.core.models import (
     PIECE_CONFIG,
     PIECE_HOLE,
     PIECE_TEXT,
@@ -30,10 +30,14 @@ from bamboo.codemap.models import (
     PathPiece,
     SourceModule,
 )
-from bamboo.codemap.pathcond import bindings, functions_with_owner, reaching_definitions
+from bamboo.codemap.core.pathcond import (
+    bindings,
+    functions_with_owner,
+    reaching_definitions,
+)
 
 if TYPE_CHECKING:
-    from bamboo.codemap.calls import Types
+    from bamboo.codemap.core.calls import Types
 
 #: The calls that write a file by a path, and which positional argument the path is: a copy's or a move's target.
 WRITE_CALLS = {

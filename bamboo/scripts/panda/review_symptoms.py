@@ -36,11 +36,11 @@ from typing import Optional
 
 import click
 
-from bamboo.codemap.lookup import CodeMap
+from bamboo.codemap.core.lookup import CodeMap
 
 
 async def _vocabulary(map_id: str, dump: Path) -> list[dict]:
-    from bamboo.codemap.store import load_dump
+    from bamboo.codemap.core.store import load_dump
 
     terms = await CodeMap(load_dump(dump), map_id=map_id).vocabulary()
     # Sorted by key so the draw depends on the map's content and not on the

@@ -6,24 +6,24 @@ answer: the adder's ``process_job_report`` reaches 426 functions with 239
 holes, and a hole may be where the column is set.  Asked of the object the
 run holds, only the holes that object reaches count -- so the question is
 followed with the object, through the names that hold it, the calls it is
-handed to and the containers it is put in (:func:`bamboo.codemap.objects.follow`).
+handed to and the containers it is put in (:func:`bamboo.codemap.core.objects.follow`).
 
 This module records, once per function, what that following reads:
 
-* :class:`~bamboo.codemap.models.PathAssign` -- a column of a spec assigned
+* :class:`~bamboo.codemap.core.models.PathAssign` -- a column of a spec assigned
   on a path (``self.job.jobStatus = "failed"``); a write whose name is
   computed, with the role :mod:`specwrites` gives it;
-* :class:`~bamboo.codemap.models.PathBinding` -- a name holding what a path
+* :class:`~bamboo.codemap.core.models.PathBinding` -- a name holding what a path
   holds: ``job = self.job``, ``for job in jobs``, ``jobs.append(job)``,
   ``self.job = job``, ``x = f(...)``, ``return job``;
-* :class:`~bamboo.codemap.models.CallBinding` -- a path a call hands on and
+* :class:`~bamboo.codemap.core.models.CallBinding` -- a path a call hands on and
   the parameter that takes it, the receiver as ``self``; a hole's own.
 
 A path is rooted at a name of the function -- a parameter, ``self``, a local
 -- so a module's logger or a class read for its methods is not one --, and
 is kept however long it is: a statement's paths are as long as its source,
 and how far an object is followed is follow's to say
-(:data:`bamboo.codemap.objects.MAX_PARTS`).  A local name bound at two or
+(:data:`bamboo.codemap.core.objects.MAX_PARTS`).  A local name bound at two or
 more statements is a name for each, ``res@96`` and ``res@472`` -- a
 parameter's entry is one, under its bare name --, and a use is the ones
 that reach it (:class:`_Versions`); a field and what a
@@ -76,7 +76,7 @@ an outside call (``copy.copy(job)`` is a new object).  Iterating a dict
 gives its keys, but ``for k in d`` is read as d's values (more, not less).
 
 :meth:`_Reader.writes` adds the statements that write rows
-(:class:`~bamboo.codemap.models.DbWrite`): each written column's value as a
+(:class:`~bamboo.codemap.core.models.DbWrite`): each written column's value as a
 path or another value, the keys of the row, and whether the bind map is the
 whole of one object (``job.valuesMap()``) -- read at each call that runs the
 statement, the calls with the same values and keys one write.  A spec's
@@ -93,7 +93,7 @@ with the maps it stores, as a run's at its calls, and where they are a
 write another run of the function makes too, they are that write, at both
 lines.  A runner call whose statement is not read and is an element of a
 container, no text the function builds (:func:`_drawn`), is the database
-where :func:`bamboo.codemap.objects.follow` carries its statement to where
+where :func:`bamboo.codemap.core.objects.follow` carries its statement to where
 a callee stores one in a container it was handed (:func:`_puts`):
 ``bulk_insert_new_jobs`` runs, after all its jobs, what each
 ``insertNewJob`` put (:data:`RUNS_DEFERRED`).  The
@@ -109,9 +109,9 @@ import ast
 import re
 from typing import NamedTuple, Optional, cast
 
-from bamboo.codemap import callfacts, pathcond, reach
-from bamboo.codemap import calls as C
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, pathcond, reach
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core.models import (
     BIND_ALIAS,
     BIND_ELEMENT,
     BIND_FILL,
@@ -126,14 +126,20 @@ from bamboo.codemap.models import (
     SourceModule,
     WrittenValue,
 )
-from bamboo.codemap.objects import RETURN, ObjectReach, _under, follow, table_classes
+from bamboo.codemap.core.objects import (
+    RETURN,
+    ObjectReach,
+    _under,
+    follow,
+    table_classes,
+)
 from bamboo.codemap.panda import mapentries, order, specwrites, sql, sqleval, sqltext
 from bamboo.codemap.panda.recognizers import progress
 
 
 def column_classes(tables: dict[str, Optional[str]]) -> frozenset[str]:
     """The classes whose columns an assignment is kept for: each spec class a table holds (*tables*, as
-    :func:`~bamboo.codemap.objects.table_classes` reads them).  Until RNW it was JobSpec, JediTaskSpec and FileSpec
+    :func:`~bamboo.codemap.core.objects.table_classes` reads them).  Until RNW it was JobSpec, JediTaskSpec and FileSpec
     by hand (tmaeno, 10-18: D1), so a made of another spec class found no assignment in the record."""
     return frozenset(cls for cls in tables.values() if cls)
 

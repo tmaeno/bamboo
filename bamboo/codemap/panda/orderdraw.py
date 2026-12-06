@@ -1,4 +1,4 @@
-"""The random draws that decide the order of a container a function builds: :class:`~bamboo.codemap.models.OrderDraw`.
+"""The random draws that decide the order of a container a function builds: :class:`~bamboo.codemap.core.models.OrderDraw`.
 
 The querier's BB-5 (P61, NT-ready-late 2): ``_make_dicts_tasks_datasets_with_unprocessed_inputs`` builds the task
 list ``jedi_task_id_list`` (1925) by picking one task from each group in turn (2034), the groups in an order
@@ -36,11 +36,11 @@ from __future__ import annotations
 import ast
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import MapFragment, OrderDraw
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import MapFragment, OrderDraw
+from bamboo.codemap.core.reaching import reaching
 from bamboo.codemap.panda import heldfrom, mustprints
-from bamboo.codemap.reaching import reaching
 
 #: The calls of the ``random`` module that draw.
 _DRAWS = frozenset(

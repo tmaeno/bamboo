@@ -34,8 +34,8 @@ from typing import Optional
 
 import click
 
-from bamboo.codemap import reading as reading_mod
-from bamboo.codemap.models import JunctionNode
+from bamboo.codemap.core import reading as reading_mod
+from bamboo.codemap.core.models import JunctionNode
 
 logger = logging.getLogger(__name__)
 

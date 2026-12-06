@@ -28,7 +28,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from bamboo.codemap import store
+from bamboo.codemap.core import store
 
 #: the history PanDA keeps, per subject: base_module.py recordStatusChange writes jobs_StatusLog (jobStatus),
 #: record_task_status_change writes TASKS_STATUSLOG (status) -- the two bamboo.querier.parts names too

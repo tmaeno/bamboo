@@ -213,10 +213,10 @@ class Setupper:
 def _hrs_sorts(tmp_path, vias):
     """Build HRS_FILES as the build reads it, one KeyFrom with a kept hop per *via* (``[(function, snippet), ...]``
     placed at the snippet's line), run keptsorts.attach, and give each hop's sorts."""
-    from bamboo.codemap import calls as calls_mod
-    from bamboo.codemap import reach
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import KeptHop, KeyFrom, MapFragment, SourceModule
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import reach
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import KeptHop, KeyFrom, MapFragment, SourceModule
     from bamboo.codemap.panda import keptsorts
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
 

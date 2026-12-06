@@ -26,9 +26,9 @@ import ast
 import re
 from typing import Callable, Iterable, Optional
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import (
     LOCK_NOWAIT,
     LOCK_SKIP_LOCKED,
     LOCK_WAIT,
@@ -132,7 +132,7 @@ def _around(statement: ast.stmt, begins: list[ast.stmt], ends: list[ast.stmt]) -
 
 def lock_of(text: str) -> tuple[str, list[str], str, Optional[int]]:
     """``(verb, tables, lock, seconds)`` of the statement *text*: what it does, the tables whose rows it locks, how
-    it waits for a lock another transaction holds (:data:`bamboo.codemap.models.LOCK_WAIT` and the rest; empty where
+    it waits for a lock another transaction holds (:data:`bamboo.codemap.core.models.LOCK_WAIT` and the rest; empty where
     it takes none), and ``WAIT n``'s n."""
     plain = _COMMENT.sub(" ", text).upper()
     for verb, read_tables in (

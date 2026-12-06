@@ -42,20 +42,20 @@ import ast
 import re
 from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Union, cast
 
-from bamboo.codemap import callfacts, pathcond
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, pathcond
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import (
     NONE_ADMITS,
     NONE_EXCLUDES,
     NONE_UNANNOTATED,
     ConditionValue,
     HandedParameter,
 )
-from bamboo.codemap.pathcond import single_definition
-from bamboo.codemap.reaching import reaching
+from bamboo.codemap.core.pathcond import single_definition
+from bamboo.codemap.core.reaching import reaching
 
 if TYPE_CHECKING:
-    from bamboo.codemap.calls import Calls
+    from bamboo.codemap.core.calls import Calls
 
 # A literal mapping, nested as deeply as the source nests it.
 Mapping = dict[str, Union[str, "Mapping"]]
@@ -615,7 +615,7 @@ def every_return(
 
     Without *calls* it is ``None`` too: no calls, no claim.
     """
-    from bamboo.codemap.calls import returns
+    from bamboo.codemap.core.calls import returns
 
     if calls is None or hops >= RETURN_HOPS:
         return None
@@ -816,7 +816,7 @@ def resolver(calls: Optional["Calls"] = None):
     module or class declares (:func:`declared_constant`); without them, a
     literal and a mapping the function itself writes are read.
 
-    Handed to :func:`bamboo.codemap.pathcond.literal_values` so that a
+    Handed to :func:`bamboo.codemap.core.pathcond.literal_values` so that a
     local assigned from a declared mapping resolves the same way one assigned a
     literal does.  That is where the two statuses this closes actually live:
     ``newTaskStatus = commandStatusMap[commandStr]["doing"]`` reaches the
@@ -899,7 +899,7 @@ def declared_constant(
 def _assigned_once(body: list[ast.stmt], name: str, module: bool, hops: int = 0) -> Optional[list[str]]:
     """The literal *name* is assigned once in *body* -- a class's, or a module's top level and under its ``if`` /
     ``try`` -- ``[]`` where it is assigned otherwise or more than once, ``None`` where it is not assigned there."""
-    from bamboo.codemap.calls import _module_statements
+    from bamboo.codemap.core.calls import _module_statements
 
     statements = list(_module_statements(body)) if module else body
     values = [
@@ -1037,8 +1037,8 @@ def handed(
     route keeps what its call handed; a statement's own fields take the
     union only where no mark is beside it (:func:`known`).
     """
-    from bamboo.codemap.calls import Target
-    from bamboo.codemap.calls import returns as calls_returns
+    from bamboo.codemap.core.calls import Target
+    from bamboo.codemap.core.calls import returns as calls_returns
 
     def parameters(func: ast.AST) -> set[str]:
         args = getattr(func, "args", None)
@@ -1658,7 +1658,7 @@ def stated(
 
     The clock, a ``timedelta`` of constants, a number, and ``+``/``-``/``*``/
     ``/`` of those settle; a plain name is followed through the writes that
-    reach the read (:func:`~bamboo.codemap.reaching.reaching`, the call's
+    reach the read (:func:`~bamboo.codemap.core.reaching.reaching`, the call's
     own value counting as one for a parameter), so ``copyArchive``'s
     twenty-six ``timeLimit`` writes give the one line 375 reads.  Anything
     else -- an attribute, a subscript, a call that is not the clock -- is said.

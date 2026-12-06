@@ -36,7 +36,7 @@ returned 2969 steps over 830 arms when this was first sized and returns four
 times that now.
 
 **Every case is pinned to one version of its file.**  The cases carry a
-``blob_sha`` beside ``file``, and it is handed to :func:`~bamboo.codemap.trace.walk`
+``blob_sha`` beside ``file``, and it is handed to :func:`~bamboo.codemap.core.trace.walk`
 as ``expected_sha``, which refuses a tree that is not the one the sha names.
 Without it a corpus move does not fail the sample, it *shrinks* it: the case
 stops matching its arm, contributes neither numerator nor denominator, and the
@@ -88,10 +88,10 @@ from typing import Optional, cast
 
 import click
 
-from bamboo.codemap import callfacts
-from bamboo.codemap import models as models_mod
-from bamboo.codemap import reading as reading_mod
-from bamboo.codemap import trace as trace_mod
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core import models as models_mod
+from bamboo.codemap.core import reading as reading_mod
+from bamboo.codemap.core import trace as trace_mod
 from bamboo.codemap.panda import provenance
 from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
 
@@ -218,9 +218,9 @@ async def _draw(
     kind of step its own walk produced: sampling by the commonest instead puts
     almost every case in one stratum, since nearly every walk binds something.
     """
-    from bamboo.codemap.lookup import CodeMap
-    from bamboo.codemap.models import JunctionNode
-    from bamboo.codemap.store import load_dump
+    from bamboo.codemap.core.lookup import CodeMap
+    from bamboo.codemap.core.models import JunctionNode
+    from bamboo.codemap.core.store import load_dump
 
     roots = PandaCodeMapPlugin._resolve_roots(source_root)
     junctions = await CodeMap(load_dump(dump, source_root), map_id=map_id)._find(JunctionNode)
@@ -622,7 +622,7 @@ def _weaker_answers(steps: list, roots: dict, tally: Counter) -> list:
 
 
 def _handovers(junction) -> list:
-    from bamboo.codemap.models import Handover
+    from bamboo.codemap.core.models import Handover
 
     return list(
         {
@@ -640,9 +640,9 @@ def _handovers(junction) -> list:
 
 async def _scan(map_id: str, source_root: Optional[Path], budget, top: int, dump: Path) -> None:
     """Walk every arm the map can locate, and count the weaker answers."""
-    from bamboo.codemap.lookup import CodeMap
-    from bamboo.codemap.models import JunctionNode
-    from bamboo.codemap.store import load_dump
+    from bamboo.codemap.core.lookup import CodeMap
+    from bamboo.codemap.core.models import JunctionNode
+    from bamboo.codemap.core.store import load_dump
 
     roots = PandaCodeMapPlugin._resolve_roots(source_root)
     junctions = await CodeMap(load_dump(dump, source_root), map_id=map_id)._find(JunctionNode)

@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import pytest
 
-from bamboo.codemap import evaluate
-from bamboo.codemap.evaluate import UNKNOWN, Env
+from bamboo.codemap.core import evaluate
+from bamboo.codemap.core.evaluate import UNKNOWN, Env
 
 CALLBACK = r"""(re.search(r'_dis\d+$', dsn) is None) and (re.search(r'_sub\d+$', dsn) is None)"""
 

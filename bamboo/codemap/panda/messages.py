@@ -1,10 +1,10 @@
-"""Which function a message a call sends is processed by: :class:`~bamboo.codemap.models.MessageEdge`.
+"""Which function a message a call sends is processed by: :class:`~bamboo.codemap.core.models.MessageEdge`.
 
 ``ContentsFeeder`` hands a task on with ``self.taskBufferIF.push_task_trigger_message("jedi_job_generator",
 jediTaskID, ...)``; the proxy puts ``msg_type`` and ``taskid`` into a JSON message for the queue the type names, and
 ``JediJobGeneratorMsgProcPlugin.process`` takes it back -- ``msg_type = msg_dict["msg_type"]``, refusing any other
 type, ``task_id = int(msg_dict["taskid"])``.  No call joins the two: the message crosses into another process, which
-reads it in its own run.  So the edge is no edge of reach (:data:`bamboo.codemap.reach.PREMISES`
+reads it in its own run.  So the edge is no edge of reach (:data:`bamboo.codemap.core.reach.PREMISES`
 ``cross_run_not_reach``: what a message carries is another run's input), but a record of its own beside the runs, as
 a row one run writes and another reads is joined by its writer and its read site.
 
@@ -25,8 +25,8 @@ plugins' ``process`` (:data:`PLUGIN_BASE`), with the types its tests take and th
 the corpus carries, and no open send could, came from outside PanDA: an inbound boundary.
 
 **What a key is received as** (:func:`attach_received_as`) is read from the records the build has made, not from
-the code again: a :class:`~bamboo.codemap.models.KeyFrom`'s parameter source is followed back through the
-:class:`~bamboo.codemap.models.ParameterFrom` of each function handed the whole value on, to the receiver's
+the code again: a :class:`~bamboo.codemap.core.models.KeyFrom`'s parameter source is followed back through the
+:class:`~bamboo.codemap.core.models.ParameterFrom` of each function handed the whole value on, to the receiver's
 parameter with the payload key as the last of the way's steps.
 """
 
@@ -36,9 +36,9 @@ import ast
 import re
 from typing import Iterable, NamedTuple, Optional
 
-from bamboo.codemap import calls as C
-from bamboo.codemap import pathcond
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.models import (
     KEY_PARAMETER,
     KEY_ROWS,
     THROUGH_CONVERTED,
@@ -60,7 +60,7 @@ TYPE_KEY = "msg_type"
 #: The head of a sender's payload entry for a parameter it merges into the message whole (``**kwargs``, a dict).
 SPREAD = "**"
 #: The base of a message processor's plugins, ``(module, class)``, outside the corpus as the broker's package is
-#: (:data:`bamboo.codemap.callfacts.OTHER_SYSTEMS`).  A thread taking messages off a queue hands each to its plugin's
+#: (:data:`bamboo.codemap.core.callfacts.OTHER_SYSTEMS`).  A thread taking messages off a queue hands each to its plugin's
 #: :data:`ENTRY` (``SimpleMsgProcThread.run``: ``self.plugin.process(_msg_obj)``), so every override of it in the
 #: corpus is a receiver; which plugin listens to which queue is the deployment's.
 PLUGIN_BASE = ("pandacommon.pandamsgbkr.msg_processor", "SimpleMsgProcPluginBase")

@@ -40,8 +40,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple, Optional, Sequence, cast
 
-from bamboo.codemap import callfacts, pathcond
-from bamboo.codemap.astwalk import walk
+from bamboo.codemap.core import callfacts, pathcond
+from bamboo.codemap.core.astwalk import walk
 
 #: Why a call could not be placed.  Each is a class of the census, so the
 #: count of calls the walk could not enter says what would enter them.
@@ -271,7 +271,7 @@ class Displayed(list):
     another length (``lockJobsForReassign``'s ``if labels != []:`` on ``copyArchive`` 718's ``["managed",
     "test"]``), to a dict and to a set display; a set display -- one item at least, as many as it spells at most --
     to an empty container and to a dict.  It holds nothing where it spells no item.  What its items decide raises
-    the ``TypeError`` :func:`~bamboo.codemap.pathcond.decided` reads as undecided.  Spelled as a list of as many
+    the ``TypeError`` :func:`~bamboo.codemap.core.pathcond.decided` reads as undecided.  Spelled as a list of as many
     ``...``, whatever its kind: a route's constants are kept as their reprs, a record, not words.
     """
 
@@ -2589,7 +2589,7 @@ class Calls:
         ``TaskBuffer.storeJobs`` and the callers handing it its ``jobs``.  A
         part hands no constant on: :meth:`route_constant` follows a parameter
         handed whole only.  For the readers asking which way a call is made
-        (:class:`~bamboo.codemap.models.CallReading`, ``KeyFrom.out_on``), not
+        (:class:`~bamboo.codemap.core.models.CallReading`, ``KeyFrom.out_on``), not
         those asking a route's constants alone.
         """
         sites = self.callers(target)
@@ -3150,7 +3150,7 @@ def _part_of_parameter(value: ast.AST, func: ast.AST) -> bool:
     an item or a field of it (``jobs[0].jediTaskID``), a loop's target over it or a part of that (``for args, kwargs,
     extra_params in arg_list``, then ``args[0]``), or a spread's item of those (:func:`spread_items`' ``args[0] if
     len(args) > 0 else kwargs["job"]``).  A method's own ``self`` or ``cls`` is no such parameter (:func:`_own_object`):
-    its fields are the object's state, which :class:`~bamboo.codemap.models.FieldFrom` reads, not what the caller's
+    its fields are the object's state, which :class:`~bamboo.codemap.core.models.FieldFrom` reads, not what the caller's
     arguments hand in."""
     if isinstance(value, ast.IfExp):
         return _part_of_parameter(value.body, func) or _part_of_parameter(value.orelse, func)

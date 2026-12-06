@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import pathcond
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import pathcond
 
 PACKAGE = "pkg"
 
@@ -1182,7 +1182,7 @@ def test_an_in_list_helper_is_read_as_one_bind_holding_the_list(tmp_path):
 
 
 def test_a_value_is_settled_through_the_list_a_caller_hands_the_parameter(tmp_path):
-    from bamboo.codemap import values
+    from bamboo.codemap.core import values
 
     roots = _tree(
         tmp_path,
@@ -1202,7 +1202,7 @@ def test_a_value_is_settled_through_the_list_a_caller_hands_the_parameter(tmp_pa
 
 def test_a_value_a_test_around_the_read_rules_out_is_not_handed_there(tmp_path):
     """``getEventRanges`` binds ``:datasetID`` under ``if segment_id is not None:``; a call handing None never runs it."""
-    from bamboo.codemap import values
+    from bamboo.codemap.core import values
 
     roots = _tree(
         tmp_path,
@@ -1244,8 +1244,8 @@ def test_a_call_handing_a_flag_says_what_the_statement_refuses_and_requires_ther
     Only there is ``relocationFlag=2`` refused -- the statement's own reading,
     over every call, cannot say it -- and only there is the test required.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -1294,8 +1294,8 @@ def test_a_route_handing_a_value_not_known_names_no_value_of_the_bind_it_fills(t
     is.  A route handing a label read at run time -- PostProcessor's loop over its configured labels -- holds any
     label: it restricts the rows to no value, as the statement's own reading says, and not to the literal alone.  A
     route handing a constant does restrict them to it."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -1341,8 +1341,8 @@ def test_a_bind_written_again_with_a_value_not_settled_restricts_the_rows_to_no_
     """``getOutputFiles_JEDI`` binds ``:type1`` to ``'output'``, then under its flags to ``'trn_' + varMap[':type1']``
     and the like: the rows are not ``output`` ones alone, and the literal is not every value of the bind.  A bind
     written again with another literal restricts the rows to both."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -1381,8 +1381,8 @@ def test_a_call_placed_nowhere_is_on_no_route_naming_a_placed_call_past_it(tmp_p
     known class are placed nowhere: neither function's calls are all known.  Those calls are not the route through a
     placed call: ``AtlasAnalJobBroker``'s handing ``'analy_eval'`` restricts the rows to it.  The run-time vo it hands
     is no value on its route, and the statement's own reading, every run any call makes, names none."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -1437,8 +1437,8 @@ def test_a_route_reading_as_the_statement_says_so_and_one_settling_more_does_not
     the statement waits for the parameter, each route settles it, and so
     neither reads as the statement -- though no constant differs.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import CALL_READING_ROUTE, CallReading, SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import CALL_READING_ROUTE, CallReading, SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -1490,8 +1490,8 @@ def test_a_route_reading_as_the_statement_says_so_and_one_settling_more_does_not
 
 def test_a_call_requiring_several_conditions_reads_each_as_a_tree_of_its_own(tmp_path):
     """``A AND B OR C`` is ``(A AND B) OR C`` to SQL: the ``OR`` term is one condition, its own tree."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -1553,7 +1553,7 @@ def test_a_callee_building_two_statements_hands_over_two_alternatives_not_one(tm
 
 def test_a_local_name_settles_only_where_every_binding_of_it_does(tmp_path):
     """``pandaID = 0`` before the loop that rebinds it from the rows is no value asked by."""
-    from bamboo.codemap import values
+    from bamboo.codemap.core import values
 
     roots = _tree(
         tmp_path,
@@ -1583,7 +1583,7 @@ def test_a_local_name_a_loop_also_binds_settles_where_only_literals_reach_the_re
     """``prepareTasksToBeFinished_JEDI``: a loop takes ``taskstatus`` from the rows, and later ``taskstatus =
     "scouting"`` sits just above ``varMap[":taskstatus"] = taskstatus``.  The name as a whole does not settle, but the
     one write reaching the bind does.  Inside the loop the loop's own binding reaches: nothing settles there."""
-    from bamboo.codemap import values
+    from bamboo.codemap.core import values
 
     roots = _tree(
         tmp_path,
@@ -1610,7 +1610,7 @@ def test_a_local_name_a_loop_also_binds_settles_where_only_literals_reach_the_re
 
 
 def test_an_imported_in_list_is_read_with_the_values_its_module_builds_it_from(tmp_path):
-    from bamboo.codemap import values
+    from bamboo.codemap.core import values
     from bamboo.codemap.panda import sql
 
     roots = _tree(
@@ -2011,8 +2011,8 @@ def test_building_a_class_with_no_init_in_the_corpus_says_so(tmp_path):
 
 def test_the_build_lists_every_call_to_its_own_functions_it_cannot_place(tmp_path):
     """A call to ``json.loads`` names nothing to enter, and a logger's lands in a file."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import plugin
 
     texts = {
@@ -2055,8 +2055,8 @@ def test_a_loggers_method_is_no_stop_though_the_corpus_defines_one_so_named(tmp_
     """``tmp_log.sendMsg(msg, ...)`` sends the line to the HTTP logger and ``keepMsg`` keeps it: a logger's methods
     (callfacts.LOG_METHODS) as ``debug`` is, which say nothing about a value wherever they land -- JEDI's
     ``MsgWrapper`` defines both, and a receiver not declared is not a stop for them."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import plugin
 
     texts = {
@@ -2096,8 +2096,8 @@ def test_a_term_a_callee_or_a_local_appends_on_some_paths_is_not_required(tmp_pa
     its constituent filter only ``if skip_constituent_ids:``.  Read as one
     piece each, every run of the statement required them.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2145,8 +2145,8 @@ def test_a_bind_reused_across_branches_is_read_per_branch(tmp_path):
     ``OR`` with ``processingType``.  ``test`` is asked by both branches and is
     required.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2195,8 +2195,8 @@ def test_a_bind_filled_under_a_second_if_testing_the_same_thing_is_read_with_its
     label and was placed at the analysis statement, which names the same
     bind.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2239,8 +2239,8 @@ def test_a_pair_is_placed_in_its_own_term_not_in_the_fragment_that_appends_it(tm
     read as asked inside an ``OR`` -- another term's -- and so as allowed,
     not required.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2273,8 +2273,8 @@ def test_a_place_says_whether_its_term_decides_the_pair(tmp_path):
     and the second leaves the value out of every row of the builds it is in.
     The spelling cannot tell them apart: both are an ``OR``.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2320,8 +2320,8 @@ def test_a_statement_says_its_conditions_as_trees_and_the_prints_of_its_text(tmp
     hold the executed text and map -- one whole, one less its comment and
     after the ``execute`` -- and the third prints another map.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2380,8 +2380,8 @@ def test_a_statement_says_its_conditions_as_trees_and_the_prints_of_its_text(tmp
 def test_a_bind_of_the_clock_less_hours_of_a_value_not_settled_is_the_clock_and_seconds_per_unit_of_it(tmp_path):
     """copyArchive's ``naive_utcnow() - datetime.timedelta(hours=workflow_timeout_map['analysis'])``: the clock, -3600
     times the value the map does not settle, the whole said."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2412,8 +2412,8 @@ def test_a_bind_of_the_clock_less_hours_of_a_value_not_settled_is_the_clock_and_
 def test_a_term_about_other_rows_carries_them_with_its_binds_settled_by_the_same_run(tmp_path):
     """``NOT EXISTS`` over the task's datasets: the term stays ``other``, and says the rows, the correlation by
     subject, and the subquery's clause with its bind read off the run as a statement's own clause is."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2465,8 +2465,8 @@ def test_an_order_a_loop_builds_says_its_column_and_an_order_a_format_hands_says
     is a value the ``execute`` formats in, written under an ``if``: that
     write is where the order is chosen.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2528,8 +2528,8 @@ def test_a_term_whose_text_several_fragments_make_is_placed_where_they_are(tmp_p
     fragment of it, but not above what the loop's passes write: the ``CASE`` is there however many arms the loop
     gives it.  The list written before the ``if`` is under none -- the ``if`` that does not rewrite it is no test
     above it -- and is said so."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2584,8 +2584,8 @@ def test_a_term_appended_before_re_sub_adds_a_hint_is_placed_under_its_test(tmp_
     """``_read_unprocessed_inputs`` appends ``AND (maxAttempt IS NULL OR attemptNr<maxAttempt)`` under ``if not
     simulation_with_file_stat`` and then adds a hint with ``re.sub``.  The term was "no test chooses it": the
     statement read was one text ``re.sub`` wrote."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -2622,8 +2622,8 @@ def test_a_term_a_callee_appends_is_placed_in_the_callee_with_the_way_its_test_i
     parameter.  Read by name, the way stopped at ``sqlP += sql_where_clause``
     and every test was said to be in ``getJobs``, with nothing handed in.
     """
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -3277,8 +3277,8 @@ def test_a_listing_of_callers_says_which_call_was_placed_open(tmp_path):
 
 def test_the_build_lists_the_calls_it_places_open_apart_from_those_it_cannot_place(tmp_path):
     """A call placed open is entered, so it is no stop; it is listed on its own with its reason."""
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import plugin
 
     roots = _tree(tmp_path, m=_FEEDER)
@@ -3311,8 +3311,8 @@ _OPEN_ROUTE_DB = (
 
 
 def _read_side(tmp_path, **texts):
-    from bamboo.codemap.gitsource import blob_sha
-    from bamboo.codemap.models import SourceModule
+    from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import attribution, sql
     from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -3388,7 +3388,7 @@ def test_a_statement_says_no_value_where_one_of_its_calls_hands_one_not_known(tm
 
 def test_a_value_settles_from_callers_only_where_every_call_is_known(tmp_path):
     """Handed marks, not silence: a call by the name placed nowhere, a value passed through ``*``, a value not settled."""
-    from bamboo.codemap import values
+    from bamboo.codemap.core import values
 
     roots = _tree(
         tmp_path,
@@ -3418,7 +3418,7 @@ def test_a_route_read_as_the_statement_is_checked_against_the_statements_fields(
     """The build stops where a route marked as the statement read otherwise -- every field the mark stands for."""
     import pytest
 
-    from bamboo.codemap.models import CallReading
+    from bamboo.codemap.core.models import CallReading
     from bamboo.codemap.panda.recognizers import sqlwrite
 
     at = sqlwrite.ReadStatement(
@@ -3816,7 +3816,7 @@ def test_a_function_whose_calls_by_name_all_land_outside_says_so_and_not_that_no
 
 def test_a_list_with_one_element_unsettled_settles_to_no_value_not_to_the_rest(tmp_path):
     """``[a, b]`` with ``b`` unknown is not ``{a}`` -- as a name with one unsettled write is not its other writes."""
-    from bamboo.codemap import values
+    from bamboo.codemap.core import values
 
     roots = _tree(
         tmp_path,
@@ -4826,8 +4826,8 @@ def test_a_spread_mapping_hands_the_constant_it_certainly_holds_under_a_name():
     """``bulk_insert_new_jobs`` calls ``insertNewJob(*args, **kwargs)`` right after ``kwargs.update(new_kwargs)``,
     ``new_kwargs`` a display holding ``"no_late_bulk_exec": False`` and stored into at another key: the spread hands
     that ``False``.  A store at the key decides too; a statement touching the mapping otherwise says nothing."""
-    from bamboo.codemap import calls as C
-    from bamboo.codemap.pathcond import attach_parents
+    from bamboo.codemap.core import calls as C
+    from bamboo.codemap.core.pathcond import attach_parents
 
     text = (
         "def bulk(self, args, kwargs, more):\n"

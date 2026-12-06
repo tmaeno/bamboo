@@ -1,10 +1,10 @@
 """The values a function's call hands back, for a function a call in an ``if`` or ``while`` test reads
-(:class:`~bamboo.codemap.models.CallReturns`).
+(:class:`~bamboo.codemap.core.models.CallReturns`).
 
 EntityModule.get_share_for_task (pin s, entity_module 795) takes the first leaf share for which ``if
 self.compare_share_task(share, task):`` holds.  Which leaf a task gets is which of compare_share_task's returns its run
 comes to, and no record said a call's value: a guard reads names, not ``self.compare_share_task(...)``; an exit's
-record (:class:`~bamboo.codemap.models.ExitKeeps`) is kept for a function holding arms or prints only, and says no
+record (:class:`~bamboo.codemap.core.models.ExitKeeps`) is kept for a function holding arms or prints only, and says no
 value.
 
 One record per function such a call reads, the call placed by the reach rows (:attr:`ReachNode.calls`, matched to the
@@ -20,10 +20,10 @@ import ast
 from collections import defaultdict
 from typing import Any, Optional, Sequence
 
-from bamboo.codemap.calls import def_named, own_nodes
-from bamboo.codemap.models import CallReturns, MapFragment, ReturnRead
+from bamboo.codemap.core.calls import def_named, own_nodes
+from bamboo.codemap.core.models import CallReturns, MapFragment, ReturnRead
+from bamboo.codemap.core.reaching import reaching
 from bamboo.codemap.panda import exitkeeps, mustprints
-from bamboo.codemap.reaching import reaching
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 

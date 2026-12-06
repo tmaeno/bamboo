@@ -2367,7 +2367,7 @@ ITEM_COLUMN, ITEM_STAR, ITEM_HOLE, ITEM_EXPRESSION, ITEM_AFTER_HOLE = "column", 
 
 class Aggregate(NamedTuple):
     """An :data:`ITEM_EXPRESSION` that is one value over the rows a group makes one
-    (:class:`~bamboo.codemap.models.RowAggregate`): one column's ``MAX``, ``MIN``, ``SUM`` or ``AVG`` --
+    (:class:`~bamboo.codemap.core.models.RowAggregate`): one column's ``MAX``, ``MIN``, ``SUM`` or ``AVG`` --
     ``MAX(creationTime)`` of ``jobsDefined4`` under ``GROUP BY jobDefinitionID, prodUserName, ...`` --, how many rows
     (``COUNT(*)``), or how many hold a value in a column (``SUM(CASE WHEN f_status='finished' THEN 1 ELSE 0 END)``,
     ``COUNT`` with *value*)."""
@@ -2641,7 +2641,7 @@ def equalities(sql: str) -> tuple[Equality, ...]:
     """Each ``a.x = b.y`` of *sql* between two of its sources -- two tables, or two aliases of one -- in a ``WHERE`` or
     an ``ON``, inner or outer, a subquery's among them; each column's table read as a term's is (:func:`_owner`).
     Sorted.  A composite key is one statement's equalities sharing one pair of sources and their tables (as
-    :class:`~bamboo.codemap.models.JoinPair` says).
+    :class:`~bamboo.codemap.core.models.JoinPair` says).
 
     Not a ``SET a = b``, nor a ``MERGE``'s, nor a side naming a hole, a pseudo column or a table not read, nor a column
     compared with one of its own source (``a.x = a.y``); ``x IN (SELECT y ...)`` is no equality.  ``()`` where the
@@ -4464,7 +4464,7 @@ def cut(message: str, lead: str = "", gap: str = "") -> Optional[tuple[str, dict
     """A logged statement and the bind map logged after it: the text and the map, out of *message*.
 
     *message* is the line after its logger's prefix; *lead* and *gap* are a
-    :attr:`~bamboo.codemap.models.PrintedBy`'s -- what the print writes
+    :attr:`~bamboo.codemap.core.models.PrintedBy`'s -- what the print writes
     before the statement, and between it and the map.  The statement starts
     at the first *lead*, and the map at the first ``{`` after it, behind
     *gap*, from which the rest of the line reads as a dict: a value

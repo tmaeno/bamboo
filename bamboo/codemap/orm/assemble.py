@@ -7,8 +7,14 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field  # a write's own attribute is named field
 from typing import Optional
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.models import Anchor, Branch, EntityNode, JunctionNode, SubjectNode
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.models import (
+    Anchor,
+    Branch,
+    EntityNode,
+    JunctionNode,
+    SubjectNode,
+)
 from bamboo.codemap.orm.resolve import Resolved
 from bamboo.codemap.orm.schema import DjangoModel
 from bamboo.codemap.orm.writes import CREATING

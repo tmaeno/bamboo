@@ -53,19 +53,19 @@ import ast
 import re
 from typing import Iterator, Optional, cast
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import def_name
-from bamboo.codemap.models import Anchor, LoopCutNode, SourceModule
-from bamboo.codemap.panda import flow
-from bamboo.codemap.panda.recognizers.selection import _TAG, _identifiers, _rendered
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import def_name
+from bamboo.codemap.core.models import Anchor, LoopCutNode, SourceModule
+from bamboo.codemap.core.pathcond import (
     attach_parents,
     enclosing_function,
     functions_with_owner,
     path_condition,
     targets_of,
 )
+from bamboo.codemap.panda import flow
+from bamboo.codemap.panda.recognizers.selection import _TAG, _identifiers, _rendered
 
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)

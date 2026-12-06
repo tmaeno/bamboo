@@ -63,7 +63,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from bamboo.codemap import store
+from bamboo.codemap.core import store
 from bamboo.scripts.panda.fieldtest.fetch import (
     CLOCK_SLACK,
     DEFAULT_VIA,

@@ -1,6 +1,6 @@
 """Which lines of a function can run before which, and between which a reset or an overwrite takes a change back.
 
-:func:`bamboo.codemap.objects.may_change` says an assignment of a column on
+:func:`bamboo.codemap.core.objects.may_change` says an assignment of a column on
 an object changes the row a write of the object lands on.  It changes it
 only where it can run before that write on one run, on the same object,
 where no other assignment of the column on the object stands on every way
@@ -12,20 +12,20 @@ not getNewPandaID`` and sets its ``parentID`` in the ``else`` at 4171;
 ``registerTaskInOneShot_JEDI`` resets ``taskSpec``'s ``jediTaskID`` at 5800
 and writes its changed attributes at 5832.  Answered from the dump, the
 order is read here, once per function, into its
-:class:`~bamboo.codemap.models.ReachNode`:
+:class:`~bamboo.codemap.core.models.ReachNode`:
 
-* :attr:`~bamboo.codemap.models.ReachNode.order` -- of the lines of its
+* :attr:`~bamboo.codemap.core.models.ReachNode.order` -- of the lines of its
   assignments, writes and calls, which can run before which: on one pass, by
   a way with no jump away (:func:`reaching.reaching`, the innermost loop
   holding both as the end of a pass) and no test parting them
   (:func:`pathcond.parted`); or on a later pass of a loop holding both, by a
   way round it whose passes no test parts (``parted`` *around* the loop).
-  The lines' order says most of it (:func:`bamboo.codemap.objects.by_line_order`),
+  The lines' order says most of it (:func:`bamboo.codemap.core.objects.by_line_order`),
   and the record keeps the loops, the lines whose statement starts
   elsewhere and the pairs where the order is wrong; and, for a pair meeting
   only on a later pass, the names a binding renews between (:func:`_renewed`):
   an object a later pass holds by one of them is another one;
-* :attr:`~bamboo.codemap.models.ReachNode.cleared` -- for each object and
+* :attr:`~bamboo.codemap.core.models.ReachNode.cleared` -- for each object and
   the columns a set of resets takes back, the lines every way between which
   passes one (:func:`reaching.reaching`, the resets as killers), the entry
   and the normal exit among them.  A call of a function that resets what it
@@ -33,7 +33,7 @@ order is read here, once per function, into its
   it is called -- ``resetRefinedAttrs`` resets ``splitRule`` and
   ``eventService``, and ``reserve_old_attributes``' names, by its call of it
   --, found to a fixed point (:func:`attach`);
-* :attr:`~bamboo.codemap.models.ReachNode.overwritten` -- for each object and
+* :attr:`~bamboo.codemap.core.models.ReachNode.overwritten` -- for each object and
   the columns a set of assignments sets outright, the lines every way
   between which passes one, read as ``cleared`` is (:func:`overwritten`):
   what a change gave a column there is not what a write after writes,
@@ -51,9 +51,9 @@ import ast
 from collections import defaultdict
 from typing import NamedTuple, Optional, Sequence
 
-from bamboo.codemap import calls as C
-from bamboo.codemap import pathcond
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.models import (
     ENTRY_LINE,
     EXIT_LINE,
     ClearedLines,
@@ -65,7 +65,7 @@ from bamboo.codemap.models import (
     ReachNode,
     Renewed,
 )
-from bamboo.codemap.objects import (
+from bamboo.codemap.core.objects import (
     APART,
     ONE_PASS,
     ROUND,
@@ -73,7 +73,7 @@ from bamboo.codemap.objects import (
     line_paths,
     root_name,
 )
-from bamboo.codemap.reaching import reaching_each, reaching_exit
+from bamboo.codemap.core.reaching import reaching_each, reaching_exit
 
 #: The spec methods that take a changed attribute back out (one, by name) or all of them.
 RESET_ONE = "resetChangedAttr"
@@ -301,7 +301,7 @@ def _renewed(
     """For each loop holding a pair that meets only on a later pass, the names it binds to another object between.
 
     The names are the roots of the paths the pairs' second lines take an
-    object by (:func:`bamboo.codemap.objects.line_paths`): what a later pass
+    object by (:func:`bamboo.codemap.core.objects.line_paths`): what a later pass
     writes, it takes by them.  Each is read with its bindings inside the loop
     that give it another object (:class:`_Afresh`) as killers, the first lines
     and the loop's top as sites that kill nothing: after a first line where it

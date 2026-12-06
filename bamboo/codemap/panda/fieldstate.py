@@ -1,10 +1,10 @@
 """The fields of ``self`` a class's tests read, and every change of them its methods make
-(:class:`~bamboo.codemap.models.FieldState`).
+(:class:`~bamboo.codemap.core.models.FieldState`).
 
 A kill ends a run, and the master's next steps go by what the kill's chain changed: DaemonMaster re-queues a daemon
 only where ``msg_ongoing or dem_running`` is false for its entry of ``self.dem_run_map``, and spawns a worker where
 ``len(self.worker_pool)`` is short.  Asked of the classes on a kill's ways
-(:class:`~bamboo.codemap.models.ProcessKill`): for each test of their methods, the fields it reads -- through locals
+(:class:`~bamboo.codemap.core.models.ProcessKill`): for each test of their methods, the fields it reads -- through locals
 bound to them, and keys of a field's entries read through a local bound to an entry (``dem_run_attrs =
 self.dem_run_map[dem_name]``) --, and each statement of the class's methods changing one: ``=`` to it, to an entry or
 to a key of an entry, a method of its object changing it, ``del``, and an entry built whole with the key before it is
@@ -16,9 +16,9 @@ from __future__ import annotations
 import ast
 from typing import Iterable, Optional
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.calls import def_ids, own_nodes
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.calls import def_ids, own_nodes
+from bamboo.codemap.core.models import (
     CHANGE_CALL,
     CHANGE_DELETE,
     CHANGE_ENTRY,

@@ -32,7 +32,7 @@ call it is handed to that the record could not place, or one that does not
 say which parameter takes it.  A hole the object does not reach is not this
 object's, which is why this answers where the closure's own reach does not.
 
-What it rests on, beyond :data:`bamboo.codemap.reach.PREMISES`, is in
+What it rests on, beyond :data:`bamboo.codemap.core.reach.PREMISES`, is in
 :data:`PREMISES`.  A local name is read at each use by the bindings that
 reach it, but a field and what a container holds without the statements'
 order, and what calls hand is not read (a branch a constant rules out is
@@ -64,7 +64,7 @@ from collections import defaultdict
 from functools import lru_cache, partial
 from typing import AbstractSet, Callable, Iterator, NamedTuple, Optional, Sequence
 
-from bamboo.codemap.models import (
+from bamboo.codemap.core.models import (
     BIND_ALIAS,
     BIND_ELEMENT,
     BIND_FILL,
@@ -1368,13 +1368,13 @@ def _closure(rows: dict[str, ReachNode], owner: str) -> list[str]:
     return list(found)
 
 
-#: What :func:`by_line_order` and :class:`~bamboo.codemap.models.LineOrder` say of one line running before another.
+#: What :func:`by_line_order` and :class:`~bamboo.codemap.core.models.LineOrder` say of one line running before another.
 ONE_PASS, ROUND, APART = "one pass", "round", "apart"
 
 
 def by_line_order(start: int, other_start: int, loops: Sequence[LoopLines]) -> str:
     """What the order of two lines says of the first running before the second, by the lines their statements
-    start at (:class:`~bamboo.codemap.models.LineOrder`): on one pass where it starts no later, or before a
+    start at (:class:`~bamboo.codemap.core.models.LineOrder`): on one pass where it starts no later, or before a
     ``while``'s test on its next pass; only on a later pass where a loop's body holds both; else not."""
     if start <= other_start:
         return ONE_PASS
@@ -1495,7 +1495,7 @@ class _Order:
     can run one before the other (:attr:`ReachNode.order`), and where only on
     a later pass of a loop, not where every path the second line takes the
     object by is rooted at a name the loop binds to another object between
-    (:class:`~bamboo.codemap.models.Renewed`; ``for job in jobs`` holds the
+    (:class:`~bamboo.codemap.core.models.Renewed`; ``for job in jobs`` holds the
     object as ``jobs[]`` too, which names no one element); no other
     assignment of the column on a path the object is held by stands on every
     way between (:attr:`ReachNode.overwritten`); and, for a

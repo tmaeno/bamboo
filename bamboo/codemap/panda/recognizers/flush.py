@@ -56,11 +56,11 @@ import ast
 import re
 from typing import NamedTuple, Optional, cast
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import pathcond, values
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import own_nodes
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import pathcond, values
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import own_nodes
+from bamboo.codemap.core.models import (
     KEY_IN_CALLEE,
     KEY_NO_BIND,
     TAKES_ALL,
@@ -76,12 +76,7 @@ from bamboo.codemap.models import (
     SubjectNode,
     Unchanged,
 )
-from bamboo.codemap.panda import sql, sqltext
-from bamboo.codemap.panda.attribution import SpecAttributor
-from bamboo.codemap.panda.recognizers import logfile, sqlwrite
-from bamboo.codemap.panda.recognizers.emit import row_count_lines
-from bamboo.codemap.panda.recognizers.trigger import sole_definitions
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core.pathcond import (
     attach_parents,
     enclosing_function,
     functions_with_owner,
@@ -89,7 +84,12 @@ from bamboo.codemap.pathcond import (
     site_of,
     targets_of,
 )
-from bamboo.codemap.reaching import bound_once
+from bamboo.codemap.core.reaching import bound_once
+from bamboo.codemap.panda import sql, sqltext
+from bamboo.codemap.panda.attribution import SpecAttributor
+from bamboo.codemap.panda.recognizers import logfile, sqlwrite
+from bamboo.codemap.panda.recognizers.emit import row_count_lines
+from bamboo.codemap.panda.recognizers.trigger import sole_definitions
 
 #: The spec classes declare this to build a ``SET`` clause out of whatever was
 #: assigned to them.  Its presence is the method saying it is a flush.
@@ -439,7 +439,7 @@ class _Built:
     """What a call hands a parameter by an expression that makes a new value -- an operator, a comprehension, an
     f-string: not ``None``, and nothing else known.  ``JobGenerator.runImpl`` hands ``updateTask_JEDI``
     ``oldStatus=JediTaskSpec.statusForJobGenerator() + ["pending"]``, which ``if oldStatus is not None`` lets through.
-    Its truth and what it equals raise the ``TypeError`` :func:`~bamboo.codemap.pathcond.decided` reads as
+    Its truth and what it equals raise the ``TypeError`` :func:`~bamboo.codemap.core.pathcond.decided` reads as
     undecided."""
 
     def __bool__(self) -> bool:
@@ -845,8 +845,8 @@ def _unchanged(
     attributor: SpecAttributor,
     reached_at: dict[tuple[int, str], set[tuple[str, int]]],
 ) -> Optional[Unchanged]:
-    """What shows *branch* leaves its column as the row held it (:attr:`~bamboo.codemap.models.Branch.unchanged`),
-    or ``None``: its outcome is a name its function binds at one place (:func:`~bamboo.codemap.reaching.bound_once`),
+    """What shows *branch* leaves its column as the row held it (:attr:`~bamboo.codemap.core.models.Branch.unchanged`),
+    or ``None``: its outcome is a name its function binds at one place (:func:`~bamboo.codemap.core.reaching.bound_once`),
     its assignment reaches a flush call (:func:`_reached_lines`), and every flush call it reaches hands that name to the
     precondition on the column the call has on every way it runs the write -- not one left under the call's own tests
     -- (:func:`_hands`).  ``TaskRefiner.runImpl`` sets ``status = taskStatus``, the status it read off the row, and

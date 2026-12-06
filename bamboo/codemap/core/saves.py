@@ -4,11 +4,11 @@ An attribute arm assigns a field of an object -- ``insertNewJob``'s ``job.prodUs
 holds the value only once a write persists the object.  The map reads those writes at build time, in two records, and
 :func:`row_saves` joins them for one arm:
 
-- a :class:`~bamboo.codemap.models.KeyFrom` of the arm's own function that writes a table and lists the arm's line
+- a :class:`~bamboo.codemap.core.models.KeyFrom` of the arm's own function that writes a table and lists the arm's line
   for its subject in *writes*: the arm's assignment reaches the write (its ``valuesMap()``, the flush call), and the
   write takes the field -- ``insertNewJob``'s ``INSERT`` at 3200 into ``jobsDefined4``.  A :data:`SAVE_OWN`.
 - a KeyFrom of the arm's function of an object no write there persists (*unread*: kept in what it was handed,
-  returned, handed to a call), whose :class:`~bamboo.codemap.models.KeptHop` s follow the object to the callers and
+  returned, handed to a call), whose :class:`~bamboo.codemap.core.models.KeptHop` s follow the object to the callers and
   callees holding it, each with the writes there persisting it (*persisted*): ``extractCommon``'s ``taskSpec`` kept as
   ``self.taskSpec``, flushed by ``TaskRefiner.runImpl`` at 226 after ``impl.extractCommon(...)`` at 211.  A
   :data:`SAVE_HOP`, its write read from that function's own KeyFroms of the statement.
@@ -26,7 +26,7 @@ the value to the row.  A reader of rewrites reads each as a replacement, so the 
 ``extracted_sqls["job"] = {"sql": sql1 + comment, "vars": [...]}`` at 3202 -- is a save at the put
 (:attr:`RowSave.deferred`), and names the runner calls that run it (:attr:`RowSave.run_by`):
 ``bulk_insert_new_jobs``' ``executemany`` at 3732, read off the storing function's reach row
-(:attr:`~bamboo.codemap.models.ReachNode.stored_run_by`).
+(:attr:`~bamboo.codemap.core.models.ReachNode.stored_run_by`).
 
 **Read, not stored.**  Both records are in the dump already; joining them at build time would store each hop's writes
 once per arm.  Which of several saves a run takes (``Setupper.update_jobs`` by the job's status) is not read: the
@@ -38,9 +38,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from bamboo.codemap.models import TAKES_ALL, TAKES_EITHER, KeyFrom
+from bamboo.codemap.core.models import TAKES_ALL, TAKES_EITHER, KeyFrom
 
-#: :attr:`RowSave.kind`: a write of the arm's own function, or one a :class:`~bamboo.codemap.models.KeptHop` reaches.
+#: :attr:`RowSave.kind`: a write of the arm's own function, or one a :class:`~bamboo.codemap.core.models.KeptHop` reaches.
 SAVE_OWN = "own"
 SAVE_HOP = "hop"
 
@@ -102,8 +102,8 @@ _RUNNERS: dict[int, tuple[Any, dict[str, tuple[str, ...]]]] = {}
 
 def _run_by(fragment: Any, owner: str) -> tuple[str, ...]:
     """The runner calls that run what *owner* (a KeyFrom's spelling) stores (:attr:`RowSave.run_by`): the
-    :attr:`~bamboo.codemap.models.ReachNode.stored_run_by` of its reach row, found by the row's
-    :attr:`~bamboo.codemap.models.ReachNode.named_as`, the other records' spelling of the function."""
+    :attr:`~bamboo.codemap.core.models.ReachNode.stored_run_by` of its reach row, found by the row's
+    :attr:`~bamboo.codemap.core.models.ReachNode.named_as`, the other records' spelling of the function."""
     held = _RUNNERS.get(id(fragment))
     if held is None or held[0] is not fragment:
         rows = getattr(fragment, "reach_graph", None) or []

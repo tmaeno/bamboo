@@ -7,12 +7,12 @@ every subclass of the base is a candidate until a deployment's configuration is 
 ``jedi_config.<section>.procConfig`` the same way to start its processes, each handed the fields of one item.
 
 Both strings are the instance's.  The section objects are made at import time from ``panda_jedi.cfg``, so the
-values come from the instance record (:func:`~bamboo.codemap.calls.read_recorded`), under the module names the
+values come from the instance record (:func:`~bamboo.codemap.core.calls.read_recorded`), under the module names the
 code reads them by -- ``{"file": "pandajedi/jediconfig/jedi_config.py", "name": "watchdog", "value":
 {"modConfig": ..., "procConfig": ...}}``.  Without a record nothing is read.
 
 What the code says is read from the code: which classes hand which recorded string to the factory base
-(:meth:`~bamboo.codemap.calls.Calls.callers` of its ``__init__``), which module a process loop launches and the
+(:meth:`~bamboo.codemap.core.calls.Calls.callers` of its ``__init__``), which module a process loop launches and the
 names it binds each field to.  The two formats are the parsers':
 ``FactoryBase.initializeMods`` splits items at ``,`` and fields at ``:``, lists at ``|``; ``JediMaster.convParams``
 splits fields at ``:`` (the loop itself names the item separator).
@@ -23,9 +23,9 @@ from __future__ import annotations
 import ast
 from typing import Callable, Optional
 
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import Calls, CallSite, Target
-from bamboo.codemap.models import (
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import Calls, CallSite, Target
+from bamboo.codemap.core.models import (
     PluginChoice,
     PluginFactory,
     ProcessField,
@@ -139,7 +139,7 @@ def stamped_reader(
     calls: Calls, choices: list[PluginChoice]
 ) -> Optional[Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]]]:
     """What ``self.<attribute>`` holds in a method, for an attribute the factory stamps (:func:`stamps`): read as
-    :func:`~bamboo.codemap.values.handed` reads a value an expression can take.  ``None`` where nothing is stamped.
+    :func:`~bamboo.codemap.core.values.handed` reads a value an expression can take.  ``None`` where nothing is stamped.
 
     In a method of class C, ``self`` is an object of C or of a subclass (:meth:`Calls.objects_of`).  Where every
     such object is one a factory made, the attribute holds the item's field of one of the rows naming its class

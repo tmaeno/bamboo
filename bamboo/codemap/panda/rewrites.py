@@ -39,7 +39,7 @@ a list it is put in -- ``upJobs.append(job)`` before ``updateJobs(upJobs)``
   read first, which is no reason the row keeps it); any other assignment of
   the column on a path holding the object;
 - a call handed the object: what its run can write
-  (:func:`bamboo.codemap.objects.may_change`) -- its assignments of the
+  (:func:`bamboo.codemap.core.objects.may_change`) -- its assignments of the
   column on the object, each said written or not by a write of the run, and
   its statements writing the column on the object's row by its key -- read
   as that call runs the function it lands in: the constants the call hands
@@ -74,9 +74,9 @@ import re
 from functools import partial
 from typing import TYPE_CHECKING, Optional
 
-from bamboo.codemap import calls as C
-from bamboo.codemap import objects, pathcond, values
-from bamboo.codemap.models import (
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import objects, pathcond, values
+from bamboo.codemap.core.models import (
     COPY_BEFORE,
     COPY_PERHAPS,
     COPY_ROW,
@@ -109,7 +109,7 @@ from bamboo.codemap.panda.recognizers import progress
 from bamboo.codemap.panda.recognizers.sqlwrite import _VERSION
 
 if TYPE_CHECKING:
-    from bamboo.codemap.objects import Change
+    from bamboo.codemap.core.objects import Change
 
 #: The replacements of a value :func:`pathcond.field_replacements` finds that are later writes of the row's column:
 #: each can run after the value's write with the value still there, and leads on to where the value leaves.

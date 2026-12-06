@@ -18,7 +18,7 @@ it.  A function handing the parameter to calls that say different guards on a co
 
 **At a caller's arm.**  An arm assigning the column on the object a call hands -- or on an element of a list display
 it hands -- whose assignment reaches the call (:func:`sqlwrite._fields_at`) gets the guards the call leaves:
-:attr:`~bamboo.codemap.models.Branch.row_precondition` where one holds on every way, ``row_precondition_when`` with
+:attr:`~bamboo.codemap.core.models.Branch.row_precondition` where one holds on every way, ``row_precondition_when`` with
 the tests left open and the ones the call is made under.  Only where every such call the arm reaches leaves the same
 ones: an arm reaching a call handing ``False`` and one handing ``True`` gets nothing.  A call to a flush method is
 :func:`flush.attach`'s, and not read here.
@@ -29,21 +29,21 @@ from __future__ import annotations
 import ast
 from typing import NamedTuple, Optional
 
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap import pathcond, values
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import ConditionalGuard, JunctionNode, SourceModule
-from bamboo.codemap.panda import rowgates, sql
-from bamboo.codemap.panda.attribution import SpecAttributor
-from bamboo.codemap.panda.recognizers import flush as flush_mod
-from bamboo.codemap.panda.recognizers import sqlwrite
-from bamboo.codemap.pathcond import (
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import pathcond, values
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import ConditionalGuard, JunctionNode, SourceModule
+from bamboo.codemap.core.pathcond import (
     attach_parents,
     enclosing_function,
     functions_with_owner,
     path_condition,
     site_of,
 )
+from bamboo.codemap.panda import rowgates, sql
+from bamboo.codemap.panda.attribution import SpecAttributor
+from bamboo.codemap.panda.recognizers import flush as flush_mod
+from bamboo.codemap.panda.recognizers import sqlwrite
 
 #: How many calls a guard is carried up through forwarders.
 DEPTH = 3

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from bamboo.codemap import calls as calls_mod
+from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.panda import specwrites
 
 PACKAGE = "pkg"

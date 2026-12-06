@@ -1,5 +1,5 @@
 """Where a method sets attributes of ``self`` by a name computed at run time: a spec's ``__init__``, ``pack`` and
-``__setstate__`` (:class:`~bamboo.codemap.models.SpreadSet`).
+``__setstate__`` (:class:`~bamboo.codemap.core.models.SpreadSet`).
 
 The junctions read named assignments, ``job.destinationDBlock = ...``; a spec class also sets every attribute it
 lists in ``_attributes`` at once, by name, in a loop::
@@ -13,7 +13,7 @@ So ``JobSpec.__setstate__`` writes ``destinationDBlock`` with ``state``'s elemen
 ``job/submit`` as JSON comes in that way (``load_jobs_json`` -> ``load_from_json_serializable`` ->
 ``__setstate__``).  These records say each such call once, read off the syntax tree alone: which names it sets (every
 attribute where the name ranges over the class's ``_attributes``), and what -- a constant, or an element of one of
-the method's parameters, whose callers the parameter's :class:`~bamboo.codemap.models.ParameterFrom` follows.  Not
+the method's parameters, whose callers the parameter's :class:`~bamboo.codemap.core.models.ParameterFrom` follows.  Not
 junction arms: an arm is a named write with its own value, and these are every attribute of the class at once.
 
 A ``__setattr__`` or ``__delattr__`` itself is not one: it writes the name its caller assigned.
@@ -24,8 +24,12 @@ from __future__ import annotations
 import ast
 from typing import Iterator, Optional
 
-from bamboo.codemap.models import SPREAD_EVERY, SourceModule, SpreadSet
-from bamboo.codemap.pathcond import attach_parents, functions_with_owner, qualified_name
+from bamboo.codemap.core.models import SPREAD_EVERY, SourceModule, SpreadSet
+from bamboo.codemap.core.pathcond import (
+    attach_parents,
+    functions_with_owner,
+    qualified_name,
+)
 
 #: The methods that write the name their caller assigned, not names of their own.
 _OWN_SETTERS = frozenset({"__setattr__", "__delattr__"})

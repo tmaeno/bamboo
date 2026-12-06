@@ -5,8 +5,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap import trace
-from bamboo.codemap.models import (
+from bamboo.codemap.core import trace
+from bamboo.codemap.core.models import (
     Anchor,
     Branch,
     FunctionPrintsNode,

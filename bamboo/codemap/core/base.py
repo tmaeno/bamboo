@@ -20,7 +20,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from bamboo.codemap.models import MapFragment
+from bamboo.codemap.core.models import MapFragment
 
 
 class CodeMapPlugin(ABC):
@@ -59,7 +59,7 @@ class CodeMapPlugin(ABC):
                 rather than read.
             instance_record: One deployment's recorded values of module names
                 -- what its configuration made of them, which the code alone
-                cannot say (:func:`bamboo.codemap.calls.read_recorded`).
+                cannot say (:func:`bamboo.codemap.core.calls.read_recorded`).
                 Another deployment may configure other values; without a
                 record the names are read as the code says them.
 

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 
-from bamboo.codemap.lookup import CodeMap, _fragment_nodes
-from bamboo.codemap.models import (
+from bamboo.codemap.core.lookup import CodeMap, _fragment_nodes
+from bamboo.codemap.core.models import (
     SYMPTOM_DISTRIBUTION,
     Anchor,
     Branch,
@@ -23,7 +23,7 @@ from bamboo.codemap.models import (
     SubjectNode,
     Symptom,
 )
-from bamboo.codemap.store import load_dump
+from bamboo.codemap.core.store import load_dump
 from bamboo.models.graph_element import NodeType
 
 MAP_ID = "panda"
@@ -100,7 +100,7 @@ async def test_a_junction_survives_the_round_trip_unchanged():
 async def test_a_functions_prints_come_back_by_owner_as_they_went_in():
     """Rows are nested twice over -- statements, then the ways each prints --
     and go in as JSON; asked by owner, one the map has no node for is absent."""
-    from bamboo.codemap.models import (
+    from bamboo.codemap.core.models import (
         FunctionPrintsNode,
         PrintRow,
         PrintStatement,

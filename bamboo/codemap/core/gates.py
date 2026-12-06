@@ -27,8 +27,8 @@ from typing import NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel, Field
 
-from bamboo.codemap import evidence, values
-from bamboo.codemap.models import (
+from bamboo.codemap.core import evidence, values
+from bamboo.codemap.core.models import (
     BIND_ALIAS,
     BIND_RESULT,
     GAP_HANDED_IN,
@@ -52,7 +52,7 @@ from bamboo.codemap.models import (
     ReaderGap,
     required_values,
 )
-from bamboo.codemap.objects import STEPPED, _under
+from bamboo.codemap.core.objects import STEPPED, _under
 from bamboo.codemap.panda import sql
 from bamboo.codemap.panda.attribution import AMBIGUOUS_FORM
 from bamboo.codemap.panda.runs import HISTORY_KEYS
@@ -612,7 +612,7 @@ class MoverDifference(NamedTuple):
 def _guarded_pairs(fragment: MapFragment) -> dict[tuple[str, str], set[str]]:
     """``{(subject, value): the owners whose write requires it of the row}``.
 
-    Read with :func:`~bamboo.codemap.models.required_values`, the same reading
+    Read with :func:`~bamboo.codemap.core.models.required_values`, the same reading
     ``derive-strategy`` answers "which write requires it" with -- so the gate
     and the answer cannot come to disagree about what a guard says.
     """
@@ -687,7 +687,7 @@ def mover_differences(fragment: MapFragment) -> list[MoverDifference]:
     statement of the function that reads these rows is judged before any key
     is looked at, and a key only says, of a function with no such statement,
     who named the rows its write lands on: the caller, through a parameter or
-    a field (:class:`~bamboo.codemap.models.RowKeySource`), or the function
+    a field (:class:`~bamboo.codemap.core.models.RowKeySource`), or the function
     itself.  The first sends a reader to the caller; the second does not.
     """
     selects: dict[tuple[str, str], set[str]] = {}
@@ -1403,7 +1403,7 @@ def reach_records_resolve(fragment: MapFragment) -> GateResult:
     its ``lines``, in order: a reader placing the calls in the function's
     flow reads every one of them.
     """
-    from bamboo.codemap import reach
+    from bamboo.codemap.core import reach
 
     rows = {row.owner: row for row in fragment.reach_graph}
     failures: list[str] = []
@@ -1737,7 +1737,7 @@ def _row_step(step: str, here: str, held: set[str], rows: dict[str, ReachNode]) 
 def object_records_resolve(fragment: MapFragment) -> GateResult:
     """(i) Every object record names a path, a line of its function, and a call a dump-only reader finds.
 
-    :func:`bamboo.codemap.objects.follow` answers from these records alone, so
+    :func:`bamboo.codemap.core.objects.follow` answers from these records alone, so
     a call binding into no reach row is an object followed into nothing, and
     a hole with no reason -- neither its own nor a hole of the row on its line
     -- is one a reader cannot say why it stopped at.  A record outside its
@@ -1794,7 +1794,7 @@ def object_records_resolve(fragment: MapFragment) -> GateResult:
     )
 
 
-#: A path of :mod:`bamboo.codemap.objects`: a name -- a call's own for a result no name takes -- then ``.attr``,
+#: A path of :mod:`bamboo.codemap.core.objects`: a name -- a call's own for a result no name takes -- then ``.attr``,
 #: ``[]``, ``[i]`` and ``['k']`` parts; or the parts alone, where in what a call returns a name is bound.
 _PATH_PART = r"(\.[A-Za-z_][A-Za-z_0-9]*|\[\]|\[\d+\]|\['[A-Za-z0-9_:\-]*'\])"
 _OBJECT_PATH = re.compile(rf"(<return>|<result@\d+:\d+>|[A-Za-z_][A-Za-z_0-9]*(@\d+)?){_PATH_PART}*|{_PATH_PART}+")
@@ -1818,7 +1818,7 @@ def implicit_dunders_reach_no_write(fragment: MapFragment) -> GateResult:
     on such an object has none.  One whose closure has a hole is not known
     either way, and is counted in the note, not failed.
     """
-    from bamboo.codemap import reach
+    from bamboo.codemap.core import reach
 
     record = reach.ReachGraph(fragment.reach_graph)
     anywhere = reach.every_write(fragment.junctions, record)
@@ -1856,7 +1856,7 @@ def implicit_dunders_reach_no_write(fragment: MapFragment) -> GateResult:
 def with_exits_are_read(fragment: MapFragment) -> GateResult:
     """(i) No context manager of the corpus swallows what its ``with`` body raised.
 
-    The premise of the map's flow (:mod:`bamboo.codemap.panda.flow`, :mod:`~bamboo.codemap.reaching`): a
+    The premise of the map's flow (:mod:`bamboo.codemap.panda.flow`, :mod:`~bamboo.codemap.core.reaching`): a
     raise in a ``with`` body goes to the handlers around the ``with``, never on past it.  A manager that swallows
     -- a ``contextmanager`` handler around its ``yield`` that does not raise again, an ``__exit__`` that may
     return true, ``contextlib.suppress`` -- opens that way, and a reader asking whether one call can run two

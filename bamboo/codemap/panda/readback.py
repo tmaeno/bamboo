@@ -5,7 +5,7 @@ original_task_spec.status`` at 2306 for ``UPDATE JEDI_Tasks SET ...,status=:stat
 and ``original_task_spec`` is the task ``_read_task_with_unprocessed_inputs`` packed from its select of the same row
 (2115 or 2119, ``FOR UPDATE NOWAIT``), handed on by their common caller ``getTasksToBeProcessed_JEDI`` (3340, 3360)
 with no commit between.  The arm writes the status the row held: a reader of who wrote a value the row holds skips it
-(:func:`bamboo.codemap.models.writes_its_value`) where the row was locked from the read to the arm and nothing of the
+(:func:`bamboo.codemap.core.models.writes_its_value`) where the row was locked from the read to the arm and nothing of the
 pass wrote the column between.
 
 What is read, on the records once they settle (the value reader of :mod:`bamboo.codemap.panda.heldfrom`):
@@ -35,9 +35,9 @@ import ast
 import re
 from typing import Any, Iterable, Optional
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.models import (
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.models import (
     KEY_PARAMETER,
     KEY_ROWS,
     Branch,
@@ -46,8 +46,8 @@ from bamboo.codemap.models import (
     MapFragment,
     ReadBack,
 )
+from bamboo.codemap.core.reaching import reaching, reaching_from
 from bamboo.codemap.panda import heldfrom, mustprints, sql, sqltext, transactions
-from bamboo.codemap.reaching import reaching, reaching_from
 
 _FOR_UPDATE = re.compile(r"\bFOR\s+UPDATE\b", re.I)
 

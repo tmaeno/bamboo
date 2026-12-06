@@ -23,14 +23,14 @@ import time
 from pathlib import Path
 from typing import Optional, cast
 
-from bamboo.codemap import callfacts, pathcond, reach, reading, trace
-from bamboo.codemap import calls as calls_mod
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.base import CodeMapPlugin
-from bamboo.codemap.excluded import Excluder
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.gitsource import describe as _git_describe
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, pathcond, reach, reading, trace
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.base import CodeMapPlugin
+from bamboo.codemap.core.excluded import Excluder
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.gitsource import describe as _git_describe
+from bamboo.codemap.core.models import (
     LOG_FILES_OF_MODULE,
     LOG_FILES_STREAM,
     MODULE_BODY,
@@ -50,7 +50,12 @@ from bamboo.codemap.models import (
     pooled_cuts,
     pooled_frames,
 )
-from bamboo.codemap.objects import across_records
+from bamboo.codemap.core.objects import across_records
+from bamboo.codemap.core.pathcond import (
+    attach_parents,
+    functions_with_owner,
+    qualified_name,
+)
 from bamboo.codemap.panda import (
     aftermade,
     callreturns,
@@ -113,7 +118,6 @@ from bamboo.codemap.panda.recognizers import (
     tables,
     trigger,
 )
-from bamboo.codemap.pathcond import attach_parents, functions_with_owner, qualified_name
 
 logger = logging.getLogger(__name__)
 
@@ -233,8 +237,8 @@ def _unique_subjects(subjects: list[SubjectNode]) -> list[SubjectNode]:
 #: The packages of the corpus, each a directory of the source root.  ``pandacommon`` is the pin's copy of a
 #: panda-common release, whole, so the code run from the pin imports it; the corpus reads of it ``pandautils``'
 #: ``base``, ``PandaUtils``, ``thread_utils`` and ``net_utils``, the base the specs are built on (``SpecBase``) and the
-#: helpers beside it (:data:`bamboo.codemap.callfacts.PACKAGE_FILES`), and the definitions the map has facts for are
-#: read by them (:data:`bamboo.codemap.callfacts.READ_OUTSIDE`).  Its logger, broker and configuration modules stay
+#: helpers beside it (:data:`bamboo.codemap.core.callfacts.PACKAGE_FILES`), and the definitions the map has facts for are
+#: read by them (:data:`bamboo.codemap.core.callfacts.READ_OUTSIDE`).  Its logger, broker and configuration modules stay
 #: outside.
 PACKAGES = ("pandaserver", "pandajedi", "pandacommon")
 #: The coverage slice of the statement fragments a loop over a mapping's keys writes (:func:`sql.key_column_census`):
@@ -571,7 +575,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         lap("the read side")
         if self._calls is not None:
             # Where every function can go on to, for the reach a mover is
-            # answered from (:mod:`bamboo.codemap.reach`): its own record,
+            # answered from (:mod:`bamboo.codemap.core.reach`): its own record,
             # because a run asks it of hundreds of movers.
             fragment.reach_graph.extend(
                 reach.graph(
@@ -590,7 +594,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             )
             logger.info("PandaCodeMapPlugin: %d send(s) of the corpus's client into a route's handler", client_sends)
             # Where each function puts the objects it names and which of their
-            # columns it assigns: what bamboo.codemap.objects.follow answers
+            # columns it assigns: what bamboo.codemap.core.objects.follow answers
             # from, and what a history pair's row below is read with.  On the
             # read side's tables, whose rows a write's object is of; before
             # the SQL slice, the flush pass and the key sources, which read
@@ -1933,7 +1937,7 @@ def _call_stops(calls, modules: list[SourceModule]) -> tuple[int, list[CallStop]
 
 def _attach_called_from(junctions, calls) -> None:
     """Fill ``JunctionNode.called_from`` for every junction, one owner at a time."""
-    from bamboo.codemap.calls import Target
+    from bamboo.codemap.core.calls import Target
 
     by_owner: dict[str, list[str]] = {}
     for junction in junctions:
@@ -2000,7 +2004,7 @@ def _stops_read_again(modules, roots, stops) -> list[str]:
     precondition stops are the write's, and ``statement_stops`` leaves them to
     ``extract`` -- they are not compared.
     """
-    from bamboo.codemap.calls import Calls, Types
+    from bamboo.codemap.core.calls import Calls, Types
 
     built: dict[str, set[tuple]] = {}
     for stop in stops:

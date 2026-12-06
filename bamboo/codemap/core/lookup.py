@@ -27,7 +27,7 @@ import logging
 import re
 from typing import Any, Optional, Type, TypeVar, cast
 
-from bamboo.codemap.models import (
+from bamboo.codemap.core.models import (
     MAP_NODE_GROUPS,
     PASSTHROUGH_OUTCOME,
     SYMPTOM_DISTRIBUTION,
@@ -262,19 +262,19 @@ class CodeMap:
         ``es_inaction`` however ``s`` resolved.  That is a syntactic fact about
         the branch, not a completeness claim about some other node, which is
         what keeps it on the safe side of the paragraph above -- see
-        :func:`~bamboo.codemap.models.branch_excludes`, which also needs to
+        :func:`~bamboo.codemap.core.models.branch_excludes`, which also needs to
         know where the subject's spec cuts the field.
 
         Nor an arm whose object the records prove is written to no row
-        (:attr:`~bamboo.codemap.models.Branch.off_row`): a spec its function
+        (:attr:`~bamboo.codemap.core.models.Branch.off_row`): a spec its function
         makes to ask something of.  That proof does rest on other nodes -- the
         records of the functions the object goes to --, and
         :mod:`bamboo.codemap.panda.offrow` says what it rests on.  Nor one
         whose writes take the row only where it holds the arm's value already
-        (:attr:`~bamboo.codemap.models.Branch.unchanged`): it leaves the column
-        as it was (:func:`~bamboo.codemap.models.writes_its_value`).
+        (:attr:`~bamboo.codemap.core.models.Branch.unchanged`): it leaves the column
+        as it was (:func:`~bamboo.codemap.core.models.writes_its_value`).
 
-        The same rule lives in :func:`~bamboo.codemap.strategy._reaching`, one
+        The same rule lives in :func:`~bamboo.codemap.core.strategy._reaching`, one
         level down, because this answers *which junctions* and that answers
         *which arms of one*.  Both are read by the same report and a reader
         comparing them would see a junction offered with no arm to look at.
@@ -304,7 +304,7 @@ class CodeMap:
         status's own junction is not the only place it can be read from.
 
         The same reading of a guard as ``movers-of-a-value-agree`` makes --
-        :func:`~bamboo.codemap.models.required_values`, matched on the lowered
+        :func:`~bamboo.codemap.core.models.required_values`, matched on the lowered
         attribute -- so the gate and the answer cannot disagree about who
         requires a value.
         """

@@ -5,10 +5,10 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap import pathcond
-from bamboo.codemap.calls import UNPLACED_DYNAMIC, Calls, Types
-from bamboo.codemap.gitsource import blob_sha
-from bamboo.codemap.models import SourceModule
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.calls import UNPLACED_DYNAMIC, Calls, Types
+from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.models import SourceModule
 from bamboo.codemap.panda import changes
 from bamboo.codemap.panda.recognizers import sqlwrite
 

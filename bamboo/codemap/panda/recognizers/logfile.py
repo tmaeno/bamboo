@@ -53,10 +53,17 @@ import ast
 from collections import defaultdict
 from typing import NamedTuple, Optional
 
-from bamboo.codemap import callfacts, pathcond
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.calls import Calls, CallSite, Target, Types, bind, checking_test
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, pathcond
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.calls import (
+    Calls,
+    CallSite,
+    Target,
+    Types,
+    bind,
+    checking_test,
+)
+from bamboo.codemap.core.models import (
     LOG_FILES_FOLLOWED,
     LOG_FILES_OF_MODULE,
     LOG_FILES_PARTLY,
@@ -873,7 +880,7 @@ def rebindings(types: Types) -> dict[tuple[str, str], list[tuple[str, ast.expr]]
     return dict(found)
 
 
-#: Each service and the package its processes' own code is under (:data:`~bamboo.codemap.models.SERVICE_SERVER`).
+#: Each service and the package its processes' own code is under (:data:`~bamboo.codemap.core.models.SERVICE_SERVER`).
 SERVICE_PACKAGES = ((SERVICE_SERVER, "pandaserver/"), (SERVICE_JEDI, "pandajedi/"))
 
 
@@ -1081,7 +1088,7 @@ def _caller_files(
 
     One reading for the two nodes that carry it.  The call graph's keys are
     the definitions as ``owner`` spells them
-    (:func:`~bamboo.codemap.calls.def_name`), so a module defining a name twice
+    (:func:`~bamboo.codemap.core.calls.def_name`), so a module defining a name twice
     gives each its own callers.
     """
     reached = inward.get(owner.partition("::")[0], {}).get(owner.partition("::")[2], ())

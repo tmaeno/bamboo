@@ -1,9 +1,9 @@
-"""Running a definition of the corpus a reader may run (:class:`~bamboo.codemap.models.Runnable`) with what a run's
+"""Running a definition of the corpus a reader may run (:class:`~bamboo.codemap.core.models.Runnable`) with what a run's
 row gives the object it runs on: ``taskSpec.cloud_as_vo()`` in ``JobGenerator.doGenerate``'s test is what
 ``JediTaskSpec.cloud_as_vo`` returns for the task's ``splitRule``.
 
 The map says which definitions may be run (:mod:`bamboo.codemap.panda.runnable`), and the evaluator decides a test
-from what is known (:mod:`bamboo.codemap.evaluate`); a test calling such a definition needs it run in between.  This
+from what is known (:mod:`bamboo.codemap.core.evaluate`); a test calling such a definition needs it run in between.  This
 runs it as Python would on what the reader hands -- the object's fields by their attribute names, typed as the row
 holds them -- reading the corpus from the source root as the build does, and says what it read:
 
@@ -35,10 +35,10 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence
 
-from bamboo.codemap import callfacts
-from bamboo.codemap.calls import Calls, Target, Types, bind, def_name
-from bamboo.codemap.evaluate import NOT_READ, UNKNOWN, Env, ev
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts
+from bamboo.codemap.core.calls import Calls, Target, Types, bind, def_name
+from bamboo.codemap.core.evaluate import NOT_READ, UNKNOWN, Env, ev
+from bamboo.codemap.core.models import (
     CALL_DRAW,
     CALL_HANDED,
     CALL_LOGGER,

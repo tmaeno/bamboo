@@ -7,8 +7,8 @@ import ast
 
 import pytest
 
-from bamboo.codemap import evaluate, pathcond
-from bamboo.codemap.evaluate import UNKNOWN, Env
+from bamboo.codemap.core import evaluate, pathcond
+from bamboo.codemap.core.evaluate import UNKNOWN, Env
 
 
 def _env(**values: object) -> Env:

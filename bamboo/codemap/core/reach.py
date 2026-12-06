@@ -40,11 +40,11 @@ import re
 from collections import Counter, deque
 from typing import Callable, Iterable, Iterator, Optional, cast
 
-from bamboo.codemap import callfacts, pathcond
-from bamboo.codemap import calls as C
-from bamboo.codemap.astwalk import walk
-from bamboo.codemap.lowlink import Lowlink
-from bamboo.codemap.models import (
+from bamboo.codemap.core import callfacts, pathcond
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.lowlink import Lowlink
+from bamboo.codemap.core.models import (
     Anchor,
     Branch,
     CallWay,
@@ -57,7 +57,7 @@ from bamboo.codemap.models import (
     required_values,
     writes_its_value,
 )
-from bamboo.codemap.reaching import reaching
+from bamboo.codemap.core.reaching import reaching
 
 #: What every answer rests on.  Said once, to every reader, rather than
 #: counted per answer: no answer could be given without them.

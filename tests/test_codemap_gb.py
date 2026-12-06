@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from bamboo.codemap.models import GuardFrom, HeldSource, MapFragment
+from bamboo.codemap.core.models import GuardFrom, HeldSource, MapFragment
 from tests.test_codemap_heldfrom import PROXY, _build, _line
 
 SOURCES = {
@@ -100,7 +100,7 @@ def test_a_memo_answer_made_for_another_node_at_the_same_id_is_not_taken(tmp_pat
     reads (``_field_of``'s ``value.field``) is freed after, and another can get its id (retryJob's two object
     SetFroms of one INSERT took the four ways of ``job``'s second binding by turns, run to run).  The answer kept for
     one node is not the answer for another at the same id."""
-    from bamboo.codemap import pathcond
+    from bamboo.codemap.core import pathcond
     from bamboo.codemap.panda import heldfrom, sql
     from tests.test_codemap import _keyed_corpus
 

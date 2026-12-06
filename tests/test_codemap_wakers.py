@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bamboo.codemap.models import (
+from bamboo.codemap.core.models import (
     KEY_ROWS,
     OFF_ROW_NO_WRITE,
     Anchor,
