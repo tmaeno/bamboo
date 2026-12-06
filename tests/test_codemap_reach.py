@@ -5,7 +5,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap.core import callfacts, reach
+import pytest
+
+from bamboo.codemap.core import callfacts, reach, view
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core.models import (
     OFF_ROW_NO_WRITE,
@@ -61,12 +63,20 @@ def _tree(tmp_path: Path, **files: str) -> dict[str, Path]:
 
 def _record(tmp_path: Path, leaves=None, **files: str) -> reach.ReachGraph:
     calls = calls_mod.Calls(calls_mod.Types(_tree(tmp_path, **files), {}))
-    return reach.ReachGraph(reach.graph(calls, "m", "v", leaves))
+    return view.reach_record(calls, "m", "v", leaves)
+
+
+def _settled_today(row) -> dict[str, int]:
+    """The row's closes by today's rules only: the rules the reach record had no record of (class F, step 5) left
+    out."""
+    today = {"outside_returns_outside", "no_runtime_methods", "queue_given_back", "runner_runs_only_sql",
+             "runner_runs_callers_sql", "runner_runs_callees_sql", "driver_talks_only_to_db", "select_reads_only"}
+    return {name: count for name, count in view.settled_of(row).items() if name in today}
 
 
 def _to(record: reach.ReachGraph, owner: str, how: str = "") -> list[str]:
     return sorted(
-        call.to for call in record.rows[owner].calls if not how or call.how == how
+        call.to for call in view.edges_of(record.rows[owner]) if not how or call.how == how
     )
 
 
@@ -95,7 +105,7 @@ def test_a_call_on_self_is_recorded_once_for_each_class_self_can_be(tmp_path):
 
     run = record.rows["pkg/threads.py::WorkerThread.run"]
 
-    assert sorted((call.for_classes, call.runs_as, call.to) for call in run.calls) == [
+    assert sorted((call.for_classes, call.runs_as, call.to) for call in view.edges_of(run)) == [
         (
             ["pkg/cmd.py::TaskCommandoThread"],
             ["pkg/cmd.py::TaskCommandoThread"],
@@ -112,7 +122,7 @@ def test_a_call_on_self_is_recorded_once_for_each_class_self_can_be(tmp_path):
             "pkg/threads.py::WorkerThread.runImpl",
         ),
     ]
-    (start,) = record.rows["pkg/gen.py::generate"].calls
+    (start,) = view.edges_of(record.rows["pkg/gen.py::generate"])
     assert start.thread and start.runs_as == ["pkg/gen.py::JobGeneratorThread"]
 
 
@@ -144,14 +154,14 @@ def test_calls_going_one_way_are_one_row_holding_every_line(tmp_path):
         ),
     )
 
-    (call,) = record.rows["pkg/jobs.py::insert"].calls
+    (call,) = view.edges_of(record.rows["pkg/jobs.py::insert"])
     assert (call.to, call.lines, call.line) == ("pkg/jobs.py::record", [5, 8], 8)
     (write,) = record.reach(
         ["pkg/jobs.py::insert"], _writing("pkg/jobs.py::record")
     ).writes
     assert write.chain == ["pkg/jobs.py:8"]
     assert sorted(
-        (call.to, call.lines) for call in record.rows["pkg/steps.py::Base.run"].calls
+        (call.to, call.lines) for call in view.edges_of(record.rows["pkg/steps.py::Base.run"])
     ) == [("pkg/steps.py::Base.step", [6, 7]), ("pkg/steps.py::Child.step", [6, 7])]
 
 
@@ -213,7 +223,7 @@ def test_a_function_handed_as_an_argument_is_taken_as_called_and_a_class_handed_
     assert _to(record, "pkg/mod.py::Agent.go") == ["pkg/mod.py::Agent.work"]
 
 
-def test_a_call_in_a_lambda_s_body_is_taken_as_made_by_the_function_holding_it(
+def test_a_call_in_a_lambda_s_body_is_the_lambda_s_and_the_function_hands_the_lambda(
     tmp_path,
 ):
     record = _record(
@@ -223,7 +233,11 @@ def test_a_call_in_a_lambda_s_body_is_taken_as_made_by_the_function_holding_it(
         ),
     )
 
-    assert _to(record, "pkg/mod.py::later", "lambda") == ["pkg/mod.py::write"]
+    # C (step 5): the lambda is its own scope; the function hands it (sort's key runs it inline).
+    lam = "pkg/mod.py::later.<locals>.<lambda>"
+    later = record.spelled.edges("pkg/mod.py::later")
+    assert [(one.to, one.how) for one in later if one.to == lam] == [(lam, "handed")]
+    assert [one.to for one in record.spelled.edges(lam)] == ["pkg/mod.py::write"]
 
 
 def test_putting_a_value_on_a_queue_is_a_hole(tmp_path):
@@ -241,7 +255,7 @@ def test_putting_a_value_on_a_queue_is_a_hole(tmp_path):
         ),
     )
 
-    holes = record.rows["pkg/mod.py::Master.hand"].holes
+    holes = view.holes_in(record.rows["pkg/mod.py::Master.hand"])
 
     assert [(hole.line, hole.why) for hole in holes] == [(8, reach.HOLE_QUEUE)]
 
@@ -280,9 +294,9 @@ def test_a_value_given_back_to_the_queue_it_was_taken_from_is_no_hole(tmp_path):
 
     put_back, locked, handed = (record.rows[f"pkg/mod.py::Pool.{one}"] for one in ("putProxy", "locked", "hand"))
 
-    assert (put_back.holes, put_back.settled) == ([], {"queue_given_back": 1})
-    assert (locked.holes, locked.settled) == ([], {"queue_given_back": 1})
-    assert [(hole.line, hole.why) for hole in handed.holes] == [(29, reach.HOLE_QUEUE)]
+    assert (view.holes_in(put_back), _settled_today(put_back)) == ([], {"queue_given_back": 1})
+    assert (view.holes_in(locked), _settled_today(locked)) == ([], {"queue_given_back": 1})
+    assert [(hole.line, hole.why) for hole in view.holes_in(handed)] == [(29, reach.HOLE_QUEUE)]
 
 
 def test_a_put_handed_a_value_one_caller_took_from_elsewhere_is_a_hole(tmp_path):
@@ -306,7 +320,8 @@ def test_a_put_handed_a_value_one_caller_took_from_elsewhere_is_a_hole(tmp_path)
         ),
     )
 
-    assert [(hole.line, hole.why) for hole in record.rows["pkg/mod.py::Pool.give"].holes] == [(11, reach.HOLE_QUEUE)]
+    give = view.holes_in(record.rows["pkg/mod.py::Pool.give"])
+    assert [(hole.line, hole.why) for hole in give] == [(11, reach.HOLE_QUEUE)]
 
 
 def test_a_call_on_a_builtin_value_is_closed_by_a_premise_and_one_on_an_outside_value_by_an_assumption(
@@ -329,8 +344,8 @@ def test_a_call_on_a_builtin_value_is_closed_by_a_premise_and_one_on_an_outside_
 
     row = record.rows["pkg/mod.py::fetch"]
 
-    assert row.holes == []
-    assert row.settled == {"outside_returns_outside": 1}
+    assert view.holes_in(row) == []
+    assert _settled_today(row) == {"outside_returns_outside": 1}
 
 
 def test_what_json_makes_of_a_value_handed_it_is_a_builtin_inside_and_out(tmp_path):
@@ -354,7 +369,7 @@ def test_what_json_makes_of_a_value_handed_it_is_a_builtin_inside_and_out(tmp_pa
         ),
     )
 
-    assert [hole.line for hole in record.rows["pkg/mod.py::read"].holes] == [13]
+    assert [hole.line for hole in view.holes_in(record.rows["pkg/mod.py::read"])] == [13]
 
 
 def test_what_a_dict_holds_at_a_key_is_read_from_what_is_put_there(tmp_path):
@@ -384,7 +399,9 @@ def test_what_a_dict_holds_at_a_key_is_read_from_what_is_put_there(tmp_path):
         ),
     )
 
-    holes = {owner.rpartition("::")[2]: [hole.line for hole in row.holes] for owner, row in record.rows.items()}
+    holes = {
+        owner.rpartition("::")[2]: [hole.line for hole in view.holes_in(row)] for owner, row in record.rows.items()
+    }
 
     assert (holes["decode"], holes["local"], holes["reads"]) == ([], [], [22])
 
@@ -432,7 +449,7 @@ def test_the_async_handlers_four_values_are_read_by_what_the_code_says_of_them(t
         ),
     )
 
-    holes = {owner.rpartition("::")[2]: len(row.holes) for owner, row in record.rows.items()}
+    holes = {owner.rpartition("::")[2]: len(view.holes_in(row)) for owner, row in record.rows.items()}
 
     assert [holes[one] for one in ("grep", "parse", "find", "kind_of", "unsure")] == [0, 0, 0, 0, 1]
 
@@ -463,8 +480,8 @@ def test_a_parameter_called_lands_at_what_every_call_hands_it(tmp_path):
     )
 
     assert _to(record, "pkg/mod.py::_read") == ["pkg/mod.py::Batch.round_trip"]
-    assert record.rows["pkg/mod.py::_read"].holes == []
-    assert [hole.why for hole in record.rows["pkg/mod.py::tell"].holes] == [reach.HOLE_LOCAL_CALLED]
+    assert view.holes_in(record.rows["pkg/mod.py::_read"]) == []
+    assert [hole.why for hole in view.holes_in(record.rows["pkg/mod.py::tell"])] == [reach.HOLE_LOCAL_CALLED]
 
 
 def test_a_container_a_callee_returns_is_read_in_the_callee(tmp_path):
@@ -496,7 +513,7 @@ def test_a_container_a_callee_returns_is_read_in_the_callee(tmp_path):
         ),
     )
 
-    holes = {owner.rpartition("::")[2]: len(row.holes) for owner, row in record.rows.items()}
+    holes = {owner.rpartition("::")[2]: len(view.holes_in(row)) for owner, row in record.rows.items()}
 
     assert (holes["get_result"], holes["elsewhere"]) == (0, 1)
 
@@ -536,8 +553,8 @@ def test_a_statement_every_text_of_which_begins_select_is_the_database_unrendere
 
     answer, change = (record.rows[f"pkg/db.py::Batch.{one}"] for one in ("answer", "change"))
 
-    assert (answer.holes, answer.settled) == ([], {"select_reads_only": 1})
-    assert [hole.why.partition(":")[0] for hole in change.holes] == [reach.HOLE_STATEMENT_NOT_READ]
+    assert (view.holes_in(answer), _settled_today(answer)) == ([], {"select_reads_only": 1})
+    assert [hole.why.partition(":")[0] for hole in view.holes_in(change)] == [reach.HOLE_STATEMENT_NOT_READ]
 
 
 
@@ -577,9 +594,9 @@ def test_a_field_declared_as_an_outside_class_is_that_class_s_object_whatever_it
     pushed = record.rows["pkg/mod.py::Module.push"]
     loose = record.rows["pkg/mod.py::Module.push_loose"]
 
-    assert [hole.callee for hole in pushed.holes] == []
-    assert pushed.settled.get("outside_returns_outside") == 1
-    assert [hole.callee for hole in loose.holes] == ["self.loose.send"]
+    assert [hole.callee for hole in view.holes_in(pushed)] == []
+    assert _settled_today(pushed).get("outside_returns_outside") == 1
+    assert [hole.callee for hole in view.holes_in(loose)] == ["self.loose.send"]
 
 
 _BY_NAME = (
@@ -679,10 +696,11 @@ def test_what_outside_code_returns_from_a_corpus_object_it_was_handed_is_not_tak
         ),
     )
 
-    (hole,) = record.rows["pkg/mod.py::clone"].holes
+    (hole,) = view.holes_in(record.rows["pkg/mod.py::clone"])
 
     assert hole.callee == "random.choice(job).flush"
-    assert "handed job" in hole.why
+    # W (step 5): the reason's text alone; today's detail after ":" ("handed job") is not recorded.
+    assert hole.why == "the receiver's class is not declared"
 
 
 def test_a_name_rebound_from_itself_is_what_its_other_bindings_are(tmp_path):
@@ -709,9 +727,9 @@ def test_a_name_rebound_from_itself_is_what_its_other_bindings_are(tmp_path):
         ),
     )
 
-    assert record.rows["pkg/mod.py::set_diag"].holes == []
+    assert view.holes_in(record.rows["pkg/mod.py::set_diag"]) == []
     # The rebinding adds nothing, and the other bindings still say what they say.
-    assert [hole.callee for hole in record.rows["pkg/mod.py::mixed"].holes] == [
+    assert [hole.callee for hole in view.holes_in(record.rows["pkg/mod.py::mixed"])] == [
         "diag.encode"
     ]
 
@@ -728,8 +746,8 @@ def test_a_method_no_class_of_the_corpus_defines_is_closed_by_assuming_none_is_a
 
     row = record.rows["pkg/mod.py::tidy"]
 
-    assert row.settled == {"no_runtime_methods": 1}
-    assert [hole.callee for hole in row.holes] == ["x.flush"]
+    assert _settled_today(row) == {"no_runtime_methods": 1}
+    assert [hole.callee for hole in view.holes_in(row)] == ["x.flush"]
 
 
 def test_a_method_a_class_lacks_is_closed_by_a_premise_where_it_has_an_outside_base(
@@ -749,8 +767,8 @@ def test_a_method_a_class_lacks_is_closed_by_a_premise_where_it_has_an_outside_b
         ),
     )
 
-    assert record.rows["pkg/mod.py::Worker.tell"].settled == {}
-    assert record.rows["pkg/mod.py::Plain.tell"].settled == {"no_runtime_methods": 1}
+    assert _settled_today(record.rows["pkg/mod.py::Worker.tell"]) == {}
+    assert _settled_today(record.rows["pkg/mod.py::Plain.tell"]) == {"no_runtime_methods": 1}
 
 
 def test_a_method_one_declared_class_lacks_and_has_no_outside_base_for_rests_on_an_assumption(
@@ -770,7 +788,7 @@ def test_a_method_one_declared_class_lacks_and_has_no_outside_base_for_rests_on_
         ),
     )
 
-    assert record.rows["pkg/mod.py::tell"].settled == {"no_runtime_methods": 1}
+    assert _settled_today(record.rows["pkg/mod.py::tell"]) == {"no_runtime_methods": 1}
 
 
 def test_a_base_named_through_a_subscript_is_the_corpus_class_and_generic_supplies_no_method(
@@ -800,8 +818,8 @@ def test_a_base_named_through_a_subscript_is_the_corpus_class_and_generic_suppli
     assert _to(record, "pkg/mod.py::JobBroker.doBrokerage") == [
         "pkg/mod.py::FactoryBase.requireImpl"
     ]
-    assert broker.settled == {"no_runtime_methods": 1}
-    assert record.rows["pkg/mod.py::FactoryBase.requireImpl"].settled == {
+    assert _settled_today(broker) == {"no_runtime_methods": 1}
+    assert _settled_today(record.rows["pkg/mod.py::FactoryBase.requireImpl"]) == {
         "no_runtime_methods": 1
     }
 
@@ -821,7 +839,7 @@ def test_start_on_a_class_built_on_an_outside_class_that_has_a_run_is_a_hole(tmp
         ),
     )
 
-    assert [hole.why for hole in record.rows["pkg/mod.py::main"].holes] == [
+    assert [hole.why for hole in view.holes_in(record.rows["pkg/mod.py::main"])] == [
         reach.HOLE_OUTSIDE_START
     ]
 
@@ -905,8 +923,8 @@ def test_an_operation_is_read_from_its_operands_and_from_what_the_corpus_s_dunde
 
     row = record.rows["pkg/mod.py::scale"]
 
-    assert [hole.line for hole in row.holes] == [9]
-    assert row.settled == {"outside_returns_outside": 1}
+    assert [hole.line for hole in view.holes_in(row)] == [9]
+    assert _settled_today(row) == {"outside_returns_outside": 1}
 
 
 def test_a_repeated_name_in_a_file_is_told_apart(tmp_path):
@@ -977,10 +995,10 @@ def test_an_overloaded_name_is_its_body_and_its_stubs_are_told_apart(tmp_path):
         ),
     )
 
-    assert [call.to for call in record.rows["pkg/mod.py::clean"].calls] == ["pkg/mod.py::tidy"]
-    assert record.rows["pkg/mod.py::clean#2"].calls == []
-    assert record.rows["pkg/mod.py::clean#3"].calls == []
-    assert [call.to for call in record.rows["pkg/mod.py::caller"].calls] == ["pkg/mod.py::clean"]
+    assert [call.to for call in view.edges_of(record.rows["pkg/mod.py::clean"])] == ["pkg/mod.py::tidy"]
+    assert view.edges_of(record.rows["pkg/mod.py::clean#2"]) == []
+    assert view.edges_of(record.rows["pkg/mod.py::clean#3"]) == []
+    assert [call.to for call in view.edges_of(record.rows["pkg/mod.py::caller"])] == ["pkg/mod.py::clean"]
 
 
 def _junction(owner: str, line: int, arms: list[tuple[str, list[str]]]) -> JunctionNode:
@@ -1074,8 +1092,8 @@ def test_a_write_the_record_has_no_function_for_leaves_no_answer(tmp_path):
 
 def test_a_build_s_record_is_the_same_twice(tmp_path):
     roots = _tree(tmp_path, **_WORKERS)
-    first = reach.graph(calls_mod.Calls(calls_mod.Types(roots, {})), "m", "v")
-    second = reach.graph(calls_mod.Calls(calls_mod.Types(roots, {})), "m", "v")
+    first = view.reach_rows(calls_mod.Calls(calls_mod.Types(roots, {})), "m", "v")
+    second = view.reach_rows(calls_mod.Calls(calls_mod.Types(roots, {})), "m", "v")
 
     assert [row.model_dump() for row in first] == [row.model_dump() for row in second]
 
@@ -1101,7 +1119,7 @@ def _database(tmp_path, text: str) -> reach.ReachGraph:
     )
     calls = sqlwrite.corpus_calls([module], roots)
     with sql.across_calls(calls):
-        return reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves(calls)))
+        return view.reach_record(calls, "m", "v", _DatabaseLeaves(calls))
 
 
 def test_a_statement_the_map_reads_is_the_database_and_one_it_cannot_read_is_a_hole(
@@ -1129,17 +1147,17 @@ def test_a_statement_the_map_reads_is_the_database_and_one_it_cannot_read_is_a_h
     run_elsewhere = record.rows["pkg/db.py::Proxy.run_elsewhere"]
 
     assert update.database == [4, 5]
-    assert update.settled == {"driver_talks_only_to_db": 1, "runner_runs_only_sql": 1}
-    assert update.holes == []
-    assert (run_any.database, run_any.settled, run_any.holes) == (
+    assert _settled_today(update) == {"driver_talks_only_to_db": 1, "runner_runs_only_sql": 1}
+    assert view.holes_in(update) == []
+    assert (run_any.database, _settled_today(run_any), view.holes_in(run_any)) == (
         [8],
         {"runner_runs_callers_sql": 1},
         [],
     )
     # The driver call is no leaf here: what it runs is read nowhere.
     assert run_elsewhere.database == []
-    assert [hole.line for hole in run_elsewhere.holes] == [11]
-    assert run_elsewhere.holes[0].why.startswith("the statement is not read")
+    assert [hole.line for hole in view.holes_in(run_elsewhere)] == [11]
+    assert view.holes_in(run_elsewhere)[0].why.startswith("the statement is not read")
 
 
 def test_a_call_handing_a_runner_its_statement_is_the_database_unless_the_runner_runs_its_own(
@@ -1175,7 +1193,7 @@ def test_a_call_handing_a_runner_its_statement_is_the_database_unless_the_runner
 
     assert (
         site_info.database,
-        site_info.settled,
+        _settled_today(site_info),
         _to(record, "pkg/db.py::Proxy.getSiteInfo"),
     ) == (
         [10],
@@ -1186,7 +1204,7 @@ def test_a_call_handing_a_runner_its_statement_is_the_database_unless_the_runner
         [],
         ["pkg/db.py::Proxy.queryTasksToBePending_JEDI"],
     )
-    assert record.rows["pkg/db.py::Proxy.getClobObj"].settled == {
+    assert _settled_today(record.rows["pkg/db.py::Proxy.getClobObj"]) == {
         "runner_runs_callers_sql": 1
     }
     # Handing its caller's statement on to a runner that updates the tasks it picks is followed too.
@@ -1202,31 +1220,31 @@ def test_a_call_handing_a_runner_its_statement_is_the_database_unless_the_runner
 def _fragment(record: reach.ReachGraph, junctions=()):
     from bamboo.codemap.core.models import MapFragment
 
-    return MapFragment(
+    fragment = MapFragment(
         map_id="m",
         derived_from="v",
         reach_graph=list(record.rows.values()),
         junctions=list(junctions),
     )
+    view.attach(fragment, record.spelled)
+    return fragment
 
 
 def test_the_record_s_edges_and_writes_resolve_and_a_dropped_one_fails_the_gate(
     tmp_path,
 ):
     from bamboo.codemap.core import gates
-    from bamboo.codemap.core.models import ReachCall
 
     record = _record(tmp_path, **_WORKERS)
     junction = _junction("pkg/cmd.py::write_status", 12, [("done", [])])
     assert gates.reach_records_resolve(_fragment(record, [junction])).passed
 
-    record.rows["pkg/cmd.py::command"].calls.append(
-        ReachCall(line=9, callee="gone", to="pkg/cmd.py::gone")
-    )
+    gone = view.Edge(9, [9], "gone", "pkg/cmd.py::gone", "call", [], [], False)
     # A row whose line is not among its lines hides where the call is.
-    record.rows["pkg/cmd.py::command"].calls.append(
-        ReachCall(line=7, lines=[5], callee="w", to="pkg/cmd.py::write_status")
-    )
+    stray_lines = view.Edge(7, [5], "w", "pkg/cmd.py::write_status", "call", [], [], False)
+    edited = view.edited(record.spelled, "pkg/cmd.py::command", extra=[gone, stray_lines])
+    view.bind(record.rows.values(), edited)
+    record = reach.ReachGraph(list(record.rows.values()))
     stray = _junction("pkg/gone.py::vanished", 3, [("failed", [])])
     at_import = _junction("pkg/cmd.py::<module>", 1, [("default", [])])
     result = gates.reach_records_resolve(
@@ -1300,13 +1318,13 @@ def test_an_attribute_store_runs_the_object_s_setattr_where_its_class_has_one(tm
     """
     record = _record(tmp_path, mod=_SPEC)
 
-    stores = [call for call in record.rows["pkg/mod.py::close"].calls if call.how == reach.HOW_SETATTR]
+    stores = [call for call in view.edges_of(record.rows["pkg/mod.py::close"]) if call.how == reach.HOW_SETATTR]
 
     assert [(call.to, call.lines, call.runs_as, call.callee) for call in stores] == [
         ("pkg/mod.py::Spec.__setattr__", [17, 21], ["pkg/mod.py::Spec", "pkg/mod.py::SubSpec"], "job.status"),
         ("pkg/mod.py::Spec.__setattr__", [18], ["pkg/mod.py::SubSpec"], "sub.status"),
     ]
-    assert record.rows["pkg/mod.py::close"].holes == []
+    assert view.holes_in(record.rows["pkg/mod.py::close"]) == []
     # Once for each class ``self`` can be there, as a call on ``self`` is.
     assert _to(record, "pkg/mod.py::Spec.__setattr__", reach.HOW_SETATTR) == ["pkg/mod.py::Spec.__setattr__"] * 2
     assert [one.function for one in record.reach(["pkg/mod.py::close"], _writing("pkg/mod.py::now")).writes] == [
@@ -1365,7 +1383,9 @@ def test_an_operation_runs_the_operand_s_dunder_where_its_class_defines_one(tmp_
     )
 
     operations = [
-        (call.to, call.lines) for call in record.rows["pkg/mod.py::scale"].calls if call.how == reach.HOW_OPERATOR
+        (call.to, call.lines)
+        for call in view.edges_of(record.rows["pkg/mod.py::scale"])
+        if call.how == reach.HOW_OPERATOR
     ]
 
     assert operations == [
@@ -1373,7 +1393,7 @@ def test_an_operation_runs_the_operand_s_dunder_where_its_class_defines_one(tmp_
         ("pkg/mod.py::Share.__rmul__", [18]),
         ("pkg/mod.py::Share.__imul__", [19]),
     ]
-    assert record.rows["pkg/mod.py::scale"].holes == []
+    assert view.holes_in(record.rows["pkg/mod.py::scale"]) == []
     assert [one.function for one in record.reach(["pkg/mod.py::scale"], _writing("pkg/mod.py::now")).writes] == [
         "pkg/mod.py::now"
     ]
@@ -1424,7 +1444,8 @@ def test_a_with_runs_its_manager_s_enter_and_exit(tmp_path):
         ),
     )
 
-    withs = [(call.to, call.lines) for call in record.rows["pkg/mod.py::handle"].calls if call.how == reach.HOW_WITH]
+    handle = view.edges_of(record.rows["pkg/mod.py::handle"])
+    withs = [(call.to, call.lines) for call in handle if call.how == reach.HOW_WITH]
     assert withs == [("pkg/mod.py::Heartbeat.__enter__", [13]), ("pkg/mod.py::Heartbeat.__exit__", [13])]
     assert [one.function for one in record.reach(["pkg/mod.py::handle"], _writing("pkg/mod.py::now")).writes] == [
         "pkg/mod.py::now"
@@ -1451,7 +1472,7 @@ _TAKER = (
 
 
 def _callees(record: reach.ReachGraph, owner: str) -> list[str]:
-    return [hole.callee for hole in record.rows[owner].holes]
+    return [hole.callee for hole in view.holes_in(record.rows[owner])]
 
 
 def test_what_a_builtin_hands_back_of_a_container_is_read_by_what_callfacts_says(tmp_path):
@@ -1722,9 +1743,9 @@ def test_a_value_unpacked_into_a_container_s_place_is_the_slot_the_call_is_decla
             "    held[site].move()\n"
         ),
     )
-    holes = record.rows["pkg/mod.py::generate"].holes
+    holes = view.holes_in(record.rows["pkg/mod.py::generate"])
     assert [hole.callee for hole in holes] == ["held[site].move"]
-    assert holes[0].why.endswith("declared Any")
+    assert holes[0].why == "the receiver's class is not declared"  # W (step 5): no "declared Any" detail
 
 
 def test_a_loop_over_a_name_bound_to_a_call_is_over_what_the_call_is_declared_to_return(
@@ -1747,7 +1768,7 @@ def test_a_loop_over_a_name_bound_to_a_call_is_over_what_the_call_is_declared_to
         ),
     )
 
-    assert record.rows["pkg/mod.py::reassign"].holes == []
+    assert view.holes_in(record.rows["pkg/mod.py::reassign"]) == []
     assert "pkg/mod.py::Task.move" in _to(record, "pkg/mod.py::reassign")
 
 
@@ -1774,7 +1795,7 @@ def test_an_element_is_what_its_container_s_declaration_states(tmp_path):
         ),
     )
 
-    assert [hole.callee for hole in record.rows["pkg/mod.py::pick"].holes] == ["site.anything[scope].get"]
+    assert [hole.callee for hole in view.holes_in(record.rows["pkg/mod.py::pick"])] == ["site.anything[scope].get"]
 
 
 def test_what_json_makes_at_a_key_keeps_its_elements_builtins_through_an_empty_default(tmp_path):
@@ -1804,8 +1825,8 @@ def test_what_json_makes_at_a_key_keeps_its_elements_builtins_through_an_empty_d
         ),
     )
 
-    assert record.rows["pkg/mod.py::extract"].holes == []
-    assert [hole.callee for hole in record.rows["pkg/mod.py::extract_filled"].holes] == ["executor.get"]
+    assert view.holes_in(record.rows["pkg/mod.py::extract"]) == []
+    assert [hole.callee for hole in view.holes_in(record.rows["pkg/mod.py::extract_filled"])] == ["executor.get"]
 
 
 def test_a_hole_names_what_its_receiver_is_one_of_with_its_article(tmp_path):
@@ -1819,8 +1840,9 @@ def test_a_hole_names_what_its_receiver_is_one_of_with_its_article(tmp_path):
         ),
     )
 
-    assert [hole.why for hole in record.rows["pkg/mod.py::run"].holes] == [
-        "the receiver's class is not declared: an element of an iterator"
+    # W (step 5): the detail after ":" ("an element of an iterator") is not recorded.
+    assert [hole.why for hole in view.holes_in(record.rows["pkg/mod.py::run"])] == [
+        "the receiver's class is not declared"
     ]
 
 
@@ -2023,7 +2045,9 @@ def test_a_value_declared_a_collection_is_a_builtin_as_a_sequence_is(tmp_path):
     ]
 
 
-def test_each_line_of_a_call_says_the_tests_it_runs_under(tmp_path):
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="carried to step 9b: path_conditions(site) "
+                   "gives the tests a call runs under (ReachCall.conditions left the record at step 5)")
+def test_step9b_each_line_of_a_call_says_the_tests_it_runs_under(tmp_path):
     """``archiveJob`` calls ``propagateResultToJEDI`` under ``if to_propagate:``, past ``if cloning: return``; its
     history call runs past the exit only; the one ``archive`` makes first runs under no test."""
     record = _record(
@@ -2047,11 +2071,8 @@ def test_each_line_of_a_call_says_the_tests_it_runs_under(tmp_path):
         ),
     )
 
-    calls = {call.to: call for call in record.rows["pkg/jobs.py::archive"].calls}
-    propagated = calls["pkg/jobs.py::propagate"]
-    assert [(way.line, way.path_condition) for way in propagated.conditions] == [
-        (14, ["to_propagate", "not (job.cloning)"])
-    ]
-    recorded = calls["pkg/jobs.py::record"]
-    assert recorded.lines == [6, 15]
-    assert [(way.line, way.path_condition) for way in recorded.conditions] == [(15, ["not (job.cloning)"])]
+    calls = {call.to: call for call in view.edges_of(record.rows["pkg/jobs.py::archive"])}
+    assert calls["pkg/jobs.py::record"].lines == [6, 15]
+    # The tests each line runs under left the record at step 5; 9b's path_conditions(site) gives them.
+    assert not hasattr(calls["pkg/jobs.py::propagate"], "conditions")
+    assert hasattr(view.Sites, "path_conditions"), "carried to step 9b"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap.core import objects, pathcond, reach
+from bamboo.codemap.core import objects, pathcond, reach, view
 from bamboo.codemap.core.gates import object_records_resolve
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
@@ -183,10 +183,11 @@ def _build(tmp_path: Path, entities: tuple = _SPEC_TABLES, **files: str) -> MapF
         fragment = MapFragment(
             map_id="m",
             derived_from="v",
-            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, "m", "v", _DatabaseLeaves()),
             entities=list(entities),
         )
         panda_objects.attach(fragment, modules, calls)
+        panda_objects.close_deferred(fragment)
     return fragment
 
 
@@ -241,7 +242,7 @@ def test_only_the_holes_the_object_reaches_count(tmp_path):
     assert thread.how == panda_objects.HANDED_WITH_A_CALLABLE
     # The closure's own holes include the unrelated call; the object's do not.
     assert _line(ADDER, "other.execute(5)") in {
-        hole.line for hole in rows["pkg/adder.py::Adder.process"].holes
+        hole.line for hole in view.holes_in(rows["pkg/adder.py::Adder.process"])
     }
 
 
@@ -1302,21 +1303,20 @@ def test_a_statement_put_where_its_caller_runs_it_is_its_own_run_made_at_the_put
     )
     bulk = rows[f"{_DEFERRED}.bulk_insert"]
     assert at("# BULK") in bulk.database
-    assert [hole for hole in bulk.holes if hole.line == at("# BULK")] == []
-    assert bulk.settled.get(panda_objects.RUNS_DEFERRED) == 1
+    assert [hole for hole in view.holes_in(bulk) if hole.line == at("# BULK")] == []
+    assert view.settled_of(bulk).get(panda_objects.RUNS_DEFERRED) == 1
     assert panda_objects.RUNS_DEFERRED in reach.ASSUMPTIONS
     assert [one for one in bulk.call_bindings if one.line == at("# BULK")] == []
     # A callee that stores a statement it never runs itself stores a run all the same, read at the put.
     stash = next(node for node in ast.walk(ast.parse(DEFERRED)) if isinstance(node, ast.FunctionDef) and node.name == "stash")
     assert [one.lineno for one, _spelled in sqleval.deferred_calls(stash)] == [at("# STASH")]
     other = rows[f"{_DEFERRED}.bulk_other"]
-    assert [hole for hole in other.holes if hole.line == at("# OTHER")] == []
-    assert other.settled.get(panda_objects.RUNS_DEFERRED) == 1
+    assert [hole for hole in view.holes_in(other) if hole.line == at("# OTHER")] == []
+    assert view.settled_of(other).get(panda_objects.RUNS_DEFERRED) == 1
     mixed = rows[f"{_DEFERRED}.bulk_mixed"]
-    assert [hole.why for hole in mixed.holes if hole.line == at("# MIXED")] == [
-        f"{reach.HOLE_STATEMENT_NOT_READ}: {sql.SKIP_UNREAD_NAME}"
-    ]
-    assert panda_objects.RUNS_DEFERRED not in mixed.settled
+    # W (step 5): the reason's text; the detail (sql.SKIP_UNREAD_NAME) is not recorded.
+    assert [hole.why for hole in view.holes_in(mixed) if hole.line == at("# MIXED")] == [reach.HOLE_STATEMENT_NOT_READ]
+    assert panda_objects.RUNS_DEFERRED not in view.settled_of(mixed)
     result = object_records_resolve(fragment)
     assert result.passed, result.failures
 
@@ -2324,7 +2324,7 @@ def test_the_assignments_a_write_takes_are_read_on_its_object_whatever_their_spe
         [kept],
         {
             kept: [
-                f"{unknown}:{hole} the receiver's class is not declared: nothing declares it"
+                f"{unknown}:{hole} the receiver's class is not declared"  # W (step 5): no detail
             ]
         },
     )
@@ -2383,7 +2383,7 @@ def test_a_new_object_is_perhaps_one_beyond_a_hole_only_where_it_meets_a_hole_it
         [back],
         {
             back: [
-                f"{handed}:{hole} the receiver's class is not declared: nothing declares it"
+                f"{handed}:{hole} the receiver's class is not declared"  # W (step 5): no detail
                 for hole in holes
             ]
         },

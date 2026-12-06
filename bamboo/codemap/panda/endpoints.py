@@ -26,7 +26,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Callable, Iterator, Optional, cast
 
-from bamboo.codemap.core import callfacts, pathcond, reach
+from bamboo.codemap.core import callfacts, pathcond, reach, view
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core.models import (
     BIND_ALIAS,
@@ -63,8 +63,6 @@ from bamboo.codemap.core.models import (
     EndpointWrite,
     KeyFrom,
     MapFragment,
-    ReachCall,
-    ReachHole,
     ReadSiteNode,
     SourceModule,
 )
@@ -176,18 +174,6 @@ def client_sends(calls: C.Calls, trees: dict[str, ast.AST]) -> list[tuple[C.Call
     return found
 
 
-def sent_ways(calls: C.Calls, trees: dict[str, ast.AST]) -> list[tuple[str, int, str, str]]:
-    """``(sender, line, "<version> <route>", handler)`` for each send of :func:`client_sends` and each function of the
-    server's routing table for its route (:func:`routes_in`), the functions spelled ``<file>::<def name>``: the ways
-    :func:`reach.add_sent` adds.  A route no handler of the table holds -- a server outside the corpus -- has none."""
-    handlers: dict[str, list[tuple[str, str]]] = {}
-    for version, route, owner in routes_in(trees):
-        handlers.setdefault(route, []).append((version, owner))
-    return [
-        (f"{site.file}::{C.def_name(site.func)}", site.call.lineno, f"{version} {route}", owner)
-        for site, _target, _method, route, _data in client_sends(calls, trees)
-        for version, owner in handlers.get(route, ())
-    ]
 
 
 def sent_sites(calls: C.Calls, trees: dict[str, ast.AST]) -> list[tuple[C.CallSite, str, ast.AST]]:
@@ -341,7 +327,7 @@ def attach(
 
     A statement of the closure whose ``FROM`` takes its tables through an interpolation reads rows no read says: it
     is an ``open`` hole of the endpoint (:attr:`Endpoint.holes`) -- ``get_task_job_rows``' union of the job tables."""
-    record = reach.ReachGraph(fragment.reach_graph)
+    record = reach.ReachGraph(fragment.reach_graph, view.of(fragment))
     sites: dict[str, list[ReadSiteNode]] = {}
     for site in fragment.read_sites:
         if site.anchor is None:
@@ -440,9 +426,9 @@ class _Reader:
     def _bounded(
         self,
         function: str,
-        hole: ReachHole,
+        hole: view.Hole,
         nodes: list[Node],
-        into: dict[Node, list[tuple[Node, ReachCall]]],
+        into: dict[Node, list[tuple[Node, view.Edge]]],
     ) -> EndpointHole:
         """*hole* bounded by its callee's name (:class:`_Bounds`), or closed on the endpoint's objects
         (:meth:`_Objects.held`)."""
@@ -476,16 +462,16 @@ class _Reader:
         ruled = _ruled_returns(code, came, constants)
         if shut:
 
-            def cut(node: Node, call: ReachCall, shut: frozenset[tuple[Node, int]] = shut) -> bool:
+            def cut(node: Node, call: view.Edge, shut: frozenset[tuple[Node, int]] = shut) -> bool:
                 return (node, id(call)) in shut
 
             came = record.closure([owner], cut=cut)
-        holes: dict[tuple[str, int, str], ReachHole] = {}
+        holes: dict[tuple[str, int, str], view.Hole] = {}
         held_in: dict[tuple[str, int, str], list[Node]] = {}
         reached: dict[str, tuple[ReadSiteNode, list[tuple[str, str]]]] = {}
         for node in came:
             function, cls = node
-            for hole in record.rows[function].holes:
+            for hole in view.holes_in(record.rows[function]):
                 if not hole.for_classes or cls in hole.for_classes:
                     holes.setdefault((function, hole.line, hole.callee), hole)
                     held_in.setdefault((function, hole.line, hole.callee), []).append(
@@ -776,7 +762,7 @@ class _Code:
         return lines.get(line, [])
 
     def bound(
-        self, caller: str, call: ReachCall, callee: str
+        self, caller: str, call: view.Edge, callee: str
     ) -> list[tuple[ast.Call, dict[str, Optional[ast.expr]]]]:
         """Each call of *call*'s lines in *caller* landing in *callee*, with what it hands each parameter
         (:func:`calls.bind`: ``None`` where it does not say)."""
@@ -800,7 +786,7 @@ class _Code:
         return found
 
     def handed(
-        self, caller: str, call: ReachCall, callee: str, parameter: str
+        self, caller: str, call: view.Edge, callee: str, parameter: str
     ) -> list[Optional[ast.expr]]:
         """What each call of *call*'s lines in *caller* landing in *callee* hands its *parameter*; ``None`` where the
         call does not say."""
@@ -1040,13 +1026,13 @@ def _into(
     record: reach.ReachGraph,
     came: reach.Came,
     shut: frozenset[tuple[Node, int]] = frozenset(),
-) -> dict[Node, list[tuple[Node, ReachCall]]]:
+) -> dict[Node, list[tuple[Node, view.Edge]]]:
     """Each function of the closure *came* as a class, with every call into it from one of the closure, as the closure
     walks them; not one of *shut*."""
-    found: dict[Node, list[tuple[Node, ReachCall]]] = {}
+    found: dict[Node, list[tuple[Node, view.Edge]]] = {}
     for node in came:
         owner, cls = node
-        for call in record.rows[owner].calls:
+        for call in view.edges_of(record.rows[owner]):
             if call.for_classes and cls not in call.for_classes:
                 continue
             if (node, id(call)) in shut:
@@ -1062,10 +1048,10 @@ def _into(
 
 def _calls_shut(
     record: reach.ReachGraph, came: reach.Came, shut: frozenset[tuple[Node, int]]
-) -> Iterator[tuple[Node, ReachCall]]:
+) -> Iterator[tuple[Node, view.Edge]]:
     """Each call of *shut* a function of the closure *came* makes."""
     for node in came:
-        for call in record.rows[node[0]].calls:
+        for call in view.edges_of(record.rows[node[0]]):
             if (node, id(call)) in shut:
                 yield node, call
 
@@ -1127,7 +1113,7 @@ def _shut(
 
 
 def _reached(
-    starts: list[Node], into: dict[Node, list[tuple[Node, ReachCall]]]
+    starts: list[Node], into: dict[Node, list[tuple[Node, view.Edge]]]
 ) -> set[Node]:
     """The nodes *starts* reach by the calls of *into*."""
     out: dict[Node, list[Node]] = {}
@@ -1184,7 +1170,7 @@ def _ruled_returns(
 def _constants(
     code: _Code,
     node: Node,
-    edges: list[tuple[Node, ReachCall]],
+    edges: list[tuple[Node, view.Edge]],
     held: dict[Node, dict[str, tuple[type, object]]],
 ) -> dict[str, tuple[type, object]]:
     """``{parameter: (type, value)}`` of *node*'s function for each parameter every call of *edges* hands the same
@@ -1264,9 +1250,9 @@ class _Objects:
     def held(
         self,
         function: str,
-        hole: ReachHole,
+        hole: view.Hole,
         nodes: list[Node],
-        into: dict[Node, list[tuple[Node, ReachCall]]],
+        into: dict[Node, list[tuple[Node, view.Edge]]],
     ) -> list[str]:
         """``file:line`` of each construction of the objects the endpoint's calls run *function* on, where every one
         fills the field the hole's call is made on with a builtin; ``[]`` where one does not, or is not read.
@@ -1346,7 +1332,7 @@ class _Objects:
         self,
         node: Node,
         cls: ast.ClassDef,
-        into: dict[Node, list[tuple[Node, ReachCall]]],
+        into: dict[Node, list[tuple[Node, view.Edge]]],
         depth: int,
     ) -> Optional[list[tuple[str, ast.AST, ast.Call]]]:
         """``(file, scope, construction)`` of each object the closure's calls run *node*'s function on; ``None``
@@ -1572,7 +1558,7 @@ class _Bounds:
         self.names = reach._ByName(record, self.destination)
         self._through: dict[str, list[str]] = {}
 
-    def of(self, function: str, hole: ReachHole) -> EndpointHole:
+    def of(self, function: str, hole: view.Hole) -> EndpointHole:
         at = f"{function}:{hole.line}"
         name = reach._named_call(f"{at} {hole.callee} -- {hole.why}")
         through: list[str] = []

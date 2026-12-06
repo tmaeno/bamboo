@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import click.testing
 import pytest
 
-from bamboo.codemap.core import diff, evidence, gates, pathcond, saves, values
+from bamboo.codemap.core import diff, evidence, gates, pathcond, saves, values, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     HOP_HANDED,
@@ -11901,7 +11901,6 @@ def _crossed(tmp_path, source, junctions, *, others=()):
     Through the corpus's calls and its reach record, as the build does: a crossing is placed, never named, so the
     fixtures are a corpus on disk whose receivers say what they are.
     """
-    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import plugin
 
     files = {
@@ -11924,7 +11923,7 @@ def _crossed(tmp_path, source, junctions, *, others=()):
     )
     calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves()))
+        record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
         census = sqlwrite.attach_crossings(
             nodes, modules, [_junction(f"pandaserver/{owner}") for owner in junctions], calls, record
         )
@@ -12119,7 +12118,6 @@ def test_a_crossing_takes_the_values_its_own_routes_select(tmp_path, broker, gen
     ``Gen`` hands nothing.  Where both ways reach ``Setter.setCloud`` it takes the statement's values -- through
     ``relay`` too, which the walk goes through once: the second way in still counts.
     """
-    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import plugin
 
     files = {
@@ -12141,7 +12139,7 @@ def test_a_crossing_takes_the_values_its_own_routes_select(tmp_path, broker, gen
     calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
     with sql.across_calls(calls):
         nodes = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)
-        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves()))
+        record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
         sqlwrite.attach_crossings(nodes, modules, [_junction("pandaserver/s.py::setCloud")], calls, record)
 
     (node,) = [n for n in nodes if n.anchor.line_start == 10]
@@ -12175,7 +12173,6 @@ def test_an_answer_holds_the_rows_the_function_an_object_was_built_with_returned
     object keeps what the function returned where its ``__call__`` stores it.  So a function asked for its answer
     says where the rows are in what it returns -- ``get_status`` each row's first column under
     ``['data'][*]['status']`` -- and ``kill``, which counts them, returns none of them."""
-    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import plugin
 
     api = (
@@ -12210,7 +12207,7 @@ def test_an_answer_holds_the_rows_the_function_an_object_was_built_with_returned
     returned: dict = {}
     with sql.across_calls(calls):
         nodes = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)
-        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves()))
+        record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
         sqlwrite.attach_crossings(nodes, modules, [], calls, record, returned=returned, returning=asked)
 
     (node,) = [n for n in nodes if n.anchor.line_start == 10]
@@ -12262,7 +12259,7 @@ def test_an_answer_takes_no_return_the_endpoint_s_constants_rule_out(tmp_path):
     returned: dict = {}
     with sql.across_calls(calls):
         nodes = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)
-        graph = reach.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves(calls))
+        graph = view.reach_rows(calls, MAP_ID, VERSION, plugin._DatabaseLeaves(calls))
         record = reach.ReachGraph(graph)
         sqlwrite.attach_crossings(nodes, modules, [], calls, record, returned=returned, returning=frozenset({owner}))
         code = endpoints._Code(calls)
@@ -12355,7 +12352,7 @@ def test_an_answer_says_which_columns_of_a_read_reach_it_and_a_statement_with_it
     returned: dict = {}
     with sql.across_calls(calls):
         nodes = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)
-        graph = reach.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves(calls))
+        graph = view.reach_rows(calls, MAP_ID, VERSION, plugin._DatabaseLeaves(calls))
         record = reach.ReachGraph(graph)
         sqlwrite.attach_crossings(nodes, modules, [], calls, record, returned=returned, returning=asked)
         stops = [
@@ -13918,12 +13915,12 @@ def test_gate_passes_a_statement_that_leads_nowhere():
 def test_gate_fails_an_open_crossing_the_reach_record_holds_no_hole_for():
     """``crosses_open`` says "the rows may go on here", and the why is the reach record's: an entry naming no hole
     of it is a claim no reader can look up."""
-    from bamboo.codemap.core.models import OpenCrossing, ReachHole, ReachNode
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.models import OpenCrossing, ReachNode
 
-    hole = ReachHole(line=5, callee="spec.retryTask", why="the receiver's class is not declared")
-    row = ReachNode(
-        name="reach:c", map_id=MAP_ID, derived_from=VERSION, owner="c.py::Commando.start", function="start", holes=[hole]
-    )
+    hole = view.Hole(5, "spec.retryTask", "the receiver's class is not declared", [])
+    row = ReachNode(name="reach:c", map_id=MAP_ID, derived_from=VERSION, owner="c.py::Commando.start", function="start")
+    view.bind([row], view.edited(view.empty(), row.owner, extra_holes=[hole]))
     held = OpenCrossing(owner="c.py::Commando.start", line=5, callee="spec.retryTask")
     stray = OpenCrossing(owner="c.py::Commando.start", line=6, callee="spec.retryTask")
 
@@ -21000,7 +20997,6 @@ def test_a_write_naming_its_rows_by_a_helpers_in_list_keeps_the_list_beside_its_
 def _keyed_corpus(tmp_path, files: dict[str, str]):
     """Write *files* under *tmp_path*: their modules, the corpus's calls over them and the reach record, as the build
     reads a guarded write's keys (:func:`sqlwrite.attach_key_sources`)."""
-    from bamboo.codemap.core import reach
     from bamboo.codemap.panda import plugin
 
     modules = []
@@ -21011,7 +21007,7 @@ def _keyed_corpus(tmp_path, files: dict[str, str]):
         modules.append(_module(text, rel))
     calls = sqlwrite.corpus_calls(modules, {top: tmp_path / top for top in {rel.split("/")[0] for rel in files}})
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves()))
+        record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
     return modules, calls, record
 
 
@@ -21793,7 +21789,6 @@ def test_a_condition_s_call_says_the_class_of_each_argument(tmp_path):
     """``ppEventServiceJob`` tests ``not EventServiceUtils.isEventServiceJob(jobSpec, attempt)`` on the way to an arm,
     ``jobSpec`` a copy of its ``job: JobSpec``: the helper's record says, at that call, that its first argument is a
     ``JobSpec`` and its second in no class the build knows -- a reader runs it with the job row's columns."""
-    from bamboo.codemap.core import reach as reach_mod
     from bamboo.codemap.core.models import AskedCall
     from bamboo.codemap.panda import plugin, runnable
 
@@ -21830,7 +21825,7 @@ class JobComplex:
     trees = {module.rel_path: module.tree for module in modules}
     line = next(n for n, text in enumerate(proxy.split("\n"), 1) if "isEventServiceJob(jobSpec" in text)
     with sql.across_calls(calls):
-        record = reach_mod.ReachGraph(reach_mod.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves()))
+        record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
         records = runnable.runnables(arms, trees, calls, record, attributor=attributor)
         bare = runnable.runnables(arms, trees, calls, record)
     (helper,) = [one for one in records if one.owner.endswith("::isEventServiceJob")]

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core import pathcond, reach, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     AFTER_MADE_KEY_ELSEWHERE,
@@ -214,7 +214,7 @@ def _build(
             derived_from="v",
             entities=[one.model_copy() for one in ENTITIES],
             junctions=junctions,
-            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, "m", "v", _DatabaseLeaves()),
             tables=[
                 TableRecord(
                     name="jobsdefined4",

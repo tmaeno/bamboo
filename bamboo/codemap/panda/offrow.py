@@ -72,7 +72,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Iterable, NamedTuple, Optional
 
-from bamboo.codemap.core import callfacts, objects, reach
+from bamboo.codemap.core import callfacts, objects, reach, view
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core.models import (
     BIND_RESULT,
@@ -268,10 +268,10 @@ class _Reader:
             placed: dict[str, list[tuple[str, int, bool]]] = defaultdict(list)
             opened: dict[str, list[tuple[str, int, bool]]] = defaultdict(list)
             for owner, row in self.rows.items():
-                for call in row.calls:
+                for call in view.edges_of(row):
                     placed[call.to].append((owner, call.line, True))
                 func = self.funcs[owner][1] if owner in self.funcs else None
-                for hole in row.holes:
+                for hole in view.holes_in(row):
                     for name in _names_called(func, hole.line, hole.callee):
                         opened[name].append((owner, hole.line, False))
             self._calls = _Calls(placed, opened, _met_otherwise(self.trees.values()))

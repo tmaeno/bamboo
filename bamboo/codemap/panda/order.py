@@ -52,7 +52,7 @@ from collections import defaultdict
 from typing import NamedTuple, Optional, Sequence
 
 from bamboo.codemap.core import calls as C
-from bamboo.codemap.core import pathcond
+from bamboo.codemap.core import pathcond, view
 from bamboo.codemap.core.models import (
     ENTRY_LINE,
     EXIT_LINE,
@@ -146,7 +146,7 @@ def statements(func: ast.AST) -> dict[int, ast.AST]:
 def call_lines(row: ReachNode) -> set[int]:
     """The lines *row* makes a call at: one the record places (:attr:`ReachNode.calls`), or one it could not -- a
     hole -- that hands a path (:attr:`ReachNode.call_bindings`): a call all the same, to a write or not."""
-    return {line for call in row.calls for line in (call.lines or [call.line])} | {
+    return {line for call in view.edges_of(row) for line in (call.lines or [call.line])} | {
         call.line for call in row.call_bindings
     }
 

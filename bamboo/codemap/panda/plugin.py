@@ -21,22 +21,30 @@ import hashlib
 import logging
 import time
 from pathlib import Path
-from typing import Optional, cast
+from typing import Any, Optional, cast
 
-from bamboo.codemap.core import callfacts, pathcond, reach, reading, trace
+from bamboo.codemap.core import (
+    callfacts,
+    callsites,
+    pathcond,
+    reach,
+    reading,
+    trace,
+    view,
+)
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.base import CodeMapPlugin
 from bamboo.codemap.core.excluded import Excluder
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.gitsource import describe as _git_describe
+from bamboo.codemap.core.keys import Corpus
 from bamboo.codemap.core.models import (
     LOG_FILES_OF_MODULE,
     LOG_FILES_STREAM,
     MODULE_BODY,
     Anchor,
     AnnotationAudit,
-    CallStop,
     CoverageStat,
     FunctionPrintsNode,
     JunctionNode,
@@ -96,6 +104,7 @@ from bamboo.codemap.panda import (
     wakers,
     wholewrites,
 )
+from bamboo.codemap.panda import closing as panda_closing
 from bamboo.codemap.panda.attribution import (
     SpecAttributor,
     annotation_readings,
@@ -284,6 +293,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._version: str = ""
         self._modules: list[SourceModule] = []
         self._calls: Optional[calls_mod.Calls] = None
+        #: A scope's spelling for the interim view (step 5; deleted at step 9).
+        self._spell: Optional[Any] = None
         self._stop_disagreements: list[str] = []
         self._schema: Optional[dict[str, frozenset[str]]] = None
         self._keys: Optional[dict[str, frozenset[str]]] = None
@@ -574,25 +585,22 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self.read_watch = side.watch
         lap("the read side")
         if self._calls is not None:
-            # Where every function can go on to, for the reach a mover is
-            # answered from (:mod:`bamboo.codemap.core.reach`): its own record,
-            # because a run asks it of hundreds of movers.
+            # Every site's CallSite record (core.callsites) and every definition: where each function can go on to.
+            # A row (reach.graph) is a function's record of its objects and rows; its calls, holes and closes are
+            # the CallSite records', read through the interim view (core.view; step 5, x13_cx/p219).
+            builder, found, index = self._call_sites()
+            spelled = self._spelled_view(builder, found, index)
             fragment.reach_graph.extend(
                 reach.graph(
                     self._calls,
                     self.map_id,
                     self._version,
-                    _DatabaseLeaves(self._calls),
+                    spelled,
+                    panda_closing.DATABASE,
                     {module.rel_path: module.blob_sha for module in self._modules},
                 )
             )
-            # A request the corpus's client sends runs the server's handler of its route (BA-3): copyArchive's main
-            # calls Client.kill_jobs, which posts to job/kill, and job_api.kill kills the jobs.
-            client_sends = reach.add_sent(
-                fragment.reach_graph,
-                endpoints.sent_ways(self._calls, {module.rel_path: module.tree for module in self._modules}),
-            )
-            logger.info("PandaCodeMapPlugin: %d send(s) of the corpus's client into a route's handler", client_sends)
+            view.attach(fragment, spelled)
             # Where each function puts the objects it names and which of their
             # columns it assigns: what bamboo.codemap.core.objects.follow answers
             # from, and what a history pair's row below is read with.  On the
@@ -602,7 +610,19 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             assigned, bound, handed, written = objects.attach(
                 fragment, self._modules, self._calls
             )
+            # objects.attach reads a runner running what its function's callees put as the database, once every
+            # function's records are (runner_runs_callees_sql): those calls are built again under that rule.
+            objects.close_deferred(fragment)
+            found = view.of(fragment).sites.found
+            fragment.call_sites.extend(callsites.site_json(one) for one in found)
+            fragment.defs.extend(callsites.def_json(one) for one in callsites.defs_in_order(index))
             self._records.update((row.owner, row) for row in fragment.reach_graph)
+            logger.info(
+                "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",
+                len(found),
+                len(index.records),
+                dict(sorted(builder.report.items())),
+            )
             logger.info(
                 "PandaCodeMapPlugin: %d assign(s), %d binding(s), %d call binding(s) of objects, %d write(s)",
                 assigned,
@@ -610,11 +630,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 handed,
                 written,
             )
-            if self.side_by_side_check:
-                # After objects.attach, whose deferred runners (runner_runs_callees_sql) the reach record has.
-                lap("the reach record and its objects")
-                self._side_by_side(fragment)
-                lap("the call sites, side by side")
         lap("the records")
         # What each write gives each column it writes; the ways of the ones a guard's way ends at are read with the
         # guards'.
@@ -815,7 +830,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # are answered from.
         if self._calls is not None:
             _attach_called_from(fragment.junctions, self._calls)
-            fragment.calls_considered, fragment.call_stops, fragment.open_calls = _call_stops(self._calls, self._modules)
             # And which of those routes never run an arm, by the constants they hand: a read site's not_run, of a
             # junction's branches.
             _attach_not_run_on(fragment.junctions, self._calls)
@@ -828,7 +842,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # the readers that only check the map.  The gap between the middle two
         # is the finding: an empty ``crosses_to`` on a statement that plainly
         # hands its rows on would otherwise read as "these rows go nowhere".
-        record = reach.ReachGraph(fragment.reach_graph) if self._calls is not None else None
+        record = reach.ReachGraph(fragment.reach_graph, view.of(fragment)) if self._calls is not None else None
         # Where the walk reaches the database through calls with a statement's rows in its binds: the KeyFroms'
         # sources across calls, read in the next step.
         landings: dict[str, list] = {}
@@ -881,7 +895,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             {module.rel_path: module.tree for module in self._modules},
             self._calls,
             record,
-            fragment.open_calls,
+            view.of(fragment).open_calls() if self._calls is not None else [],
             [(route, owner) for _version, route, owner in endpoints.routes(self._modules)],
             endpoints.handlers(self._modules),
         )
@@ -1572,16 +1586,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
 
     # -- source discovery ------------------------------------------------- #
 
-    #: Step 4 of the rebuild, on its branch only: set by ``--side-by-side-check`` (design p216 section 8, P5).
-    side_by_side_check = False
-
-    def _side_by_side(self, fragment: MapFragment) -> None:
-        """The CallSite records and the definitions beside the reach record (:mod:`bamboo.codemap.core.callsites`), on
-        the same resolver, database reading and sends, for the side-by-side check of step 4."""
-        from bamboo.codemap.core import callsites
-        from bamboo.codemap.core.keys import Corpus
-        from bamboo.codemap.panda import closing as panda_closing
-
+    def _call_sites(self) -> tuple[Any, list[Any], Any]:
+        """``(builder, CallSites, definitions' index)``: every site of the corpus built on the resolver, with PanDA's
+        database reading and the sends of its client (:mod:`bamboo.codemap.core.callsites`)."""
         assert self._calls is not None
         trees = {module.rel_path: module.tree for module in self._modules}
         index = callsites.build_index(self._calls.types, {"pandacommon": Corpus("panda", "panda-common")})
@@ -1590,22 +1597,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             index,
             _DatabaseLeaves(self._calls),
             panda_closing.database_rule,
-            [(site.file, site.call, node) for site, _route, node in endpoints.sent_sites(self._calls, trees)],
-            {
-                (row.owner.partition("::")[0], line): panda_closing.RUNNER_RUNS_CALLEES_SQL
-                for row in fragment.reach_graph
-                for line in row.runs_stored
-            },
+            [(site.file, site.call, node, route) for site, route, node in endpoints.sent_sites(self._calls, trees)],
         )
-        built = builder.build()
-        fragment.call_sites.extend(callsites.site_json(one) for one in built)
-        fragment.defs.extend(callsites.def_json(one) for one in callsites.defs_in_order(index))
-        logger.info(
-            "PandaCodeMapPlugin: %d call site(s), %d definition(s), side by side; %s",
-            len(built),
-            len(index.records),
-            dict(sorted(builder.report.items())),
-        )
+        return builder, builder.build(), index
+
+    def _spelled_view(self, builder: Any, found: list[Any], index: Any) -> "view.Spelled":
+        """The interim view of *found* with today's spellings (step 5; deleted at step 9)."""
+        assert self._calls is not None
+        if self._spell is None:
+            self._spell = view.spell_for(self._calls.types)
+        return view.built_view(builder, found, index, self._spell)
 
     @staticmethod
     def _resolve_roots(source_root: Optional[Path]) -> dict[str, Path]:
@@ -1926,53 +1927,6 @@ def _on_driver(call: ast.Call, placed) -> bool:
     return any(target.cls is not None and target.cls.name in callfacts.DRIVER_CLASSES for target in placed.targets)
 
 
-def _call_stops(calls, modules: list[SourceModule]) -> tuple[int, list[CallStop], list[CallStop]]:
-    """``(considered, stops, opened)``: the build's calls to its own functions, those ``calls`` cannot place, and those it places open.
-
-    A call placed open is not a stop -- the walk enters the definitions it
-    names -- but it may land somewhere else as well, and before it had a list
-    of its own the 452 of them that X4 placed open simply left the stops.
-
-    Drawn from the calls whose name some function or class of the build's
-    modules defines -- a call to ``json.loads`` names nothing the walk could
-    enter, so it is not a stop.  Over the build's modules only, test code
-    left out by the build's own rule, and over the calls in functions: one in
-    a module's own body is where a walk ends, not a call it goes into.
-    """
-    files = {module.rel_path for module in modules}
-    defined = {
-        node.name
-        for module in modules
-        for node in walk(module.tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-    }
-    considered = 0
-    stops: list[CallStop] = []
-    opened: list[CallStop] = []
-    for name, sites in sorted(calls.every_call().items()):
-        # A logger's method: what it lands in says nothing about a value, and counting them would make a third
-        # of the calls the stops are drawn from.
-        if name not in defined or name in callfacts.LOG_METHODS:
-            continue
-        for site in sites:
-            if site.file not in files or site.in_module:
-                continue
-            considered += 1
-            placed = calls.callees(site.file, site.func, site.call)
-            if placed.targets and not placed.unplaced:
-                continue
-            (opened if placed.targets else stops).append(
-                CallStop(
-                    reason=placed.unplaced,
-                    file=site.file,
-                    line=site.call.lineno,
-                    owner=site.owner,
-                    callee=ast.unparse(site.call.func)[:80],
-                )
-            )
-    stops.sort(key=lambda stop: (stop.file, stop.line, stop.callee))
-    opened.sort(key=lambda stop: (stop.file, stop.line, stop.callee))
-    return considered, stops, opened
 
 
 def _attach_called_from(junctions, calls) -> None:

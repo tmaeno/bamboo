@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import reach
+from bamboo.codemap.core import view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     EXIT_CONTINUE,
@@ -524,7 +524,7 @@ def test_a_write_says_the_tests_its_statement_runs_under(tmp_path: Path) -> None
         attributor.learn_table_classes(modules)
         sqlwrite.extract(modules, "m", "v", attributor, key_froms=[], set_froms=writes)
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         _guards, _parameters, sets, _written, _fields = heldfrom.guard_froms(
             [], sites, {module.rel_path: module.tree for module in modules}, calls, record, writes
         )

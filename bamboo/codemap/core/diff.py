@@ -203,20 +203,18 @@ CONTENT_FIELDS: dict[str, tuple[str, ...]] = {
         "runs",
         "loops",
     ),
-    # ``calls``, ``database``, ``runs_stored``, ``stored_run_by``, ``holes``,
-    # ``history`` and the object records hold lines, as ``statements`` does
-    # above: between two builds of one tree they do not move.
+    # ``database``, ``runs_stored``, ``stored_run_by``, ``history`` and the
+    # object records hold lines, as ``statements`` does above: between two
+    # builds of one tree they do not move.  A row's calls, holes and closes
+    # left it at step 5 (the CallSite records, compared at step 9).
     NodeType.REACH.value: (
         "named_as",
         "cls",
         "function",
         "classes",
-        "calls",
         "database",
         "runs_stored",
         "stored_run_by",
-        "holes",
-        "settled",
         "history",
         "assigns",
         "bindings",
@@ -361,14 +359,11 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "what the build could not say, not what the map claims -- "
         "see ReadingStop, and the answer reads them again from the source"
     ),
-    "call_stops": "the calls the build could not place -- see CallStop",
     "call_sites": (
-        "the CallSite records, written beside reach_graph only under --side-by-side-check (step 4 of the rebuild, "
-        "branch only) and compared with it by the step's own check, not by diff"
+        "the CallSite records, keyed by spans: compared across pins once step 9 gives the other records keys "
+        "(read through core.view)"
     ),
-    "defs": "the definitions written beside call_sites, under the same flag and for the same check",
-    "open_calls": "the calls the build placed open -- see MapFragment.open_calls",
-    "calls_considered": _REPORT,
+    "defs": "the definitions the CallSite records name, compared with them at step 9",
     "swallowing_managers": "a check of the flow's premise over the corpus -- see SwallowingManager",
     "managers_read": _REPORT,
     "process_starts": (

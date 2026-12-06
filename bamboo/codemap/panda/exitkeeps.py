@@ -39,7 +39,7 @@ from typing import NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel
 
-from bamboo.codemap.core import callfacts, pathcond, reach
+from bamboo.codemap.core import callfacts, pathcond, reach, view
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.calls import def_name, own_nodes
 from bamboo.codemap.core.models import (
@@ -763,7 +763,7 @@ def _calls(
                     holding.add(owner)
     callers: dict[str, set[str]] = {}
     for caller_row in record.rows.values():
-        for call in caller_row.calls:
+        for call in view.edges_of(caller_row):
             callers.setdefault(call.to, set()).add(caller_row.owner)
     reaching_arms = _reaching(holding, callers)
     reaching_writes = _reaching(holding | writers, callers)
@@ -772,7 +772,7 @@ def _calls(
         row = record.rows.get(owner) if owner is not None else None
         if row is None:
             continue
-        for call in row.calls:
+        for call in view.edges_of(row):
             if call.to not in reaching_writes:
                 continue
             for line in call.lines or [call.line]:
@@ -1473,7 +1473,7 @@ def _handled_by(
             if keep is None or handler is None:
                 continue
             for statement in _handler_prints(held, handler, _class_arms(held.file, node, handler, calls))[1]:
-                for call in row.calls:
+                for call in view.edges_of(row):
                     if statement.lineno in (call.lines or [call.line]):
                         callee = named.get(call.to)
                         if callee is not None and every.get(callee):

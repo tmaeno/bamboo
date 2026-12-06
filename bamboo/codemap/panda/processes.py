@@ -15,7 +15,7 @@ import ast
 import re
 from typing import Optional, Sequence
 
-from bamboo.codemap.core import callfacts, pathcond, reach, reaching
+from bamboo.codemap.core import callfacts, pathcond, reach, reaching, view
 from bamboo.codemap.core.calls import (
     LAUNCHED_BY,
     MODULE_TARGET,
@@ -41,7 +41,6 @@ from bamboo.codemap.core.models import (
     ProcessExit,
     ProcessKill,
     ProcessStart,
-    ReachCall,
     ReachNode,
     RunEnd,
     SignalHandler,
@@ -102,7 +101,7 @@ def process_starts(calls: Calls, modules: list[SourceModule]) -> list[ProcessSta
     (:meth:`Calls.launched`: ``multiprocessing.Process(target=self.run)``, ``ProcessWrapper(target=self.launcher,
     args=...)``), the record at the construction; and ``start()`` on an object of a class built on a starter, placed
     at its ``run`` (:attr:`Placed.thread`), the record at the call.  A call in a module's own body is left out, as
-    :func:`plugin._call_stops` leaves it."""
+    the map's call stops left it before step 5."""
     files = {module.rel_path for module in modules}
     ids = _Ids(calls)
     found: dict[tuple[str, int, str], ProcessStart] = {}
@@ -642,10 +641,10 @@ def _appended(func: ast.AST, name: str) -> list[ast.expr]:
     return found
 
 
-def _edges_into(record: reach.ReachGraph) -> dict[str, list[tuple[ReachNode, ReachCall]]]:
-    into: dict[str, list[tuple[ReachNode, ReachCall]]] = {}
+def _edges_into(record: reach.ReachGraph) -> dict[str, list[tuple[ReachNode, view.Edge]]]:
+    into: dict[str, list[tuple[ReachNode, view.Edge]]] = {}
     for row in record.rows.values():
-        for call in row.calls:
+        for call in view.edges_of(row):
             into.setdefault(call.to, []).append((row, call))
     return into
 
@@ -714,7 +713,7 @@ def _up(
     calls: Calls,
     trees: dict[str, ast.AST],
     record: reach.ReachGraph,
-    into: dict[str, list[tuple[ReachNode, ReachCall]]],
+    into: dict[str, list[tuple[ReachNode, view.Edge]]],
     owner: str,
     victim: _Victim,
 ) -> tuple[list[KillWay], set[str], bool, list[str], set[str]]:
@@ -907,7 +906,7 @@ def _reached(
             continue
         seen.add(owner)
         row = record.rows.get(owner)
-        for call in row.calls if row is not None else []:
+        for call in view.edges_of(row) if row is not None else []:
             if not any((owner, line) in cut for line in {call.line, *call.lines}):
                 queue.append(call.to)
         queue.extend(runs.get(owner, []))

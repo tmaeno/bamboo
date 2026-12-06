@@ -3190,7 +3190,7 @@ class OpenCrossing(BaseModel):
 
     owner: str = Field(..., description="The ``reach_graph`` row holding the call: ``file::Class.method``.")
     line: int
-    callee: str = Field(..., description="As :attr:`ReachHole.callee` spells it.")
+    callee: str = Field(..., description="As :attr:`core.view.Hole.callee` spells it.")
 
 
 class JoinPair(BaseModel):
@@ -4422,22 +4422,6 @@ SCOPE_OF_STOPS = (
 )
 
 
-class CallStop(BaseModel):
-    """One call the map cannot place, and why: the other list of where it stops.
-
-    :class:`ReadingStop` is the SQL reader's, and its count was read as where
-    the map stops at all.  A call ``calls`` cannot place is a stop of its own
-    kind -- the walk does not enter it and no reader follows a value through
-    it -- and a third of the corpus's calls to its own functions are one.
-    Every one, with its reason, because a ratio says how much and the reason
-    says what would place it.  Not a node, for :class:`ReadingStop`'s reason.
-    """
-
-    reason: str
-    file: str
-    line: int
-    owner: str
-    callee: str = Field(default="", description="The called expression as written, cut to 80 characters.")
 
 
 class SwallowingManager(BaseModel):
@@ -6483,11 +6467,12 @@ class EndpointHole(BaseModel):
     (:class:`EndpointChange`), not a mover's arm."""
 
     at: str = Field(description="``owner:line``, as :attr:`Endpoint.holes` spells it.")
-    callee: str = Field(description="The called expression, as :attr:`ReachHole.callee`.")
+    callee: str = Field(description="The called expression, as :attr:`core.view.Hole.callee`.")
     why: str = Field(
         default="",
         description=(
-            "As :attr:`ReachHole.why`: why no reading places it -- for an ``open`` one, whether a value is handed to "
+            "As :attr:`core.view.Hole.why`: why no reading places it -- for an ``open`` one, whether a value is "
+            "handed to "
             "whoever takes it from a queue (``DBProxyPool.putProxy``'s pool) or a callee is chosen at run time."
         ),
     )
@@ -6530,7 +6515,9 @@ class Endpoint(BaseModel):
     closure: int = Field(default=0, description="How many functions its calls reach, itself included.")
     holes: list[str] = Field(
         default_factory=list,
-        description="``owner:line`` of each :class:`ReachHole` in the closure: a call that may go where no edge says.",
+        description=(
+            "``owner:line`` of each :class:`core.view.Hole` in the closure: a call that may go where no edge says."
+        ),
     )
     shut: list[str] = Field(
         default_factory=list,
@@ -6786,7 +6773,7 @@ class ExitKeeps(BaseModel):
         default_factory=list,
         description=(
             "The lines of the function's calls it keeps a run from whose callee holds a junction's arm or reaches one "
-            "through the reach record: each line of a :class:`ReachCall` of the function's row whose *to* does -- "
+            "through the reach record: each line of a :class:`core.view.Edge` of the function's row whose *to* does -- "
             "``AtlasProdTaskBrokerThread.runImpl``'s 633, ``setCloudToTasks_JEDI`` through ``JediTaskBuffer``.  "
             "Empty where the build has no reach record."
         ),
@@ -7564,18 +7551,6 @@ class MessageReceiver(BaseModel):
     )
 
 
-#: Step 4 of the rebuild, on its branch only (design p216 section 8, revision 1 P5): a build under
-#: ``--side-by-side-check`` sets this (:func:`allow_side_by_side`), and only then may a fragment hold the CallSite
-#: records beside the reach record.  Never landed: step 5 deletes the reach record, this and the flag.
-_SIDE_BY_SIDE_CHECK = False
-
-
-def allow_side_by_side(on: bool = True) -> None:
-    """Let fragments hold ``call_sites`` / ``defs`` beside ``reach_graph`` -- the side-by-side check of step 4."""
-    global _SIDE_BY_SIDE_CHECK
-    _SIDE_BY_SIDE_CHECK = on
-
-
 class MapFragment(BaseModel):
     """What one recognizer contributes to a build.
 
@@ -7586,6 +7561,9 @@ class MapFragment(BaseModel):
     A dump holds each put's value once, in its ``puts`` (:func:`bamboo.codemap.core.store.factored_json`); read, every
     change has its value again, one object shared by the changes naming it, and the fragment is as built.
     """
+
+    #: The interim CallSite view (``core.view.Spelled``) of a build; in memory only, deleted at step 9.
+    _spelled: Any = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -7603,14 +7581,6 @@ class MapFragment(BaseModel):
         finally:
             _PUTS_IN.reset(token)
 
-    @model_validator(mode="after")
-    def _side_by_side_only_under_the_flag(self) -> "MapFragment":
-        if (self.call_sites or self.defs) and self.reach_graph and not _SIDE_BY_SIDE_CHECK:
-            raise ValueError(
-                "a fragment holds the CallSite records beside reach_graph: only a build under --side-by-side-check "
-                "writes both, and only a reader that says so reads them"
-            )
-        return self
 
     map_id: str
     derived_from: str
@@ -7637,9 +7607,8 @@ class MapFragment(BaseModel):
     read_sites: list["ReadSiteNode"] = Field(default_factory=list)
     function_prints: list["FunctionPrintsNode"] = Field(default_factory=list)
     reach_graph: list["ReachNode"] = Field(default_factory=list)
-    #: The CallSite records and the definitions (spec v0.10 2.2, 1.1), as JSON: written beside ``reach_graph`` only by
-    #: a build under ``--side-by-side-check`` (:func:`allow_side_by_side`), and left out of the dump when empty, so a
-    #: build without the flag writes the dump it wrote before.
+    #: The CallSite records and the definitions (spec v0.14 2.2, 1.1), as JSON; read through ``core.view``.  Left out
+    #: of the dump when empty (a fragment of no build).
     call_sites: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     defs: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     print_calls: dict[str, list[int]] = Field(
@@ -7655,23 +7624,6 @@ class MapFragment(BaseModel):
     enumeration_writes: list["EnumerationWrite"] = Field(default_factory=list)
     coverage: list[CoverageStat] = Field(default_factory=list)
     reading_stops: list[ReadingStop] = Field(default_factory=list)
-    call_stops: list[CallStop] = Field(default_factory=list)
-    open_calls: list[CallStop] = Field(
-        default_factory=list,
-        description=(
-            "The build's calls to its own functions placed open: at the "
-            "definitions they name, and possibly somewhere this reading cannot "
-            "name, the reason saying why.  Not stops -- the walk enters what "
-            "they name -- and counted from the same calls as :attr:`call_stops`."
-        ),
-    )
-    calls_considered: int = Field(
-        default=0,
-        description=(
-            "How many calls :attr:`call_stops` was drawn from: those naming a "
-            "function or class this corpus defines, a logger's methods left out."
-        ),
-    )
     swallowing_managers: list[SwallowingManager] = Field(
         default_factory=list,
         description=(
@@ -10858,7 +10810,7 @@ class EnteredOpen(BaseModel):
 
 
 class EnteredSite(BaseModel):
-    """One way into a function: a line of a reach edge (:class:`ReachCall`) into it, and the tests the caller's
+    """One way into a function: a line of a reach edge (:class:`core.view.Edge`) into it, and the tests the caller's
     statement there sits under.  An edge stands for every call going one way and holds each one's line; each line is a
     site, under its own tests (``doGenerate`` may call one function under ``usePrePro()`` and again under
     ``useBuild()``)."""
@@ -10869,7 +10821,10 @@ class EnteredSite(BaseModel):
         description="The line of the statement that calls, hands, stores or operates: one of the edge's lines."
     )
     how: str = Field(
-        description="The edge's :attr:`ReachCall.how`: ``call``, ``handed``, ``lambda``, ``setattr``, ``operator``."
+        description=(
+            "The edge's :attr:`core.view.Edge.how`: ``call``, ``handed``, ``setattr``, ``operator``, ``with``, "
+            "``sent``, ``decorate``."
+        )
     )
     conditions: list[str] = Field(
         default_factory=list,
@@ -11943,116 +11898,10 @@ class FunctionTransactions(BaseModel):
     runs: list[LockedRun] = Field(default_factory=list, description="Each statement it runs, in line order.")
 
 
-class CallWay(BaseModel):
-    """One line of a :class:`ReachCall` that runs under a test, and the tests.
-
-    ``JobComplexModule.archiveJob`` calls ``propagateResultToJEDI`` at 1764 under ``if to_propagate:`` (1763): the
-    line's *path_condition* is ``["to_propagate"]``, and which ways give the flag which value is the flag's test's
-    record (:class:`GuardFrom` at ``test_line`` 1763), read beside it.
-    """
-
-    line: int = Field(description="One of :attr:`ReachCall.lines`.")
-    path_condition: list[str] = Field(
-        description=(
-            "The tests the call's statement runs under, outermost first: the ``if`` statements holding it and what "
-            "each early exit above it says (:func:`bamboo.codemap.core.pathcond.arm_condition`, a branch's own)."
-        ),
-    )
 
 
-class ReachCall(BaseModel):
-    """One way a function goes on into another: a call, or a function handed to one.
-
-    ``for_classes`` and ``runs_as`` are what a method found by inheritance
-    needs (:attr:`calls.Target.bound`).  ``self.runImpl()`` in
-    ``WorkerThread.run`` is placed once for each class ``self`` can be there,
-    and lands at ``JobGeneratorThread.runImpl`` only for a
-    ``JobGeneratorThread``: that edge is ``for_classes`` = ``runs_as`` =
-    ``[JobGeneratorThread]``.  A call that does not read ``self`` holds for
-    every class (``for_classes`` empty), and a function entered with no class
-    said (``runs_as`` empty) runs as each class its ``self`` can be.
-
-    One row stands for every call of the function that goes the same way
-    -- same :attr:`to`, :attr:`how`, classes and :attr:`thread` -- and
-    :attr:`lines` holds each of their lines.  Where the closure can go
-    does not depend on which of them ran, but a reader placing a call in
-    the function's flow does: ``insertNewJob`` calls ``recordStatusChange``
-    at 3615, inside a ``try``, and at 3620, on the other branch.
-    """
-
-    line: int = Field(
-        ...,
-        description=(
-            "One of :attr:`lines`: the first call met reading the function "
-            "depth first from its last statement back, so mostly the last in "
-            "the source, not the first."
-        ),
-    )
-    lines: list[int] = Field(
-        default_factory=list,
-        description=(
-            "The line of every call going this way, in source order; :attr:`line` among them.  "
-            "Empty in a dump built before they were recorded, where :attr:`line` is one of the calls only."
-        ),
-    )
-    callee: str = Field(
-        ...,
-        description=(
-            "The called or handed expression, as source, cut at 80 characters; for ``sent``, the route "
-            "(``v1 job/kill``)."
-        ),
-    )
-    to: str = Field(..., description="The :attr:`ReachNode.owner` it goes into.")
-    how: str = Field(
-        default="call",
-        description=(
-            "``call``; ``handed``, a function or method passed as an argument "
-            "-- ``Thread(target=self.run)``, ``executor.submit(fn)`` -- taken "
-            "as called; ``lambda``, a call in a lambda's body, taken as made "
-            "by the function holding the lambda; ``setattr``, an attribute "
-            "store running its object's ``__setattr__`` -- ``job.jobStatus = "
-            "'closed'`` -- or ``setattr(x, name, v)``; ``sent``, a request the "
-            "corpus's HTTP client sends, running the server's handler of its "
-            "route (``Client.kill_jobs`` posting to ``job/kill`` runs "
-            "``job_api.kill``) -- the client waits for the reply, so the "
-            "handler runs within the sender's pass."
-        ),
-    )
-    for_classes: list[str] = Field(
-        default_factory=list,
-        description="The classes ``self`` is, in this function, for which the call goes here; empty for every class.",
-    )
-    runs_as: list[str] = Field(
-        default_factory=list,
-        description="The classes ``self`` is in :attr:`to` when it is entered this way; empty for every class it can be.",
-    )
-    thread: bool = Field(
-        default=False,
-        description="``thr.start()`` running ``run`` on another thread or process (:attr:`calls.Placed.thread`).",
-    )
-    conditions: list[CallWay] = Field(
-        default_factory=list,
-        description=(
-            "Each of :attr:`lines` that runs under a test, in line order, with the tests; a line not here runs under "
-            "none.  Empty in a dump built before they were recorded."
-        ),
-    )
 
 
-class ReachHole(BaseModel):
-    """A call whose way on this reading cannot close: it may go somewhere no edge says.
-
-    A reach answer with a hole in its closure and no write reached is no
-    answer (``None``), not "reaches none" -- the hole may be the way to it.
-    """
-
-    line: int
-    callee: str = Field(..., description="The called expression, as source, cut at 80 characters.")
-    why: str
-    for_classes: list[str] = Field(
-        default_factory=list,
-        description="As :attr:`ReachCall.for_classes`: the classes of ``self`` it is a hole for; empty for every class.",
-    )
 
 
 class HistoryCall(BaseModel):
@@ -12419,7 +12268,6 @@ class ReachNode(BaseNode):
             "Empty for a function."
         ),
     )
-    calls: list[ReachCall] = Field(default_factory=list)
     database: list[int] = Field(
         default_factory=list,
         description="The lines of the calls that are the database: a statement the map reads at that call, or the driver.",
@@ -12440,16 +12288,6 @@ class ReachNode(BaseNode):
             "(:data:`bamboo.codemap.panda.objects.RUNS_DEFERRED`).  ``insertNewJob``'s and "
             "``record_job_status_change``'s (handed ``extracted_sqls`` by ``insertNewJob``) name "
             "``.../job_complex_module.py::JobComplexModule.bulk_insert_new_jobs:3732``.  Empty elsewhere."
-        ),
-    )
-    holes: list[ReachHole] = Field(default_factory=list)
-    settled: dict[str, int] = Field(
-        default_factory=dict,
-        description=(
-            "How many calls each assumption closed here, by its name in "
-            ":data:`bamboo.codemap.core.reach.ASSUMPTIONS`.  An answer lists the "
-            "ones its closure relied on, so a reader dropping a mover can "
-            "say what that rests on."
         ),
     )
     history: list[HistoryCall] = Field(
@@ -12497,6 +12335,8 @@ class ReachNode(BaseNode):
         description="The lines every way between which passes another assignment of a column on an object.",
     )
     anchor: Optional[Anchor] = None
+    #: The interim CallSite view (``core.view.Spelled``) the build bound the row to; in memory only, deleted at step 9.
+    _spelled: Any = PrivateAttr(default=None)
 
     @staticmethod
     def make_name(map_id: str, owner: str) -> str:
@@ -12512,7 +12352,8 @@ class ReachWrite(BaseModel):
         default_factory=list,
         description=(
             "``file:line`` of each call from the start to it, the first call first; empty for the start itself.  "
-            "A hop's line is its :attr:`ReachCall.line`; the other calls going that way are in :attr:`ReachCall.lines`."
+            "A hop's line is its :attr:`core.view.Edge.line`; the other calls going that way are in "
+            ":attr:`core.view.Edge.lines`."
         ),
     )
 

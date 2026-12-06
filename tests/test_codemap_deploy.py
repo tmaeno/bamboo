@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import reach
+from bamboo.codemap.core import reach, view
 from bamboo.codemap.core.models import (
     SERVICE_JEDI,
     SERVICE_ROUTED,
@@ -16,7 +16,6 @@ from bamboo.codemap.core.models import (
     SOURCE_TEMPLATE,
     Endpoint,
     MapFragment,
-    ReachCall,
     ServiceProcess,
     ServiceRun,
     SourceModule,
@@ -416,7 +415,7 @@ def test_an_endpoint_runs_in_the_server_s_service_and_a_start_in_its_starter_s_u
         fragment = MapFragment(
             map_id="m",
             derived_from="v",
-            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, "m", "v", _DatabaseLeaves()),
             service_processes=[httpd, jedi],
             endpoints=[Endpoint(route="task/resume", version="v1", function="pandaserver/api/v1/task_api.py::resume")],
             process_starts=processes.process_starts(calls, modules),
@@ -424,9 +423,8 @@ def test_an_endpoint_runs_in_the_server_s_service_and_a_start_in_its_starter_s_u
         # The knight's client sends the API a request (as Client.reassign_jobs does job_api.reassign): the handler runs
         # in the server's process, not the knight's.
         (launcher,) = [node for node in fragment.reach_graph if node.owner.endswith("JediMaster.launcher")]
-        launcher.calls.append(
-            ReachCall(line=1, callee="resume", to="pandaserver/api/v1/task_api.py::resume", how=reach.HOW_SENT)
-        )
+        sent = view.Edge(1, [1], "resume", "pandaserver/api/v1/task_api.py::resume", reach.HOW_SENT, [], [], False)
+        view.bind(fragment.reach_graph, view.edited(launcher._spelled, launcher.owner, extra=[sent]))
         record = reach.ReachGraph(fragment.reach_graph)
 
         given = deploy.attach_services(fragment, calls, record, deployment)

@@ -109,7 +109,7 @@ import ast
 import re
 from typing import NamedTuple, Optional, cast
 
-from bamboo.codemap.core import callfacts, pathcond, reach
+from bamboo.codemap.core import callfacts, pathcond, reach, view
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core.models import (
     BIND_ALIAS,
@@ -243,6 +243,17 @@ def attach(
 RUNS_DEFERRED = "runner_runs_callees_sql"
 
 
+def close_deferred(fragment: MapFragment) -> None:
+    """Build again, under :data:`RUNS_DEFERRED`, the runner calls :func:`attach` read as running what their function's
+    callees put (``ReachNode.runs_stored``): a close a reading makes only once every function's records are (the
+    CallSite records through ``core.view``; step 5)."""
+    late = {
+        (row.owner.partition("::")[0], line): RUNS_DEFERRED for row in fragment.reach_graph for line in row.runs_stored
+    }
+    if late:
+        view.reclose(fragment, late)
+
+
 def _puts(func: ast.AST) -> list[str]:
     """Where *func* stores a statement's text in a container it was handed -- one of its parameters, never bound
     again --: ``extracted_sqls['job']['sql']`` for ``extracted_sqls["job"] = {"sql": ...}``, its stored runs'
@@ -303,7 +314,7 @@ def _run_deferred(
         row = rows[owner]
         lines = {
             hole.line
-            for hole in row.holes
+            for hole in view.holes_in(row)
             if hole.why.startswith(reach.HOLE_STATEMENT_NOT_READ)
         }
         if not lines:
@@ -333,16 +344,14 @@ def _run_deferred(
         if not running:
             continue
         shut = {call.lineno for call in running}
-        row.holes = [
-            hole
-            for hole in row.holes
-            if not (
-                hole.line in shut and hole.why.startswith(reach.HOLE_STATEMENT_NOT_READ)
-            )
-        ]
+        # The statements not read on those lines are now read (the plugin builds those calls again under
+        # RUNS_DEFERRED once every function's records are); until then the row's view leaves their holes out.
+        def unread_here(hole: view.Hole, shut: set[int] = shut) -> bool:
+            return not (hole.line in shut and hole.why.startswith(reach.HOLE_STATEMENT_NOT_READ))
+
+        row._spelled = view.pruned(row, keep_hole=unread_here)
         row.database = sorted({*row.database, *shut})
         row.runs_stored = sorted({*row.runs_stored, *shut})
-        row.settled[RUNS_DEFERRED] = row.settled.get(RUNS_DEFERRED, 0) + len(running)
         row.assigns, row.bindings, row.call_bindings, resets[owner] = reader.read(
             files[owner], func, row
         )
@@ -1004,7 +1013,7 @@ class _Values:
         self.handed: dict[tuple, CallBinding] = {}
         #: Its resets of a spec's changed attributes (:func:`order.reset_columns`): not assignments, so not in assigns.
         self.resets: dict[tuple, order.Reset] = {}
-        self.hole_lines = {(hole.line, hole.callee) for hole in row.holes}
+        self.hole_lines = {(hole.line, hole.callee) for hole in view.holes_in(row)}
         self.database = set(row.database)
         self._placed: dict[int, C.Placed] = {}
 

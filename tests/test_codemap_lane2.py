@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import json
 
+from bamboo.codemap.core import view
 from bamboo.codemap.core.pathcond import attach_parents
 from bamboo.codemap.panda import attribution, flow, heldfrom, keycolumns, sql
 from bamboo.codemap.panda.recognizers import loopcut, progress, sqlwrite
@@ -1362,7 +1363,7 @@ class Feeder:
 
 def _handled_exit(tmp_path):
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.core import reach, trace
+    from bamboo.codemap.core import trace
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import (
         Anchor,
@@ -1380,7 +1381,7 @@ def _handled_exit(tmp_path):
     parsed = calls_mod.parsed(path)
     modules = [SourceModule(package=package, rel_path=file, tree=parsed[1], source=_HANDLED, blob_sha=blob_sha(_HANDLED))]
     calls = sqlwrite_mod.corpus_calls(modules, {package: tmp_path / package})
-    record = reach.ReachGraph(reach.graph(calls, "m", "v"))
+    record = view.reach_record(calls, "m", "v")
     prints = [
         FunctionPrintsNode(
             name=f"m:{found.owner}",
@@ -2025,7 +2026,6 @@ def _packed_reader(tmp_path, sources=None):
     import textwrap
 
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.core import reach
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import SourceModule
     from bamboo.codemap.panda import sqltext
@@ -2053,7 +2053,7 @@ def _packed_reader(tmp_path, sources=None):
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
     attributor.learn_table_classes(modules)
     sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-    record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+    record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
     return heldfrom._Reader(calls, record, sites, set(), trees), calls, trees, stack
 
 
@@ -5061,7 +5061,7 @@ class ConBridge(object):
 def _aa2_keeps(tmp_path, files):
     """The exit_keeps of *files* (rel path -> text), read as the build reads them, with the corpus's calls."""
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.core import reach, trace
+    from bamboo.codemap.core import trace
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import (
         Anchor,
@@ -5083,7 +5083,7 @@ def _aa2_keeps(tmp_path, files):
         )
     roots = {top: tmp_path / top for top in {rel.split("/")[0] for rel in files}}
     calls = sqlwrite_mod.corpus_calls(modules, roots)
-    record = reach.ReachGraph(reach.graph(calls, "m", "v"))
+    record = view.reach_record(calls, "m", "v")
     prints = [
         FunctionPrintsNode(
             name=f"m:{found.owner}",
@@ -6234,7 +6234,7 @@ def test_a_save_of_a_stored_statement_names_where_it_is_stored_and_the_run_that_
     under ``elif extracted_sqls is not None:`` -- a save that says where it is stored and names bulk_insert_new_jobs'
     ``executemany`` at 3732, which runs what each insertNewJob stores (:attr:`ReachNode.runs_stored`).  The run at
     3200 says neither."""
-    from bamboo.codemap.core import reach, saves
+    from bamboo.codemap.core import saves
     from bamboo.codemap.core.models import MapFragment
     from bamboo.codemap.panda import objects as panda_objects
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
@@ -6253,7 +6253,7 @@ def test_a_save_of_a_stored_statement_names_where_it_is_stored_and_the_run_that_
     modules, calls, _record = _keyed_corpus(tmp_path / "reach", {"pandaserver/taskbuffer/Specs.py": _X_SPECS, rel: _X_BULK})
     with sql.across_calls(calls):
         fragment = MapFragment(
-            map_id=MAP_ID, derived_from=VERSION, reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves())
+            map_id=MAP_ID, derived_from=VERSION, reach_graph=view.reach_rows(calls, MAP_ID, VERSION, _DatabaseLeaves())
         )
         panda_objects.attach(fragment, modules, calls)
     fragment.key_froms = froms
@@ -6315,7 +6315,6 @@ class MetaFlusher(JobComplexModule):
 def _x_stored_rows(tmp_path, more=None):
     """The reach record of :data:`_X_BULK_BASED`, :data:`_X_STATUS` (and *more* modules), read with the objects'
     reading: ``(fragment, rows by owner)``."""
-    from bamboo.codemap.core import reach
     from bamboo.codemap.core.models import MapFragment
     from bamboo.codemap.panda import objects as panda_objects
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
@@ -6329,7 +6328,7 @@ def _x_stored_rows(tmp_path, more=None):
     modules, calls, _record = _keyed_corpus(tmp_path, sources)
     with sql.across_calls(calls):
         fragment = MapFragment(
-            map_id=MAP_ID, derived_from=VERSION, reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves())
+            map_id=MAP_ID, derived_from=VERSION, reach_graph=view.reach_rows(calls, MAP_ID, VERSION, _DatabaseLeaves())
         )
         panda_objects.attach(fragment, modules, calls)
     return fragment, {row.owner: row for row in fragment.reach_graph}
@@ -8881,7 +8880,6 @@ def _bd2(tmp_path, master: str = BD2_MASTER):
     """:data:`_BD2_FILES` (the master's text *master*) written under *tmp_path*: their modules, the corpus's calls read
     with :data:`BD2_RECORD`, the reach record, and ``target(file, name)``, the Target of a function or method."""
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.core import reach
     from bamboo.codemap.core.calls import Target
     from bamboo.codemap.panda import plugin
 
@@ -8901,7 +8899,7 @@ def _bd2(tmp_path, master: str = BD2_MASTER):
     recorded, _stamp = calls_mod.read_recorded(record_file)
     calls = sqlwrite.corpus_calls(modules, {"pandajedi": tmp_path / "pandajedi"}, recorded)
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, plugin._DatabaseLeaves()))
+        record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
 
     def target(rel: str, name: str) -> Target:
         (tree,) = [module.tree for module in modules if module.rel_path == rel]
@@ -12002,7 +12000,7 @@ def _tc_build(tmp_path, text, targets=()):
             derived_from=VERSION,
             loop_cuts=cuts,
             function_prints=prints,
-            reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, MAP_ID, VERSION, _DatabaseLeaves()),
             loop_targets=[LoopTarget(owner="pkg/to_process.py::getTasksToBeProcessed_JEDI", line=line) for line in targets],
         )
         panda_objects.attach(fragment, modules, calls)
@@ -12554,7 +12552,7 @@ def _jm_build(tmp_path, text):
     """Read *text* (and the runs tests' SPEC / PROXY) as the build does -- the function prints, the reach rows, the
     read sites, the guards on the way to the marked arm -- and fill HeldChange.prints.  Returns the fragment."""
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.core import reach, trace
+    from bamboo.codemap.core import trace
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import (
         Anchor,
@@ -12608,7 +12606,7 @@ def _jm_build(tmp_path, text):
         ]
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)
-        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()))
+        record = view.reach_record(calls, MAP_ID, VERSION, _DatabaseLeaves())
         guards, parameters, _sets, _writes, _fields = heldfrom.guard_froms(junctions, sites, trees, calls, record)
     fragment = MapFragment(
         map_id=MAP_ID,
@@ -12802,7 +12800,6 @@ def test_a_put_value_s_stop_says_where_in_the_value_it_sits_and_a_read_of_anothe
     ``[1]['fileIDPool']`` and ``[1]['unprocessedMap']``.  The bulk insert reads ``args[1]``, the user, ``[*][0][1]``:
     held_elements with those steps leaves the container out; one reaching a stop's place, or none given, keeps it."""
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.core import reach
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import (
         Anchor,
@@ -12842,7 +12839,7 @@ def test_a_put_value_s_stop_says_where_in_the_value_it_sits_and_a_read_of_anothe
         )
     ]
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()))
+        record = view.reach_record(calls, MAP_ID, VERSION, _DatabaseLeaves())
         guards, parameters, *_rest = heldfrom.guard_froms(junctions, [], {m.rel_path: m.tree for m in modules}, calls, record)
     (arg_list,) = [one for one in parameters if one.owner.endswith("bulk_insert_new_jobs") and one.parameter == "arg_list"]
     (container,) = [one for one in arg_list.sources if one.made_empty]
@@ -13098,7 +13095,6 @@ class Tasks(DBProxy):
 def _uc_read(tmp_path):
     """guard_froms and parameter_froms over UC_TASKS, a junction at each arm of ``run``."""
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.core import reach
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import Anchor, Branch, JunctionNode, SourceModule
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
@@ -13142,7 +13138,7 @@ def _uc_read(tmp_path):
         )
     ]
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()))
+        record = view.reach_record(calls, MAP_ID, VERSION, _DatabaseLeaves())
         guards, parameters, *_rest = heldfrom.guard_froms(junctions, [], {m.rel_path: m.tree for m in modules}, calls, record)
     return guards, parameters
 
@@ -13511,7 +13507,6 @@ def test_a_kept_write_at_a_flush_says_the_recorders_after_the_flushed_statement(
     downstream one another's, the one before the flush not at all.  A record writing no history column, or a write
     at no flush, has none."""
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.core import reach
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import (
         HISTORY_ROW_SAME,
@@ -13565,7 +13560,7 @@ def test_a_kept_write_at_a_flush_says_the_recorders_after_the_flushed_statement(
             map_id=MAP_ID,
             derived_from=VERSION,
             entities=[one.model_copy() for one in ENTITIES],
-            reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, MAP_ID, VERSION, _DatabaseLeaves()),
         )
         panda_objects.attach(fragment, modules, calls)
         reader = runs.start(fragment, modules, calls)
@@ -13656,7 +13651,6 @@ def _hre_recorder(tmp_path, text, own="job"):
     """The recorder HRE_FLOW's kept write at updateJobs' flush gets (keptrecorders over runs' pairs), the flushed
     function's own record naming the object *own*."""
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.core import reach
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import (
         KeptHop,
@@ -13686,7 +13680,7 @@ def _hre_recorder(tmp_path, text, own="job"):
             map_id=MAP_ID,
             derived_from=VERSION,
             entities=[one.model_copy() for one in ENTITIES],
-            reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, MAP_ID, VERSION, _DatabaseLeaves()),
         )
         panda_objects.attach(fragment, modules, calls)
         reader = runs.start(fragment, modules, calls)

@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import reach
+from bamboo.codemap.core import view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     Anchor,
@@ -236,7 +236,7 @@ def test_a_stream_print_of_a_process_a_template_starts_lands_in_the_file_its_str
         candidates=["pkg/script.py::main"],
     )
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         placed = streamfiles.attach(list(nodes.values()), found, calls, record, [dispatch])
 
     systemd = "templates/systemd/master.service.template:3"
@@ -278,7 +278,7 @@ def test_a_print_in_the_script_s_own_body_lands_in_its_stream_s_file_and_another
     found = streamfiles.redirects(tmp_path, modules)
     nodes = {owner: _node(owner, ["stdout"], ["stderr"]) for owner in ("pkg/master.py::<module>", "pkg/work.py::<module>")}
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         placed = streamfiles.attach(list(nodes.values()), found, calls, record)
 
     systemd = "templates/systemd/master.service.template:3"
@@ -306,7 +306,7 @@ def test_a_started_process_s_traceback_is_in_the_file_its_starter_s_stderr_is_se
 
     ends = [end("pkg/master.py::main"), end("pkg/work.py::never")]
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         placed = streamfiles.attach_uncaught(ends, found, calls, record)
 
     systemd = "templates/systemd/master.service.template:3"

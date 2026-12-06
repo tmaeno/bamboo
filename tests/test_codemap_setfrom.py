@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import gates, reach
+from bamboo.codemap.core import gates, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     Anchor,
@@ -272,7 +272,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
         sites = sqlwrite.read_site_nodes(
             sqlwrite.read_side(modules, attributor, calls).statements, "m", "v"
         )
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         guards, parameters, sets, _written, _fields = heldfrom.guard_froms(
             junctions,
             sites,

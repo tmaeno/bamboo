@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core import pathcond, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import LoopTarget, MapFragment, OrderDraw, SourceModule
 from bamboo.codemap.panda import attribution, heldfrom, orderdraw, sql
@@ -350,7 +350,7 @@ def _bb5_loops(text: str, rel: str, tmp_path: Path, needles: list[str]) -> list[
     with sql.across_calls(calls):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees = {module.rel_path: module.tree for module in modules}
         values = heldfrom.value_reader([], sites, trees, calls, record)
         orderdraw.attach(fragment, modules, values, calls)

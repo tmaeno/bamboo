@@ -18,6 +18,7 @@ import ast
 import copy
 from typing import Any, Sequence
 
+from bamboo.codemap.core import view
 from bamboo.codemap.core.models import KEY_OBJECT, JobFile, MapFragment
 from bamboo.codemap.panda import mustprints
 
@@ -39,7 +40,7 @@ def attach(fragment: MapFragment, modules: Sequence[Any], values: Any) -> int:
         lines = sorted(
             {
                 line
-                for call in row.calls
+                for call in view.edges_of(row)
                 if call.how == "call" and call.to.endswith("::" + ADD_FILE)
                 for line in (call.lines or [call.line])
             }

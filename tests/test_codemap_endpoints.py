@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core import pathcond, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     FILL_CONSTANT,
@@ -223,7 +223,7 @@ def _build(
             derived_from="v",
             read_sites=[peeked[0], archived[0], listed[0]],
             key_froms=[peeked[1], archived[1], listed[1]],
-            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, "m", "v", _DatabaseLeaves()),
         )
         panda_objects.attach(fragment, modules, calls)
         endpoints.attach(fragment, modules, calls, returned)

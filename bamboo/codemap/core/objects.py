@@ -64,6 +64,7 @@ from collections import defaultdict
 from functools import lru_cache, partial
 from typing import AbstractSet, Callable, Iterator, NamedTuple, Optional, Sequence
 
+from bamboo.codemap.core import view
 from bamboo.codemap.core.models import (
     BIND_ALIAS,
     BIND_ELEMENT,
@@ -746,7 +747,7 @@ def _receivers_of(caller: ReachNode, link: _Link) -> list[str]:
 
 
 def _hole_at(row: ReachNode, line: int) -> str:
-    whys = sorted({hole.why for hole in row.holes if hole.line == line})
+    whys = sorted({hole.why for hole in view.holes_in(row) if hole.line == line})
     return "; ".join(whys) or "a hole"
 
 
@@ -1074,7 +1075,7 @@ def may_change(
         memo[("names",)] = _function_names(rows)
     names = memo[("names",)]
     for at in closure:
-        for hole in rows[at].holes:
+        for hole in view.holes_in(rows[at]):
             if hole.why.startswith("the statement is not read"):
                 opened[Site(at, hole.line, hole.why)] = None
                 continue
@@ -1170,7 +1171,7 @@ def _callers_of(
         names = frozenset(
             name
             for row in rows.values()
-            for hole in row.holes
+            for hole in view.holes_in(row)
             if (name := _called_name(hole.callee)) is not None
         )
         _CALLERS.clear()
@@ -1364,7 +1365,7 @@ def _closure(rows: dict[str, ReachNode], owner: str) -> list[str]:
         if at in found or at not in rows:
             continue
         found[at] = None
-        todo.extend(call.to for call in rows[at].calls)
+        todo.extend(call.to for call in view.edges_of(rows[at]))
     return list(found)
 
 
@@ -1510,7 +1511,7 @@ class _Order:
         self.inside = set(closure)
         self.callers: dict[str, list[tuple[str, int]]] = defaultdict(list)
         for at in closure:
-            for call in rows[at].calls:
+            for call in view.edges_of(rows[at]):
                 if call.to in self.inside:
                     for line in call.lines or [call.line]:
                         self.callers[call.to].append((at, line))
@@ -1872,7 +1873,7 @@ def _writers_up(
             )
             for write in row.writes
         )
-        or any(hole.why.startswith("the statement is not read") for hole in row.holes)
+        or any(hole.why.startswith("the statement is not read") for hole in view.holes_in(row))
     }
     names = _function_names(rows)
     changed = True
@@ -1881,9 +1882,9 @@ def _writers_up(
         for row in rows.values():
             if row.owner in up:
                 continue
-            if any(call.to in up for call in row.calls) or any(
+            if any(call.to in up for call in view.edges_of(row)) or any(
                 (name := _called_name(hole.callee)) and names.get(name, set()) & up
-                for hole in row.holes
+                for hole in view.holes_in(row)
             ):
                 up.add(row.owner)
                 changed = True

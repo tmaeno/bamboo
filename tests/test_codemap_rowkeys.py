@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import reach, trace
+from bamboo.codemap.core import reach, trace, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     KEY_CALL,
@@ -450,7 +450,7 @@ def _built(tmp_path: Path) -> MapFragment:
             entities=[one.model_copy() for one in ENTITIES],
             junctions=junctions,
             function_prints=prints,
-            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, "m", "v", _DatabaseLeaves()),
         )
         panda_objects.attach(fragment, modules, calls)
         record = reach.ReachGraph(fragment.reach_graph)

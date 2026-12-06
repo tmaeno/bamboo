@@ -174,7 +174,7 @@ from typing import (
     cast,
 )
 
-from bamboo.codemap.core import callfacts, objects, pathcond, reach, values
+from bamboo.codemap.core import callfacts, objects, pathcond, reach, values, view
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core import trace as trace_mod
 from bamboo.codemap.core.astwalk import walk
@@ -213,7 +213,6 @@ from bamboo.codemap.core.models import (
     MadeString,
     MapFragment,
     PrintStatement,
-    ReachCall,
     RunCall,
     RunHanded,
     RunKey,
@@ -678,7 +677,7 @@ class _Reader:
         # The calls one pass follows (:func:`_in_pass`): plain calls and the client's sends.
         self.callers: dict[str, dict[str, list[int]]] = defaultdict(dict)
         for row in fragment.reach_graph:
-            for call in row.calls:
+            for call in view.edges_of(row):
                 if _in_pass(call):
                     lines = self.callers[call.to].setdefault(row.owner, [])
                     for line in call.lines or [call.line]:
@@ -1236,7 +1235,7 @@ class _Reader:
         for row in self.fragment.reach_graph:
             row.history = []
             lines: dict[int, str] = {}
-            for call in row.calls:
+            for call in view.edges_of(row):
                 if _in_pass(call) and call.to in self.writers:
                     for line in call.lines or [call.line]:
                         lines.setdefault(line, self.writers[call.to])
@@ -1260,7 +1259,7 @@ class _Reader:
         callers: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
         for row in self.fragment.reach_graph:
             for cls in row.classes or [""]:
-                for call in row.calls:
+                for call in view.edges_of(row):
                     if not _in_pass(call):
                         continue
                     if call.for_classes and cls not in call.for_classes:
@@ -1285,7 +1284,7 @@ class _Reader:
         self.below = dict(below)
         return count
 
-    def _runs_as(self, call: ReachCall) -> list[str]:
+    def _runs_as(self, call: view.Edge) -> list[str]:
         """The classes *call*'s callee runs as: its ``runs_as``, else every class of the callee's row."""
         entered = self.rows.get(call.to)
         if entered is None:
@@ -1295,7 +1294,7 @@ class _Reader:
     def _call_writes(
         self,
         caller: ast.AST,
-        call: ReachCall,
+        call: view.Edge,
         line: int,
         counted: Optional[frozenset[str]] = None,
         at: str = "",
@@ -1319,7 +1318,7 @@ class _Reader:
             given.update(premises)
         return True, tuple(sorted(given))
 
-    def _counts(self, call: ReachCall, at: str, line: int, counted: Optional[frozenset[str]]) -> bool:
+    def _counts(self, call: view.Edge, at: str, line: int, counted: Optional[frozenset[str]]) -> bool:
         """Whether *call* at *line* of the function *at* may make a history write that counts: any call where
         *counted* is ``None``; a call to a history writer only where *counted* holds its ``<at>:<line>`` -- the writes
         the arm's object reaches (:meth:`_pairs_at`): archiveJob's record of the job at 1850, not the one of its
@@ -1363,7 +1362,7 @@ class _Reader:
                     if site is not None:
                         sites.append(site)
         row = self.rows.get(owner)
-        for call in row.calls if row is not None else []:
+        for call in view.edges_of(row) if row is not None else []:
             if not _in_pass(call) or (call.for_classes and cls not in call.for_classes):
                 continue
             for line in call.lines or [call.line]:
@@ -1378,7 +1377,7 @@ class _Reader:
     def _call_writes_if_changed(
         self,
         caller: ast.AST,
-        call: ReachCall,
+        call: view.Edge,
         line: int,
         attributes: frozenset[str],
         counted: Optional[frozenset[str]] = None,
@@ -1453,7 +1452,7 @@ class _Reader:
             if one is not None and not self._changes_made_only(owner, func, one)
         ]
         row = self.rows.get(owner)
-        for call in row.calls if row is not None else []:
+        for call in view.edges_of(row) if row is not None else []:
             if not _in_pass(call) or (call.for_classes and cls not in call.for_classes):
                 continue
             for line in call.lines or [call.line]:
@@ -1481,7 +1480,7 @@ class _Reader:
         passes, own = _always_passes(func, sites, values, file, changed, attributes, starts)
         return (passes, tuple(sorted(given | set(own) | set(changed)))) if passes else (False, ())
 
-    def _records_its_changes(self, call: ReachCall, attributes: frozenset[str]) -> bool:
+    def _records_its_changes(self, call: view.Edge, attributes: frozenset[str]) -> bool:
         """Whether *call*'s callee, as each class it runs as, records the history row of every row of *attributes*
         it changes (:meth:`_self_recording`): wherever its changes fall -- the arm's row among them or not -- none goes
         unrecorded, so the call starts no change :meth:`_if_changed_read` must see recorded."""
@@ -1542,7 +1541,7 @@ class _Reader:
                     self._records_after(func, change, record) for record in records if record.path in arm.keys
                 ):
                     return False
-        for call in row.calls:
+        for call in view.edges_of(row):
             if not _in_pass(call) or call.to in self.writers or (call.for_classes and cls not in call.for_classes):
                 continue
             if call.to == owner:
@@ -1700,7 +1699,7 @@ class _Reader:
                             self._sites_by_owner[owner].append((site.statement, junction.subject))
         return self._sites_by_owner
 
-    def _call_changes_rows(self, call: ReachCall, attributes: frozenset[str]) -> bool:
+    def _call_changes_rows(self, call: view.Edge, attributes: frozenset[str]) -> bool:
         """Whether *call*'s callee, as a class it runs as, may change the value of *attributes* in its row, itself or
         through a call of its own (:meth:`_value_writes`): ``updateJob``'s ``UPDATE`` with
         ``job.bindUpdateChangesExpression()``, ``setCloudToTasks_JEDI``'s ``SET ... status=:status``.  A callee only
@@ -1720,11 +1719,11 @@ class _Reader:
         row = self.rows.get(owner)
         return any(
             self._call_changes_rows(call, attributes)
-            for call in (row.calls if row is not None else [])
+            for call in (view.edges_of(row) if row is not None else [])
             if _in_pass(call) and not (call.for_classes and cls not in call.for_classes)
         )
 
-    def _below(self, call: ReachCall) -> set[str]:
+    def _below(self, call: view.Edge) -> set[str]:
         """The history writes *call* can lead to, below its callee as the classes it runs as."""
         return set().union(
             *(self.below.get((call.to, one), set()) for one in self._runs_as(call))
@@ -1975,8 +1974,8 @@ class _Reader:
         row = self.rows.get(owner)
         if row is None:
             return []
-        candidates: dict[int, list[ReachCall]] = {}
-        for call in row.calls:
+        candidates: dict[int, list[view.Edge]] = {}
+        for call in view.edges_of(row):
             if not _in_pass(call):
                 continue
             if call.to in self.writers or self._below(call):
@@ -2372,7 +2371,7 @@ class _Reader:
                 if writes
             } | {_method_name(writer) for writer in self.writers}
         found: list[str] = []
-        for hole in row.holes:
+        for hole in view.holes_in(row):
             if hole.callee.rpartition(".")[2] not in self._leading:
                 continue
             site = mustprints._statement_at(func, hole.line)
@@ -2390,7 +2389,7 @@ class _Reader:
         point: ast.stmt,
         site: ast.stmt,
         line: int,
-        through: list[ReachCall],
+        through: list[view.Edge],
         subject: str,
         written: Optional[ast.expr],
         arm: "_Arm",
@@ -2838,7 +2837,7 @@ class _Reader:
         func: ast.AST,
         site: ast.stmt,
         line: int,
-        direct: list[ReachCall],
+        direct: list[view.Edge],
         subject: str,
         arm: "_Arm",
     ) -> bool:
@@ -2887,7 +2886,7 @@ class _Reader:
         point: ast.stmt,
         site: ast.stmt,
         line: int,
-        direct: list[ReachCall],
+        direct: list[view.Edge],
         subject: str,
         written: ast.expr,
     ) -> tuple[str, str]:
@@ -6120,7 +6119,7 @@ def _excused(
     return False
 
 
-def _in_pass(call: ReachCall) -> bool:
+def _in_pass(call: view.Edge) -> bool:
     """Whether *call* runs within the pass making it: a plain call, or a request the corpus's client sends, whose
     handler runs before the reply comes (:data:`reach.HOW_SENT`: ``Client.kill_jobs`` posting to ``job/kill``); not a
     thread started, a function handed, nor a dunder Python runs unasked."""

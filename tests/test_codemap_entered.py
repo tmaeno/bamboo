@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap.core import callfacts, reach
+from bamboo.codemap.core import callfacts, view
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
@@ -230,7 +230,7 @@ def _build(tmp_path: Path, sources: dict[str, str], arms: tuple[tuple[str, str, 
     ]
     trees = {module.rel_path: module.tree for module in modules}
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         ways = entered.entered_froms(junctions, trees, calls, record)
         guards, parameters, _writes, _written, _fields = heldfrom.guard_froms(junctions, [], trees, calls, record, entered=ways)
         runs = runnable.runnables(junctions, trees, calls, record, guards, parameters, entered=ways)

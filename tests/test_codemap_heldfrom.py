@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import reach, trace
+from bamboo.codemap.core import reach, trace, view
 from bamboo.codemap.core.gates import (
     guard_parameters_are_read,
     guard_rows_are_read_sites,
@@ -196,7 +196,7 @@ def _build(
         sites = sqlwrite.read_site_nodes(
             sqlwrite.read_side(modules, attributor, calls).statements, "m", "v"
         )
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees = {module.rel_path: module.tree for module in modules}
         guards, parameters, _writes, _written, fields = heldfrom.guard_froms(
             junctions,
@@ -1030,21 +1030,18 @@ def test_a_send_of_the_corpus_s_client_is_a_way_into_its_route_s_handler(tmp_pat
     calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
     assert calls is not None
     trees = {module.rel_path: module.tree for module in modules}
-    rows = reach.graph(calls, "m", "v", _DatabaseLeaves())
-    assert reach.add_sent(rows, endpoints.sent_ways(calls, trees)) == 1
+    sends = [(site.file, site.call, node, route) for site, route, node in endpoints.sent_sites(calls, trees)]
+    rows = view.reach_rows(calls, "m", "v", _DatabaseLeaves(), sends=sends)
     (client,) = [row for row in rows if row.owner == f"{CLIENT}::kill_jobs"]
     send = _line(CLIENT, "P1", SENT)
-    assert [
-        (one.how, one.callee, one.to, one.lines, one.conditions)
-        for one in client.calls
-        if one.line == send
-    ] == [
-        ("call", "http_client.post", "pandaserver/api/v1/http_client.py::HttpClient.post", [send], []),
-        (reach.HOW_SENT, "v1 job/kill", f"{API}::kill", [send], []),
+    # Step 5: the send is a target of the call's own CallSite (rule panda:sent); its edge's callee is today's route.
+    # The tests a line runs under come at 9b.
+    assert [(one.how, one.callee, one.to, one.lines) for one in view.edges_of(client) if one.line == send] == [
+        ("call", "http_client.post", "pandaserver/api/v1/http_client.py::HttpClient.post", [send]),
+        (reach.HOW_SENT, "v1 job/kill", f"{API}::kill", [send]),
     ]
     came = reach.ReachGraph(rows).closure(["pandaserver/daemons/scripts/copyArchive.py::main"])
     assert (f"{API}::kill", "") in came
-    assert reach.add_sent(rows, endpoints.sent_ways(calls, trees)) == 0
 
 
 CHOSEN = {
@@ -2451,7 +2448,7 @@ def returned(tmp_path_factory: pytest.TempPathFactory) -> dict[str, set[tuple]]:
         sites = sqlwrite.read_site_nodes(
             sqlwrite.read_side(modules, attributor, calls).statements, "m", "v"
         )
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         reader = heldfrom._Reader(calls, record, sites, set(), trees)
         found: dict[str, set[tuple]] = {}
         for stmt in caller.body:
@@ -2763,7 +2760,7 @@ def spec_fields(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FieldFrom
         sites = sqlwrite.read_site_nodes(
             sqlwrite.read_side(modules, attributor, calls).statements, "m", "v"
         )
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         reader = heldfrom._Reader(calls, record, sites, set(), trees)
         made = {
             field: reader._field_from(f"{FIELDS_SPEC}::JediTaskSpec", field)
@@ -3659,7 +3656,7 @@ def test_a_print_hole_says_whether_its_value_is_the_run_s_own_row_or_another_s(t
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         attributor.learn_table_classes(modules)
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         said = heldfrom.hole_ways(fragment, heldfrom._Reader(calls, record, sites, set(), trees), trees)
 
     master = holes["masterStatus"]
@@ -3967,7 +3964,7 @@ def test_a_print_hole_s_row_is_read_by_the_terms_its_function_fills_on_the_colum
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         attributor.learn_table_classes(modules)
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         said = heldfrom.hole_ways(fragment, heldfrom._Reader(calls, record, sites, set(), trees), trees)
 
     assert [(one.row, one.by, one.value, one.site) for one in holes["F"].rows] == [("own", [], "read", line["SELECT_F"])]

@@ -75,7 +75,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Optional
 
 from bamboo.codemap.core import calls as C
-from bamboo.codemap.core import objects, pathcond, values
+from bamboo.codemap.core import objects, pathcond, values, view
 from bamboo.codemap.core.models import (
     COPY_BEFORE,
     COPY_PERHAPS,
@@ -635,7 +635,7 @@ class _Later:
                         ),
                     )
             self._calls(cls, column, calls, step, after, found, opened)
-        for hole in row.holes:
+        for hole in view.holes_in(row):
             whys = [
                 (column, why)
                 for column in columns
@@ -677,7 +677,7 @@ class _Later:
         holding it."""
         plain = {
             (call.line, call.to)
-            for call in row.calls
+            for call in view.edges_of(row)
             if call.how == "call" and not call.thread
         }
         handed: dict[tuple[int, str], set[str]] = {}
@@ -831,18 +831,12 @@ class _Later:
                     rows = dict(self.rows)
                     rows[owner] = row.model_copy(
                         update={
-                            "calls": [
-                                one
-                                for one in row.calls
-                                if not set(one.lines or [one.line]) <= dead
-                            ],
                             "call_bindings": [
                                 one for one in row.call_bindings if one.line not in dead
                             ],
                             "writes": [
                                 one for one in row.writes if not set(one.lines) <= dead
                             ],
-                            "holes": [one for one in row.holes if one.line not in dead],
                             "bindings": [
                                 one for one in row.bindings if one.line not in dead
                             ],
@@ -851,6 +845,13 @@ class _Later:
                             ],
                         }
                     )
+                    def live_edge(one: view.Edge, dead: set[int] = dead) -> bool:
+                        return not set(one.lines or [one.line]) <= dead
+
+                    def live_hole(one: view.Hole, dead: set[int] = dead) -> bool:
+                        return one.line not in dead
+
+                    rows[owner]._spelled = view.pruned(row, keep_edge=live_edge, keep_hole=live_hole)
                     self._called[key] = (rows, {})
         return self._called[key]
 

@@ -7,7 +7,7 @@ import ast
 from pathlib import Path
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import reach
+from bamboo.codemap.core import view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     CHANGE_CALL,
@@ -422,7 +422,7 @@ def test_a_signal_sent_names_the_process_it_reaches_the_start_building_it_and_th
     calls, modules = _corpus(tmp_path, kills=KILLS)
     file = f"{PACKAGE}/kills.py"
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         starts = processes.process_starts(calls, modules)
         found = processes.process_kills(calls, modules, record, starts)
 
@@ -563,7 +563,7 @@ def test_the_tests_on_a_kill_s_ways_are_read_as_an_entered_function_s(tmp_path):
     file = f"{PACKAGE}/kills.py"
     trees = {module.rel_path: module.tree for module in modules}
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         kills = processes.process_kills(calls, modules, record, processes.process_starts(calls, modules))
         guards, *_ = heldfrom.guard_froms([], [], trees, calls, record, entered=processes.kill_ways(kills))
 
@@ -734,7 +734,7 @@ def test_a_kill_says_the_tests_it_sits_under_and_the_prints_before_it_in_its_blo
     calls, modules = _corpus(tmp_path, stopper=STOPPER)
     file = f"{PACKAGE}/stopper.py"
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         kills = processes.process_kills(calls, modules, record, processes.process_starts(calls, modules))
     processes.attach_kill_prints(
         kills, modules, {file: {number for number, line in enumerate(STOPPER.splitlines(), 1) if "print(" in line
@@ -751,7 +751,7 @@ def test_the_fields_a_kill_s_classes_test_name_every_change_of_them(tmp_path):
     calls, modules = _corpus(tmp_path, kills=KILLS)
     file = f"{PACKAGE}/kills.py"
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         kills = processes.process_kills(calls, modules, record, processes.process_starts(calls, modules))
 
     found = fieldstate.field_states(modules, processes.kill_owners(kills))
@@ -1102,7 +1102,7 @@ def test_a_handler_a_main_block_sets_is_kept_by_the_processes_started_after_it_u
     file = f"{PACKAGE}/master.py"
     first, second = _knight_starts()
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
     starts = processes.process_starts(calls, modules)
     dispatches = processes.module_dispatches(calls, modules)
 
@@ -1154,7 +1154,7 @@ def test_a_handler_set_again_after_it_in_the_same_process_is_kept_by_no_start(tm
     )
     calls, modules = _corpus(tmp_path, master=again, knight_a=KNIGHT_A, knight_b=KNIGHT_B)
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
     starts = processes.process_starts(calls, modules)
     dispatches = processes.module_dispatches(calls, modules)
 
@@ -1172,7 +1172,7 @@ def test_a_start_in_a_process_that_sets_the_signal_again_keeps_that_process_s_ha
     calls, modules = _corpus(tmp_path, supervisor=SUPERVISOR, adder=ADDER)
     file = f"{PACKAGE}/supervisor.py"
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
     starts = processes.process_starts(calls, modules)
     dispatches = processes.module_dispatches(calls, modules)
 
@@ -1191,7 +1191,7 @@ def test_the_starts_a_process_keeping_the_handler_reaches_are_read_the_same_way(
     file = f"{PACKAGE}/master.py"
     first, second = (f"{file}::JediMaster.start:{line}" for line in _knight_starts())
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
     starts = processes.process_starts(calls, modules)
     dispatches = processes.module_dispatches(calls, modules)
 

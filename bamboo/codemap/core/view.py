@@ -1,0 +1,561 @@
+"""The CallSite records read (spec 2.3; design p216 5.7 and x13_cx/p219/design_step5.md).
+
+The dump holds one :class:`~bamboo.codemap.core.callsites.CallSite` per site and one ``DefRecord`` per definition;
+what the map's readers ask of them is computed here, not stored: :class:`Sites` answers spec 2.3's views in keys.
+
+:class:`Spelled` is interim (tmaeno, 2026-12-06): today's ``ReachCall`` / ``ReachHole`` meaning over the same
+records, with today's owner spellings, for the readers that compare owner strings until step 9 gives every record its
+keys.  It is deleted at step 9 (a strict xfail test holds that).
+"""
+
+from __future__ import annotations
+
+from collections import Counter, deque
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional, Union, cast
+
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import reach
+from bamboo.codemap.core.callsites import PLACING, CallSite, Outcome, Target
+from bamboo.codemap.core.corpus import DefIndex
+from bamboo.codemap.core.keys import (
+    ClassBody,
+    DefKey,
+    Module,
+    ModuleBody,
+    SiteKey,
+    Span,
+)
+
+if TYPE_CHECKING:
+    from bamboo.codemap.core.models import MapFragment, ReachNode
+
+Scope = Union[DefKey, ModuleBody, ClassBody]
+
+
+class Sites:
+    """The CallSite records with the definitions' index: spec 2.3's views."""
+
+    def __init__(self, found: Iterable[CallSite], index: Optional[DefIndex] = None) -> None:
+        self.found = list(found)
+        self.index = index
+        self._by_scope: dict[Scope, list[CallSite]] = {}
+        self._callers: dict[DefKey, list[tuple[CallSite, Outcome, Target]]] = {}
+        for one in self.found:
+            self._by_scope.setdefault(one.scope, []).append(one)
+            for outcome in one.outcomes:
+                for target in outcome.targets:
+                    self._callers.setdefault(target.def_, []).append((one, outcome, target))
+
+    def scopes(self) -> list[Scope]:
+        """Every scope holding a site."""
+        return list(self._by_scope)
+
+    def calls_from(self, scope: Scope) -> list[CallSite]:
+        """The sites *scope* runs (``ReachNode.calls`` today)."""
+        return list(self._by_scope.get(scope, ()))
+
+    def holes_of(self, scope: Scope) -> list[tuple[CallSite, Outcome]]:
+        """Each open outcome of *scope*'s sites (``ReachNode.holes`` today)."""
+        return [(one, outcome) for one in self._by_scope.get(scope, ()) for outcome in one.outcomes if outcome.open]
+
+    def closed_counts(self, by: Optional[str] = None, name: Optional[str] = None) -> Counter[tuple[str, str]]:
+        """``(by, name)`` -> how many outcomes a rule closed, of *by* (premise / assumption) and *name* where given
+        (``ReachNode.settled`` today)."""
+        counts: Counter[tuple[str, str]] = Counter()
+        for one in self.found:
+            for outcome in one.outcomes:
+                held = outcome.closed
+                if held is not None and by in (None, held.by) and name in (None, held.name):
+                    counts[(held.by, held.name)] += 1
+        return counts
+
+    def resolver_stops(self) -> list[tuple[CallSite, Outcome]]:
+        """Each outcome the resolver placed nowhere, before any closing rule: its placing code and no target
+        (``call_stops`` today, without today's name-based filter)."""
+        return [
+            (one, outcome)
+            for one in self.found
+            for outcome in one.outcomes
+            if outcome.placing is not None and not outcome.targets
+        ]
+
+    def open_calls(self) -> list[tuple[CallSite, Outcome]]:
+        """Each outcome placed at targets that may also land somewhere unnamed (``open_calls`` today; design 5.2)."""
+        return [
+            (one, outcome)
+            for one in self.found
+            for outcome in one.outcomes
+            if outcome.targets and outcome.open == "may-land-elsewhere"
+        ]
+
+    def callers(self, key: DefKey) -> list[tuple[CallSite, Outcome, Target]]:
+        """Each site, outcome and target naming *key*."""
+        return list(self._callers.get(key, ()))
+
+    def named(self, module: Module, name: str) -> list[DefKey]:
+        """The definitions *name* may be bound to at *module*'s top (binding ``bound`` or ``alternative``)."""
+        top = ModuleBody(module)
+        return [
+            record.key
+            for record in (self.index.records.values() if self.index is not None else ())
+            if record.parent == top and record.name == name and record.binding in ("bound", "alternative")
+        ]
+
+    def selves(self, key: DefKey) -> set[Optional[DefKey]]:
+        """The classes ``self`` can be in *key* as its records say: every class one of its outcomes is grouped for, or
+        none."""
+        found = {cls for one in self._by_scope.get(key, ()) for outcome in one.outcomes for cls in outcome.for_classes}
+        return set(found) or {None}
+
+    def closure(
+        self,
+        starts: Iterable[DefKey],
+        stop: Optional[Callable[[CallSite, Outcome, Target], bool]] = None,
+    ) -> dict[DefKey, tuple[frozenset[Optional[DefKey]], int]]:
+        """Every definition *starts* reach through the targets, with the classes ``self`` is there and the fewest calls
+        (today's ``ReachGraph.closure``: path-insensitive, ``runs_as`` carried).  From a definition as a class, every
+        outcome grouped for that class or for none; into a target as its ``runs_as``, else as each class its records
+        group it for.  A target *stop* says yes to is not followed."""
+        reached: dict[tuple[DefKey, Optional[DefKey]], int] = {}
+        pending: deque[tuple[DefKey, Optional[DefKey]]] = deque()
+        for start in starts:
+            for cls in self.selves(start):
+                if (start, cls) not in reached:
+                    reached[(start, cls)] = 0
+                    pending.append((start, cls))
+        while pending:
+            here, cls = pending.popleft()
+            steps = reached[(here, cls)]
+            for one in self._by_scope.get(here, ()):
+                for outcome in one.outcomes:
+                    if outcome.for_classes and cls not in outcome.for_classes:
+                        continue
+                    for target in outcome.targets:
+                        if stop is not None and stop(one, outcome, target):
+                            continue
+                        entered = target.def_
+                        classes: Iterable[Optional[DefKey]] = target.runs_as or tuple(self.selves(entered))
+                        for as_class in classes:
+                            if (entered, as_class) not in reached:
+                                reached[(entered, as_class)] = steps + 1
+                                pending.append((entered, as_class))
+        found: dict[DefKey, tuple[set[Optional[DefKey]], int]] = {}
+        for (key, cls), steps in reached.items():
+            classes, fewest = found.get(key, (set(), steps))
+            classes.add(cls)
+            found[key] = (classes, min(fewest, steps))
+        return {key: (frozenset(classes), fewest) for key, (classes, fewest) in found.items()}
+
+
+# --- interim: today's spellings, deleted at step 9 -------------------------------------------------------------------
+
+#: The open reason -> today's hole text before its ``:`` (``ReachHole.why``); the detail after it is not recorded.
+_WHY = {
+    **{code: text for text, code in PLACING.items() if code != "open"},
+    "may-land-elsewhere": C.UNPLACED_OPEN,
+    "local-called": reach.HOLE_LOCAL_CALLED,
+    "queue-may-carry-work": reach.HOLE_QUEUE,
+    "outside-start": reach.HOLE_OUTSIDE_START,
+    "statement-not-read": reach.HOLE_STATEMENT_NOT_READ,
+    "handed-mode-unread": "a callable handed to a corpus function that uses the parameter in no way the map reads",
+}
+
+#: A site's kind -> today's ``ReachCall.how``.
+_HOW = {"call": "call", "handed": "handed", "setattr": reach.HOW_SETATTR, "enter": reach.HOW_WITH,
+        "exit": reach.HOW_WITH, "decorate": "decorate"}  # fmt: skip
+
+#: The site kinds today's record met in its call walk, depth first from the function's last statement back
+#: (``reach._calls_in``).  An edge's ``line`` and ``callee`` are today's first met: for these the site ending last
+#: (the outer one where two end together), for the rest -- stores, operations and withs, walked forward
+#: (``own_nodes``), and sends, placed in their order -- the site starting first (the outer one where two start
+#: together).  On build b (rb4bs) every edge of several lines agrees: call, handed and lambda the last 1,364,
+#: setattr the first 173 (x13_cx/p219).
+_MET_BACK = frozenset({"call", "handed", "decorate"})
+
+
+def _met_first(how: str, kind: str, span: Span) -> tuple[int, int, int, int]:
+    """The order today's record met *span*'s site in among the sites of one edge: the least is met first."""
+    if how != "sent" and kind in _MET_BACK:
+        return (-span.end_line, -span.end_col, span.line, span.col)
+    return (span.line, span.col, -span.end_line, -span.end_col)
+
+
+@dataclass
+class Edge:
+    """Today's ``ReachCall`` meaning, without ``conditions`` (9b's ``path_conditions``); lists, as today's fields."""
+
+    line: int
+    lines: list[int]
+    callee: str
+    to: str
+    how: str
+    for_classes: list[str]
+    runs_as: list[str]
+    thread: bool
+
+
+@dataclass
+class Hole:
+    """Today's ``ReachHole`` meaning: ``why`` is the reason's text before today's ``:``."""
+
+    line: int
+    callee: str
+    why: str
+    for_classes: list[str]
+
+
+@dataclass(frozen=True)
+class Stop:
+    """Today's ``CallStop`` meaning."""
+
+    reason: str
+    file: str
+    line: int
+    owner: str
+    callee: str
+
+
+class Spelled:
+    """:class:`Sites` with today's spellings: *spell* names a scope as today's owner string (``reach._Names``, else
+    ``keys.display``), *texts* each site's callee as today's record cut it, *routes* each send's
+    ``"<version> <route>"`` by its call's Span and handler (today's sent edge's callee), *database_names* the rules
+    the build read a call as the database by (``ReachNode.database``'s)."""
+
+    def __init__(
+        self,
+        sites: Sites,
+        spell: Callable[[Scope], str],
+        texts: Mapping[SiteKey, str],
+        rebuild: Optional[Callable[[dict[tuple[str, int], str]], "Spelled"]] = None,
+        routes: Optional[Mapping[tuple[Span, DefKey], str]] = None,
+        database_names: Iterable[str] = (),
+    ) -> None:
+        self.sites = sites
+        self.spell = spell
+        self.texts = texts
+        self.routes = dict(routes or {})
+        self.database_names = frozenset(database_names)
+        self._rebuild = rebuild
+        self._scopes: dict[str, Scope] = {}
+        for scope in sites.scopes():
+            self._scopes.setdefault(spell(scope), scope)
+        self._edges: dict[str, list[Edge]] = {}
+        self._holes: dict[str, list[Hole]] = {}
+
+    def owners(self) -> list[str]:
+        """Every owner holding a site."""
+        return list(self._scopes)
+
+    def has(self, owner: str) -> bool:
+        """Whether *owner* holds a site."""
+        return owner in self._scopes
+
+    def reclosed(self, late: dict[tuple[str, int], str]) -> "Spelled":
+        """This view with the calls on *late*'s lines built again under its rules (``Builder.reclose``)."""
+        if self._rebuild is None:
+            raise LookupError("this view was not built from a builder: nothing can build its calls again")
+        return self._rebuild(late)
+
+    def settled(self, owner: str) -> Counter[str]:
+        """Rule name -> how many of *owner*'s closes it made, one per ``(line, column, rule)`` as today's
+        ``ReachNode.settled`` counted them."""
+        scope = self._scopes.get(owner)
+        held = {
+            (one.site.span.line, one.site.span.col, outcome.closed.name)
+            for one in (self.sites.calls_from(scope) if scope is not None else ())
+            for outcome in one.outcomes
+            if outcome.closed is not None
+        }
+        return Counter(name for _line, _col, name in held)
+
+    def _classes(self, keys: Iterable[DefKey]) -> tuple[str, ...]:
+        return tuple(self.spell(one) for one in keys)
+
+    def edges(self, owner: str) -> list[Edge]:
+        """*owner*'s edges, grouped as today by ``(to, how, for_classes, runs_as, thread)`` with their lines."""
+        if owner in self._edges:
+            return self._edges[owner]
+        held: dict[tuple, list] = {}
+        scope = self._scopes.get(owner)
+        for one in self.sites.calls_from(scope) if scope is not None else ():
+            kind = one.site.kind
+            how = "operator" if kind.startswith("operator:") else _HOW.get(kind, kind)
+            span = one.site.span
+            for outcome in one.outcomes:
+                for target in outcome.targets:
+                    edge_how = "sent" if target.rule == "panda:sent" else how
+                    thread = target.mode in ("thread", "process")
+                    key = (self.spell(target.def_), edge_how, self._classes(outcome.for_classes),
+                           self._classes(target.runs_as), thread)  # fmt: skip
+                    text = (
+                        self.routes.get((span, target.def_), "")
+                        if edge_how == "sent"
+                        else self.texts.get(one.site, "")
+                    )
+                    met = _met_first(edge_how, kind, span)
+                    found = held.get(key)
+                    if found is None:
+                        held[key] = [met, span.line, {span.line}, text]
+                        continue
+                    found[2].add(span.line)
+                    if met < found[0]:
+                        found[0], found[1], found[3] = met, span.line, text
+        edges = [
+            Edge(line, sorted(lines), text, to, how, list(for_classes), list(runs_as), thread)
+            for (to, how, for_classes, runs_as, thread), (_met, line, lines, text) in held.items()
+        ]
+        edges.sort(key=lambda one: (one.line, one.to, one.how, one.for_classes))
+        self._edges[owner] = edges
+        return edges
+
+    def holes(self, owner: str) -> list[Hole]:
+        """*owner*'s open outcomes, one per ``(line, callee, why, for_classes)`` as today; a raised outcome is today's
+        ``placing it failed`` hole."""
+        if owner in self._holes:
+            return self._holes[owner]
+        held: dict[tuple, Hole] = {}
+        scope = self._scopes.get(owner)
+        for one in self.sites.calls_from(scope) if scope is not None else ():
+            for outcome in one.outcomes:
+                if outcome.open:
+                    why = _WHY.get(outcome.open, outcome.open)
+                elif outcome.raised:
+                    why = f"{reach.HOLE_FAILED}: {outcome.raised}"
+                else:
+                    continue
+                classes = self._classes(outcome.for_classes)
+                hole = Hole(one.site.span.line, self.texts.get(one.site, ""), why, list(classes))
+                held.setdefault((hole.line, hole.callee, hole.why, classes), hole)
+        holes = sorted(held.values(), key=lambda one: (one.line, one.callee, one.why, one.for_classes))
+        self._holes[owner] = holes
+        return holes
+
+    def lines_closed_by(self, owner: str, names: Iterable[str]) -> list[int]:
+        """The lines of *owner*'s sites an outcome of which a rule of *names* closed (``ReachNode.database`` for
+        PanDA's database rules)."""
+        wanted = set(names)
+        scope = self._scopes.get(owner)
+        return sorted(
+            {
+                one.site.span.line
+                for one in (self.sites.calls_from(scope) if scope is not None else ())
+                for outcome in one.outcomes
+                if outcome.closed is not None and outcome.closed.name in wanted
+            }
+        )
+
+    def _stop(self, one: CallSite, reason: str) -> Stop:
+        span = one.site.span
+        return Stop(reason, span.module.path, span.line, self.spell(one.scope), self.texts.get(one.site, ""))
+
+    def stops(self) -> list[Stop]:
+        """The resolver's stops (:meth:`Sites.resolver_stops`), as today's ``CallStop``."""
+        return [
+            self._stop(one, C.UNPLACED_OPEN if outcome.placing == "open" else _WHY.get(outcome.placing or "", ""))
+            for one, outcome in self.sites.resolver_stops()
+        ]
+
+    def open_calls(self) -> list[Stop]:
+        """The open calls (:meth:`Sites.open_calls`), as today's ``CallStop`` with reason ``open``."""
+        return [self._stop(one, C.UNPLACED_OPEN) for one, _outcome in self.sites.open_calls()]
+
+
+# --- interim: where a build's rows find their view (deleted at step 9) ----------------------------------------------
+
+
+def attach(fragment: "MapFragment", spelled: Spelled) -> None:
+    """Bind *fragment* and its rows (``reach_graph``) to *spelled*, in memory: what :func:`of`, :func:`edges_of`,
+    :func:`holes_in` and :func:`settled_of` read."""
+    fragment._spelled = spelled
+    for row in fragment.reach_graph:
+        row._spelled = spelled
+
+
+def of(fragment: "MapFragment") -> Spelled:
+    """The view :func:`attach` bound *fragment* to, else the one its rows share; an empty one for no rows."""
+    if fragment._spelled is not None:
+        return cast(Spelled, fragment._spelled)
+    held = {id(row._spelled): row._spelled for row in fragment.reach_graph}
+    if not held:
+        return empty()
+    if len(held) > 1 or None in held.values():
+        raise LookupError(
+            "the fragment has no CallSite view: a build binds one (core.view.attach); a dump read has none"
+        )
+    return cast(Spelled, next(iter(held.values())))
+
+
+def _held(spelled: Optional[Spelled], what: str) -> Spelled:
+    if spelled is None:
+        raise LookupError(f"{what} has no CallSite view: a build binds one (core.view.attach); a dump read has none")
+    return spelled
+
+
+def edges_of(row: "ReachNode") -> list[Edge]:
+    """*row*'s edges (today's ``row.calls``)."""
+    return _held(row._spelled, row.owner).edges(row.owner)
+
+
+def holes_in(row: "ReachNode") -> list[Hole]:
+    """*row*'s holes (today's ``row.holes``)."""
+    return _held(row._spelled, row.owner).holes(row.owner)
+
+
+def settled_of(row: "ReachNode") -> Counter[str]:
+    """*row*'s closes by rule (today's ``row.settled``)."""
+    return _held(row._spelled, row.owner).settled(row.owner)
+
+
+class _Edited:
+    """A view in which one owner's edges and holes are filtered, and edges added: a reader's copy of a row with lines
+    it ruled out (rewrites' dead lines), a row whose holes a later reading closed (objects' deferred runners), or a
+    test's edge."""
+
+    def __init__(
+        self,
+        spelled: Spelled,
+        owner: str,
+        keep_edge: Callable[[Edge], bool],
+        keep_hole: Callable[[Hole], bool],
+        extra: tuple[Edge, ...],
+        extra_holes: tuple[Hole, ...] = (),
+    ) -> None:
+        self.spelled, self.owner = spelled, owner
+        self.keep_edge, self.keep_hole, self.extra, self.extra_holes = keep_edge, keep_hole, extra, extra_holes
+
+    def edges(self, owner: str) -> list[Edge]:
+        found = self.spelled.edges(owner)
+        return [*(one for one in found if self.keep_edge(one)), *self.extra] if owner == self.owner else found
+
+    def holes(self, owner: str) -> list[Hole]:
+        found = self.spelled.holes(owner)
+        return [*(one for one in found if self.keep_hole(one)), *self.extra_holes] if owner == self.owner else found
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.spelled, name)
+
+
+def edited(
+    spelled: Spelled,
+    owner: str,
+    keep_edge: Callable[[Edge], bool] = lambda _one: True,
+    keep_hole: Callable[[Hole], bool] = lambda _one: True,
+    extra: Iterable[Edge] = (),
+    extra_holes: Iterable[Hole] = (),
+) -> Spelled:
+    """*spelled* with *owner*'s edges and holes filtered by *keep_edge* / *keep_hole*, *extra* edges and *extra_holes*
+    added."""
+    return cast(Spelled, _Edited(spelled, owner, keep_edge, keep_hole, tuple(extra), tuple(extra_holes)))
+
+
+def empty() -> Spelled:
+    """A view of no site."""
+    return Spelled(Sites([]), lambda _scope: "", {})
+
+
+def pruned(
+    row: "ReachNode",
+    keep_edge: Callable[[Edge], bool] = lambda _one: True,
+    keep_hole: Callable[[Hole], bool] = lambda _one: True,
+) -> Spelled:
+    """*row*'s view with its edges and holes filtered: set it on a copy of the row (``copy._spelled = ...``)."""
+    return edited(_held(row._spelled, row.owner), row.owner, keep_edge, keep_hole)
+
+
+def bind(rows: Iterable["ReachNode"], spelled: Spelled) -> None:
+    """Bind each of *rows* to *spelled*."""
+    for row in rows:
+        row._spelled = spelled
+
+
+def _base(spelled: object) -> Spelled:
+    while isinstance(spelled, _Edited):
+        spelled = spelled.spelled
+    return cast(Spelled, spelled)
+
+
+def reclose(fragment: "MapFragment", late: dict[tuple[str, int], str]) -> None:
+    """Build again the calls on *late*'s lines (``(file, line)`` -> the rule a layer above reads them by) and bind
+    *fragment* and its rows to the view they make: what objects' deferred runners need once every function's records
+    are (``panda.objects.close_deferred``)."""
+    bases = {id(base): base for base in (_base(row._spelled) for row in fragment.reach_graph) if base is not None}
+    if fragment._spelled is not None:
+        bases = {id(_base(fragment._spelled)): _base(fragment._spelled)}
+    if len(bases) != 1:
+        raise LookupError("the fragment's rows share no one CallSite view to build again")
+    attach(fragment, next(iter(bases.values())).reclosed(late))
+
+
+def spell_for(types: C.Types) -> Callable[[Scope], str]:
+    """Today's owner spelling of a scope: a definition as ``reach._Names`` spells it on *types*' trees (the keys the
+    index set on them), else as ``keys.display`` does (lambdas, module and class bodies)."""
+    from bamboo.codemap.core.astwalk import walk
+    from bamboo.codemap.core.corpus import KEY_ATTRIBUTE
+    from bamboo.codemap.core.keys import display
+
+    names = reach._Names(types)
+    spellings: dict[object, str] = {}
+    for file in types.corpus_files():
+        tree = types.tree(file)
+        for node in walk(tree) if tree is not None else ():
+            key = getattr(node, KEY_ATTRIBUTE, None)
+            spelled = names.of(node) if key is not None else None
+            if spelled is not None:
+                spellings[key] = spelled
+
+    def spell(scope: Scope) -> str:
+        return spellings.get(scope) or display(scope, "full")
+
+    return spell
+
+
+def built_view(builder: object, found: list[CallSite], index: DefIndex, spell: Callable[[Scope], str]) -> Spelled:
+    """The interim view of *builder*'s records *found*, able to build calls again (:meth:`Spelled.reclosed`)."""
+
+    def rebuild(late: dict[tuple[str, int], str]) -> Spelled:
+        return built_view(builder, builder.reclose(found, late), index, spell)  # type: ignore[attr-defined]
+
+    return Spelled(
+        Sites(found, index),
+        spell,
+        builder.texts,  # type: ignore[attr-defined]
+        rebuild,
+        builder.routes,  # type: ignore[attr-defined]
+        builder.database_names,  # type: ignore[attr-defined]
+    )
+
+
+def reach_rows(
+    calls: C.Calls,
+    map_id: str = "m",
+    derived_from: str = "v",
+    leaves: Optional[Callable[..., object]] = None,
+    database_rule: Optional[Callable[..., str]] = None,
+    sends: Iterable[tuple[str, object, object, str]] = (),
+    shas: Optional[dict[str, str]] = None,
+) -> list["ReachNode"]:
+    """The rows of *calls*' corpus, each bound to the CallSite view of the same build: the CallSite records on
+    *calls*' resolver with *leaves*' database reading, the view with today's spellings, the rows on it (what the
+    plugin does, for the readers and tests that build a record from a resolver)."""
+    from bamboo.codemap.core.callsites import Builder, build_index
+
+    index = build_index(calls.types)
+    builder = Builder(calls, index, leaves, database_rule, sends)  # type: ignore[arg-type]
+    spelled = built_view(builder, builder.build(), index, spell_for(calls.types))
+    rows = reach.graph(calls, map_id, derived_from, spelled, builder.database_names, shas)
+    for row in rows:
+        row._spelled = spelled
+    return rows
+
+
+def reach_record(
+    calls: C.Calls,
+    map_id: str = "m",
+    derived_from: str = "v",
+    leaves: Optional[Callable[..., object]] = None,
+    database_rule: Optional[Callable[..., str]] = None,
+    sends: Iterable[tuple[str, object, object, str]] = (),
+) -> "reach.ReachGraph":
+    """:func:`reach_rows` read as a :class:`~bamboo.codemap.core.reach.ReachGraph`."""
+    return reach.ReachGraph(reach_rows(calls, map_id, derived_from, leaves, database_rule, sends))

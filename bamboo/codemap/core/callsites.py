@@ -361,7 +361,7 @@ class Builder:
         index: DefIndex,
         leaves: Optional[Leaves] = None,
         database_rule: Optional[DatabaseRule] = None,
-        sends: Iterable[tuple[str, ast.Call, ast.AST]] = (),
+        sends: Iterable[tuple[str, ast.Call, ast.AST, str]] = (),
         late_database: Optional[dict[tuple[str, int], str]] = None,
     ) -> None:
         self.calls = calls
@@ -375,17 +375,30 @@ class Builder:
         #: running what its function's callees put, ``runner_runs_callees_sql``; design 5.2).
         self._late = dict(late_database or {})
         #: Each request the corpus's client sends, by its call's Span: the server's handlers of its route (design
-        #: 5.1 ``sent``; *sends* are ``(file, call, handler)``, the handler its function's node).
+        #: 5.1 ``sent``; *sends* are ``(file, call, handler, route)``, the handler its function's node, the route
+        #: ``"<version> <route>"``).
         self._sent: dict[Span, list[DefKey]] = {}
-        for file, call, handler in sends:
+        #: Each send's route by its call's Span and handler: today's sent edge's callee, for ``core.view.Spelled``
+        #: only (interim, in memory, never dumped; deleted at step 9 with :attr:`texts`).
+        self.routes: dict[tuple[Span, DefKey], str] = {}
+        for file, call, handler, route in sends:
             module = index.module_at(file)
             key = getattr(handler, KEY_ATTRIBUTE, None)
             if isinstance(module, Module) and isinstance(key, DefKey):
-                held = self._sent.setdefault(span_of(module, call), [])
+                span = span_of(module, call)
+                held = self._sent.setdefault(span, [])
                 if key not in held:
                     held.append(key)
+                self.routes.setdefault((span, key), route)
         self.defined = defined_methods(index)
         self.report: Counter[str] = Counter()
+        #: Each kept site's callee as today's record cut it (``reach._cut``), for ``core.view.Spelled`` only: interim,
+        #: in memory, never dumped (deleted at step 9).
+        self.texts: dict[SiteKey, str] = {}
+        #: The rules *leaves* named a call the database by (and *late_database*'s): ``ReachNode.database``'s lines.
+        self.database_names: set[str] = set()
+        #: Each kept call site's file and Site, so :meth:`reclose` can build it again.
+        self._kept: dict[SiteKey, tuple[str, Site]] = {}
         #: The calls made for decorators, kept: the resolver keeps a placing by the call's id.
         self._made: list[ast.Call] = []
         self._selves: dict[DefKey, list[tuple[str, ast.ClassDef]]] = {}
@@ -398,7 +411,23 @@ class Builder:
                 if outcomes:
                     found.append(CallSite(site.key, site.scope, outcomes, expr_json(module, _callee(site))))
                     self.report[f"sites:{site.key.kind.partition(':')[0]}"] += 1
+                    self.texts[site.key] = reach._cut(_text_node(site))
+                    if site.key.kind == "call":
+                        self._kept[site.key] = (module.path, site)
         return found
+
+    def reclose(self, found: list[CallSite], late: dict[tuple[str, int], str]) -> list[CallSite]:
+        """*found* with each call on a line of *late* built again under it: a call the layer above reads as the
+        database only once every function's records are (``late_database``; PanDA's ``objects.attach``)."""
+        self._late = dict(late)
+        rebuilt: list[CallSite] = []
+        for one in found:
+            held = self._kept.get(one.site)
+            if held is not None and (held[0], one.site.span.line) in self._late:
+                file, site = held
+                one = replace(one, outcomes=self._with_sent(site, self._call(file, site, cast_call(site.node))))
+            rebuilt.append(one)
+        return rebuilt
 
     def _with_sent(self, site: Site, outcomes: tuple[Outcome, ...]) -> tuple[Outcome, ...]:
         """A send's call runs the server's handler of its route in another process, the sender waiting for the reply:
@@ -445,6 +474,7 @@ class Builder:
             if kind != "database" and late is not None and said.startswith(reach.HOLE_STATEMENT_NOT_READ):
                 kind, said = "database", late
             if kind == "database":
+                self.database_names.add(said)
                 rule = self.database_rule(call, placed, said) if self.database_rule is not None else f"panda:{said}"
                 return (Outcome(closed=self._closed(said, rule)),)
             return (Outcome(open="statement-not-read"),)
@@ -877,6 +907,14 @@ class Builder:
             if outcome.targets:
                 found.append(Outcome(for_classes, outcome.targets))
         return tuple(found)
+
+
+def _text_node(site: Site) -> ast.AST:
+    """What today's record printed as an edge's or a hole's callee: a call's callee, a value handed, an operation,
+    a store, a decorator."""
+    if site.key.kind == "call":
+        return cast_call(site.node).func
+    return site.operation if site.operation is not None else site.node
 
 
 def cast_call(node: ast.AST) -> ast.Call:

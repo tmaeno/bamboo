@@ -21,7 +21,7 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional
 
-from bamboo.codemap.core import reach
+from bamboo.codemap.core import reach, view
 from bamboo.codemap.core.calls import Calls, Target, def_ids
 from bamboo.codemap.core.models import (
     MODULE_BODY,
@@ -250,7 +250,7 @@ def _process(
             continue
         seen.add(owner)
         row = record.rows.get(owner)
-        queue.extend(call.to for call in (row.calls if row is not None else []) if call.how != reach.HOW_SENT)
+        queue.extend(call.to for call in (view.edges_of(row) if row is not None else []) if call.how != reach.HOW_SENT)
         queue.extend(runs.get(owner, []))
     return seen
 

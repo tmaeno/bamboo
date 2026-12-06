@@ -37,6 +37,10 @@ SELECT_READS_ONLY = closing.register(
     "select_reads_only", closing.ASSUMPTION, "a statement whose every text begins SELECT writes nothing"
 ).name
 
+#: Every rule saying a call is PanDA's database: the lines of the calls one closed are ``ReachNode.database``.
+DATABASE = (DRIVER_TALKS_ONLY_TO_DB, RUNNER_RUNS_ONLY_SQL, RUNNER_RUNS_CALLERS_SQL, RUNNER_RUNS_CALLEES_SQL,
+            SELECT_READS_ONLY)  # fmt: skip
+
 _DRIVER_NAMES = callfacts.CURSOR_NAMES | callfacts.CONNECTION_NAMES
 
 

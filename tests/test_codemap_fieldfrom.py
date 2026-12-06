@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core import pathcond, view
 from bamboo.codemap.core.gates import (
     guard_fields_are_read,
     guard_parameters_are_read,
@@ -353,7 +353,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
         sites = sqlwrite.read_site_nodes(
             sqlwrite.read_side(modules, attributor, calls).statements, "m", "v"
         )
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         guards, parameters, _sets, written, fields = heldfrom.guard_froms(
             junctions,
             sites,
@@ -862,7 +862,7 @@ def conditioned(tmp_path_factory: pytest.TempPathFactory) -> tuple[MapFragment, 
     )
     trees = {module.rel_path: module.tree for module in modules}
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         fields = runnable.condition_fields([junction], trees, calls, record)
         guards, parameters, _sets, written, field_froms = heldfrom.guard_froms(
             [junction], [], trees, calls, record, fields=fields

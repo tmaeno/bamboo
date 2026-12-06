@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from bamboo.codemap.core import reach
+from bamboo.codemap.core import view
 from bamboo.codemap.core.models import Anchor, Branch, JunctionNode
 from bamboo.codemap.panda import attribution, heldfrom, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
@@ -357,7 +357,7 @@ def _rn_chosen(text: str, tmp_path: Path) -> tuple[set[int], set[str]]:
     with sql.across_calls(calls):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees = {module.rel_path: module.tree for module in modules}
         _guards, parameters, _sets, _writes, _fields = heldfrom.guard_froms([junction], sites, trees, calls, record)
     (found,) = [one for one in parameters if one.owner.endswith("_check_task_with_unprocessed_inputs") and one.parameter == "original_task_spec"]

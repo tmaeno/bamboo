@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import reach
+from bamboo.codemap.core import view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     Anchor,
@@ -107,7 +107,7 @@ def _rb_arms(
     with sql.across_calls(calls), sqltext.with_schema(RB_SCHEMA, {}, {}):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees = {module.rel_path: module.tree for module in modules}
         values = heldfrom.value_reader([junction], sites, trees, calls, record)
         _guards, parameters, _sets, writes, _fields = heldfrom.guard_froms(
@@ -232,7 +232,7 @@ def test_a_function_s_own_statements_and_commits_are_no_call_between(tmp_path: P
     calls = sqlwrite.corpus_calls(modules, roots)
     assert calls is not None
     with sql.across_calls(calls), sqltext.with_schema(RB_SCHEMA, {}, {}):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees = {module.rel_path: module.tree for module in modules}
         judge = readback._Judge(MapFragment(map_id="m", derived_from="v"), trees, calls, None, record)
         monkeypatch.setattr(readback._Judge, "_reaches_database", lambda self, file, func, call: True)
@@ -282,7 +282,7 @@ def test_a_field_chain_off_self_is_read_for_its_changes_without_failing(tmp_path
     with sql.across_calls(calls), sqltext.with_schema(RB_SCHEMA, {}, {}):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees = {module.rel_path: module.tree for module in modules}
         values = heldfrom.value_reader([], sites, trees, calls, record)
         judge = readback._Judge(MapFragment(map_id="m", derived_from="v"), trees, calls, values, record)
@@ -404,7 +404,7 @@ def test_a_value_made_of_the_column_read_is_no_read_back_though_its_way_ends_at_
     with sql.across_calls(calls), sqltext.with_schema({"jedi_tasks": frozenset({"jeditaskid", "splitrule"})}, {}, {}):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees = {module.rel_path: module.tree for module in modules}
         values = heldfrom.value_reader([junction], sites, trees, calls, record)
         _guards, parameters, _sets, writes, _fields = heldfrom.guard_froms(

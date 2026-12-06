@@ -38,7 +38,7 @@ import ast
 import builtins
 import re
 from collections import Counter, deque
-from typing import Callable, Iterable, Iterator, Optional, cast
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Optional
 
 from bamboo.codemap.core import callfacts, pathcond
 from bamboo.codemap.core import calls as C
@@ -47,17 +47,17 @@ from bamboo.codemap.core.lowlink import Lowlink
 from bamboo.codemap.core.models import (
     Anchor,
     Branch,
-    CallWay,
     JunctionNode,
     Reach,
-    ReachCall,
-    ReachHole,
     ReachNode,
     ReachWrite,
     required_values,
     writes_its_value,
 )
 from bamboo.codemap.core.reaching import reaching
+
+if TYPE_CHECKING:
+    from bamboo.codemap.core.view import Edge, Spelled
 
 #: What every answer rests on.  Said once, to every reader, rather than
 #: counted per answer: no answer could be given without them.
@@ -118,7 +118,7 @@ ASSUMPTIONS: dict[str, str] = {
 
 #: What :meth:`ReachGraph.closure` reached: ``(owner, class)`` -> the node and the call it was reached from, ``None``
 #: for a start.
-Came = dict[tuple[str, str], Optional[tuple[tuple[str, str], ReachCall]]]
+Came = dict[tuple[str, str], Optional[tuple[tuple[str, str], "Edge"]]]
 
 #: A database leaf or a hole for a call, as a build's plugin reads it:
 #: ``("database", assumption)`` or ``("hole", why)``.  ``None`` where the call
@@ -2554,76 +2554,14 @@ def _module_values(
     return found
 
 
-def _calls_in(func: ast.AST) -> Iterator[tuple[ast.Call, str]]:
-    """``(call, how)`` for every call *func* makes itself, a lambda's body included (``how`` ``lambda``)."""
-    pending: list[tuple[ast.AST, str]] = [
-        (child, "call") for child in ast.iter_child_nodes(func)
-    ]
-    while pending:
-        node, how = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(node, ast.Lambda):
-            how = "lambda"
-        if isinstance(node, ast.Call):
-            yield node, how
-        pending.extend((child, how) for child in ast.iter_child_nodes(node))
 
 
-def _stores_in(func: ast.AST) -> Iterator[tuple[ast.Attribute | ast.Call, ast.expr, Optional[ast.expr]]]:
-    """``(store, name, value)`` for each attribute *func* stores itself -- ``x.a = v``, ``x.a += v``, ``x.a: T = v``,
-    an ``x.a`` an unpacking or a ``for`` binds (*value* ``None``), and ``setattr(x, name, v)``: where Python calls
-    ``type(x).__setattr__`` (:meth:`calls.Calls.stored`) with no call naming it.  A ``__setattr__`` the code calls
-    itself (:func:`callfacts.named_write`'s other forms) is a call the placing reads: ``object.__setattr__(self, a,
-    v)`` runs ``object``'s, around a spec's own."""
-    for node in C.own_nodes(func):
-        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
-            statement = getattr(node, "parent", None)
-            value = (
-                statement.value
-                if isinstance(statement, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and node in _targets(statement)
-                else None
-            )
-            yield node, ast.Constant(value=node.attr), value
-        elif (
-            (written := callfacts.named_write(node)) is not None
-            and written.form == callfacts.NAMED_BUILTIN
-            and written.value is not None
-        ):
-            yield written.call, written.name, written.value
 
 
-def _operations_in(func: ast.AST) -> Iterator[tuple[ast.AST, ast.expr, str, list[ast.expr], str]]:
-    """``(operation, operand, dunder, arguments, how)`` for each dunder an operation *func* makes itself may run on an
-    operand: ``a * b`` runs ``a.__mul__(b)``, and ``b.__rmul__(a)`` where that gives nothing back; ``a *= b`` runs
-    ``a.__imul__(b)``, else those two; ``-a`` runs ``a.__neg__()`` (:data:`callfacts.OPERATOR_DUNDERS`).  *how* is
-    :data:`HOW_OPERATOR`."""
-    for node in C.own_nodes(func):
-        if isinstance(node, (ast.BinOp, ast.AugAssign)) and type(node.op) in _OPERATORS:
-            forward, reflected, inplace = _OPERATORS[type(node.op)]
-            left, right = (node.left, node.right) if isinstance(node, ast.BinOp) else (node.target, node.value)
-            if isinstance(node, ast.AugAssign):
-                yield node, left, inplace, [right], HOW_OPERATOR
-            yield node, left, forward, [right], HOW_OPERATOR
-            yield node, right, reflected, [left], HOW_OPERATOR
-        elif isinstance(node, ast.UnaryOp) and type(node.op) in _OPERATORS:
-            yield node, node.operand, _OPERATORS[type(node.op)][0], [], HOW_OPERATOR
 
 
-def _withs_in(func: ast.AST) -> Iterator[tuple[ast.AST, ast.expr, str, list[ast.expr], str]]:
-    """:func:`_operations_in`'s tuples for each ``with`` *func* makes itself: ``with m:`` runs ``m.__enter__()`` and,
-    leaving the block, ``m.__exit__(None, None, None)`` -- an exception's type, value and traceback where one leaves
-    it; ``async with`` runs ``__aenter__`` and ``__aexit__``.  *how* is :data:`HOW_WITH`."""
-    for node in C.own_nodes(func):
-        if isinstance(node, (ast.With, ast.AsyncWith)):
-            enter, leave = ("__aenter__", "__aexit__") if isinstance(node, ast.AsyncWith) else ("__enter__", "__exit__")
-            for item in node.items:
-                yield node, item.context_expr, enter, [], HOW_WITH
-                yield node, item.context_expr, leave, [ast.Constant(value=None) for _ in range(3)], HOW_WITH
 
 
-def _targets(statement: ast.Assign | ast.AugAssign | ast.AnnAssign) -> list[ast.expr]:
-    return list(statement.targets) if isinstance(statement, ast.Assign) else [statement.target]
 
 
 def _handed_values(call: ast.Call) -> Iterator[ast.expr]:
@@ -2633,230 +2571,32 @@ def _handed_values(call: ast.Call) -> Iterator[ast.expr]:
             yield value
 
 
-def _reads_self(value: ast.expr) -> bool:
-    """Whether *value*, a value handed, is read off ``self``, ``cls`` or ``super()``."""
-    if not isinstance(value, ast.Attribute):
-        return False
-    receiver = value.value
-    return (isinstance(receiver, ast.Name) and receiver.id in ("self", "cls")) or (
-        isinstance(receiver, ast.Call)
-        and isinstance(receiver.func, ast.Name)
-        and receiver.func.id == "super"
-    )
 
 
-def _call_condition(call: ast.AST) -> list[str]:
-    """The tests *call*'s statement runs under (:func:`pathcond.arm_condition`); none where it is in no statement."""
-    statement = call if isinstance(call, ast.stmt) else next(
-        (one for one in pathcond.ancestors(call) if isinstance(one, ast.stmt)), None
-    )
-    return pathcond.arm_condition(statement) if statement is not None else []
 
 
-class _Row:
-    """One function's record while it is read: one row per way a call goes, with every line; holes deduplicated, assumptions per call."""
-
-    def __init__(self) -> None:
-        self.calls: dict[tuple, ReachCall] = {}
-        self.database: set[int] = set()
-        self.holes: dict[tuple, ReachHole] = {}
-        self.settled: dict[tuple[int, int, str], None] = {}
-
-    def edge(
-        self,
-        call: ast.AST,
-        callee: ast.AST,
-        to: str,
-        how: str,
-        for_classes: list[str],
-        runs_as: list[str],
-        thread: bool,
-    ) -> None:
-        key = (to, how, tuple(for_classes), tuple(runs_as), thread)
-        held = self.calls.get(key)
-        line = cast("ast.stmt | ast.expr", call).lineno  # a call, a store or a with: each has its line
-        if held is None:
-            held = self.calls[key] = ReachCall(
-                line=line,
-                lines=[line],
-                callee=_cut(callee),
-                to=to,
-                how=how,
-                for_classes=for_classes,
-                runs_as=runs_as,
-                thread=thread,
-            )
-        elif line not in held.lines:
-            held.lines.append(line)
-            held.lines.sort()
-        else:
-            return
-        tests = _call_condition(call)
-        if tests:
-            held.conditions.append(CallWay(line=line, path_condition=tests))
-            held.conditions.sort(key=lambda one: one.line)
-
-    def hole(self, call: ast.Call, why: str, for_classes: list[str]) -> None:
-        key = (call.lineno, _cut(call.func), why, tuple(for_classes))
-        if key not in self.holes:
-            self.holes[key] = ReachHole(
-                line=call.lineno,
-                callee=_cut(call.func),
-                why=why,
-                for_classes=for_classes,
-            )
-
-    def settle(self, call: ast.Call, assumption: str) -> None:
-        self.settled[(call.lineno, call.col_offset, assumption)] = None
 
 
 def graph(
     calls: C.Calls,
     map_id: str,
     derived_from: str,
-    leaves: Optional[Leaves] = None,
+    spelled: "Spelled",
+    database: Iterable[str] = (),
     shas: Optional[dict[str, str]] = None,
 ) -> list[ReachNode]:
-    """One :class:`ReachNode` per function of the corpus *calls* reads.
-
-    *leaves* is the plugin's reading of the database: for a call, already
-    placed, ``("database", assumption)`` where the call is the database --
-    the closure goes no further, and its statements are read where it runs
-    -- or ``("hole", why)`` where it may be and cannot be read.  Without it
-    no call is the database's.
-    """
+    """One :class:`ReachNode` per function of the corpus *calls* reads: the record of its objects and rows (step 5,
+    x13_cx/p219/design_step5.md) -- who it is, the classes ``self`` can be there, and the lines of its calls a rule of
+    *database* closed (PanDA's database rules, read off the CallSite records *spelled* holds).  Its calls, holes and
+    closes are the CallSite records' (:mod:`bamboo.codemap.core.view`)."""
     types = calls.types
     names = _Names(types)
-    receivers = _Receivers(calls, leaves)
-    defined = {
-        method.name
-        for file in types.corpus_files()
-        for node in walk(types.tree(file) or ast.Module(body=[], type_ignores=[]))
-        if isinstance(node, ast.ClassDef)
-        for method in pathcond.methods_of(node)
-    }
+    wanted = frozenset(database)
     nodes: list[ReachNode] = []
     for file, func, owner in names.functions:
         owned = types.method_class(file, func)
         objects = calls.objects_of(owned) if owned is not None else []
-        classes = [
-            spelled for one in objects if (spelled := names.of(one[1])) is not None
-        ]
-        row = _Row()
-        for call, how in _calls_in(func):
-            try:
-                placed = calls.callees(file, func, call)
-            except Exception as error:  # noqa: BLE001 -- the call is a hole, not the build's end
-                row.hole(call, f"{HOLE_FAILED}: {type(error).__name__}", [])
-                continue
-            leaf = leaves(file, func, call, placed) if leaves is not None else None
-            if leaf is not None:
-                kind, said = leaf
-                if kind == "database":
-                    row.database.add(call.lineno)
-                    row.settle(call, said)
-                else:
-                    row.hole(call, said, [])
-                continue
-            for for_classes, bound in _groups(objects, classes, C._reads_self(call)):
-                if bound:
-                    try:
-                        placed = calls.callees(file, func, call, bound)
-                    except Exception as error:  # noqa: BLE001
-                        row.hole(
-                            call, f"{HOLE_FAILED}: {type(error).__name__}", for_classes
-                        )
-                        continue
-                for target in placed.targets:
-                    to = names.of(target.func)
-                    if to is not None:
-                        runs_as = [
-                            spelled
-                            for one in target.bound
-                            if (spelled := names.of(one[1])) is not None
-                        ]
-                        row.edge(
-                            call,
-                            call.func,
-                            to,
-                            how,
-                            for_classes,
-                            runs_as,
-                            placed.thread,
-                        )
-                _close(
-                    row,
-                    receivers,
-                    calls,
-                    defined,
-                    file,
-                    func,
-                    call,
-                    placed,
-                    list(bound) or objects,
-                    for_classes,
-                )
-            function = callfacts.builtin_function(receivers.types, file, func, call)
-            for value in _handed_values(call):
-                if function is not None and callfacts.builds_nothing(function, call, value):
-                    continue  # isinstance(x, C), hasattr(C, name): no constructor run
-                for for_classes, bound in _groups(objects, classes, _reads_self(value)):
-                    for target in calls.named_callables(file, func, value, bound):
-                        to = names.of(target.func)
-                        if to is not None:
-                            runs_as = [
-                                spelled
-                                for one in target.bound
-                                if (spelled := names.of(one[1])) is not None
-                            ]
-                            row.edge(
-                                value, value, to, "handed", for_classes, runs_as, False
-                            )
-        # An attribute store runs its object's ``__setattr__`` with no call
-        # naming it: ``job.jobStatus = "closed"`` runs ``JobSpec.__setattr__``,
-        # which sets ``stateChangeTime``.  Placed as the call Python makes, where
-        # the object can be a class of the corpus that has one; a class taking
-        # ``object``'s, or an object no reading says anything of, has no edge
-        # and no hole (:data:`IMPLICIT_DUNDERS`).
-        for store, name, stored_value in _stores_in(func):
-            implicit = calls.stored(store, name, stored_value)
-            for for_classes, bound in _groups(objects, classes, C._reads_self(implicit)):
-                try:
-                    placed = calls.callees(file, func, implicit, bound)
-                except Exception:  # noqa: BLE001 -- no edge, as for an object nothing says
-                    continue
-                for target in placed.targets:
-                    to = names.of(target.func)
-                    if to is not None and target.func.name == "__setattr__":  # type: ignore[attr-defined]
-                        runs_as = [
-                            spelled for one in target.bound if (spelled := names.of(one[1])) is not None
-                        ]
-                        row.edge(implicit, store, to, HOW_SETATTR, for_classes, runs_as, False)
-        # An operation runs its operands' dunders with no call naming them:
-        # ``share * 2`` runs ``Share.__mul__``, which multiplies the share's
-        # ``value``; so does a ``with`` its manager's: ``with
-        # _ResultHeartbeat(tb, ...):`` runs its ``__enter__``, which starts the
-        # thread refreshing the result row.  Placed as the calls Python may
-        # make, where an operand can be a class of the corpus that defines the
-        # dunder; a dunder no class defines is not placed, and has no edge
-        # (:data:`IMPLICIT_DUNDERS`).
-        for operation, receiver, dunder, arguments, how in (*_operations_in(func), *_withs_in(func)):
-            if dunder not in defined:
-                continue
-            implicit = calls.operated(operation, receiver, dunder, arguments)
-            for for_classes, bound in _groups(objects, classes, C._reads_self(implicit)):
-                try:
-                    placed = calls.callees(file, func, implicit, bound)
-                except Exception:  # noqa: BLE001 -- no edge, as for an object nothing says
-                    continue
-                for target in placed.targets:
-                    to = names.of(target.func)
-                    if to is not None and target.func.name == dunder:  # type: ignore[attr-defined]
-                        runs_as = [
-                            spelled for one in target.bound if (spelled := names.of(one[1])) is not None
-                        ]
-                        row.edge(implicit, operation, to, how, for_classes, runs_as, False)
-        settled = Counter(assumption for _line, _column, assumption in row.settled)
+        classes = [spelled_class for one in objects if (spelled_class := names.of(one[1])) is not None]
         nodes.append(
             ReachNode(
                 name=ReachNode.make_name(map_id, owner),
@@ -2867,48 +2607,13 @@ def graph(
                 cls=(names.of(owned[1]) or "") if owned is not None else "",
                 function=func.name,  # type: ignore[attr-defined]
                 classes=classes,
-                calls=sorted(
-                    row.calls.values(),
-                    key=lambda one: (one.line, one.to, one.how, one.for_classes),
-                ),
-                database=sorted(row.database),
-                holes=sorted(
-                    row.holes.values(),
-                    key=lambda one: (one.line, one.callee, one.why, one.for_classes),
-                ),
-                settled=dict(sorted(settled.items())),
+                database=spelled.lines_closed_by(owner, wanted),
                 anchor=_anchor(file, func, shas),
             )
         )
     return nodes
 
 
-def add_sent(rows: list[ReachNode], sends: Iterable[tuple[str, int, str, str]]) -> int:
-    """Add to *rows* an edge (:data:`HOW_SENT`) for each send ``(sender, line, route, handler)``, the functions
-    spelled as :attr:`ReachNode.named_as`: the request the corpus's HTTP client sends at *line* of *sender* runs
-    *handler*, the server's function of *route* (``v1 job/kill``, the edge's callee).  ``Client.kill_jobs`` posts
-    to ``job/kill`` at 273, and ``job_api.kill`` runs, which kills the jobs through ``TaskBuffer.killJobs``.  The
-    call into the client's method stays as it is, and the edge takes its tests at the line.  A send whose sender or
-    handler is no row adds nothing.  Returns the sends placed."""
-    by_name = {row.named_as: row for row in rows}
-    placed = 0
-    for sender, line, route, handler in sends:
-        row, entered = by_name.get(sender), by_name.get(handler)
-        if row is None or entered is None:
-            continue
-        held = next((one for one in row.calls if one.how == HOW_SENT and one.to == entered.owner), None)
-        if held is None:
-            held = ReachCall(line=line, lines=[], callee=route, to=entered.owner, how=HOW_SENT)
-            row.calls.append(held)
-        if line in held.lines:
-            continue
-        placed += 1
-        held.lines = sorted({*held.lines, line})
-        tests = next((way for one in row.calls for way in one.conditions if way.line == line and one is not held), None)
-        if tests is not None:
-            held.conditions = sorted([*held.conditions, tests], key=lambda one: one.line)
-        row.calls.sort(key=lambda one: (one.line, one.to, one.how, one.for_classes))
-    return placed
 
 
 def _anchor(file: str, func: ast.AST, shas: Optional[dict[str, str]]) -> Anchor:
@@ -2921,15 +2626,6 @@ def _anchor(file: str, func: ast.AST, shas: Optional[dict[str, str]]) -> Anchor:
     )
 
 
-def _groups(
-    objects: list[tuple[str, ast.ClassDef]], classes: list[str], reads_self: bool
-) -> Iterator[tuple[list[str], tuple[tuple[str, ast.ClassDef], ...]]]:
-    """``(for_classes, bound)``: once for every class where nothing is read off ``self``, else once per class ``self`` can be."""
-    if not reads_self or not objects or len(objects) != len(classes):
-        yield [], ()
-        return
-    for one, spelled in zip(objects, classes, strict=True):
-        yield [spelled], (one,)
 
 
 
@@ -3010,73 +2706,6 @@ def _is_get(value: Optional[ast.expr], queue: str) -> bool:
     )
 
 
-def _close(
-    row: _Row,
-    receivers: _Receivers,
-    calls: C.Calls,
-    defined: set[str],
-    file: str,
-    func: ast.AST,
-    call: ast.Call,
-    placed: C.Placed,
-    selfs: list[tuple[str, ast.ClassDef]],
-    for_classes: list[str],
-) -> None:
-    """Close a call's ways on that no target says, or record the hole: see :data:`PREMISES` and :data:`ASSUMPTIONS`.
-
-    *selfs* are the classes ``self`` is taken to be for this placement.
-    """
-    reason = placed.unplaced
-    called = call.func
-    if placed.targets:
-        if reason:
-            row.hole(call, reason, for_classes)
-        return
-    reads_receiver = reason == C.UNPLACED_RECEIVER or (
-        reason == C.UNPLACED_OUTSIDE and getattr(called, "attr", "") in _PUTS
-    )
-    if reads_receiver and isinstance(called, ast.Attribute):
-        kind, detail = receivers.of(file, func, called.value)
-        if kind == _QUEUE and called.attr in _PUTS:
-            if _given_back(calls, file, func, call):
-                row.settle(call, "queue_given_back")
-            else:
-                row.hole(call, HOLE_QUEUE, for_classes)
-            return
-        if reason == C.UNPLACED_OUTSIDE or kind in (_BUILTIN, _QUEUE):
-            return
-        if kind == _OUTSIDE:
-            row.settle(call, "outside_returns_outside")
-            return
-        if called.attr not in defined:
-            row.settle(call, "no_runtime_methods")
-            return
-        row.hole(call, f"{reason}: {detail}", for_classes)
-        return
-    if reason in (C.UNPLACED_OUTSIDE, C.UNPLACED_NO_INIT):
-        return
-    if reason == C.UNPLACED_NAME:
-        if isinstance(called, ast.Name) and receivers._is_builtin(
-            file, func, called.id
-        ):
-            return
-        row.hole(call, HOLE_LOCAL_CALLED, for_classes)
-        return
-    if reason == C.UNPLACED_NO_METHOD:
-        asked = _asked(receivers.calls, file, func, call, selfs)
-        types = receivers.types
-        if (
-            cast(ast.Attribute, called).attr == callfacts.START  # no method of the name: a method call
-            and any(types.method(*one, callfacts.RUN) is not None for one in asked)
-            and any(types.built_outside(*one) for one in asked)
-        ):
-            row.hole(call, HOLE_OUTSIDE_START, for_classes)
-            return
-        if _outside_base(types, asked):
-            return
-        row.settle(call, "no_runtime_methods")
-        return
-    row.hole(call, reason or "placed nowhere", for_classes)
 
 
 def _asked(
@@ -3164,10 +2793,19 @@ class _ByName:
 
 
 class ReachGraph:
-    """The record :func:`graph` built, read: which function holds a line, which a junction owner names, what a start reaches."""
+    """The records read: which function holds a line, which a junction owner names, what a start reaches.  The rows
+    are :func:`graph`'s; the edges and holes are the CallSite records' through the interim *spelled* view (step 5)."""
 
-    def __init__(self, rows: list[ReachNode]):
+    def __init__(self, rows: list[ReachNode], spelled: Optional["Spelled"] = None):
         self.rows = {row.owner: row for row in rows}
+        if spelled is None:
+            from bamboo.codemap.core import view
+
+            held = {id(row._spelled): row._spelled for row in rows}
+            if None in held.values() or len(held) > 1:
+                raise LookupError("rows with no CallSite view, or with several: a build binds one (core.view)")
+            spelled = next(iter(held.values())) if held else view.empty()
+        self.spelled = spelled
         self._by_file: dict[str, list[ReachNode]] = {}
         self._spelled: dict[str, list[tuple[str, int, str]]] = {}
         self._functions: dict[str, list[str]] = {}
@@ -3177,10 +2815,11 @@ class ReachGraph:
             self._functions.setdefault(row.function, []).append(row.owner)
             if row.anchor is not None:
                 self._by_file.setdefault(row.anchor.file, []).append(row)
-            for hole in row.holes:
+        for owner in spelled.owners():
+            for hole in spelled.holes(owner):
                 name = _by_name(hole.callee, hole.why)
                 if name is not None:
-                    self._spelled.setdefault(name, []).append((row.owner, hole.line, hole.callee))
+                    self._spelled.setdefault(name, []).append((owner, hole.line, hole.callee))
 
     def function_at(self, file: str, line: int) -> Optional[str]:
         """The innermost function of *file* holding *line*."""
@@ -3195,13 +2834,14 @@ class ReachGraph:
         return best.owner if best is not None else None
 
     def hole_at(self, file: str, call: ast.Call) -> Optional[tuple[str, int, str]]:
-        """``(owner, line, callee)`` where the record holds *call* as a hole (:class:`ReachHole`), else ``None``."""
+        """``(owner, line, callee)`` where the record holds *call* as a hole (:class:`~bamboo.codemap.core.view.Hole`),
+        else ``None``."""
         owner = self.function_at(file, call.lineno)
         row = self.rows.get(owner) if owner is not None else None
         if row is None:
             return None
         callee = _cut(call.func)
-        if any(hole.line == call.lineno and hole.callee == callee for hole in row.holes):
+        if any(hole.line == call.lineno and hole.callee == callee for hole in self.spelled.holes(row.owner)):
             return owner, call.lineno, callee  # type: ignore[return-value]
         return None
 
@@ -3234,15 +2874,15 @@ class ReachGraph:
         return self._functions.get(name, [])
 
     def closure(
-        self, starts: list[str], cut: Optional[Callable[[tuple[str, str], ReachCall], bool]] = None
+        self, starts: list[str], cut: Optional[Callable[[tuple[str, str], "Edge"], bool]] = None
     ) -> Came:
         """Every function *starts* reach through their calls, each as every class ``self`` can be there, and how.
 
         Each start as each of its :attr:`ReachNode.classes` (or none); from a function as a class, every call it
-        makes for that class (:attr:`ReachCall.for_classes`), into the callee as the classes it runs as
-        (:attr:`ReachCall.runs_as`, else each it can be).  Breadth first, so each is reached by the fewest calls;
-        every start must be a row of the record.  A call *cut* says of the function and class making it is not
-        followed."""
+        makes for that class (:attr:`~bamboo.codemap.core.view.Edge.for_classes`), into the callee as the
+        classes it runs as (:attr:`~bamboo.codemap.core.view.Edge.runs_as`, else each it can be).  Breadth first,
+        so each is reached by the fewest calls; every start must be a row of the record.  A call *cut* says of the
+        function and class making it is not followed."""
         start_nodes = [
             (owner, one) for owner in starts for one in self.rows[owner].classes or [""]
         ]
@@ -3251,15 +2891,15 @@ class ReachGraph:
         while pending:
             node = pending.popleft()
             owner, cls = node
-            for call in self.rows[owner].calls:
+            for call in self.spelled.edges(owner):
                 if call.for_classes and cls not in call.for_classes:
                     continue
                 if cut is not None and cut(node, call):
                     continue
                 entered = self.rows.get(call.to)
-                if entered is None:
-                    continue
-                for one in call.runs_as or entered.classes or [""]:
+                if entered is None and not self.spelled.has(call.to):
+                    continue  # a definition with no record: nothing to follow
+                for one in call.runs_as or (entered.classes if entered is not None else []) or [""]:
                     following = (call.to, one)
                     if following not in came:
                         came[following] = (node, call)
@@ -3281,7 +2921,7 @@ class ReachGraph:
         owners = list(dict.fromkeys(owner for owner, _cls in came))
         holes: list[str] = []
         for owner, cls in came:
-            for hole in self.rows[owner].holes:
+            for hole in self.spelled.holes(owner):
                 if not hole.for_classes or cls in hole.for_classes:
                     holes.append(f"{owner}:{hole.line} {hole.callee} -- {hole.why}")
         holes = list(dict.fromkeys(holes))
@@ -3291,7 +2931,7 @@ class ReachGraph:
         )
         assumptions: Counter = Counter()
         for owner in owners:
-            assumptions.update(self.rows[owner].settled)
+            assumptions.update(self.spelled.settled(owner))
         closed: list[str] = []
         writes: list[ReachWrite] = []
         for node in came:

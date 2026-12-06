@@ -28,7 +28,7 @@ import logging
 import weakref
 from typing import Iterable, Optional
 
-from bamboo.codemap.core import callfacts, pathcond, reach
+from bamboo.codemap.core import callfacts, pathcond, reach, view
 from bamboo.codemap.core.calls import UNPLACED_DYNAMIC, UNPLACED_OUTSIDE, Calls
 from bamboo.codemap.core.models import (
     ENTERED_ENDPOINT,
@@ -37,12 +37,10 @@ from bamboo.codemap.core.models import (
     ENTERED_NAMED_AT_RUN_TIME,
     ENTERED_OPEN_CALL,
     ENTERED_TAKEN,
-    CallStop,
     EnteredFrom,
     EnteredOpen,
     EnteredSite,
     JunctionNode,
-    ReachCall,
     ReachNode,
 )
 
@@ -118,7 +116,7 @@ def _own_nodes(func: ast.AST) -> Iterable[ast.AST]:
             todo.extend(ast.iter_child_nodes(node))
 
 
-def _site_node(func: ast.AST, call: ReachCall, line: int) -> Optional[ast.AST]:
+def _site_node(func: ast.AST, call: view.Edge, line: int) -> Optional[ast.AST]:
     """The node an edge was read at on *line*, one of its lines: a call of its callee, or the expression it names."""
     found: list[ast.expr] = []
     for node in _own_nodes(func):
@@ -264,7 +262,7 @@ class _RunTimeNames:
                 ):
                     self._off_module(seen, row.owner, file, node)
             # Off anything else, what is taken counts where the function calls it.
-            for hole in row.holes:
+            for hole in view.holes_in(row):
                 if not hole.why.startswith(_VALUE_CALLED):
                     continue
                 for node in _own_nodes(func):
@@ -396,7 +394,7 @@ def entered_froms(
     trees: dict[str, ast.AST],
     calls: Optional[Calls],
     record: Optional[reach.ReachGraph],
-    open_calls: Iterable[CallStop] = (),
+    open_calls: Iterable[view.Stop] = (),
     routes: Iterable[tuple[str, str]] = (),
     handlers: Iterable[tuple[str, str]] = (),
 ) -> list[EnteredFrom]:
@@ -415,9 +413,9 @@ def entered_froms(
                 owner = record.function_at(file, line) if line is not None else None
                 if owner is not None:
                     arms.setdefault(owner, set()).add(line)  # type: ignore[arg-type]
-    into: dict[str, list[tuple[ReachNode, ReachCall]]] = {}
+    into: dict[str, list[tuple[ReachNode, view.Edge]]] = {}
     for row in record.rows.values():
-        for call in row.calls:
+        for call in view.edges_of(row):
             into.setdefault(call.to, []).append((row, call))
     taken = _Taken(trees)
     run_time = _RunTimeNames(trees, record, calls)
@@ -464,7 +462,7 @@ def entered_froms(
     return sorted(found, key=lambda one: (one.owner, one.line))
 
 
-def _site(trees: dict[str, ast.AST], caller: ReachNode, call: ReachCall, line: int) -> EnteredSite:
+def _site(trees: dict[str, ast.AST], caller: ReachNode, call: view.Edge, line: int) -> EnteredSite:
     func = _definition(trees, caller)
     owner = caller.named_as
     if func is None:
@@ -482,7 +480,7 @@ def definition(trees: dict[str, ast.AST], row: ReachNode) -> Optional[ast.Functi
     return _definition(trees, row)
 
 
-def way_in(trees: dict[str, ast.AST], caller: ReachNode, call: ReachCall, line: int) -> EnteredSite:
+def way_in(trees: dict[str, ast.AST], caller: ReachNode, call: view.Edge, line: int) -> EnteredSite:
     """One line of a reach edge read as a way in, with the caller's tests there (:func:`_site`)."""
     return _site(trees, caller, call, line)
 
@@ -494,10 +492,10 @@ def _open(
     record: reach.ReachGraph,
     taken: _Taken,
     run_time: _RunTimeNames,
-    stops: list[CallStop],
+    stops: list[view.Stop],
     served: list[tuple[str, str, str]],
     handed: set[tuple[str, int]],
-    edges: list[tuple[ReachNode, ReachCall]],
+    edges: list[tuple[ReachNode, view.Edge]],
 ) -> list[EnteredOpen]:
     found: list[EnteredOpen] = []
     name = row.function

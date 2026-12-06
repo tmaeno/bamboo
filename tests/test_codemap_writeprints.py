@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import gates, reach, trace
+from bamboo.codemap.core import gates, reach, trace, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     Anchor,
@@ -198,7 +198,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
     assert calls is not None
     key_froms: list[KeyFrom] = []
     write_prints: list[WritePrint] = []
-    record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+    record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
     # The objects' records the build holds from before its SQL slice: what a write's valuesMap() takes.
     entities = [
         EntityNode(name=table.lower(), map_id="m", derived_from="v", spec_class=spec, tables=[table])

@@ -4,6 +4,7 @@ constant store through inner changes (heldfrom._constant_under_inner)."""
 import ast
 import copy
 
+from bamboo.codemap.core import view
 from bamboo.codemap.panda import attribution, heldfrom, sql
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
 
@@ -117,7 +118,7 @@ def _cp_ways(tmp_path, function, read):
     calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
     with sql.across_calls(calls):
         fragment = MapFragment(
-            map_id=MAP_ID, derived_from=VERSION, reach_graph=reach.graph(calls, MAP_ID, VERSION, _DatabaseLeaves())
+            map_id=MAP_ID, derived_from=VERSION, reach_graph=view.reach_rows(calls, MAP_ID, VERSION, _DatabaseLeaves())
         )
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)

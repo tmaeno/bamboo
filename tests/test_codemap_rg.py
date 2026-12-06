@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import gates, pathcond, reach
+from bamboo.codemap.core import gates, pathcond, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     Anchor,
@@ -697,7 +697,7 @@ def test_an_atom_on_a_row_fetched_after_two_reads_names_both_sites(tmp_path: Pat
     with sql.across_calls(calls):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees = {module.rel_path: module.tree for module in modules}
         guards, _parameters, _sets, _writes, _fields = heldfrom.guard_froms([junction], sites, trees, calls, record)
         progress.attach_condition_atoms([junction], modules, attributor, {}, guards)
@@ -751,7 +751,7 @@ def test_a_packed_object_is_tied_only_by_the_binds_every_read_s_row_is_asked_by(
         fragment = MapFragment(
             map_id="m",
             derived_from="v",
-            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, "m", "v", _DatabaseLeaves()),
             entities=tables,
         )
         panda_objects.attach(fragment, modules, calls)
@@ -1616,7 +1616,7 @@ def _rg_consumers(tmp_path: Path, junctions: list[JunctionNode]):
     with sql.across_calls(calls), sqltext.with_schema(RG_SCHEMA, {}, {}):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees = {module.rel_path: module.tree for module in modules}
         guards, _parameters, _sets, writes, _fields = heldfrom.guard_froms(junctions, sites, trees, calls, record)
         progress.attach_condition_atoms(junctions, modules, attributor, {}, guards)

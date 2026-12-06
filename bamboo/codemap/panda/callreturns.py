@@ -20,6 +20,7 @@ import ast
 from collections import defaultdict
 from typing import Any, Optional, Sequence
 
+from bamboo.codemap.core import view
 from bamboo.codemap.core.calls import def_named, own_nodes
 from bamboo.codemap.core.models import CallReturns, MapFragment, ReturnRead
 from bamboo.codemap.core.reaching import reaching
@@ -49,7 +50,7 @@ def attach(fragment: MapFragment, modules: Sequence[Any], values: Any = None) ->
             continue
         file, func = held
         placed: dict[tuple[str, int], set[str]] = defaultdict(set)
-        for edge in row.calls:
+        for edge in view.edges_of(row):
             if edge.how == "call":
                 for line in edge.lines or [edge.line]:
                     placed[(edge.callee, line)].add(edge.to)

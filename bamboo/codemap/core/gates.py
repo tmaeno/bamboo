@@ -21,13 +21,14 @@ attention.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from typing import NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel, Field
 
-from bamboo.codemap.core import evidence, values
+from bamboo.codemap.core import evidence, values, view
 from bamboo.codemap.core.models import (
     BIND_ALIAS,
     BIND_RESULT,
@@ -974,7 +975,7 @@ def statement_leads_resolve(fragment: MapFragment) -> GateResult:
     """
     owners = {junction.owner for junction in fragment.junctions}
     holes = {
-        (row.owner, hole.line, hole.callee) for row in fragment.reach_graph for hole in row.holes
+        (row.owner, hole.line, hole.callee) for row in fragment.reach_graph for hole in view.holes_in(row)
     }
     failures: list[str] = []
     for site in sorted(fragment.read_sites, key=lambda s: s.name):
@@ -1402,16 +1403,33 @@ def reach_records_resolve(fragment: MapFragment) -> GateResult:
     enter a runImpl that object never runs.  An edge's ``line`` is one of
     its ``lines``, in order: a reader placing the calls in the function's
     flow reads every one of them.
+
+    A lambda is a scope of the CallSite records with no row (rows are per
+    function): an edge into it is followed through the view, not dropped.
+    A reader asking by line (``ReachGraph.function_at``, ``is_database``,
+    ``hole_at``) reads a lambda's line as the function's around it, whose
+    record no longer holds the lambda's calls, so a database line or a hole
+    in a lambda fails here rather than being read nowhere (tmaeno,
+    2026-12-06; asking by position or key is step 9's, locked by
+    ``test_step9_a_line_of_a_lambda_is_asked_by_its_own_scope``).
     """
     from bamboo.codemap.core import reach
 
     rows = {row.owner: row for row in fragment.reach_graph}
+    spelled = view.of(fragment)
+    index = spelled.sites.index
+    lambdas = {
+        spelled.spell(key): key
+        for key, held in (index.records.items() if index is not None else ())
+        if held.kind == "lambda"
+    }
     failures: list[str] = []
     for row in fragment.reach_graph:
-        for call in row.calls:
+        for call in view.edges_of(row):
             entered = rows.get(call.to)
             if entered is None:
-                failures.append(f"{row.owner}:{call.line} goes into {call.to}, no row of the record")
+                if call.to not in lambdas:
+                    failures.append(f"{row.owner}:{call.line} goes into {call.to}, no row of the record")
                 continue
             if row.classes and not set(call.for_classes) <= set(row.classes):
                 failures.append(f"{row.owner}:{call.line} holds for {call.for_classes}, not among its classes")
@@ -1419,7 +1437,21 @@ def reach_records_resolve(fragment: MapFragment) -> GateResult:
                 failures.append(f"{row.owner}:{call.line} enters {call.to} as {call.runs_as}, not among its classes")
             if call.line not in call.lines or call.lines != sorted(set(call.lines)):
                 failures.append(f"{row.owner}:{call.line} goes into {call.to} from lines {call.lines}, not holding it in order")
-    record = reach.ReachGraph(fragment.reach_graph)
+    for owner, key in sorted(lambdas.items()):
+        for one in spelled.sites.calls_from(key):
+            for outcome in one.outcomes:
+                if outcome.open or outcome.raised:
+                    held = "a hole"
+                elif outcome.closed is not None and outcome.closed.name in spelled.database_names:
+                    held = "a database line"
+                else:
+                    continue
+                failures.append(
+                    f"{owner}:{one.site.span.line} {held} in a lambda: a reader by line reads it as the function's"
+                    " around it"
+                )
+                break
+    record = reach.ReachGraph(fragment.reach_graph, spelled)
     unmatched = reach.every_write(fragment.junctions, record).unmatched
     # A module's own body runs at import, and the record holds functions
     # only: such a write is known to have no row, and every answer about its
@@ -1547,7 +1579,7 @@ def history_pairs_resolve(fragment: MapFragment) -> GateResult:
             for pair in branch.history:
                 at = f"{where}: pair {pair.caller}:{pair.call}"
                 row = rows.get(pair.caller)
-                if row is None or not any(pair.call in (call.lines or [call.line]) for call in row.calls):
+                if row is None or not any(pair.call in (call.lines or [call.line]) for call in view.edges_of(row)):
                     failures.append(f"{at}: not a call the caller's reach row records")
                 if not pair.writes:
                     failures.append(f"{at}: leads to no history write")
@@ -1752,7 +1784,7 @@ def object_records_resolve(fragment: MapFragment) -> GateResult:
         anchor = row.anchor
         first = anchor.line_start if anchor is not None else None
         last = (anchor.line_end or anchor.line_start) if anchor is not None else None
-        hole_lines = {hole.line for hole in row.holes}
+        hole_lines = {hole.line for hole in view.holes_in(row)}
         records: list[PathAssign | PathBinding | CallBinding] = [*row.assigns, *row.bindings, *row.call_bindings]
         for record in records:
             checked += 1
@@ -1820,9 +1852,9 @@ def implicit_dunders_reach_no_write(fragment: MapFragment) -> GateResult:
     """
     from bamboo.codemap.core import reach
 
-    record = reach.ReachGraph(fragment.reach_graph)
+    record = reach.ReachGraph(fragment.reach_graph, view.of(fragment))
     anywhere = reach.every_write(fragment.junctions, record)
-    entered = {call.to for row in fragment.reach_graph for call in row.calls}
+    entered = {call.to for row in fragment.reach_graph for call in view.edges_of(row)}
     failures: list[str] = []
     checked = undecided = asked = 0
     for row in fragment.reach_graph:
@@ -3097,6 +3129,46 @@ def _template_stem(template: str) -> Optional[str]:
     return longest if len(longest) >= _MIN_STEM else None
 
 
+def call_sites_are_well_formed(fragment: MapFragment) -> GateResult:
+    """The CallSite records hold together (spec v0.14 2.2; design x13_cx/p219 section 5): every site has an outcome,
+    every target is a definition of ``defs``, every open reason is one of ``closing.OPEN_REASONS``, nothing is
+    ``PlacedNowhere``, and every close names a registered rule as a premise or an assumption.  Read off the dump's
+    JSON, so a dump read back is checked as a build is."""
+    from bamboo.codemap.core import closing
+
+    def canon(value: object) -> str:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+    defined = {canon(one["key"]) for one in fragment.defs}
+    registered = {rule.name for rule in closing.rules()}
+    failures: list[str] = []
+    for site in fragment.call_sites:
+        span = site["site"]["span"]
+        where = f"{span['module']['path']}:{span['line']}:{span['col']} {site['site']['kind']}"
+        if not site["outcomes"]:
+            failures.append(f"{where}: no outcome")
+        for outcome in site["outcomes"]:
+            for target in outcome["targets"]:
+                if canon(target["def"]) not in defined:
+                    failures.append(f"{where}: a target no definition holds: {target['def'].get('qualname')}")
+            if outcome["open"] and outcome["open"]["reason"] not in closing.OPEN_REASONS:
+                failures.append(f"{where}: open reason {outcome['open']['reason']!r} is not a listed one")
+            if outcome["raised"] and outcome["raised"]["type"] == closing.PLACED_NOWHERE:
+                failures.append(f"{where}: placed nowhere")
+            held = outcome["closed"]
+            if held and (held["by"] not in (closing.PREMISE, closing.ASSUMPTION) or held["name"] not in registered):
+                failures.append(f"{where}: close {held['by']} {held['name']!r} is no registered rule")
+    return GateResult(
+        gate="call-sites-are-well-formed",
+        passed=not failures,
+        checked=len(fragment.call_sites),
+        unit="call sites",
+        question="Does every call site have an outcome, every target a definition, every reason and rule a name?",
+        finding="a CallSite record names something the records do not hold",
+        failures=failures[:50],
+    )
+
+
 def run_production(fragment: MapFragment, ev: "evidence.Evidence") -> list[GateResult]:
     """Run the gates that need production evidence.
 
@@ -3152,6 +3224,8 @@ def run_all(fragment: MapFragment) -> list[GateResult]:
         results.append(must_prints_resolve(fragment))
     if any(branch.history is not None or branch.history_hole for junction in fragment.junctions for branch in junction.branches):
         results.append(history_pairs_resolve(fragment))
+    if fragment.call_sites:
+        results.append(call_sites_are_well_formed(fragment))
     if fragment.reach_graph:
         results.append(reach_records_resolve(fragment))
         results.append(implicit_dunders_reach_no_write(fragment))

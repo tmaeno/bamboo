@@ -25,11 +25,11 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import click
 
-from bamboo.codemap.core import gates, store
+from bamboo.codemap.core import gates, store, view
 from bamboo.codemap.core.factory import available_map_ids, get_code_map_plugin
 from bamboo.codemap.core.models import SCOPE_OF_STOPS, MapFragment
 from bamboo.codemap.panda import sql, sqltext
@@ -704,25 +704,6 @@ schema_root_option = click.option(
         "belongs to; without them such a column is reported, not read."
     ),
 )
-#: Step 4 of the map's rebuild, on its branch only (design p216 section 8, revision 1 P5); step 5 deletes it.
-side_by_side_option = click.option(
-    "--side-by-side-check",
-    "side_by_side",
-    is_flag=True,
-    help="(Rebuild step 4, branch only.)  Write the CallSite records and the definitions beside the reach record.",
-)
-
-
-def set_side_by_side(plugin: Any, on: bool) -> None:
-    """Set the side-by-side check on *plugin* and let fragments hold both records
-    (:func:`models.allow_side_by_side`)."""
-    if on:
-        from bamboo.codemap.core import models
-
-        models.allow_side_by_side()
-        plugin.side_by_side_check = True
-
-
 #: Shared the same way: two builds compared must have read the same record.
 instance_record_option = click.option(
     "--instance-record",
@@ -758,7 +739,6 @@ instance_record_option = click.option(
 )
 @schema_root_option
 @instance_record_option
-@side_by_side_option
 @click.option(
     "--dump",
     "dump_to",
@@ -784,7 +764,6 @@ def main(
     source_root: Optional[Path],
     schema_root: Optional[Path],
     instance_record: Optional[Path],
-    side_by_side: bool,
     dump_to: Optional[Path],
     strict: bool,
     top: int,
@@ -804,7 +783,6 @@ def main(
         plugin.prepare(source_root, schema_root, instance_record)
     except FileNotFoundError as exc:
         raise click.ClickException(str(exc)) from exc
-    set_side_by_side(plugin, side_by_side)
 
     fragment = plugin.run()
     results = gates.run_all(fragment)
@@ -1121,23 +1099,27 @@ def _report_unexplained(fragment, plugin, top: int) -> None:
 
 
 def _report_call_stops(fragment: MapFragment, top: int) -> None:
-    """The other list of where the map stops: the calls ``calls`` cannot place.
+    """The other list of where the map stops: the calls the resolver cannot place, before any closing rule
+    (``core.view.Sites.resolver_stops``), and the calls it places open.
 
     Beside the SQL reader's stops and apart from them, because the count above
     was read as where the map stops at all.  A call nobody can place is one
     the walk does not enter and no reader follows a value through, and the
     reason is what would place it -- a receiver whose class nothing declares
     wants a declaration, a ``__getattr__`` wants the class it forwards to.
+    Every site counts, a module's body and a logger's call too (step 5: the view has no name-based filter).
     """
-    stops = fragment.call_stops
-    if not fragment.calls_considered:
+    if fragment._spelled is None:
         return
+    spelled = view.of(fragment)
+    considered = len(spelled.sites.found)
+    stops = spelled.stops()
     where = Counter(stop.owner for stop in stops)
     click.echo(
-        f"\nwhere calls could not be followed: {len(stops)} of {fragment.calls_considered} "
-        f"calls to this corpus's functions, in {len(where)} function(s)"
+        f"\nwhere calls could not be followed: {len(stops)} outcome(s) of {considered} site(s), "
+        f"in {len(where)} scope(s)"
     )
-    click.echo("  (calls the map cannot place: the walk does not enter them; a logger's are left out)")
+    click.echo("  (placed nowhere by the resolver, before the closing rules)")
     for reason, count in Counter(stop.reason for stop in stops).most_common():
         here = [stop for stop in stops if stop.reason == reason]
         files = Counter(stop.file for stop in here).most_common(1)[0]
@@ -1147,20 +1129,12 @@ def _report_call_stops(fragment: MapFragment, top: int) -> None:
     for owner, count in where.most_common(top):
         click.echo(f"  {count:>5}  {owner}")
     if len(where) > top:
-        click.echo(f"    … {len(where) - top} more function(s)")
-    opened = fragment.open_calls
-    click.echo(
-        f"\nwhere calls were placed open: {len(opened)} of {fragment.calls_considered} "
-        f"calls to this corpus's functions"
-    )
+        click.echo(f"    … {len(where) - top} more scope(s)")
+    opened = spelled.open_calls()
+    click.echo(f"\nwhere calls were placed open: {len(opened)} outcome(s) of {considered} site(s)")
     click.echo("  (entered at the definitions they name, and possibly landing elsewhere too)")
-    for reason, count in Counter(stop.reason for stop in opened).most_common():
-        here = [stop for stop in opened if stop.reason == reason]
-        files = Counter(stop.file for stop in here).most_common(1)[0]
-        click.echo(f"  {count:>5}  {reason}   (most in {files[0]}, {files[1]})")
-        for callee, seen in Counter(stop.callee for stop in here).most_common(3):
-            click.echo(f"        {seen:>4}x  {callee}")
-
+    for callee, seen in Counter(stop.callee for stop in opened).most_common(top):
+        click.echo(f"  {seen:>5}  {callee}")
 
 if __name__ == "__main__":
     main()

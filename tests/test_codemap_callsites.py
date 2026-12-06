@@ -502,7 +502,8 @@ def test_a_send_names_the_handler_of_its_route(tmp_path):
     calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
     tree = calls.types.tree(f"{PACKAGE}/m.py")
     send = tree.body[1].body[0].value
-    found = Builder(calls, build_index(calls.types), sends=[(f"{PACKAGE}/m.py", send, tree.body[2])]).build()
+    sends = [(f"{PACKAGE}/m.py", send, tree.body[2], "v1 job/submit")]
+    found = Builder(calls, build_index(calls.types), sends=sends).build()
     (site,) = _sites_in(found, "m", 4)
     (outcome,) = site.outcomes
     assert Target(_key("m", "handler"), (), "request", "panda:sent") in outcome.targets
@@ -512,8 +513,7 @@ def test_a_send_names_the_handler_of_its_route(tmp_path):
 # --- the dump beside the reach record (part 6) ---------------------------------------------------------------------
 
 
-def _plugin_run(tmp_path, side_by_side: bool):
-    from bamboo.codemap.core import models
+def _plugin_run(tmp_path):
     from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
 
     sources = {
@@ -532,38 +532,33 @@ def _plugin_run(tmp_path, side_by_side: bool):
         path.write_text(text)
     plugin = PandaCodeMapPlugin()
     plugin.prepare(tmp_path)
-    if side_by_side:
-        models.allow_side_by_side()
-        plugin.side_by_side_check = True
     return plugin.run()
 
 
-def test_the_dump_holds_call_sites_only_under_the_flag(tmp_path):
+def test_the_dump_holds_the_call_sites_and_the_rows_lose_their_call_parts(tmp_path):
+    # Step 5 (x13_cx/p219): call_sites and defs are ordinary dump parts; a row keeps no calls, holes or settles, and
+    # the build's call stops are no dump part; the readers read them through core.view.
     import json
 
-    from bamboo.codemap.core import models, store
+    from bamboo.codemap.core import reach, store, view
     from bamboo.codemap.core.models import MapFragment
 
-    plain = _plugin_run(tmp_path / "plain", side_by_side=False)
-    written = store.factored_json(plain)
-    assert '"call_sites"' not in written and '"defs"' not in written  # a build without the flag writes as before
-    try:
-        both = _plugin_run(tmp_path / "both", side_by_side=True)
-        assert both.call_sites and both.defs and both.reach_graph
-        dumped = store.factored_json(both)
-        sites = json.loads(dumped)["call_sites"] if '"dump_format"' not in dumped else None
-        handed = [one for one in (sites or both.call_sites) if one["site"]["kind"] == "handed"]
-        assert handed and handed[0]["outcomes"][0]["targets"][0]["mode"] == "thread"
-        assert MapFragment.model_validate_json(dumped).call_sites == both.call_sites
-        models.allow_side_by_side(False)
-        try:
-            MapFragment.model_validate_json(dumped)
-        except ValueError as error:
-            assert "--side-by-side-check" in str(error)
-        else:
-            raise AssertionError("a dump holding both records was read without the flag")
-    finally:
-        models.allow_side_by_side(False)
+    built = _plugin_run(tmp_path)
+    assert built.call_sites and built.defs and built.reach_graph
+    dumped = store.factored_json(built)
+    raw = json.loads(dumped)
+    held = raw.get("fragment", raw) if '"dump_format"' not in dumped else None
+    sites = held["call_sites"] if held is not None else built.call_sites
+    handed = [one for one in sites if one["site"]["kind"] == "handed"]
+    assert handed and handed[0]["outcomes"][0]["targets"][0]["mode"] == "thread"
+    assert MapFragment.model_validate_json(dumped).call_sites == built.call_sites
+    for part in ("call_stops", "open_calls", "calls_considered"):
+        assert f'"{part}"' not in dumped
+    row = next(one for one in built.reach_graph if one.owner == "pandaserver/jobs.py::start")
+    assert not {"calls", "holes", "settled"} & set(type(row).model_fields)
+    edges = view.edges_of(row)
+    assert ("pandaserver/jobs.py::work", "handed", True) in {(one.to, one.how, one.thread) for one in edges}
+    assert reach.ReachGraph(built.reach_graph).closure(["pandaserver/jobs.py::start"])
 
 
 def test_placed_nowhere_is_a_raised_defect(tmp_path, monkeypatch):

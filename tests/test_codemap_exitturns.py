@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import reach, trace
+from bamboo.codemap.core import trace, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     Anchor,
@@ -85,7 +85,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
     modules = [SourceModule(package=PACKAGE, rel_path=FILE, tree=parsed[1], source=TEXT, blob_sha=blob_sha(TEXT))]
     calls = sqlwrite.corpus_calls(modules, {PACKAGE: tmp_path / PACKAGE})
     assert calls is not None
-    record = reach.ReachGraph(reach.graph(calls, "m", "v"))
+    record = view.reach_record(calls, "m", "v")
     prints = [
         FunctionPrintsNode(
             name=f"m:{found.owner}",

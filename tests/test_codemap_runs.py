@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import pathcond, reach, trace
+from bamboo.codemap.core import pathcond, reach, trace, view
 from bamboo.codemap.core.gates import history_pairs_resolve
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
@@ -978,7 +978,7 @@ def _build(
             ],
             junctions=junctions,
             function_prints=nodes,
-            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, "m", "v", _DatabaseLeaves()),
         )
         panda_objects.attach(fragment, modules, calls)
         fragment.key_froms = list(key_froms or [])
@@ -1750,10 +1750,16 @@ def test_an_object_the_callee_builds_and_returns_is_followed_from_the_caller(
     assert history_pairs_resolve(fragment).passed
 
 
-def test_a_function_handed_on_is_not_the_same_pass(tmp_path: Path) -> None:
+def test_a_function_handed_to_a_receiver_no_reading_declares_leaves_the_pass_open(tmp_path: Path) -> None:
+    # F (step 5; design 5.5): pool.submit's receiver is undeclared, so how it runs the method handed it is unread --
+    # an open outcome (handed-mode-unread) where today's record said nothing.
     fragment = _proxy(tmp_path, ("DBProxy.handed", "A6"))
     branch = _branch(fragment, "A6")
-    assert (branch.history, branch.history_hole) == ([], "")
+    assert branch.history == []
+    assert branch.history_hole == (
+        "no pair, but a call in one pass with the arm is not placed: "
+        f"DBProxy.handed:{_line(PROXY, 'C3')} self.archive_history"
+    )
 
 
 THREADS = """\
@@ -9659,7 +9665,7 @@ def test_a_kept_recorder_under_a_flag_set_where_the_status_differed_is_taken_whe
             map_id="m",
             derived_from="v",
             entities=[one.model_copy() for one in ENTITIES],
-            reach_graph=reach.graph(calls, "m", "v", _DatabaseLeaves()),
+            reach_graph=view.reach_rows(calls, "m", "v", _DatabaseLeaves()),
         )
         panda_objects.attach(fragment, modules, calls)
         reader = runs.start(fragment, modules, calls)

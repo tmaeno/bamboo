@@ -38,7 +38,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
 from bamboo.codemap.core import calls as C
-from bamboo.codemap.core import pathcond
+from bamboo.codemap.core import pathcond, view
 from bamboo.codemap.core.models import (
     HISTORY_AFTER,
     HISTORY_ROW_SAME,
@@ -299,7 +299,9 @@ def _mapping(func: ast.AST, row, reader: "_Reader", name: str) -> Optional[dict]
     if isinstance(value, ast.Call) and not value.args and not value.keywords:
         spelled = ast.unparse(value.func)[:80]
         callees = {
-            call.to for call in row.calls if call.callee == spelled and value.lineno in (call.lines or [call.line])
+            call.to
+            for call in view.edges_of(row)
+            if call.callee == spelled and value.lineno in (call.lines or [call.line])
         }
         held = reader.funcs.get(next(iter(callees))) if len(callees) == 1 else None
         if held is None:

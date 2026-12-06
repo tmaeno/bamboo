@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import pathcond, reach
+from bamboo.codemap.core import pathcond, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     KEY_CONSTANT,
@@ -155,7 +155,7 @@ def guards(tmp_path_factory: pytest.TempPathFactory) -> list[GuardFrom]:
     ]
     trees = {module.rel_path: module.tree for module in modules}
     with sql.across_calls(calls):
-        record = reach.ReachGraph(reach.graph(calls, "m", "v", _DatabaseLeaves()))
+        record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         found, _parameters, _sets, _written, _fields = heldfrom.guard_froms(junctions, [], trees, calls, record)
     return found
 

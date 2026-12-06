@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import pathcond
+from bamboo.codemap.core import pathcond, view
 
 PACKAGE = "pkg"
 
@@ -2013,7 +2013,6 @@ def test_the_build_lists_every_call_to_its_own_functions_it_cannot_place(tmp_pat
     """A call to ``json.loads`` names nothing to enter, and a logger's lands in a file."""
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import SourceModule
-    from bamboo.codemap.panda import plugin
 
     texts = {
         "m": (
@@ -2040,24 +2039,23 @@ def test_the_build_lists_every_call_to_its_own_functions_it_cannot_place(tmp_pat
         for name, text in texts.items()
     ]
 
-    considered, stops, opened = plugin._call_stops(calls, modules)
-    assert opened == []
-
-    assert considered == 2  # ``helper()`` and ``spec.helper()``
-    assert [(stop.line, stop.callee, stop.reason) for stop in stops] == [
-        (11, "spec.helper", calls_mod.UNPLACED_RECEIVER)
+    assert modules  # the build's modules, as the plugin reads them
+    spelled = view.reach_record(calls).spelled
+    assert spelled.open_calls() == []
+    # Step 5: the resolver's stops are every outcome it placed nowhere (no name-based filter, design 5.2).
+    corpus = [stop for stop in spelled.stops() if stop.callee in ("helper", "spec.helper")]
+    assert [(stop.line, stop.callee, stop.reason, stop.owner) for stop in corpus] == [
+        (11, "spec.helper", calls_mod.UNPLACED_RECEIVER, f"{PACKAGE}/m.py::run")
     ]
-    assert stops[0].owner == f"{PACKAGE}/m.py::run"
 
 
 @pytest.mark.parametrize("method", ["sendMsg", "keepMsg"])
-def test_a_loggers_method_is_no_stop_though_the_corpus_defines_one_so_named(tmp_path, method):
+def test_a_loggers_method_is_a_resolver_stop_since_the_view_has_no_name_filter(tmp_path, method):
     """``tmp_log.sendMsg(msg, ...)`` sends the line to the HTTP logger and ``keepMsg`` keeps it: a logger's methods
     (callfacts.LOG_METHODS) as ``debug`` is, which say nothing about a value wherever they land -- JEDI's
     ``MsgWrapper`` defines both, and a receiver not declared is not a stop for them."""
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import SourceModule
-    from bamboo.codemap.panda import plugin
 
     texts = {
         "m": (
@@ -2082,10 +2080,11 @@ def test_a_loggers_method_is_no_stop_though_the_corpus_defines_one_so_named(tmp_
         for name, text in texts.items()
     ]
 
-    considered, stops, opened = plugin._call_stops(calls, modules)
+    assert modules
+    stops = view.reach_record(calls).spelled.stops()
 
-    assert considered == 1  # ``spec.helper()``
-    assert [(stop.line, stop.callee) for stop in stops] == [(9, "spec.helper")]
+    # Step 5: no name-based filter (design 5.2): a logger's method on a receiver no reading declares is a stop too.
+    assert [(stop.line, stop.callee) for stop in stops] == [(9, "spec.helper"), (10, f"tmp_log.{method}")]
 
 
 def test_a_term_a_callee_or_a_local_appends_on_some_paths_is_not_required(tmp_path):
@@ -3279,7 +3278,6 @@ def test_the_build_lists_the_calls_it_places_open_apart_from_those_it_cannot_pla
     """A call placed open is entered, so it is no stop; it is listed on its own with its reason."""
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import SourceModule
-    from bamboo.codemap.panda import plugin
 
     roots = _tree(tmp_path, m=_FEEDER)
     calls = _calls(roots)
@@ -3289,8 +3287,9 @@ def test_the_build_lists_the_calls_it_places_open_apart_from_those_it_cannot_pla
         )
     ]
 
-    considered, stops, opened = plugin._call_stops(calls, modules)
-
+    assert modules
+    spelled = view.reach_record(calls).spelled
+    opened, stops = spelled.open_calls(), spelled.stops()
     assert [(one.callee, one.reason) for one in opened] == [("self.taskBufferIF.getTask", calls_mod.UNPLACED_OPEN)]
     assert all(one.callee != "self.taskBufferIF.getTask" for one in stops)
 
