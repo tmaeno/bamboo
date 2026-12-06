@@ -362,6 +362,11 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "see ReadingStop, and the answer reads them again from the source"
     ),
     "call_stops": "the calls the build could not place -- see CallStop",
+    "call_sites": (
+        "the CallSite records, written beside reach_graph only under --side-by-side-check (step 4 of the rebuild, "
+        "branch only) and compared with it by the step's own check, not by diff"
+    ),
+    "defs": "the definitions written beside call_sites, under the same flag and for the same check",
     "open_calls": "the calls the build placed open -- see MapFragment.open_calls",
     "calls_considered": _REPORT,
     "swallowing_managers": "a check of the flow's premise over the corpus -- see SwallowingManager",

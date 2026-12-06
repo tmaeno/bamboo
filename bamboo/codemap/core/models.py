@@ -7564,6 +7564,18 @@ class MessageReceiver(BaseModel):
     )
 
 
+#: Step 4 of the rebuild, on its branch only (design p216 section 8, revision 1 P5): a build under
+#: ``--side-by-side-check`` sets this (:func:`allow_side_by_side`), and only then may a fragment hold the CallSite
+#: records beside the reach record.  Never landed: step 5 deletes the reach record, this and the flag.
+_SIDE_BY_SIDE_CHECK = False
+
+
+def allow_side_by_side(on: bool = True) -> None:
+    """Let fragments hold ``call_sites`` / ``defs`` beside ``reach_graph`` -- the side-by-side check of step 4."""
+    global _SIDE_BY_SIDE_CHECK
+    _SIDE_BY_SIDE_CHECK = on
+
+
 class MapFragment(BaseModel):
     """What one recognizer contributes to a build.
 
@@ -7591,6 +7603,15 @@ class MapFragment(BaseModel):
         finally:
             _PUTS_IN.reset(token)
 
+    @model_validator(mode="after")
+    def _side_by_side_only_under_the_flag(self) -> "MapFragment":
+        if (self.call_sites or self.defs) and self.reach_graph and not _SIDE_BY_SIDE_CHECK:
+            raise ValueError(
+                "a fragment holds the CallSite records beside reach_graph: only a build under --side-by-side-check "
+                "writes both, and only a reader that says so reads them"
+            )
+        return self
+
     map_id: str
     derived_from: str
     #: The instance record the calls were read with -- ``<path>: <instance>, <n> value(s), <digest>``
@@ -7616,6 +7637,11 @@ class MapFragment(BaseModel):
     read_sites: list["ReadSiteNode"] = Field(default_factory=list)
     function_prints: list["FunctionPrintsNode"] = Field(default_factory=list)
     reach_graph: list["ReachNode"] = Field(default_factory=list)
+    #: The CallSite records and the definitions (spec v0.10 2.2, 1.1), as JSON: written beside ``reach_graph`` only by
+    #: a build under ``--side-by-side-check`` (:func:`allow_side_by_side`), and left out of the dump when empty, so a
+    #: build without the flag writes the dump it wrote before.
+    call_sites: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    defs: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     print_calls: dict[str, list[int]] = Field(
         default_factory=dict,
         description=(

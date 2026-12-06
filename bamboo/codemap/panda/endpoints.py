@@ -107,11 +107,17 @@ def routes(modules: list[SourceModule]) -> list[tuple[str, str, str]]:
 
 def routes_in(trees: dict[str, ast.AST]) -> list[tuple[str, str, str]]:
     """:func:`routes` of the trees of a corpus, by their files."""
+    found = [(version, route, f"{rel}::{C.def_name(node)}") for version, route, rel, node in _route_nodes(trees)]
+    return list(dict.fromkeys(found))
+
+
+def _route_nodes(trees: dict[str, ast.AST]) -> list[tuple[str, str, str, ast.AST]]:
+    """``(version, route, file, handler)`` per route of the server's routing table, the handler its function's node."""
     server = trees.get(SERVER)
     if not isinstance(server, ast.Module):
         return []
     imported = _imported(server)
-    found = []
+    found: list[tuple[str, str, str, ast.AST]] = []
     for version, name, held in _table(server):
         rel = imported.get(held, "")
         module = trees.get(rel)
@@ -123,9 +129,9 @@ def routes_in(trees: dict[str, ast.AST]) -> list[tuple[str, str, str]]:
                 and not node.name.startswith("_")
                 and node.name not in NOT_ROUTED
             ):
-                found.append((version, f"{name}/{node.name}", f"{rel}::{C.def_name(node)}"))
+                found.append((version, f"{name}/{node.name}", rel, node))
     found += _globals_routes(server, trees)
-    return list(dict.fromkeys(found))
+    return found
 
 
 def sent_route(url: Optional[ast.expr], func: ast.AST) -> Optional[str]:
@@ -184,6 +190,22 @@ def sent_ways(calls: C.Calls, trees: dict[str, ast.AST]) -> list[tuple[str, int,
     ]
 
 
+def sent_sites(calls: C.Calls, trees: dict[str, ast.AST]) -> list[tuple[C.CallSite, str, ast.AST]]:
+    """``(site, "<version> <route>", handler)`` for each send of :func:`client_sends` and each function of the
+    server's routing table for its route, the handler its function's node: the send's call is where the CallSite
+    record puts the handler as a target (``panda:sent``, mode ``request``)."""
+    handlers: dict[str, list[tuple[str, ast.AST]]] = {}
+    for version, route, _rel, node in _route_nodes(trees):
+        held = handlers.setdefault(route, [])
+        if (version, node) not in held:
+            held.append((version, node))
+    return [
+        (site, f"{version} {route}", node)
+        for site, _target, _method, route, _data in client_sends(calls, trees)
+        for version, node in handlers.get(route, ())
+    ]
+
+
 def _imported(tree: ast.Module) -> dict[str, str]:
     """``{name: file}`` for each module the file imports by name: ``from a.b import c as d`` gives ``d: a/b/c.py``."""
     found = {}
@@ -222,13 +244,13 @@ def _entries(tree: ast.Module) -> Iterator[tuple[str, str, ast.expr]]:
                         yield version.value, name.value, entry  # type: ignore[union-attr]
 
 
-def _globals_routes(server: ast.Module, trees: dict[str, ast.AST]) -> list[tuple[str, str, str]]:
-    """``(version, route, owner)`` per method of an entry whose ``"module"`` is ``None`` -- the server runs it from
-    its own globals --: each string its ``"allowed_methods"`` name lists (a module-level list the server imports,
+def _globals_routes(server: ast.Module, trees: dict[str, ast.AST]) -> list[tuple[str, str, str, ast.AST]]:
+    """``(version, route, file, handler)`` per method of an entry whose ``"module"`` is ``None`` -- the server runs it
+    from its own globals --: each string its ``"allowed_methods"`` name lists (a module-level list the server imports,
     read from its ``= [...]`` and ``+= [...]`` statements, :func:`_listed`), resolved to the function the server's
     module-level imports or definitions bind that name to (:func:`_bound`).  A name bound to no function is none."""
     bound = _bound(server, SERVER)
-    found = []
+    found: list[tuple[str, str, str, ast.AST]] = []
     for version, name, entry in _entries(server):
         module = _value(entry, "module")
         listed = _value(entry, "allowed_methods")
@@ -252,7 +274,7 @@ def _globals_routes(server: ast.Module, trees: dict[str, ast.AST]) -> list[tuple
                 None,
             )
             if node is not None:
-                found.append((version, f"{name}/{method}", f"{held[0]}::{C.def_name(node)}"))
+                found.append((version, f"{name}/{method}", held[0], node))
     return found
 
 

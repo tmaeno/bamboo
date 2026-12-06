@@ -1,0 +1,109 @@
+"""The closing rules: one registry, each rule named (design p216 5.2; spec v0.10 2.2 ``closed``).
+
+A site's way on is closed by a rule: its *name* is the premise or the assumption, *by* says which -- ``premise`` only
+where Python guarantees it -- and the record's ``closed.rule`` says how the site met it (``python:...``,
+``class-declared:...``, ``name:...``, ``panda:...``).  Python's rules are registered here; a layer above registers its
+own with :func:`register` (``bamboo.codemap.panda.closing``).
+
+The reasons an outcome is left open are a fixed list too (:data:`OPEN_REASONS`): a record holding any other is refused.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+PREMISE, ASSUMPTION = "premise", "assumption"
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    name: str
+    by: str
+    says: str
+
+
+_RULES: dict[str, Rule] = {}
+
+
+def register(name: str, by: str, says: str) -> Rule:
+    """Add a rule; the same rule again is a no-op, a different one under a name already held is refused."""
+    if by not in (PREMISE, ASSUMPTION):
+        raise ValueError(f"a rule is a premise or an assumption: {by!r}")
+    rule = Rule(name, by, says)
+    held = _RULES.setdefault(name, rule)
+    if held != rule:
+        raise ValueError(f"a rule of that name is held already: {name!r}")
+    return rule
+
+
+def rule(name: str) -> Rule:
+    return _RULES[name]
+
+
+def rules() -> tuple[Rule, ...]:
+    return tuple(_RULES[name] for name in sorted(_RULES))
+
+
+OUTSIDE_CALLS_BACK_ONLY_HANDED = register(
+    "outside_calls_back_only_handed",
+    ASSUMPTION,
+    "code outside the corpus calls back into it only through what it is handed (with the exceptions that have rules "
+    "of their own: start() running run, the implicit kinds, the overrides of outside bases)",
+).name
+OBJECT_INIT_RUNS_NOTHING = register(
+    "object_init_runs_nothing", PREMISE, "object.__init__ runs no corpus code"
+).name
+BUILTIN_RUNS_NO_CORPUS_CODE = register(
+    "builtin_runs_no_corpus_code", PREMISE, "the builtin runs no corpus code (core.stdlib_facts.RUNS_NO_CORPUS_CODE)"
+).name
+BUILTIN_DUNDER_UNCHECKED = register(
+    "builtin_dunder_unchecked",
+    ASSUMPTION,
+    "the builtin runs no corpus dunder of its arguments -- provisional until step 6 checks each site with mypy's types",
+).name
+OUTSIDE_RETURNS_OUTSIDE = register(
+    "outside_returns_outside", ASSUMPTION, "a value code outside the corpus returns is no corpus object"
+).name
+NO_RUNTIME_METHODS = register(
+    "no_runtime_methods", ASSUMPTION, "no corpus class defines a method of the name, so the call runs no corpus code"
+).name
+DATACLASS_INIT_RUNS_NO_CORPUS_CODE = register(
+    "dataclass_init_runs_no_corpus_code",
+    PREMISE,
+    "a dataclass's generated __init__ runs no corpus code where the class and its corpus bases define no "
+    "__post_init__, no field's default_factory names a corpus callable, no corpus __setattr__ is in its MRO (unless "
+    "frozen) and no field's default is a corpus data descriptor (tmaeno, T11 item 3 / T12)",
+).name
+QUEUE_GIVEN_BACK = register(
+    "queue_given_back", ASSUMPTION, "the value put into the queue is one taken from it, so it carries no work"
+).name
+
+#: Why an outcome is left open after the closing rules, each with its meaning.  A placing code (the resolver's
+#: reason, :data:`PLACING_CODES`) is an open reason too where no rule closes the outcome -- but ``open``, whose
+#: outcomes are open ``may-land-elsewhere``.
+OPEN_OWN = (
+    "local-called",  # a local name or a parameter is called: what it holds is not read
+    "queue-may-carry-work",  # a value put into a queue another thread or process takes from, not one taken from it
+    "outside-start",  # start() of an object whose class is built on an outside class: its run may be the corpus's
+    "statement-not-read",  # the call runs a database statement the map does not read
+    "may-land-elsewhere",  # the call may land somewhere this reading cannot name (the placing code ``open``)
+    "handed-mode-unread",  # a callable handed to a corpus function that uses the parameter in no way the map reads
+)
+#: What an outcome raises where the resolver names no definition and gives no reason: not an open reason but a defect
+#: (tmaeno, T11), counted in the build report with the targets dropped for want of a key.
+PLACED_NOWHERE = "PlacedNowhere"
+PLACING_CODES = (
+    "outside",  # the callee is outside the corpus
+    "receiver-undeclared",  # the receiver's class is not declared
+    "forwarded-getattr",  # the receiver forwards every call through __getattr__
+    "no-method",  # the declared class has no such method
+    "getattribute-may-supply",  # the declared class has no such method, and __getattribute__ may supply one
+    # the callee is chosen at run time -- and only these forms (tmaeno, T11): a callee that is neither a name nor an
+    # attribute (a call's value, a subscript, a lambda), eval / exec / __import__, a decorator that is itself a call
+    "dynamic",
+    "name-not-function",  # the name is bound to something that is not a function here, and is no listed builtin
+    "no-init-in-corpus",  # the class built has no __init__ in the corpus
+    "by-module",  # a module its function's parameter names: read at each call of the function
+    "open",  # the call may also land somewhere this reading cannot name
+)
+OPEN_REASONS = OPEN_OWN + tuple(code for code in PLACING_CODES if code != "open")

@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import click
 
@@ -704,6 +704,25 @@ schema_root_option = click.option(
         "belongs to; without them such a column is reported, not read."
     ),
 )
+#: Step 4 of the map's rebuild, on its branch only (design p216 section 8, revision 1 P5); step 5 deletes it.
+side_by_side_option = click.option(
+    "--side-by-side-check",
+    "side_by_side",
+    is_flag=True,
+    help="(Rebuild step 4, branch only.)  Write the CallSite records and the definitions beside the reach record.",
+)
+
+
+def set_side_by_side(plugin: Any, on: bool) -> None:
+    """Set the side-by-side check on *plugin* and let fragments hold both records
+    (:func:`models.allow_side_by_side`)."""
+    if on:
+        from bamboo.codemap.core import models
+
+        models.allow_side_by_side()
+        plugin.side_by_side_check = True
+
+
 #: Shared the same way: two builds compared must have read the same record.
 instance_record_option = click.option(
     "--instance-record",
@@ -739,6 +758,7 @@ instance_record_option = click.option(
 )
 @schema_root_option
 @instance_record_option
+@side_by_side_option
 @click.option(
     "--dump",
     "dump_to",
@@ -764,6 +784,7 @@ def main(
     source_root: Optional[Path],
     schema_root: Optional[Path],
     instance_record: Optional[Path],
+    side_by_side: bool,
     dump_to: Optional[Path],
     strict: bool,
     top: int,
@@ -783,6 +804,7 @@ def main(
         plugin.prepare(source_root, schema_root, instance_record)
     except FileNotFoundError as exc:
         raise click.ClickException(str(exc)) from exc
+    set_side_by_side(plugin, side_by_side)
 
     fragment = plugin.run()
     results = gates.run_all(fragment)

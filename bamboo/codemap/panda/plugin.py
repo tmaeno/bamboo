@@ -610,6 +610,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 handed,
                 written,
             )
+            if self.side_by_side_check:
+                # After objects.attach, whose deferred runners (runner_runs_callees_sql) the reach record has.
+                lap("the reach record and its objects")
+                self._side_by_side(fragment)
+                lap("the call sites, side by side")
         lap("the records")
         # What each write gives each column it writes; the ways of the ones a guard's way ends at are read with the
         # guards'.
@@ -1566,6 +1571,41 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         return getattr(self, "_runtime_dispatch", [])
 
     # -- source discovery ------------------------------------------------- #
+
+    #: Step 4 of the rebuild, on its branch only: set by ``--side-by-side-check`` (design p216 section 8, P5).
+    side_by_side_check = False
+
+    def _side_by_side(self, fragment: MapFragment) -> None:
+        """The CallSite records and the definitions beside the reach record (:mod:`bamboo.codemap.core.callsites`), on
+        the same resolver, database reading and sends, for the side-by-side check of step 4."""
+        from bamboo.codemap.core import callsites
+        from bamboo.codemap.core.keys import Corpus
+        from bamboo.codemap.panda import closing as panda_closing
+
+        assert self._calls is not None
+        trees = {module.rel_path: module.tree for module in self._modules}
+        index = callsites.build_index(self._calls.types, {"pandacommon": Corpus("panda", "panda-common")})
+        builder = callsites.Builder(
+            self._calls,
+            index,
+            _DatabaseLeaves(self._calls),
+            panda_closing.database_rule,
+            [(site.file, site.call, node) for site, _route, node in endpoints.sent_sites(self._calls, trees)],
+            {
+                (row.owner.partition("::")[0], line): panda_closing.RUNNER_RUNS_CALLEES_SQL
+                for row in fragment.reach_graph
+                for line in row.runs_stored
+            },
+        )
+        built = builder.build()
+        fragment.call_sites.extend(callsites.site_json(one) for one in built)
+        fragment.defs.extend(callsites.def_json(one) for one in callsites.defs_in_order(index))
+        logger.info(
+            "PandaCodeMapPlugin: %d call site(s), %d definition(s), side by side; %s",
+            len(built),
+            len(index.records),
+            dict(sorted(builder.report.items())),
+        )
 
     @staticmethod
     def _resolve_roots(source_root: Optional[Path]) -> dict[str, Path]:
