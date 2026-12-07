@@ -35,9 +35,10 @@ standard library's stubs); it must sit outside every tree.
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import os
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional, Union
 
@@ -140,6 +141,15 @@ _UNREACHABLE_STATEMENT = "Statement is unreachable"
 
 #: How many misses :attr:`Types.misses` keeps for one outcome and kind of expression.
 MISSES_KEPT = 50
+#: The answers of the last runs, by the exact sources mypy read (:func:`check`; tmaeno 2026-12-07): a reader that
+#: builds its Calls again over the same texts -- the build's re-read of each module's stops, derive-strategy --
+#: reuses one run.  Only answers are kept (a :class:`Types`: spans, definitions' keys, reasons; no node of any
+#: reader's trees).  0 keeps none: the test session sets it, so a test patching the adapter is never answered from
+#: another test's run.
+MEMO_SIZE = 2
+_MEMO: OrderedDict[str, Types] = OrderedDict()
+#: ``runs`` and ``reused``: how often :func:`check` ran mypy and how often it answered from :data:`_MEMO`.
+memo_report: Counter[str] = Counter()
 
 _ANY_REASONS = {
     TypeOfAny.unannotated: "unannotated",
@@ -341,6 +351,12 @@ def check(sources: Iterable[tuple[Module, bytes]], index: DefIndex, cache_dir: O
             raise ValueError(f"two modules import as {name}: {modules[name].path}, {module.path}")
         modules[name] = module
         texts[module] = source
+    key = _memo_key(texts) if MEMO_SIZE > 0 else None
+    if key is not None and key in _MEMO:
+        _MEMO.move_to_end(key)
+        memo_report["reused"] += 1
+        return _MEMO[key]
+    memo_report["runs"] += 1
     built = build.build(
         [
             BuildSource(
@@ -367,7 +383,22 @@ def check(sources: Iterable[tuple[Module, bytes]], index: DefIndex, cache_dir: O
         reader.read_defs(modules[name], tree)
     for name, tree in read.items():
         reader.join(modules[name], tree)
-    return reader.answers()
+    answers = reader.answers()
+    if key is not None:
+        _MEMO[key] = answers
+        while len(_MEMO) > MEMO_SIZE:
+            _MEMO.popitem(last=False)
+    return answers
+
+
+def _memo_key(texts: dict[Module, bytes]) -> str:
+    """What mypy's answers depend on: its version, its options, and every module's text by its place."""
+    digest = hashlib.sha256(mypy.version.__version__.encode())
+    digest.update(repr(sorted(_options(None).snapshot().items())).encode())
+    for module in sorted(texts, key=lambda one: (one.corpus.system, one.corpus.distribution, one.path)):
+        digest.update(f"\0{module.corpus.system}/{module.corpus.distribution}/{module.path}\0".encode())
+        digest.update(hashlib.sha256(texts[module]).digest())
+    return digest.hexdigest()
 
 
 class _Reader:

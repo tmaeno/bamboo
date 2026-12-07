@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import textwrap
+from collections import OrderedDict
 
 import pytest
 
@@ -198,6 +199,55 @@ def a_call(text: str, at: str = "") -> Span:
 
 def a_expr(text: str, at: str, kind: type[ast.AST]) -> Span:
     return _span(A_PY, A_SOURCE, _line(A_SOURCE, at), text, kind)
+
+
+_MEMO_SOURCE = textwrap.dedent(
+    """\
+    class A:
+        def go(self) -> None:
+            pass
+
+
+    class B:
+        def go(self) -> None:
+            pass
+
+
+    def make() -> A:
+        return A()
+
+
+    def run() -> None:
+        make().go()
+    """
+)
+
+
+def test_check_reuses_mypy_s_answers_for_the_same_texts_and_reads_a_changed_text_again(monkeypatch):
+    """The build's cost (tmaeno 2026-12-07; the auditor's conditions 1-2): a reader that parses its own trees again
+    over the same texts -- the build's re-read of each module's stops -- is answered from one mypy run; a module whose
+    text changed (here an annotation) is read again and answered by its new text."""
+    monkeypatch.setattr(types_mypy, "MEMO_SIZE", 2)
+    monkeypatch.setattr(types_mypy, "_MEMO", OrderedDict())
+    runs: list[int] = []
+    held = types_mypy.build.build
+
+    def counted(*args, **kwargs):
+        runs.append(1)
+        return held(*args, **kwargs)
+
+    monkeypatch.setattr(types_mypy.build, "build", counted)
+    changed = _MEMO_SOURCE.replace("def make() -> A:\n    return A()", "def make() -> B:\n    return B()")
+    assert changed != _MEMO_SOURCE
+    answers = []
+    for text in (_MEMO_SOURCE, _MEMO_SOURCE, changed):
+        sources = [(A_PY, text.encode()), (INIT_PY, b"")]
+        answers.append(check(sources, read_modules(sources)))  # each reader its own index over its own trees
+    call = _span(A_PY, _MEMO_SOURCE, _line(_MEMO_SOURCE, "make().go()"), "make().go()")
+    assert len(runs) == 2
+    assert answers[1] is answers[0]
+    assert answers[0].callee_defs(call) == (_a("A.go"),)
+    assert answers[2].callee_defs(call) == (_a("B.go"),)
 
 
 def test_module_ids():
