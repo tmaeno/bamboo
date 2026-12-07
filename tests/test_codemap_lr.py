@@ -29,6 +29,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import laid, rundef, runnable, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 SHARES = "pandaserver/taskbuffer/Shares.py"
 PROXY = "pandaserver/taskbuffer/Proxy.py"
@@ -326,7 +327,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, Runnable]
                 blob_sha=blob_sha(text),
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     lines = textwrap.dedent(SOURCES[DRIVER]).splitlines()
     junctions = [

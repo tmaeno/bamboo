@@ -67,6 +67,7 @@ from bamboo.codemap.core.pathcond import (
 from bamboo.codemap.panda import (
     aftermade,
     callreturns,
+    corpora,
     deploy,
     endpoints,
     entered,
@@ -338,6 +339,15 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 "Neither pandaserver nor pandajedi found. Install the 'panda' "
                 "extra or pass an explicit source root."
             )
+        # The table naming each package's distribution, checked against what the corpus says of itself: a pin's
+        # pyproject.toml, or the installed distributions' metadata (corpora.PANDA_CORPORA).
+        disagreements = (
+            corpora.pin_disagreements(Path(source_root).expanduser().resolve())
+            if source_root is not None
+            else self._installed_disagreements(self._roots)
+        )
+        if disagreements:
+            raise ValueError(f"the corpus's distribution table disagrees with the corpus: {'; '.join(disagreements)}")
         self._version = self._resolve_version(source_root)
         self._modules, self._skipped_tests = self._parse_modules(self._roots)
         logger.info(
@@ -392,7 +402,12 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             derived_from=self._version,
             instance_record="" if self._recorded is None else self._record_stamp,
             types_from=types_mypy.STAMP if self._calls is not None else "",
-            types_missed=self._calls.missed_corpus_modules() if self._calls is not None else [],
+            distributions=corpora.distribution_stamp(corpora.panda_roots(self._roots))
+            if self._calls is not None
+            else None,
+            types_missed=self._calls.missed_corpus_modules()
+            if self._calls is not None
+            else [],
         )
         enums, enum_coverage = errorcode.extract(self._modules, self.map_id, self._version)
         fragment.value_enums.extend(enums)
@@ -1386,7 +1401,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._modules, logfile.LoggerFiles(calls, declared, inherited) if calls is not None else None
         )
         nodes: list[FunctionPrintsNode] = []
-        for found in trace.function_prints(self._roots, list(shas), calls):
+        for found in trace.function_prints(corpora.panda_roots(self._roots), list(shas), calls):
             if found.blob_sha != shas[found.file]:
                 raise RuntimeError(
                     f"{found.file} changed while the map was being built; "
@@ -1655,6 +1670,21 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                     roots[pkg] = pkg_dir
                     break
         return roots
+
+    @staticmethod
+    def _installed_disagreements(roots: dict[str, Path]) -> list[str]:
+        """Where :data:`corpora.PANDA_CORPORA` disagrees with the installed distributions' metadata: each package's
+        distribution must be among those ``importlib.metadata`` says provide it."""
+        from importlib.metadata import packages_distributions
+
+        provided = packages_distributions()
+        found = []
+        for package in sorted(roots):
+            names = sorted(name.lower().replace("_", "-") for name in provided.get(package, []))
+            expected = corpora.PANDA_CORPORA[package].distribution
+            if expected not in names:
+                found.append(f"{package} is provided by {names}; the table gives {expected}")
+        return found
 
     @staticmethod
     def _resolve_version(source_root: Optional[Path]) -> str:
@@ -2018,7 +2048,7 @@ def _stops_read_again(modules, roots, stops) -> list[str]:
         built.setdefault(stop.owner, set()).add((stop.reason, stop.detail, stop.line))
     found: list[str] = []
     for module in modules:
-        calls = Calls(Types(roots, {module.rel_path: (module.blob_sha, module.tree)}))
+        calls = Calls(Types(corpora.panda_roots(roots), {module.rel_path: (module.blob_sha, module.tree)}))
         with sql.across_calls(calls):
             for func, _cls in functions_with_owner(module.tree):
                 owner = f"{module.rel_path}::{calls_mod.def_name(func)}"

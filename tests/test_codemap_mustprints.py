@@ -33,6 +33,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import mustprints
 from bamboo.codemap.panda.plugin import _merge_junctions
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 FILE = f"{PACKAGE}/m"
@@ -102,7 +103,7 @@ def _build(
                 line_end=found.func.end_lineno,
             ),
         )
-        for found in trace.function_prints({PACKAGE: root}, [FILE])
+        for found in trace.function_prints(fixture_roots({PACKAGE: root}), [FILE])
     ]
     junctions = [
         JunctionNode(
@@ -130,7 +131,7 @@ def _build(
     calls = None
     if with_calls:
         pathcond.attach_parents(module.tree)
-        calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+        calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     mustprints.attach(junctions, nodes, [module], declared, key_froms, TABLES, calls)
     return MapFragment(
         map_id="m", derived_from="v", junctions=junctions, function_prints=nodes

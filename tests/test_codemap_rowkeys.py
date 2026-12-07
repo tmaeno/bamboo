@@ -37,6 +37,7 @@ from bamboo.codemap.panda import attribution, heldfrom, mustprints, runs, sql
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 from tests.test_codemap_mustprints import DECLARED, TABLES
 from tests.test_codemap_runs import ENTITIES
 
@@ -414,7 +415,7 @@ def _built(tmp_path: Path) -> MapFragment:
             SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=tree, source=source, blob_sha=blob_sha(text))
         )
     roots = {PACKAGE: root}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     trees = {module.rel_path: module.tree for module in modules}
     with sql.across_calls(calls):
@@ -430,7 +431,7 @@ def _built(tmp_path: Path) -> MapFragment:
                 statements=found.statements,
                 anchor=Anchor(package=PACKAGE, file=found.file, line_start=found.func.lineno, line_end=found.func.end_lineno),
             )
-            for found in trace.function_prints(roots, [module.rel_path for module in modules], calls)
+            for found in trace.function_prints(fixture_roots(roots), [module.rel_path for module in modules], calls)
         ]
         junctions = [
             JunctionNode(

@@ -9,6 +9,7 @@ import ast
 import pytest
 
 from bamboo.codemap.panda import changes
+from tests.codemap_roots import fixture_roots
 from tests.test_codemap_callfacts import PACKAGE, _with_pandautils
 
 
@@ -82,7 +83,7 @@ def _corpus(tmp_path):
     (common / "__init__.py").write_text("")
     (common / "pandautils" / "__init__.py").write_text("")
     (common / "pandautils" / "base.py").write_text(BASE)
-    calls = calls_mod.Calls(calls_mod.Types({"pkg": tmp_path / "pkg", "pandacommon": common}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": tmp_path / "pkg", "pandacommon": common}), {}))
     file = "pkg/mod.py"
     func = next(
         node for node in ast.walk(calls.types.tree(file)) if isinstance(node, ast.FunctionDef) and node.name == "reads"

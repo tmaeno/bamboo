@@ -357,6 +357,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the type checker the CallSite records' types are read with, an input of the build like derived_from; "
         "two builds compared must have read with the same one"
     ),
+    "distributions": (
+        "the distributions the build read, each with its packages and version (spec 1.5's stamp) -- an input of the "
+        "build like derived_from; a reader names keys by it"
+    ),
     "diagnostics": _REPORT,
     "enumeration_writes": _REPORT,
     "coverage": _REPORT,

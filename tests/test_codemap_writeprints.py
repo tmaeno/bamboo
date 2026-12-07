@@ -30,6 +30,7 @@ from bamboo.codemap.panda import attribution, sql
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pandaserver"
 SPEC = "pandaserver/taskbuffer/JobSpec.py"
@@ -194,7 +195,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
     KeyFroms after, the arms attached last."""
     tmp_path: Path = tmp_path_factory.mktemp("writeprints")
     modules = _modules(tmp_path)
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: tmp_path / PACKAGE})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: tmp_path / PACKAGE}))
     assert calls is not None
     key_froms: list[KeyFrom] = []
     write_prints: list[WritePrint] = []
@@ -241,7 +242,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
             statements=found.statements,
             anchor=Anchor(package=PACKAGE, file=PROXY, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({PACKAGE: tmp_path / PACKAGE}, [PROXY])
+        for found in trace.function_prints(fixture_roots({PACKAGE: tmp_path / PACKAGE}), [PROXY])
     ]
     return MapFragment(
         map_id="m",

@@ -35,6 +35,7 @@ import click
 
 from bamboo.codemap.core import pathcond, trace
 from bamboo.codemap.core.models import STOP_CONFIG, STOP_EXTERNAL, STOP_UPSTREAM
+from bamboo.codemap.panda import corpora
 from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
 from bamboo.codemap.panda.provenance import classify
 from bamboo.codemap.panda.recognizers.emit import logging_arguments
@@ -87,7 +88,7 @@ def scan(root: Path, kinds: set[str]) -> list[dict]:
             for func, _cls in pathcond.functions_with_owner(tree):
                 for node, branch, leaves in silent_ifs(func):
                     walked = trace.walk(
-                        roots,
+                        corpora.panda_roots(roots),
                         file=file,
                         owner=f"{file}::{func.name}",
                         lines=[node.lineno],

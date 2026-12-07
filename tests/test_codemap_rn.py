@@ -18,6 +18,7 @@ from bamboo.codemap.core.models import Anchor, Branch, JunctionNode
 from bamboo.codemap.panda import attribution, heldfrom, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 from tests.test_codemap_rg import RG_REL, RG_TASKS, _rg_line, _rg_modules
 
 RN_CHECK_OWNER = f"{RG_REL}::_check_task_with_unprocessed_inputs"
@@ -336,7 +337,7 @@ def _rn_chosen(text: str, tmp_path: Path) -> tuple[set[int], set[str]]:
     kinds: its ParameterFrom, read for the guard of the arm at 2269."""
     modules = _rg_modules(text, tmp_path)
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     line = _rg_line(text, RN_ARM)
     junction = JunctionNode(

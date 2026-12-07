@@ -2558,7 +2558,7 @@ def _mover_gaps(owner: str, follow: FollowUp, roots: dict) -> list[ReaderGap]:
     root = roots.get(package)
     if root is None or not relative:
         return [ReaderGap(kind=GAP_OUTSIDE, file=file)]
-    held = parsed(root / relative)
+    held = parsed(root.path / relative)
     if held is None:
         return [ReaderGap(kind=GAP_UNREADABLE, file=file)]
     source, tree = held

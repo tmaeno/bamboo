@@ -27,6 +27,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import attribution, heldfrom, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 from tests.test_codemap_heldfrom import PROXY, _build, _line
 
 SOURCES = {
@@ -516,7 +517,7 @@ def test_a_write_says_the_tests_its_statement_runs_under(tmp_path: Path) -> None
     modules = [
         SourceModule(package="pandaserver", rel_path=PROXY, tree=parsed[1], source=text, blob_sha=blob_sha(text))
     ]
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     writes: list[SetFrom] = []
     with sql.across_calls(calls):

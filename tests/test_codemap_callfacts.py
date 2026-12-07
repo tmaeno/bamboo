@@ -9,6 +9,7 @@ import pytest
 
 from bamboo.codemap.core import callfacts
 from bamboo.codemap.core import calls as calls_mod
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -157,7 +158,7 @@ _SHADOWED = (
 def test_a_builtin_function_is_read_where_no_scope_binds_its_name(tmp_path, callee, expected):
     """``list(xs)`` with a parameter ``list``, ``max`` bound in the function, ``zip`` imported, ``filter`` defined
     in the module: none is the builtin, whose facts say what its value holds of what it is handed."""
-    types = calls_mod.Types(_tree(tmp_path, mod=_SHADOWED), {})
+    types = calls_mod.Types(fixture_roots(_tree(tmp_path, mod=_SHADOWED)), {})
     file = f"{PACKAGE}/mod.py"
     func = next(
         node for node in ast.walk(types.tree(file)) if isinstance(node, ast.FunctionDef) and node.name == "reads"
@@ -231,7 +232,7 @@ def test_a_conversion_hands_one_value_on_where_the_name_is_the_builtin(tmp_path)
     """``str(int(x))``, ``float(x)`` and ``repr(x)`` are ``x`` as another type; ``format(x, spec)`` writes it as the
     spec says, and a ``str`` the function binds is not the builtin.  Read off the call's parents
     (:func:`calls.is_builtin_at`), the scopes say the same; a tree with no parents has none to read."""
-    types = calls_mod.Types(_tree(tmp_path, mod=_CONVERTS), {})
+    types = calls_mod.Types(fixture_roots(_tree(tmp_path, mod=_CONVERTS)), {})
     file = f"{PACKAGE}/mod.py"
     got = {}
     for func in ast.walk(types.tree(file)):
@@ -343,7 +344,7 @@ def test_a_call_is_read_in_one_order(tmp_path, callee, kind, assumption):
     a library class's object because the corpus declares a parameter so -- ``json.loads(text)`` reads the same and is
     not.  A library object's method is what callfacts states of it (``WeightedLists.add``), else it keeps all it is
     handed (``LockPool.get``), an assumption."""
-    calls = calls_mod.Calls(calls_mod.Types(_tree(tmp_path, mod=_MODULE), {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots(_tree(tmp_path, mod=_MODULE)), {}))
     file = f"{PACKAGE}/mod.py"
     func = next(
         node for node in ast.walk(calls.types.tree(file)) if isinstance(node, ast.FunctionDef) and node.name == "reads"
@@ -409,7 +410,7 @@ def _with_pandautils(tmp_path: Path) -> calls_mod.Calls:
     (common / "__init__.py").write_text("")
     for name, text in _PANDAUTILS.items():
         (common / "pandautils" / f"{name}.py").write_text(text)
-    return calls_mod.Calls(calls_mod.Types({**roots, "pandacommon": common}, {}))
+    return calls_mod.Calls(calls_mod.Types(fixture_roots({**roots, "pandacommon": common}), {}))
 
 
 @pytest.mark.parametrize(
@@ -526,7 +527,7 @@ def test_a_pandacommon_module_the_corpus_does_not_read_is_outside_as_before(tmp_
                 (common / "pandalogger" / "PandaLogger.py").write_text(_PANDA_LOGGER)
                 (common / "pandalogger" / "logger_utils.py").write_text(_LOGGER_UTILS)
             roots = {**roots, "pandacommon": common}
-        calls = calls_mod.Calls(calls_mod.Types(roots, {}))
+        calls = calls_mod.Calls(calls_mod.Types(fixture_roots(roots), {}))
         file = f"{PACKAGE}/mod.py"
         func = next(
             node
@@ -554,7 +555,7 @@ def test_a_pandacommon_module_the_corpus_does_not_read_is_outside_as_before(tmp_
 def test_a_text_s_method_keeps_nothing_it_is_handed(tmp_path, callee):
     """A text's method makes a new text: ``', '.join(v)`` keeps nothing of ``v``, on a literal, a formatted text or a
     name every value of which is a text -- the scalars reach reads as holding nothing too (``SCALARS``)."""
-    calls = calls_mod.Calls(calls_mod.Types(_tree(tmp_path, mod=_MODULE), {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots(_tree(tmp_path, mod=_MODULE)), {}))
     file = f"{PACKAGE}/mod.py"
     func = next(
         node for node in ast.walk(calls.types.tree(file)) if isinstance(node, ast.FunctionDef) and node.name == "reads"
@@ -814,7 +815,7 @@ def test_a_call_changing_something_beside_the_tables_is_read_off_the_imports(tmp
     """A file written, made or removed -- ``open`` by its mode, or a mode not read --, a process started, a call into a
     package another system's client is in; not a file read, a path joined, nor an exception of that package made to
     be raised (``raise CannotAuthenticate(...)`` reaches no system)."""
-    types = calls_mod.Types(_tree(tmp_path, mod=_CHANGING), {})
+    types = calls_mod.Types(fixture_roots(_tree(tmp_path, mod=_CHANGING)), {})
     file = f"{PACKAGE}/mod.py"
     func = next(
         node for node in ast.walk(types.tree(file)) if isinstance(node, ast.FunctionDef) and node.name == "changes"
@@ -905,7 +906,7 @@ def shadowed(job, object):
 def test_object_getattribute_on_the_class_is_read_as_getattr_where_object_is_the_builtin(tmp_path):
     """``object.__getattribute__(job, "PandaID")`` (a spec's ``addFile``) takes an attribute off what it is handed, as
     ``getattr`` does; with ``object`` a parameter it is that object's method, not said."""
-    types = calls_mod.Types(_tree(tmp_path, mod=_OBJECT_GETATTRIBUTE), {})
+    types = calls_mod.Types(fixture_roots(_tree(tmp_path, mod=_OBJECT_GETATTRIBUTE)), {})
     file = f"{PACKAGE}/mod.py"
     for name, expected in (("reads", callfacts.ATTRIBUTE), ("shadowed", None)):
         func = next(
@@ -938,7 +939,7 @@ def test_a_builtin_class_s_method_read_off_the_class_is_its_slot_which_python_sa
     of the type takes the object it runs on first and may change it, but where it reads (``object.__getattribute__``,
     ``dict.get``); a class's or a static method (``object.__new__``, ``dict.fromkeys``) takes none.  With ``dict`` a
     parameter it is no slot."""
-    types = calls_mod.Types(_tree(tmp_path, mod=_SLOTS), {})
+    types = calls_mod.Types(fixture_roots(_tree(tmp_path, mod=_SLOTS)), {})
     file = f"{PACKAGE}/mod.py"
     functions = {node.name: node for node in ast.walk(types.tree(file)) if isinstance(node, ast.FunctionDef)}
     found = {

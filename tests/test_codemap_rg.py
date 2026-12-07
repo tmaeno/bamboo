@@ -27,6 +27,7 @@ from bamboo.codemap.panda import attribution, fills, heldfrom, sql, sqltext
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 
 RG_REL = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
 RG_OWNER = f"{RG_REL}::_read_task_with_unprocessed_inputs"
@@ -676,7 +677,7 @@ def test_an_atom_on_a_row_fetched_after_two_reads_names_both_sites(tmp_path: Pat
     from the rows of 2115's or 2119's select, so it names both (``reads``), and no one site (``read``)."""
     modules = _rg_modules(RG_TASKS, tmp_path)
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     line = _rg_line(RG_TASKS, 'var_map[":newLockedBy"] = pid  # RG_ARM')
     junction = JunctionNode(
@@ -724,7 +725,7 @@ def test_a_local_filled_by_a_fetch_after_two_reads_is_filled_by_each_read_s_text
     fill reads both runs' texts (:func:`fills.row_fills`, which the querier asks at run time), not the else's alone."""
     modules = _rg_modules(RG_TASKS, tmp_path)
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     tree = next(module.tree for module in modules if module.rel_path == RG_REL)
     pathcond.attach_parents(tree)
@@ -744,7 +745,7 @@ def test_a_packed_object_is_tied_only_by_the_binds_every_read_s_row_is_asked_by(
     status=:statusInDB``, and only 2119's ``lockedBy=:newLockedBy`` -- so the object's jediTaskID and status are tied
     to those binds' values, and its lockedBy to none (it was ``pid``, from the else's select alone)."""
     modules = _rg_modules(RG_TASKS, tmp_path)
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     tables = [EntityNode(name="jedi_tasks", map_id="m", derived_from="v", spec_class="JediTaskSpec", tables=["JEDI_Tasks"])]
     with sql.across_calls(calls):
@@ -1611,7 +1612,7 @@ def _rg_consumers(tmp_path: Path, junctions: list[JunctionNode]):
         modules.append(
             SourceModule(package="pandaserver", rel_path=rel, tree=parsed[1], source=source, blob_sha=blob_sha(source))
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     with sql.across_calls(calls), sqltext.with_schema(RG_SCHEMA, {}, {}):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))

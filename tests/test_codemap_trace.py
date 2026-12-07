@@ -33,6 +33,7 @@ from bamboo.codemap.core.models import (
     Handover,
 )
 from bamboo.codemap.panda import provenance
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pandajedi"
 
@@ -50,7 +51,7 @@ def _walked(roots, *, file, owner, lines, **kwargs):
     # against the one it had, and say so here once.
     kwargs.setdefault("reaching", False)
     return trace_mod.walk(
-        roots,
+        fixture_roots(roots),
         file=f"{PACKAGE}/{file}",
         owner=f"{PACKAGE}/{file}::{owner}",
         lines=lines,
@@ -307,7 +308,7 @@ def test_the_note_names_every_budget_that_ran_out_on_each_side(tmp_path):
     """``setCloudToTasks_JEDI``'s walk ran out of depth beyond the function
     and then of steps; a note naming the first hid the steps it left out."""
     roots = _tree(tmp_path, feeder=KNIGHT)
-    walk = trace_mod._Walk(roots, provenance.classify, trace_mod.Budget())
+    walk = trace_mod._Walk(fixture_roots(roots), provenance.classify, trace_mod.Budget())
     walk._exhausted("depth")
     assert walk.note == "the walk's depth budget ran out; what follows is part of the answer"
     walk.crossing = True
@@ -524,7 +525,7 @@ class Worker:
     ]
     # One walk entering both: the second ``__init__`` asked for, by line and
     # as a sibling, is not handed the first one's frame.
-    walk = trace_mod._Walk(roots, provenance.classify, trace_mod.Budget())
+    walk = trace_mod._Walk(fixture_roots(roots), provenance.classify, trace_mod.Budget())
     file = f"{PACKAGE}/threads"
     locked = walk.frame(file, f"{file}::__init__", line=3)
     working = walk.frame(file, f"{file}::__init__", line=11)
@@ -1004,7 +1005,7 @@ class Proxy:
 ''',
     )
 
-    (found,) = trace_mod.function_prints(roots, [f"{PACKAGE}/proxy"])
+    (found,) = trace_mod.function_prints(fixture_roots(roots), [f"{PACKAGE}/proxy"])
     ((row,),) = [statement.rows for statement in found.statements]
 
     line = "UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE a=:cr_a AND b=:cr_b  /* Proxy.update */"
@@ -1037,7 +1038,7 @@ class Proxy:
 ''',
     )
 
-    (found,) = trace_mod.function_prints(roots, [f"{PACKAGE}/proxy"])
+    (found,) = trace_mod.function_prints(fixture_roots(roots), [f"{PACKAGE}/proxy"])
     rows = [row for statement in found.statements for row in statement.rows]
     prints = {hole.expression: hole.prints for row in rows for hole in row.holes}
 
@@ -1329,8 +1330,8 @@ class Sweeper:
     )
     seen = {"file": f"{PACKAGE}/sweeper", "owner": f"{PACKAGE}/sweeper::run"}
 
-    early = trace_mod.exit_guard(roots, line=6, **seen)
-    skipped = trace_mod.exit_guard(roots, line=11, **seen)
+    early = trace_mod.exit_guard(fixture_roots(roots), line=6, **seen)
+    skipped = trace_mod.exit_guard(fixture_roots(roots), line=11, **seen)
 
     # Decided at the ``if``, and the block is the two lines it guards.
     assert early == (4, 5, 6)
@@ -1388,7 +1389,7 @@ class Sweeper:
     )
 
     guard = trace_mod.exit_guard(
-        roots, file=f"{PACKAGE}/sweeper", owner=f"{PACKAGE}/sweeper::run", line=7
+        fixture_roots(roots), file=f"{PACKAGE}/sweeper", owner=f"{PACKAGE}/sweeper::run", line=7
     )
 
     assert guard == (7, 8, 9)
@@ -1708,7 +1709,7 @@ class Freezer:
 ''',
     )
 
-    found = {one.owner: one for one in trace_mod.function_prints(roots, [f"{PACKAGE}/daemon"])}
+    found = {one.owner: one for one in trace_mod.function_prints(fixture_roots(roots), [f"{PACKAGE}/daemon"])}
 
     closer = f"{PACKAGE}/daemon::Closer.run"
     assert sorted(found) == [closer, f"{PACKAGE}/daemon::Freezer.run", f"{PACKAGE}/daemon::Freezer.run.warn"]
@@ -1796,7 +1797,7 @@ if __name__ == "__main__":
 ''',
     )
 
-    found = {one.owner: one for one in trace_mod.function_prints(roots, [f"{PACKAGE}/master"])}
+    found = {one.owner: one for one in trace_mod.function_prints(fixture_roots(roots), [f"{PACKAGE}/master"])}
 
     run, inner, module = (f"{PACKAGE}/master::{name}" for name in ("run", "nested.inner", "<module>"))
     assert sorted(found) == sorted([module, run, inner])
@@ -2791,7 +2792,7 @@ def test_a_site_mapper_is_known_by_what_it_is_declared_to_be(tmp_path, method, l
     )
 
     walked = trace_mod.walk(
-        roots,
+        fixture_roots(roots),
         reaching=False,
         file="pandaserver/dataservice/plugin.py",
         owner=f"pandaserver/dataservice/plugin.py::Plugin.{method}",
@@ -2810,7 +2811,7 @@ def test_a_class_that_is_only_named_like_the_interface_is_not_it(tmp_path):
     roots = _server(tmp_path, **{"daemons/other.py": _LOOKALIKE})
 
     walked = trace_mod.walk(
-        roots,
+        fixture_roots(roots),
         reaching=False,
         file="pandaserver/daemons/other.py",
         owner="pandaserver/daemons/other.py::Other.run",
@@ -3221,7 +3222,7 @@ def f(self, task_id, log):
 
     for line in (3, 4):
         walked = trace_mod.walk_from_print(
-            roots, file=f"{PACKAGE}/m", line=line, classify=provenance.classify
+            fixture_roots(roots), file=f"{PACKAGE}/m", line=line, classify=provenance.classify
         )
         kinds = [(step.kind, step.name or step.value) for step in walked.steps]
         assert kinds[0][0] == models.TRACE_PRINT
@@ -3239,7 +3240,7 @@ def f(job, log):
 ''',
     )
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m", line=2)
+    walked = trace_mod.walk_from_print(fixture_roots(roots), file=f"{PACKAGE}/m", line=2)
 
     assert walked.steps == []
     assert walked.note == "no logging call prints what is on this line"
@@ -3249,7 +3250,7 @@ def test_a_print_line_from_another_tree_is_refused(tmp_path):
     roots = _tree(tmp_path, m='def f(log):\n    log.info("done here")\n')
 
     walked = trace_mod.walk_from_print(
-        roots, file=f"{PACKAGE}/m", line=2, expected_sha="0" * 40
+        fixture_roots(roots), file=f"{PACKAGE}/m", line=2, expected_sha="0" * 40
     )
 
     assert walked.steps == []
@@ -3292,7 +3293,12 @@ class Outer:
         },
     )
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/store.py", line=3, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/store.py",
+        line=3,
+        classify=provenance.classify,
+    )
 
     said = [(step.kind, step.name, step.value, step.detail) for step in walked.steps]
     assert (TRACE_HANDOVER, "value", "v", "passed to save here") in said
@@ -3306,7 +3312,7 @@ class Outer:
 
 def _walked_in(roots, file, owner, lines, **kwargs):
     return trace_mod.walk(
-        roots,
+        fixture_roots(roots),
         file=f"{PACKAGE}/{file}",
         owner=f"{PACKAGE}/{file}::{owner}",
         lines=lines,
@@ -3622,7 +3628,7 @@ def register(self, files):
     )
 
     walked = trace_mod.walk(
-        roots,
+        fixture_roots(roots),
         reaching=False,
         file="pandaserver/dataservice/plugin.py",
         owner="pandaserver/dataservice/plugin.py::register",
@@ -3662,7 +3668,7 @@ def run(self, jediTaskID, log):
     )
 
     walked = trace_mod.walk_from_print(
-        roots, file="pandaserver/daemons/commando.py", line=3, classify=provenance.classify
+        fixture_roots(roots), file="pandaserver/daemons/commando.py", line=3, classify=provenance.classify
     )
 
     (step,) = [s for s in walked.steps if s.name == "pandaIDs"]
@@ -3723,7 +3729,7 @@ class DBProxy:
     )
 
     walked = trace_mod.walk_from_print(
-        roots, file="pandaserver/daemons/finisher.py", line=line, classify=provenance.classify
+        fixture_roots(roots), file="pandaserver/daemons/finisher.py", line=line, classify=provenance.classify
     )
 
     (step,) = [s for s in walked.steps if s.name == "pandaIDs"]
@@ -4132,7 +4138,9 @@ class Watcher:
     )
 
     (found,) = [
-        one for one in trace_mod.function_prints(roots, [f"{PACKAGE}/m"]) if one.owner.endswith("Watcher.run")
+        one
+        for one in trace_mod.function_prints(fixture_roots(roots), [f"{PACKAGE}/m"])
+        if one.owner.endswith("Watcher.run")
     ]
     rows = {
         row.text: (row.prefix, row.prefix_hole)
@@ -4210,7 +4218,7 @@ def start():
 
     rows = {
         row.text: (row.prefix, row.prefix_hole, [hole.expression for hole in row.prefix_holes])
-        for found in trace_mod.function_prints(roots, [f"{PACKAGE}/m.py"])
+        for found in trace_mod.function_prints(fixture_roots(roots), [f"{PACKAGE}/m.py"])
         for statement in found.statements
         for row in statement.rows
     }
@@ -4256,7 +4264,7 @@ def f(task):
 ''',
     )
 
-    walked = trace_mod.walk_from_line(roots, file=f"{PACKAGE}/m", line=5, classify=provenance.classify)
+    walked = trace_mod.walk_from_line(fixture_roots(roots), file=f"{PACKAGE}/m", line=5, classify=provenance.classify)
     said = _said(walked)
 
     assert ("return", "ram()", "ram", 2, "max(task.ramCount, 2000)") in said
@@ -4399,7 +4407,12 @@ def test_a_constructor_parameter_is_answered_by_what_built_the_object_the_walk_c
     knight = "    def start(self):\n        fetched = fetch()\n        box = Box(fetched)\n        Worker(box)\n"
     roots = _tree(tmp_path, **{"m.py": _boxes(knight)})
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m.py", line=19, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/m.py",
+        line=19,
+        classify=provenance.classify,
+    )
 
     (stopped,) = [s for s in walked.steps if s.name == "items" and s.kind == TRACE_UNBOUND]
     assert stopped.detail == (
@@ -4444,7 +4457,12 @@ def other(i):
         },
     )
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m.py", line=15, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/m.py",
+        line=15,
+        classify=provenance.classify,
+    )
 
     (stopped,) = [s for s in walked.steps if s.name == "items" and s.kind == TRACE_UNBOUND]
     assert stopped.owner == f"{PACKAGE}/base.py::put"
@@ -4510,7 +4528,12 @@ def test_a_base_constructor_is_answered_by_the_chain_from_the_class_that_read_th
     """``AdderAtlasPlugin`` reads ``self.job``; ``AdderDummyPlugin``'s chain to the base builds another object."""
     roots = _tree(tmp_path, **_plugins())
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/runner.py", line=7, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/runner.py",
+        line=7,
+        classify=provenance.classify,
+    )
 
     assert _job_steps(walked) == [
         (
@@ -4530,10 +4553,13 @@ def test_a_base_constructor_is_answered_by_the_chain_from_the_class_that_read_th
 def test_a_base_constructor_asked_from_two_classes_follows_each_ones_chain(tmp_path):
     """Asked from both at once, the stop names both; asked from the second later, its chain is followed then."""
     together = trace_mod.walk_from_print(
-        _tree(tmp_path / "together", **_plugins()), file=f"{PACKAGE}/runner.py", line=13, classify=provenance.classify
+        fixture_roots(_tree(tmp_path / "together", **_plugins())),
+        file=f"{PACKAGE}/runner.py",
+        line=13,
+        classify=provenance.classify,
     )
     later = trace_mod.walk_from_print(
-        _tree(tmp_path / "later", **_plugins(deeper=True)), file=f"{PACKAGE}/runner.py", line=13,
+        fixture_roots(_tree(tmp_path / "later", **_plugins(deeper=True))), file=f"{PACKAGE}/runner.py", line=13,
         classify=provenance.classify,
     )
 
@@ -4562,7 +4588,12 @@ def test_a_construction_handed_a_constant_builds_nothing_the_walk_came_in_on(tmp
     )
     roots = _tree(tmp_path, **{"m.py": _boxes(knight)})
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m.py", line=19, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/m.py",
+        line=19,
+        classify=provenance.classify,
+    )
 
     assert _built_handovers(walked) == [("start", "fetch()")]
 
@@ -4572,7 +4603,12 @@ def test_an_object_whose_construction_is_not_found_keeps_every_call(tmp_path):
     knight = "    def start(self):\n        box = make_box()\n        Worker(box)\n"
     roots = _tree(tmp_path, **{"m.py": _boxes(knight)})
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m.py", line=19, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/m.py",
+        line=19,
+        classify=provenance.classify,
+    )
 
     (stopped,) = [s for s in walked.steps if s.name == "items" and s.kind == TRACE_UNBOUND]
     assert stopped.detail == "a parameter; 9 calls are placed at __init__, too many to follow"
@@ -4600,7 +4636,12 @@ def test_every_object_the_walk_came_in_on_has_its_construction_followed(tmp_path
     )
     roots = _tree(tmp_path, **{"m.py": _boxes(knight, worker)})
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m.py", line=20, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/m.py",
+        line=20,
+        classify=provenance.classify,
+    )
 
     assert _built_handovers(walked) == [("start", "extra()"), ("start", "fetch()")]
 
@@ -4621,7 +4662,12 @@ def test_another_object_whose_construction_is_not_found_is_said_and_not_followed
     )
     roots = _tree(tmp_path, **{"m.py": _boxes(knight, worker)})
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m.py", line=20, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/m.py",
+        line=20,
+        classify=provenance.classify,
+    )
 
     (stopped,) = [s for s in walked.steps if s.name == "items" and s.kind == TRACE_UNBOUND]
     assert stopped.detail == (
@@ -4683,7 +4729,12 @@ def test_a_setter_called_on_another_object_is_not_walked(tmp_path):
     knight = "    def start(self):\n        box = Box([])\n        box.add(fetch())\n        Worker(box)\n"
     roots = _tree(tmp_path, **{"m.py": _filled(knight, _JUNK)})
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m.py", line=20, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/m.py",
+        line=20,
+        classify=provenance.classify,
+    )
 
     assert _added(walked) == [("start", "box.add(fetch())"), ("start", "fetch()")]
     (handed,) = [s for s in walked.steps if s.kind == TRACE_HANDOVER and s.name == "self.items"]
@@ -4702,7 +4753,12 @@ def test_a_setter_called_on_self_is_kept(tmp_path):
     knight = "    def start(self):\n        box = Box([])\n        Worker(box)\n"
     roots = _tree(tmp_path, **{"m.py": _filled(knight, _JUNK, box)})
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m.py", line=23, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/m.py",
+        line=23,
+        classify=provenance.classify,
+    )
 
     assert _added(walked) == [("refill", "more()"), ("refill", "self.add(more())")]
 
@@ -4713,7 +4769,12 @@ def test_a_setter_never_called_on_the_object_says_so(tmp_path):
     knight = "    def start(self):\n        box = Box([])\n        Worker(box)\n"
     roots = _tree(tmp_path, **{"m.py": _filled(knight, _JUNK)})
 
-    walked = trace_mod.walk_from_print(roots, file=f"{PACKAGE}/m.py", line=20, classify=provenance.classify)
+    walked = trace_mod.walk_from_print(
+        fixture_roots(roots),
+        file=f"{PACKAGE}/m.py",
+        line=20,
+        classify=provenance.classify,
+    )
 
     assert _added(walked) == []
     (stopped,) = [s for s in walked.steps if s.name == "item" and s.kind == TRACE_UNBOUND]
@@ -4729,7 +4790,7 @@ def test_where_an_object_was_built_does_not_depend_on_the_walks_budget(tmp_path)
     knight = "    def start(self):\n        box = Box(fetch())\n        Worker(box)\n"
     roots = _tree(tmp_path, **{"m.py": _boxes(knight)})
     file = f"{PACKAGE}/m.py"
-    walk = trace_mod._Walk(roots, provenance.classify, trace_mod.Budget(files=0))
+    walk = trace_mod._Walk(fixture_roots(roots), provenance.classify, trace_mod.Budget(files=0))
     tree = walk.types.tree(file)
     run = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "run")
 
@@ -4770,7 +4831,7 @@ class Plugin:
     )
 
     walked = trace_mod.walk(
-        roots,
+        fixture_roots(roots),
         file="pandaserver/dataservice/plugin.py",
         owner="pandaserver/dataservice/plugin.py::run",
         lines=[10],
@@ -5066,7 +5127,7 @@ class Commando:
     )
 
     walked = trace_mod.walk_from_print(
-        roots, file="pandaserver/daemons/commando.py", line=12, classify=provenance.classify
+        fixture_roots(roots), file="pandaserver/daemons/commando.py", line=12, classify=provenance.classify
     )
 
     said = {s.name: s.detail for s in walked.steps if s.terminal == models.STOP_UPSTREAM}
@@ -5231,7 +5292,7 @@ class Commando:
     )
 
     walked = trace_mod.walk_from_print(
-        roots, file="pandaserver/daemons/commando.py", line=17, classify=provenance.classify
+        fixture_roots(roots), file="pandaserver/daemons/commando.py", line=17, classify=provenance.classify
     )
 
     said = {s.name: s.detail for s in walked.steps if s.terminal == models.STOP_UPSTREAM}
@@ -5309,7 +5370,7 @@ def build():
 
 def _asker_in(roots, file, owner, lines, **kwargs):
     return trace_mod.Asker(
-        roots,
+        fixture_roots(roots),
         file=f"{PACKAGE}/{file}",
         owner=f"{PACKAGE}/{file}::{owner}",
         lines=lines,

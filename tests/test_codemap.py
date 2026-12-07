@@ -94,6 +94,7 @@ from bamboo.codemap.panda.recognizers import (
 )
 from bamboo.models.graph_element import NodeType
 from bamboo.scripts import check_map, diff_map
+from tests.codemap_roots import fixture_roots, write_pin_pyproject
 
 MAP_ID = "panda"
 VERSION = "panda-server-source 1.0.2"
@@ -6597,7 +6598,7 @@ def _corpus_calls(modules):
     from pathlib import Path
 
     roots = {package: Path("/nonexistent") / package for package in ("pandaserver", "pandajedi")}
-    return sqlwrite.corpus_calls(modules, roots)
+    return sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
 
 def _with_calls(modules):
@@ -11921,7 +11922,7 @@ def _crossed(tmp_path, source, junctions, *, others=()):
     nodes = sqlwrite.read_site_nodes(
         sqlwrite.read_side(modules, attributor).statements, MAP_ID, VERSION
     )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     with sql.across_calls(calls):
         record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
         census = sqlwrite.attach_crossings(
@@ -12136,7 +12137,7 @@ def test_a_crossing_takes_the_values_its_own_routes_select(tmp_path, broker, gen
         modules.append(_module(text, rel))
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
     attributor.learn_table_classes(modules)
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     with sql.across_calls(calls):
         nodes = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)
         record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
@@ -12202,7 +12203,7 @@ def test_an_answer_holds_the_rows_the_function_an_object_was_built_with_returned
         modules.append(_module(text, rel))
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
     attributor.learn_table_classes(modules)
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     asked = frozenset({"pandaserver/api.py::get_status", "pandaserver/api.py::kill"})
     returned: dict = {}
     with sql.across_calls(calls):
@@ -12254,7 +12255,7 @@ def test_an_answer_takes_no_return_the_endpoint_s_constants_rule_out(tmp_path):
         modules.append(_module(text, rel))
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
     attributor.learn_table_classes(modules)
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     owner = "pandaserver/api/v1/task_api.py::details"
     returned: dict = {}
     with sql.across_calls(calls):
@@ -12346,7 +12347,7 @@ def test_an_answer_says_which_columns_of_a_read_reach_it_and_a_statement_with_it
         modules.append(_module(text, rel))
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
     attributor.learn_table_classes(modules)
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     api_file = "pandaserver/api/v1/task_api.py"
     asked = frozenset(f"{api_file}::{name}" for name in ("status", "row", "count", "params"))
     returned: dict = {}
@@ -17172,6 +17173,7 @@ def test_a_functions_prints_name_the_files_its_module_writes_to(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     plugin = PandaCodeMapPlugin()
+    write_pin_pyproject(tmp_path)  # the build checks its distribution table against the pin
     plugin.prepare(tmp_path)
 
     found = {node.owner: node.log_files for node in plugin._function_prints()}
@@ -17210,6 +17212,7 @@ def test_a_print_has_no_logger_s_file_and_a_module_s_body_is_a_node_both_reading
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source)
     plugin = PandaCodeMapPlugin()
+    write_pin_pyproject(tmp_path)  # the build checks its distribution table against the pin
     plugin.prepare(tmp_path)
 
     nodes = {node.owner: node for node in plugin._function_prints()}
@@ -17246,8 +17249,9 @@ def _landed(tmp_path, sources: dict[str, str]) -> dict[str, list[tuple[int, list
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(text))
     plugin = PandaCodeMapPlugin()
+    write_pin_pyproject(tmp_path)  # the build checks its distribution table against the pin
     plugin.prepare(tmp_path)
-    plugin._calls = sqlwrite.corpus_calls(plugin._modules, plugin._roots)
+    plugin._calls = sqlwrite.corpus_calls(plugin._modules, fixture_roots(plugin._roots))
     return {
         node.owner: [(s.line, s.log_files, s.log_files_basis) for s in node.statements]
         for node in plugin._function_prints()
@@ -20696,7 +20700,7 @@ def _keyed_extract(tmp_path, source: str):
         modules.append(_module(text, rel))
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
     attributor.learn_table_classes(modules)
-    with sql.across_calls(sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})):
+    with sql.across_calls(sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))):
         _s, junctions, _c, _u, _d, _x, stops = sqlwrite.extract(modules, MAP_ID, VERSION, attributor)
     written = {
         j.subject: {(b.outcome, b.line) for b in j.branches} for j in junctions if j.owner.endswith("updateJobStatus")
@@ -20879,7 +20883,7 @@ def test_a_function_running_its_own_parameter_as_the_statement_is_a_runner_read_
     }
 
     assert set(sql.runners()) == {"execute", "executemany", "querySQL", "querySQLS"}
-    with sql.across_calls(sqlwrite.corpus_calls([module], {"pandaserver": root})):
+    with sql.across_calls(sqlwrite.corpus_calls([module], fixture_roots({"pandaserver": root}))):
         runners = sql.runners()
         (site_info,) = sql.executions(functions["TaskBuffer.getSiteInfo"])
         (clean,) = sql.executions(functions["TaskBuffer.clean"])
@@ -21005,7 +21009,12 @@ def _keyed_corpus(tmp_path, files: dict[str, str]):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         modules.append(_module(text, rel))
-    calls = sqlwrite.corpus_calls(modules, {top: tmp_path / top for top in {rel.split("/")[0] for rel in files}})
+    calls = sqlwrite.corpus_calls(
+        modules,
+        fixture_roots(
+            {top: tmp_path / top for top in {rel.split("/")[0] for rel in files}}
+        ),
+    )
     with sql.across_calls(calls):
         record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
     return modules, calls, record
@@ -22761,7 +22770,7 @@ def test_a_row_put_into_a_map_read_after_the_loop_is_handed_on_with_the_prints_e
             statements=found.statements,
             anchor=Anchor(package="pandaserver", file=found.file, line_start=found.func.lineno),
         )
-        for found in trace.function_prints({"pandaserver": tmp_path / "pandaserver"}, [rel])
+        for found in trace.function_prints(fixture_roots({"pandaserver": tmp_path / "pandaserver"}), [rel])
     ]
     assert sqlwrite.attach_hand_on_prints(sites, prints, modules) == 1
     lines = _HANDED_INTO.split("\n")
@@ -22859,7 +22868,7 @@ def test_a_statement_says_each_loop_over_its_rows_and_the_prints_of_a_list_holdi
             statements=found.statements,
             anchor=Anchor(package="pandaserver", file=found.file, line_start=found.func.lineno),
         )
-        for found in trace.function_prints({"pandaserver": tmp_path / "pandaserver"}, [rel])
+        for found in trace.function_prints(fixture_roots({"pandaserver": tmp_path / "pandaserver"}), [rel])
     ]
     assert sqlwrite.attach_list_prints(sites, prints, modules) == 1
     lines = _LISTED.split("\n")
@@ -25846,7 +25855,7 @@ def test_a_log_file_is_written_by_the_services_whose_processes_import_its_logger
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     roots = {package: _Path(tmp_path / package) for package in ("pandaserver", "pandajedi")}
-    types = calls_mod.Types(roots, {})
+    types = calls_mod.Types(fixture_roots(roots), {})
     modules = [_module(text, rel) for rel, text in sources.items()]
     declared = logfile.declared_files(modules)
 

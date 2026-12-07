@@ -34,6 +34,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import fieldsgiven, heldfrom, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 SPEC = "pandaserver/taskbuffer/JediTaskSpec.py"
 JOB = "pandaserver/taskbuffer/JobSpec.py"
@@ -249,7 +250,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
             )
         )
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     junctions = [
         JunctionNode(

@@ -25,6 +25,7 @@ from bamboo.codemap.panda import attribution, endpoints, sql, sqltext
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pandaserver"
 
@@ -211,7 +212,7 @@ def _build(
     for folder in ("", "server", "api", "api/v1", "taskbuffer", "asyncprocess"):
         (root / folder).mkdir(parents=True, exist_ok=True)
         (root / folder / "__init__.py").write_text("")
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))
     peeked, archived, listed = (
         _site("P", "jobsActive4", f"{PACKAGE}/taskbuffer/elsewhere.py:9"),
         _site("A", "ATLAS_PANDAARCH.jobsArchived", f"{PACKAGE}/taskbuffer/proxy.py:3"),

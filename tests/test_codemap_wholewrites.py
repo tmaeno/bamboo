@@ -17,6 +17,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import sql, wholewrites
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -129,7 +130,7 @@ def test_a_changed_attributes_write_says_what_each_way_sets_on_its_object_before
     modules = [
         SourceModule(package=PACKAGE, rel_path="pkg/dc.py", tree=tree, source=CAROUSEL, blob_sha=blob_sha(CAROUSEL))
     ]
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))
     written = SetFrom(
         # As the build names a SetFrom's owner, as a junction's: the file and the function's name alone.
         owner="pkg/dc.py::update_request",

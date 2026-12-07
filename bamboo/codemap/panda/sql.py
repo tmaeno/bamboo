@@ -2747,6 +2747,7 @@ def _corpus_calls(path: Path, tree: ast.Module) -> Optional["Calls"]:
     """
     from bamboo.codemap.core.calls import Calls, Types, parsed
     from bamboo.codemap.core.gitsource import blob_sha
+    from bamboo.codemap.panda import corpora
     from bamboo.codemap.panda.plugin import PACKAGES
 
     package = next((one for one in path.parents if one.name in PACKAGES), None)
@@ -2756,7 +2757,7 @@ def _corpus_calls(path: Path, tree: ast.Module) -> Optional["Calls"]:
     held = _CORPUS_CALLS.get(str(corpus))
     walked_tree = held.types.walked.get(str(path.relative_to(corpus)), (None, tree))[1] if held else None
     if held is None or walked_tree is not tree:
-        roots = {name: corpus / name for name in PACKAGES if (corpus / name).is_dir()}
+        roots = corpora.panda_roots({name: corpus / name for name in PACKAGES if (corpus / name).is_dir()})
         walked = {}
         for file in Types(roots, {}).corpus_files():
             read = parsed(corpus / file)

@@ -26,6 +26,7 @@ from bamboo.codemap.panda.recognizers.sqlwrite import (
     paths_under,
     unspelled_path,
 )
+from tests.codemap_roots import fixture_roots
 
 SHAPES = {
     "a link written before the rows arrived": """
@@ -368,7 +369,7 @@ def test_a_write_holds_the_rows_where_some_run_brings_them(title, line, unread_k
     lines = text.splitlines()
     statements = {node.lineno: node for node in ast.walk(tree) if isinstance(node, ast.stmt)}
     rows = [statements[n] for n, text_line in enumerate(lines, 1) if text_line.rstrip().endswith("# rows")]
-    reading = _Reading(Calls(Types({}, {})), set(), reach.ReachGraph([]), unread_kept)
+    reading = _Reading(Calls(Types(fixture_roots({}), {})), set(), reach.ReachGraph([]), unread_kept)
     carry = _PathCarry(reading, "f.py", tree.body[0], start=rows)
 
     use = statements[line]
@@ -431,7 +432,7 @@ def _carry(text: str) -> tuple[ast.AST, _PathCarry]:
     lines = textwrap.dedent(text).splitlines()
     statements = {node.lineno: node for node in ast.walk(tree) if isinstance(node, ast.stmt)}
     rows = [statements[n] for n, line in enumerate(lines, 1) if line.rstrip().endswith("# rows")]
-    reading = _Reading(Calls(Types({}, {})), set(), reach.ReachGraph([]), True)
+    reading = _Reading(Calls(Types(fixture_roots({}), {})), set(), reach.ReachGraph([]), True)
     return tree, _PathCarry(reading, "f.py", tree.body[0], start=rows)
 
 

@@ -9,6 +9,7 @@ import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import pathcond, view
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -23,7 +24,7 @@ def _tree(tmp_path: Path, **files: str) -> dict[str, Path]:
 
 
 def _calls(roots):
-    return calls_mod.Calls(calls_mod.Types(roots, {}))
+    return calls_mod.Calls(calls_mod.Types(fixture_roots(roots), {}))
 
 
 def _function(calls, file, name):
@@ -1271,7 +1272,7 @@ def test_a_call_handing_a_flag_says_what_the_statement_refuses_and_requires_ther
         for name, text in (("db", db), ("main", main))
     ]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -1329,7 +1330,7 @@ def test_a_route_handing_a_value_not_known_names_no_value_of_the_bind_it_fills(t
         for name, text in (("db", db), ("main", main))
     ]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -1373,7 +1374,7 @@ def test_a_bind_written_again_with_a_value_not_settled_restricts_the_rows_to_no_
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -1422,7 +1423,7 @@ def test_a_call_placed_nowhere_is_on_no_route_naming_a_placed_call_past_it(tmp_p
         for name, text in (("db", db), ("fwd", fwd), ("main", main))
     ]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -1470,7 +1471,7 @@ def test_a_route_reading_as_the_statement_says_so_and_one_settling_more_does_not
         for name, text in (("db", db), ("main", main))
     ]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -1518,7 +1519,7 @@ def test_a_call_requiring_several_conditions_reads_each_as_a_tree_of_its_own(tmp
         for name, text in (("db", db), ("main", main))
     ]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2133,7 +2134,7 @@ def test_a_term_a_callee_or_a_local_appends_on_some_paths_is_not_required(tmp_pa
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2175,7 +2176,7 @@ def test_a_bind_reused_across_branches_is_read_per_branch(tmp_path):
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2224,7 +2225,7 @@ def test_a_bind_filled_under_a_second_if_testing_the_same_thing_is_read_with_its
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2261,7 +2262,7 @@ def test_a_pair_is_placed_in_its_own_term_not_in_the_fragment_that_appends_it(tm
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2297,7 +2298,7 @@ def test_a_place_says_whether_its_term_decides_the_pair(tmp_path):
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2351,7 +2352,7 @@ def test_a_statement_says_its_conditions_as_trees_and_the_prints_of_its_text(tmp
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2404,7 +2405,7 @@ def test_a_bind_of_the_clock_less_hours_of_a_value_not_settled_is_the_clock_and_
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
     (statement,) = side.statements.values()
@@ -2438,7 +2439,7 @@ def test_a_term_about_other_rows_carries_them_with_its_binds_settled_by_the_same
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2511,7 +2512,7 @@ def test_an_order_a_loop_builds_says_its_column_and_an_order_a_format_hands_says
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2563,7 +2564,7 @@ def test_a_term_whose_text_several_fragments_make_is_placed_where_they_are(tmp_p
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2608,7 +2609,7 @@ def test_a_term_appended_before_re_sub_adds_a_hint_is_placed_under_its_test(tmp_
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -2652,7 +2653,7 @@ def test_a_term_a_callee_appends_is_placed_in_the_callee_with_the_way_its_test_i
     roots = _tree(tmp_path, db=db)
     modules = [SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/db.py", tree=ast.parse(db), source=db, blob_sha=blob_sha(db))]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
 
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
@@ -3341,7 +3342,7 @@ def _read_side(tmp_path, **texts):
         for name, text in texts.items()
     ]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     with sql.across_calls(calls):
         return sqlwrite.read_side(modules, attributor, calls)
 
@@ -3944,7 +3945,7 @@ def test_a_plugin_class_is_read_from_an_instance_s_record_of_the_map_getplugin_r
     )
 
     def placed(recorded):
-        one = _placed(calls_mod.Calls(calls_mod.Types(roots, {}, recorded)), "m", "run", "plugin_class")
+        one = _placed(calls_mod.Calls(calls_mod.Types(fixture_roots(roots), {}, recorded)), "m", "run", "plugin_class")
         return sorted(t.cls.name for t in one.targets), one.unplaced
 
     read, stamp = calls_mod.read_recorded(record)
@@ -3958,7 +3959,7 @@ def test_a_plugin_class_is_read_from_an_instance_s_record_of_the_map_getplugin_r
     assert placed(None) == (["AtlasPlugin", "PluginBase"], calls_mod.UNPLACED_OPEN)
     for stale in (("pkg/config.py", "g_other"), ("pkg/moved.py", "g_map")):
         with pytest.raises(ValueError, match="no module-level assignment binds"):
-            calls_mod.Types(roots, {}, {stale: {}})
+            calls_mod.Types(fixture_roots(roots), {}, {stale: {}})
 
 
 def test_a_field_holding_a_plugin_class_is_read_through_the_method_that_returns_it(tmp_path):

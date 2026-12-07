@@ -32,6 +32,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import wakers
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 REL = f"{PACKAGE}/proxy.py"
@@ -80,7 +81,7 @@ def _calls(tmp_path: Path):
     tree = ast.parse(PROXY)
     pathcond.attach_parents(tree)
     module = SourceModule(package=PACKAGE, rel_path=REL, tree=tree, source=PROXY, blob_sha=blob_sha(PROXY))
-    return sqlwrite.corpus_calls([module], {PACKAGE: root})
+    return sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
 
 
 def _at(marker: str) -> str:

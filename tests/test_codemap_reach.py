@@ -17,6 +17,7 @@ from bamboo.codemap.core.models import (
     OffRow,
     Unchanged,
 )
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -62,7 +63,7 @@ def _tree(tmp_path: Path, **files: str) -> dict[str, Path]:
 
 
 def _record(tmp_path: Path, leaves=None, **files: str) -> reach.ReachGraph:
-    calls = calls_mod.Calls(calls_mod.Types(_tree(tmp_path, **files), {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots(_tree(tmp_path, **files)), {}))
     return view.reach_record(calls, "m", "v", leaves)
 
 
@@ -1108,8 +1109,8 @@ def test_a_write_the_record_has_no_function_for_leaves_no_answer(tmp_path):
 
 def test_a_build_s_record_is_the_same_twice(tmp_path):
     roots = _tree(tmp_path, **_WORKERS)
-    first = view.reach_rows(calls_mod.Calls(calls_mod.Types(roots, {})), "m", "v")
-    second = view.reach_rows(calls_mod.Calls(calls_mod.Types(roots, {})), "m", "v")
+    first = view.reach_rows(calls_mod.Calls(calls_mod.Types(fixture_roots(roots), {})), "m", "v")
+    second = view.reach_rows(calls_mod.Calls(calls_mod.Types(fixture_roots(roots), {})), "m", "v")
 
     assert [row.model_dump() for row in first] == [row.model_dump() for row in second]
 
@@ -1133,7 +1134,7 @@ def _database(tmp_path, text: str) -> reach.ReachGraph:
         source=text,
         blob_sha=blob_sha(text),
     )
-    calls = sqlwrite.corpus_calls([module], roots)
+    calls = sqlwrite.corpus_calls([module], fixture_roots(roots))
     with sql.across_calls(calls):
         return view.reach_record(calls, "m", "v", _DatabaseLeaves(calls))
 
@@ -1933,7 +1934,7 @@ def test_the_keys_a_mapping_may_hold_are_read_from_every_put_into_every_name_hol
         "    param = made()\n"
         "    param['a'] = 1\n"
     )
-    calls = calls_mod.Calls(calls_mod.Types(_tree(tmp_path, timed=timed, mod=mod), {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots(_tree(tmp_path, timed=timed, mod=mod)), {}))
     receivers = reach._Receivers(calls, None)
     tree = calls.types.tree("pkg/mod.py")
 
@@ -1999,7 +2000,7 @@ def test_a_key_put_by_a_loop_over_a_dict_literal_is_one_of_its_keys(tmp_path):
         "    for key in {'avgRSS': 10, **more}:\n"
         "        param[key] = 1\n"
     )
-    calls = calls_mod.Calls(calls_mod.Types(_tree(tmp_path, mod=mod), {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots(_tree(tmp_path, mod=mod)), {}))
     receivers = reach._Receivers(calls, None)
     tree = calls.types.tree("pkg/mod.py")
 
@@ -2047,7 +2048,7 @@ def test_going_through_a_mapping_gives_its_keys_and_none_of_its_values(tmp_path)
         "        for key in counts:\n"
         "            self.cur.execute(f'UPDATE t SET {key}={key}+1', {})\n"
     )
-    calls = calls_mod.Calls(calls_mod.Types(_tree(tmp_path, mod=mod), {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots(_tree(tmp_path, mod=mod)), {}))
     receivers = reach._Receivers(calls, None)
     tree = calls.types.tree("pkg/mod.py")
 
@@ -2073,7 +2074,7 @@ def test_a_value_declared_a_collection_is_a_builtin_as_a_sequence_is(tmp_path):
         "def f(a: Collection[str], b: Sequence[str], c: DefaultDict[str, int], d: FrozenSet[str]):\n"
         "    pass\n"
     )
-    calls = calls_mod.Calls(calls_mod.Types(_tree(tmp_path, mod=mod), {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots(_tree(tmp_path, mod=mod)), {}))
     receivers = reach._Receivers(calls, None)
     func = calls.types.tree("pkg/mod.py").body[2]
     kinds = [receivers.annotation("pkg/mod.py", arg.annotation) for arg in func.args.args]

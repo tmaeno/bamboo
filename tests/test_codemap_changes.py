@@ -11,6 +11,7 @@ from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import SourceModule
 from bamboo.codemap.panda import changes
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -125,7 +126,7 @@ def _calls(tmp_path: Path):
                 blob_sha=blob_sha(text),
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))
     proxy = next(
         module.tree for module in modules if module.rel_path.endswith("proxy.py")
     )
@@ -351,7 +352,7 @@ def _object_changes(
         source=MAPS,
         blob_sha=blob_sha(MAPS),
     )
-    calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     assert calls is not None
     read = next(
         node
@@ -622,9 +623,9 @@ def _holder_changes(tmp_path: Path, walked: bool) -> dict[str, list[tuple[str, s
             source=HOLDER,
             blob_sha=blob_sha(HOLDER),
         )
-        calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+        calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     else:
-        calls = Calls(Types({PACKAGE: root}, {}))
+        calls = Calls(Types(fixture_roots({PACKAGE: root}), {}))
     assert calls is not None
     held = calls.types.tree(file)
     assert held is not None
@@ -713,7 +714,7 @@ def _field_changes(tmp_path: Path, name: str) -> list[tuple[str, str, str, list[
     pathcond.attach_parents(tree)
     file = f"{PACKAGE}/fields.py"
     module = SourceModule(package=PACKAGE, rel_path=file, tree=tree, source=FIELDS, blob_sha=blob_sha(FIELDS))
-    calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     assert calls is not None
     func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name)
     lines = FIELDS.splitlines()
@@ -789,7 +790,7 @@ def _cycle_changes(tmp_path: Path, order: list[str]) -> dict[str, list[str]]:
     pathcond.attach_parents(tree)
     file = f"{PACKAGE}/cycle.py"
     module = SourceModule(package=PACKAGE, rel_path=file, tree=tree, source=CYCLE, blob_sha=blob_sha(CYCLE))
-    calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     assert calls is not None
     functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
     return {
@@ -857,7 +858,7 @@ def test_a_spec_s_row_read_on_the_object_sets_every_column_from_the_row_it_is_ha
     module = SourceModule(
         package=PACKAGE, rel_path=file, tree=tree, source=ROWS, blob_sha=blob_sha(ROWS)
     )
-    calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     assert calls is not None
     func = next(
         node
@@ -937,7 +938,7 @@ def test_a_builtin_class_s_method_read_off_the_class_runs_the_builtin_s_own_not_
     pathcond.attach_parents(tree)
     file = f"{PACKAGE}/slots.py"
     module = SourceModule(package=PACKAGE, rel_path=file, tree=tree, source=SLOTS, blob_sha=blob_sha(SLOTS))
-    calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     assert calls is not None
     functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
     (got,) = [
@@ -1017,7 +1018,7 @@ def test_an_attribute_read_by_its_name_is_followed_as_the_attribute_not_as_the_o
     pathcond.attach_parents(tree)
     file = f"{PACKAGE}/named.py"
     module = SourceModule(package=PACKAGE, rel_path=file, tree=tree, source=NAMED, blob_sha=blob_sha(NAMED))
-    calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     assert calls is not None
     read = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "read")
     made = {ast.unparse(one.value): one.value for one in read.body if isinstance(one, ast.Expr)}
@@ -1084,7 +1085,7 @@ def test_a_part_of_the_object_bound_to_a_name_is_changed_inside_where_the_name_s
     pathcond.attach_parents(tree)
     file = f"{PACKAGE}/parts.py"
     module = SourceModule(package=PACKAGE, rel_path=file, tree=tree, source=PARTS, blob_sha=blob_sha(PARTS))
-    calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     assert calls is not None
     functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
     line: dict[str, int] = {}
@@ -1158,7 +1159,7 @@ def test_a_spec_column_is_read_through_its_descriptor_and_one_of_a_value_changes
         modules.append(
             SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}", tree=tree, source=text, blob_sha=blob_sha(text))
         )
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))
     assert calls is not None
     file = f"{PACKAGE}/specs.py"
     functions = {node.name: node for node in ast.walk(trees["specs.py"]) if isinstance(node, ast.FunctionDef)}
@@ -1221,7 +1222,7 @@ def test_what_a_parameter_declared_a_value_is_handed_the_definition_changes_noth
     module = SourceModule(
         package=PACKAGE, rel_path=file, tree=tree, source=VALUE_PARAMETERS, blob_sha=blob_sha(VALUE_PARAMETERS)
     )
-    calls = sqlwrite.corpus_calls([module], {PACKAGE: root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({PACKAGE: root}))
     assert calls is not None
     functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
     line = {text.strip(): number for number, text in enumerate(VALUE_PARAMETERS.splitlines(), 1)}

@@ -7551,6 +7551,19 @@ class MessageReceiver(BaseModel):
     )
 
 
+class DistributionStamp(BaseModel):
+    """One distribution a build read, as its dump's stamp says it (spec 1.5): the system and distribution its modules'
+    keys name (:class:`~bamboo.codemap.core.keys.Corpus`), the packages of the corpus that are its, and its version --
+    ``None`` where the build could not read one (the pin's tree holds no git history and no package metadata).  A
+    reader of the dump takes its roots from these (``panda.corpora.roots_from_stamp``), so it names keys as the build
+    did."""
+
+    system: str
+    distribution: str
+    packages: list[str]
+    version: Optional[str] = None
+
+
 class MapFragment(BaseModel):
     """What one recognizer contributes to a build.
 
@@ -7594,6 +7607,9 @@ class MapFragment(BaseModel):
     #: The modules the corpus reads as its own that mypy found nowhere (``calls.Calls.missed_corpus_modules``): a
     #: defect of the join, failing the gate ``types-read-every-corpus-module``; empty in a good build.
     types_missed: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The distributions the build read, each with its packages (spec 1.5's stamp); ``None`` in a dump built before
+    #: the stamp said them -- read by ``panda.corpora.OLD_DUMP_NAMING``.
+    distributions: Optional[list[DistributionStamp]] = Field(default=None, exclude_if=lambda value: value is None)
     subjects: list[SubjectNode] = Field(default_factory=list)
     entities: list[EntityNode] = Field(default_factory=list)
     junctions: list[JunctionNode] = Field(default_factory=list)
@@ -7878,13 +7894,13 @@ class MapFragment(BaseModel):
     def extend(self, other: "MapFragment") -> None:
         """Merge *other* into this fragment in place.
 
-        Every part but the four that name the build and its inputs, read off
+        Every part but the five that name the build and its inputs, read off
         the model rather than listed here: a list of fields written out by hand
         is a second copy of the model, and the part added next is the one it
         drops.
         """
         for part in type(self).model_fields:
-            if part in ("map_id", "derived_from", "instance_record", "types_from"):
+            if part in ("map_id", "derived_from", "instance_record", "types_from", "distributions"):
                 continue
             held = getattr(self, part)
             if isinstance(held, dict):

@@ -92,7 +92,7 @@ from bamboo.codemap.core import callfacts
 from bamboo.codemap.core import models as models_mod
 from bamboo.codemap.core import reading as reading_mod
 from bamboo.codemap.core import trace as trace_mod
-from bamboo.codemap.panda import provenance
+from bamboo.codemap.panda import corpora, provenance
 from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
 
 logger = logging.getLogger(__name__)
@@ -159,7 +159,7 @@ def _render(case: dict, roots: dict, budget: trace_mod.Budget) -> list[str]:
     # Left at its default the skeleton still comes back, and the half of it
     # this sample is meant to score does not.
     steps, note, skeleton = trace_mod.walk(
-        roots,
+        corpora.panda_roots(roots),
         file=case["file"],
         owner=case["owner"],
         lines=[case["line"]],
@@ -234,7 +234,7 @@ async def _draw(
         lines = sorted(by_line) or [junction.anchor.line_start]
         for line in lines:
             steps, _note, _skeleton = trace_mod.walk(
-                roots,
+                corpora.panda_roots(roots),
                 file=junction.anchor.file,
                 owner=junction.owner,
                 lines=[line],
@@ -658,7 +658,7 @@ async def _scan(map_id: str, source_root: Optional[Path], budget, top: int, dump
         )
         arms += len(lines)
         steps, _note, _skeleton = trace_mod.walk(
-            roots,
+            corpora.panda_roots(roots),
             file=junction.anchor.file,
             owner=junction.owner,
             lines=lines,
@@ -972,7 +972,7 @@ def _audit(cases: list[dict], roots: dict, budget: trace_mod.Budget, seal: str) 
 
     for case in cases:
         steps, note, skeleton = trace_mod.walk(
-            roots,
+            corpora.panda_roots(roots),
             file=case["file"],
             owner=case["owner"],
             lines=[case["line"]],

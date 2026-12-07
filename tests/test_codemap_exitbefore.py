@@ -30,6 +30,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import changes, exitkeeps
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pandajedi"
 FILE = "pandajedi/jediorder/Feeder.py"
@@ -180,7 +181,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
     parsed = calls_mod.parsed(path)
     assert parsed is not None
     modules = [SourceModule(package=PACKAGE, rel_path=FILE, tree=parsed[1], source=TEXT, blob_sha=blob_sha(TEXT))]
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: tmp_path / PACKAGE})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: tmp_path / PACKAGE}))
     assert calls is not None
     record = view.reach_record(calls, "m", "v")
     prints = [
@@ -195,7 +196,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
             statements=found.statements,
             anchor=Anchor(package=PACKAGE, file=FILE, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({PACKAGE: tmp_path / PACKAGE}, [FILE])
+        for found in trace.function_prints(fixture_roots({PACKAGE: tmp_path / PACKAGE}), [FILE])
     ]
     junctions = [
         JunctionNode(
@@ -391,7 +392,7 @@ def test_a_change_of_a_key_no_literal_spells_says_the_key_as_spelled(tmp_path: P
     tree = ast.parse(CHANGED)
     pathcond.attach_parents(tree)
     module = SourceModule(package="pkg", rel_path="pkg/held.py", tree=tree, source=CHANGED, blob_sha=blob_sha(CHANGED))
-    calls = sqlwrite.corpus_calls([module], {"pkg": root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({"pkg": root}))
     assert calls is not None
     read = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "read")
     (last,) = [node for node in ast.walk(read) if isinstance(node, ast.If)]

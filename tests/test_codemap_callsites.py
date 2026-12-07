@@ -14,22 +14,21 @@ from bamboo.codemap.core.callsites import (
     Builder,
     Outcome,
     Target,
-    build_index,
     defined_methods,
     sites,
 )
 from bamboo.codemap.core.corpus import read_modules
 from bamboo.codemap.core.keys import (
     ClassBody,
-    Corpus,
     DefKey,
     Module,
     ModuleBody,
     OutsideType,
     Span,
 )
+from tests.codemap_roots import FIXTURE, fixture_roots, write_pin_pyproject
 
-CORPUS = Corpus("panda", "panda-server")
+CORPUS = FIXTURE  # the fixture's "pkg" names its corpus (tests/codemap_roots.py)
 M = Module(CORPUS, "pkg/m.py")
 
 
@@ -260,8 +259,8 @@ def _built(tmp_path: Path, **files: str):
     (root / "__init__.py").write_text("")
     for name, text in files.items():
         (root / f"{name}.py").write_text(textwrap.dedent(text))
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
-    builder = Builder(calls, build_index(calls.types))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    builder = Builder(calls, calls.index)
     return builder, builder.build()
 
 
@@ -359,13 +358,13 @@ def test_a_failure_is_the_site_s_raised_outcome(tmp_path, monkeypatch):
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(builder_files["m"])
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
 
     def broken(*args, **kwargs):
         raise KeyError("x")
 
     monkeypatch.setattr(calls, "callees", broken)
-    found = Builder(calls, build_index(calls.types)).build()
+    found = Builder(calls, calls.index).build()
     (site,) = _sites_in(found, "m", 2)
     assert site.outcomes == (Outcome(raised="KeyError"),)
 
@@ -429,14 +428,14 @@ def test_database_leaves_close_with_panda_s_rules(tmp_path):
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text("def f(cur, proxy):\n    cur.execute('x')\n    proxy.run('y')\n")
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
 
     def leaves(file, func, call, placed):
         if call.func.attr == "execute":
             return "database", panda_closing.DRIVER_TALKS_ONLY_TO_DB
         return "hole", "the statement is not read"
 
-    found = Builder(calls, build_index(calls.types), leaves, panda_closing.database_rule).build()
+    found = Builder(calls, calls.index, leaves, panda_closing.database_rule).build()
     assert _closed(_sites_in(found, "m", 2)[0]) == ("assumption", "driver_talks_only_to_db", "name:cur")
     assert _closed(_sites_in(found, "m", 3)[0]) == ("open", "statement-not-read")
 
@@ -454,14 +453,14 @@ def test_step6a_a_driver_wrapper_built_is_named_by_the_class_it_builds(tmp_path)
         "class WrappedCursor:\n    def __init__(self, conn):\n        self.conn = conn\n\n"
         "def f(conn):\n    return WrappedCursor(conn)\n"
     )
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
 
     def leaves(file, func, call, placed):
         if isinstance(call.func, ast.Name) and call.func.id == "WrappedCursor":
             return "database", panda_closing.DRIVER_TALKS_ONLY_TO_DB
         return None
 
-    found = Builder(calls, build_index(calls.types), leaves, panda_closing.database_rule).build()
+    found = Builder(calls, calls.index, leaves, panda_closing.database_rule).build()
     assert _closed(_sites_in(found, "m", 6)[0]) == (
         "assumption", "driver_talks_only_to_db", "class-declared:WrappedCursor"
     )
@@ -536,11 +535,11 @@ def test_a_send_names_the_handler_of_its_route(tmp_path):
     (root / "__init__.py").write_text("")
     source = "import requests\n\ndef kill(ids):\n    requests.post('x/job/kill', ids)\n\ndef handler(ids):\n    pass\n"
     (root / "m.py").write_text(source)
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     tree = calls.types.tree(f"{PACKAGE}/m.py")
     send = tree.body[1].body[0].value
     sends = [(f"{PACKAGE}/m.py", send, tree.body[2], "v1 job/submit")]
-    found = Builder(calls, build_index(calls.types), sends=sends).build()
+    found = Builder(calls, calls.index, sends=sends).build()
     (site,) = _sites_in(found, "m", 4)
     (outcome,) = site.outcomes
     assert Target(_key("m", "handler"), (), "request", "panda:sent") in outcome.targets
@@ -568,6 +567,7 @@ def _plugin_run(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     plugin = PandaCodeMapPlugin()
+    write_pin_pyproject(tmp_path)  # the build checks its distribution table against the pin
     plugin.prepare(tmp_path)
     return plugin.run()
 
@@ -603,9 +603,9 @@ def test_placed_nowhere_is_a_raised_defect(tmp_path, monkeypatch):
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text("def f():\n    g()\n")
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     monkeypatch.setattr(calls, "callees", lambda *args, **kwargs: calls_mod.Placed((), ""))
-    builder = Builder(calls, build_index(calls.types))
+    builder = Builder(calls, calls.index)
     (site,) = _sites_in(builder.build(), "m", 2)
     assert site.outcomes == (Outcome(raised="PlacedNowhere"),)
     assert builder.report["placed-nowhere"] == 1
@@ -959,7 +959,7 @@ def test_a_runner_the_layer_above_reads_late_is_closed_by_its_rule(tmp_path):
     root.mkdir(parents=True, exist_ok=True)
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(_DEFERRED)
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
 
     def leaves(file, func, call, placed):
         named = getattr(call.func, "attr", None) == "run_sql"
@@ -967,7 +967,7 @@ def test_a_runner_the_layer_above_reads_late_is_closed_by_its_rule(tmp_path):
 
     first, second = _line(_DEFERRED, 'cur.run_sql(sqls["job"])'), _line(_DEFERRED, 'cur.run_sql(sqls["file"])')
     late = {(f"{PACKAGE}/m.py", first): panda_closing.RUNNER_RUNS_CALLEES_SQL}
-    found = Builder(calls, build_index(calls.types), leaves, panda_closing.database_rule, (), late).build()
+    found = Builder(calls, calls.index, leaves, panda_closing.database_rule, (), late).build()
     callees = ("assumption", "runner_runs_callees_sql", "panda:sql-runner:run_sql")
     assert _closed(_sites_in(found, "m", first)[0]) == callees
     assert _closed(_sites_in(found, "m", second)[0]) == ("open", "statement-not-read")
@@ -1654,8 +1654,8 @@ def test_step7_decides_each_row_read_as_outside(tmp_path):
     (tmp_path / PACKAGE / "__init__.py").write_text("")
     caller = "from pandacommon.pandautils.PandaUtils import naive_utcnow\n\ndef go():\n    return naive_utcnow()\n"
     (tmp_path / PACKAGE / "m.py").write_text(caller)
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: tmp_path / PACKAGE, "pandacommon": root}, {}))
-    found = Builder(calls, build_index(calls.types)).build()
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: tmp_path / PACKAGE, "pandacommon": root}), {}))
+    found = Builder(calls, calls.index).build()
     (site,) = _sites_in(found, "m", 4)
     assert [outcome.closed.rule for outcome in site.outcomes if outcome.closed] != ["panda:read-outside"]
 

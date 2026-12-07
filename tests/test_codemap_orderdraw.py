@@ -20,6 +20,7 @@ from bamboo.codemap.core.models import LoopTarget, MapFragment, OrderDraw, Sourc
 from bamboo.codemap.panda import attribution, heldfrom, orderdraw, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 
 BB5_REL = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"
 BB5_MAKE = '''\
@@ -339,7 +340,15 @@ def _bb5_loops(text: str, rel: str, tmp_path: Path, needles: list[str]) -> list[
     parsed = calls_mod.parsed(path)
     assert parsed is not None
     modules = [SourceModule(package="pandaserver", rel_path=rel, tree=parsed[1], source=text, blob_sha=blob_sha(text))]
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"})
+    calls = sqlwrite.corpus_calls(
+        modules,
+        fixture_roots(
+            {
+                "pandaserver": tmp_path / "pandaserver",
+                "pandajedi": tmp_path / "pandajedi",
+            }
+        ),
+    )
     assert calls is not None
     loops = []
     for needle in needles:

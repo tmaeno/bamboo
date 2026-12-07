@@ -10,6 +10,7 @@ from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core.calls import parsed
 from bamboo.codemap.core.models import SourceModule
 from bamboo.codemap.panda.recognizers import factories
+from tests.codemap_roots import fixture_roots
 
 _FILES = {
     "jediconfig/jedi_config.py": (
@@ -150,7 +151,7 @@ def test_a_factory_s_plugins_and_a_process_list_s_items_are_read_from_the_instan
     record = tmp_path / "record.json"
     record.write_text(json.dumps(_RECORD))
     recorded, _stamp = calls_mod.read_recorded(record)
-    calls = calls_mod.Calls(calls_mod.Types(roots, {}, recorded))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots(roots), {}, recorded))
 
     found, choices = factories.plugin_factories(calls)
     config = "pandajedi/jediconfig/jedi_config.py::watchdog"
@@ -179,7 +180,7 @@ def test_a_factory_s_plugins_and_a_process_list_s_items_are_read_from_the_instan
         [(0, "vos", "atlas"), (1, "labels", "user"), (2, "", "1"), (3, "", "UserDog"), (4, "", "60")],
     ]
 
-    bare = calls_mod.Calls(calls_mod.Types(roots, {}))
+    bare = calls_mod.Calls(calls_mod.Types(fixture_roots(roots), {}))
     assert factories.plugin_factories(bare) == ([], [])
     assert factories.process_items(bare, _modules(roots)) == []
 
@@ -340,7 +341,7 @@ def _stamp_tree(tmp_path: Path) -> tuple[dict[str, Path], calls_mod.Calls]:
     record.write_text(json.dumps(_STAMP_RECORD))
     recorded, _stamp = calls_mod.read_recorded(record)
     roots = {"pandajedi": root}
-    return roots, calls_mod.Calls(calls_mod.Types(roots, {}, recorded))
+    return roots, calls_mod.Calls(calls_mod.Types(fixture_roots(roots), {}, recorded))
 
 
 def _returned(calls: calls_mod.Calls, rel: str, cls: str, method: str) -> tuple[ast.AST, ast.Attribute]:
@@ -385,7 +386,7 @@ def test_a_plugin_s_attribute_the_factory_stamps_holds_its_rows_values(tmp_path)
     (own,) = [one for one in ast.walk(inner) if isinstance(one, ast.Attribute)]
     assert read("pandajedi/jedidog/ProdDog.py", inner, own) is None
 
-    bare = calls_mod.Calls(calls_mod.Types(_roots, {}))
+    bare = calls_mod.Calls(calls_mod.Types(fixture_roots(_roots), {}))
     assert factories.stamped_reader(bare, []) is None
 
 
@@ -414,7 +415,7 @@ def test_a_route_from_a_plugin_restricts_the_rows_to_the_values_stamped_on_it(tm
             )
         )
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    built = sqlwrite.corpus_calls(modules, roots, calls.types.recorded)
+    built = sqlwrite.corpus_calls(modules, fixture_roots(roots), calls.types.recorded)
     assert built is not None
     _found, choices = factories.plugin_factories(built)
     read = factories.stamped_reader(built, choices)

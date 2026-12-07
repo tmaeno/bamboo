@@ -14,6 +14,7 @@ from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import SourceModule
 from bamboo.codemap.panda import walker
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 FILE = f"{PACKAGE}/m.py"
@@ -142,7 +143,7 @@ def corpus(tmp_path_factory) -> tuple[ast.Module, Calls]:
         source=SOURCE,
         blob_sha=blob_sha(SOURCE),
     )
-    calls = sqlwrite.corpus_calls([source], {PACKAGE: root})
+    calls = sqlwrite.corpus_calls([source], fixture_roots({PACKAGE: root}))
     assert calls is not None
     return tree, calls
 

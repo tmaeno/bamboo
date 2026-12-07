@@ -12,6 +12,7 @@ from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import SourceModule
 from bamboo.codemap.panda import fills, sql
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -233,7 +234,7 @@ def _setup(tmp_path: Path):
                 blob_sha=blob_sha(text),
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))
     assert calls is not None
     return calls, {module.rel_path: module.tree for module in modules}
 

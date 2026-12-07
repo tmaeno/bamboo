@@ -37,6 +37,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import fieldstate, heldfrom, processes, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import logfile
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -313,7 +314,7 @@ def _corpus(tmp_path: Path, **texts: str):
     (root / "__init__.py").write_text("")
     for name, text in texts.items():
         (root / f"{name}.py").write_text(text)
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     modules = [
         SourceModule(
             package=PACKAGE,

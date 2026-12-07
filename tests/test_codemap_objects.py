@@ -19,6 +19,7 @@ from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda import sql, sqleval
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -178,7 +179,7 @@ def _build(tmp_path: Path, entities: tuple = _SPEC_TABLES, **files: str) -> MapF
                 blob_sha=blob_sha(text),
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))
     with sql.across_calls(calls):
         fragment = MapFragment(
             map_id="m",

@@ -21,6 +21,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import filechannels
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 API = "pandaserver/api/file_api.py"
 DAEMON = "pandaserver/daemons/recover_daemon.py"
@@ -136,7 +137,7 @@ def found(tmp_path_factory: pytest.TempPathFactory) -> list[FileChannel]:
                 package="pandaserver", rel_path=rel, tree=parsed[1], source=textwrap.dedent(text), blob_sha=blob_sha(text)
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     return filechannels.channels(calls.types, modules)
 

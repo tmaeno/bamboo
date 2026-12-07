@@ -585,9 +585,9 @@ def reach_rows(
     """The rows of *calls*' corpus, each bound to the CallSite view of the same build: the CallSite records on
     *calls*' resolver with *leaves*' database reading, the view with today's spellings, the rows on it (what the
     plugin does, for the readers and tests that build a record from a resolver)."""
-    from bamboo.codemap.core.callsites import Builder, build_index
+    from bamboo.codemap.core.callsites import Builder
 
-    index = build_index(calls.types)
+    index = calls.index  # the build's index: each module named by the corpus its root names, as the plugin's
     builder = Builder(calls, index, leaves, database_rule, sends)  # type: ignore[arg-type]
     spelled = built_view(builder, builder.build(), index, spell_for(calls.types))
     rows = reach.graph(calls, map_id, derived_from, spelled, builder.database_names, shas)

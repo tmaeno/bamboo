@@ -16,6 +16,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import heldfrom, mustprints
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 from tests.test_codemap_mustprints import DECLARED, TABLES
 from tests.test_codemap_runs import PROXY, SPEC, _build, _line
 
@@ -116,7 +117,7 @@ def _attached(tmp_path: Path) -> MapFragment:
                 package="pkg", rel_path=f"pkg/{name}.py", tree=tree, source=_source, blob_sha="0"
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pkg": root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pkg": root}))
     assert calls is not None
     trees = {module.rel_path: module.tree for module in modules}
     reader = heldfrom._Reader(calls, reach.ReachGraph(fragment.reach_graph), [], set(), trees)

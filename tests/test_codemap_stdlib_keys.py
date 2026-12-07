@@ -17,8 +17,9 @@ import textwrap
 
 from bamboo.codemap.core import callfacts, reach, stdlib_facts
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core.callsites import Builder, build_index
+from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.keys import OutsideType
+from tests.codemap_roots import fixture_roots
 
 _USES = """\
 import asyncio
@@ -129,8 +130,8 @@ def _read(tmp_path):
     root.mkdir()
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(textwrap.dedent(_USES))
-    calls = calls_mod.Calls(calls_mod.Types({"pkg": root}, {}))
-    builder = Builder(calls, build_index(calls.types))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
+    builder = Builder(calls, calls.index)
     tree = calls.types.tree("pkg/m.py")
     assert tree is not None
     return calls, builder, tree

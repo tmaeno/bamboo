@@ -37,11 +37,13 @@ import json
 import re
 import weakref
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import (
     Callable,
     Iterable,
     Iterator,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
@@ -120,8 +122,23 @@ _STARTERS = callfacts.STARTERS
 #: annotations and not typeshed's, so it is said here.
 _COPIES = callfacts.COPIES
 
-#: The corpus a file is of where its package names none (:attr:`Calls.corpus_of`).
-DEFAULT_CORPUS = Corpus("panda", "panda-server")
+
+
+@dataclass(frozen=True)
+class Root:
+    """A package's source directory and the corpus -- the system and distribution -- its modules are named by (spec
+    2.1's :class:`~bamboo.codemap.core.keys.Corpus`).  The roots that decide which files are read say what the files
+    are; nothing names a module by default (the corpus item before step 6b, form (b))."""
+
+    path: Path
+    corpus: Corpus
+
+
+class CorpusUnnamed(ValueError):
+    """A module asked to be named whose package no root names: a file outside the roots, or a root given without its
+    corpus."""
+
+
 #: mypy's cache directory for :attr:`Calls.typed`: what mypy reads besides the corpus (typeshed's stubs).  ``None`` --
 #: a build -- writes none; the tests set one outside every tree, as mypy runs once per fixture.
 MYPY_CACHE: Optional[str] = None
@@ -294,8 +311,14 @@ def left_out(rel_path: str) -> bool:
     return files is not None and rel_path not in files
 
 
-def _roots_key(roots: dict[str, Path]) -> tuple:
-    return tuple(sorted((package, str(root)) for package, root in roots.items()))
+def _roots_key(types: Types) -> tuple:
+    """What a reading shared across readers of one corpus is kept by: each root's package, directory and corpus."""
+    return tuple(
+        sorted(
+            (package, str(path), types.corpora[package].system, types.corpora[package].distribution)
+            for package, path in types.roots.items()
+        )
+    )
 
 
 #: What :meth:`Calls.route_constant` answers where the route fixes no constant.
@@ -987,13 +1010,9 @@ def receiver_parameter(target: Target) -> Optional[str]:
 class Calls:
     """Calls read against one tree, with a corpus index built the first time it is asked."""
 
-    def __init__(
-        self, types: Types, corpus_of: Optional[dict[str, Corpus]] = None, sources: Optional[dict[str, str]] = None
-    ) -> None:
+    def __init__(self, types: Types, sources: Optional[dict[str, str]] = None) -> None:
+        #: Its corpus too: each module is named by the corpus of the root holding it (:meth:`Types.corpus_of`).
         self.types = types
-        #: The corpus of each package's files, by the package (``pandacommon``: panda-common); any other's is
-        #: :data:`DEFAULT_CORPUS`.
-        self.corpus_of = dict(corpus_of or {})
         #: The text of each file the build parsed itself (its walked trees'), by the file: what mypy reads of it.  A
         #: file not here is read from its root.
         self.sources = dict(sources or {})
@@ -1045,14 +1064,15 @@ class Calls:
 
     @property
     def index(self) -> DefIndex:
-        """The definition index on this reading's own trees: each corpus file as a :class:`Module` of its corpus."""
+        """The definition index on this reading's own trees: each corpus file as a :class:`Module` of the corpus its
+        root names (:meth:`Types.corpus_of`); a walked file under no root raises :class:`CorpusUnnamed`."""
         if self._def_index is None:
             modules = []
             walked = (one for one in self.types.walked if not is_test_module(one) and not left_out(one))
             for file in sorted({*self.types.corpus_files(), *walked}):
                 tree = self.types.tree(file)
                 if tree is not None:
-                    modules.append((Module(self.corpus_of.get(file.partition("/")[0], DEFAULT_CORPUS), file), tree))
+                    modules.append((Module(self.types.corpus_of(file), file), tree))
             self._def_index = DefIndex(modules)
         return self._def_index
 
@@ -2751,7 +2771,7 @@ class Calls:
         """
         if self._by_name is not None:
             return self._by_name
-        shared = _INDEXES.get(_roots_key(self.types.roots))
+        shared = _INDEXES.get(_roots_key(self.types))
         if shared is not None:
             self._by_name = shared
             return shared
@@ -2778,7 +2798,7 @@ class Calls:
         for file, tree in trees:
             add(file, tree)
         self._by_name = found
-        _INDEXES[_roots_key(self.types.roots)] = found
+        _INDEXES[_roots_key(self.types)] = found
         # The calls a launcher by a module's name makes, read at each call of it -- found through the calls above, so
         # added once they are all in.
         made = [
@@ -2826,7 +2846,7 @@ class Calls:
         key = (target.file, target.func.lineno)  # type: ignore[attr-defined]
         if key in self._callers:
             return self._callers[key]
-        shared = (_roots_key(self.types.roots), *key)
+        shared = (_roots_key(self.types), *key)
         if shared in _CALLERS:
             self._callers[key] = _CALLERS[shared]
             return _CALLERS[shared]
@@ -3019,7 +3039,7 @@ class Calls:
 
     def _holders(self) -> dict[str, set[str]]:
         """``{name: each local or self.<field> a statement binds it to}``, across the corpus -- a candidate list only."""
-        shared = _roots_key(self.types.roots)
+        shared = _roots_key(self.types)
         if shared not in _HOLDERS:
             found: dict[str, set[str]] = {}
             for file in self.types.corpus_files():
@@ -3057,7 +3077,7 @@ class Calls:
 
     def _subclasses(self) -> dict[tuple[str, int], list[tuple[str, ast.ClassDef]]]:
         """``{(file, line of a class): every corpus class with it among its bases}``."""
-        shared = _roots_key(self.types.roots)
+        shared = _roots_key(self.types)
         if shared not in _SUBCLASSES:
             found: dict[tuple[str, int], list[tuple[str, ast.ClassDef]]] = {}
             for file in self.types.corpus_files():
@@ -3071,7 +3091,7 @@ class Calls:
 
     def _aliases(self) -> dict[str, set[str]]:
         """``{name: each other name it is imported as or bound to at module level}``, across the corpus."""
-        shared = _roots_key(self.types.roots)
+        shared = _roots_key(self.types)
         if shared not in _ALIASES:
             found: dict[str, set[str]] = {}
             for file in self.types.corpus_files():
@@ -3470,7 +3490,7 @@ class Calls:
 
     def _values_read(self) -> dict[tuple[str, int], list[str]]:
         """``{(file, line of a class): file:line of each read of it as a value a call may build from}``."""
-        shared = _roots_key(self.types.roots)
+        shared = _roots_key(self.types)
         if shared not in _VALUES:
             found: dict[tuple[str, int], list[str]] = {}
             for file in self.types.corpus_files():
@@ -4316,11 +4336,17 @@ class Types:
 
     def __init__(
         self,
-        roots: dict[str, Path],
+        roots: Mapping[str, Root],
         walked: dict[str, tuple[str, ast.Module]],
         recorded: Optional[Recorded] = None,
     ):
-        self.roots = roots
+        bare = sorted(package for package, root in roots.items() if not isinstance(root, Root))
+        if bare:
+            raise TypeError(f"a root names no corpus: {', '.join(bare)} (give calls.Root(path, corpus))")
+        #: Each package's directory, as every reading reads it.
+        self.roots: dict[str, Path] = {package: root.path for package, root in roots.items()}
+        #: Each package's corpus, as its root names it (:meth:`corpus_of`).
+        self.corpora: dict[str, Corpus] = {package: root.corpus for package, root in roots.items()}
         self.walked = walked
         #: The instance's recorded values of module names (:func:`read_recorded`); empty reads the code alone.
         self.recorded: Recorded = recorded or {}
@@ -4405,6 +4431,14 @@ class Types:
         return self._bound[id(func)]
 
     # -- modules -----------------------------------------------------------
+
+    def corpus_of(self, file: str) -> Corpus:
+        """The corpus *file* (``package/...``) is of: the one its package's root names; :class:`CorpusUnnamed` for a
+        file under no root."""
+        corpus = self.corpora.get(file.partition("/")[0])
+        if corpus is None:
+            raise CorpusUnnamed(f"{file}: under no root, so no corpus names it")
+        return corpus
 
     def tree(self, file: str) -> Optional[ast.Module]:
         if file in self.walked:

@@ -25,6 +25,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import exitkeeps, flow, mustprints
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pandajedi"
 FILE = "pandajedi/jediorder/Worker.py"
@@ -83,7 +84,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
     parsed = calls_mod.parsed(path)
     assert parsed is not None
     modules = [SourceModule(package=PACKAGE, rel_path=FILE, tree=parsed[1], source=TEXT, blob_sha=blob_sha(TEXT))]
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: tmp_path / PACKAGE})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: tmp_path / PACKAGE}))
     assert calls is not None
     record = view.reach_record(calls, "m", "v")
     prints = [
@@ -98,7 +99,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
             statements=found.statements,
             anchor=Anchor(package=PACKAGE, file=FILE, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({PACKAGE: tmp_path / PACKAGE}, [FILE])
+        for found in trace.function_prints(fixture_roots({PACKAGE: tmp_path / PACKAGE}), [FILE])
     ]
     junctions = [
         JunctionNode(

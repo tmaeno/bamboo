@@ -48,6 +48,7 @@ from bamboo.codemap.core import models as models_mod
 from bamboo.codemap.core import strategy as strategy_mod
 from bamboo.codemap.core.lookup import CodeMap
 from bamboo.codemap.core.models import REPORTS_DECISION, JunctionNode
+from bamboo.codemap.panda import corpora
 from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
 
 
@@ -217,7 +218,7 @@ async def _run(
     rows = []
     for term in terms:
         strategy = await strategy_mod.derive(code_map, term.symptom)
-        strategy_mod.attach_traces(strategy, roots)
+        strategy_mod.attach_traces(strategy, corpora.panda_roots(roots))
         walked = strategy_mod.skeleton_sentences(strategy.readings)
         from_trace += strategy_mod.discrimination(walked)
         from_map[len({e.log_pattern for e in strategy.readings if e.log_pattern})] += 1

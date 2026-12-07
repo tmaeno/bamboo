@@ -12,11 +12,12 @@ import pytest
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import callsites as callsites_mod
 from bamboo.codemap.core import reach, view
-from bamboo.codemap.core.callsites import Builder, build_index
-from bamboo.codemap.core.keys import Corpus, DefKey, Module
+from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.keys import DefKey, Module
+from tests.codemap_roots import FIXTURE, fixture_roots
 
 PACKAGE = "pkg"
-CORPUS = Corpus("panda", "panda-server")
+CORPUS = FIXTURE  # the fixture's "pkg" names its corpus (tests/codemap_roots.py)
 
 _SOURCE = """\
 import json
@@ -53,8 +54,8 @@ def _sites(tmp_path: Path) -> tuple[view.Sites, calls_mod.Calls, Builder]:
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(textwrap.dedent(_SOURCE))
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
-    index = build_index(calls.types)
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    index = calls.index
     builder = Builder(calls, index)
     return view.Sites(builder.build(), index), calls, builder
 
@@ -233,7 +234,7 @@ def _lambda_record(tmp_path: Path) -> tuple[reach.ReachGraph, calls_mod.Calls]:
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(_LAMBDAS)
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     return view.reach_record(calls), calls
 
 
@@ -276,7 +277,7 @@ def test_a_hole_in_a_lambda_no_function_s_row_holds_fails_the_gate(tmp_path):
     (root / "m.py").write_text(
         "class Job:\n    def top(self):\n        pass\n\nON_TOP = sorted([1], key=lambda one: unknown.top())\n"
     )
-    record = view.reach_record(calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {})))
+    record = view.reach_record(calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {})))
     fragment = MapFragment(map_id="m", derived_from="v", reach_graph=list(record.rows.values()))
     view.attach(fragment, record.spelled)
     assert gates.reach_records_resolve(fragment).failures == [
@@ -353,7 +354,7 @@ def test_step9b_a_decorated_function_reaches_its_wrapper_s_calls_or_says_it_cann
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(_DECORATED)
-    record = view.reach_record(calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {})))
+    record = view.reach_record(calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {})))
     endpoint = f"{PACKAGE}/m.py::endpoint"
     reached = {owner for owner, _cls in record.closure([endpoint])}
     holes = [hole.callee for hole in view.holes_in(record.rows[endpoint])]

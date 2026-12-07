@@ -33,6 +33,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import attribution, heldfrom, runnable, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 
 RESULT = "pandaserver/dataservice/adder_result.py"
 BASE = "pandaserver/dataservice/adder_plugin_base.py"
@@ -324,7 +325,7 @@ def _corpus(tmp_path: Path, sources: dict[str, str] | None = None) -> tuple[list
                 blob_sha=blob_sha(text),
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     return modules, calls
 

@@ -26,6 +26,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import sql, wakers
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 REL = f"{PACKAGE}/proxy.py"
@@ -121,7 +122,7 @@ def _corpus(tmp_path: Path):
                 blob_sha=blob_sha(text),
             )
         )
-    return modules, sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    return modules, sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))
 
 
 def _function(modules, name: str):

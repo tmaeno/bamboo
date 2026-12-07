@@ -22,6 +22,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import deploy, processes, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
+from tests.codemap_roots import fixture_roots
 
 # Pin s's templates (88de65c7), the lines that bear on a stop.
 UNITS = {
@@ -389,7 +390,7 @@ def test_an_endpoint_runs_in_the_server_s_service_and_a_start_in_its_starter_s_u
         roots[package] = tmp_path / package
         for parent in path.relative_to(tmp_path / package).parents:
             (tmp_path / package / parent / "__init__.py").touch()
-    calls = calls_mod.Calls(calls_mod.Types(roots, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots(roots), {}))
     modules = [
         SourceModule(package=rel.split("/")[0], rel_path=rel, tree=calls.types.tree(rel), source=text, blob_sha="")
         for rel, text in SERVED.items()

@@ -41,6 +41,7 @@ from bamboo.codemap.core.models import (
     SubjectNode,
     Symptom,
 )
+from tests.codemap_roots import fixture_roots
 
 MAP_ID = "panda"
 VERSION = "panda-server-source 1.0.2"
@@ -815,7 +816,7 @@ async def _gaps_answer(tmp_path, source: str = _GET_JOBS_SOURCE, sha: str = ""):
     strategy = await strategy_mod.derive(
         await _map(fragment), Symptom(subject="JobSpec.jobStatus", observed="activated")
     )
-    strategy_mod.attach_mover_gaps(strategy, {"taskbuffer": root})
+    strategy_mod.attach_mover_gaps(strategy, fixture_roots({"taskbuffer": root}))
     return strategy
 
 
@@ -885,7 +886,7 @@ async def test_without_a_tree_the_answer_says_it_did_not_read(tmp_path):
         await _map(_guarded_fragment()),
         Symptom(subject="JobSpec.jobStatus", observed="activated"),
     )
-    strategy_mod.attach_mover_gaps(strategy, {})
+    strategy_mod.attach_mover_gaps(strategy, fixture_roots({}))
 
     assert strategy.follow_up.gaps_note.startswith("no source tree")
     assert all(entry.gaps == [] for entry in strategy.follow_up.guarded_by)
@@ -3346,7 +3347,7 @@ def test_the_walk_uses_the_handover_the_candidate_carries(tmp_path):
         ],
     )
 
-    strategy_mod.attach_traces(strategy, roots)
+    strategy_mod.attach_traces(strategy, fixture_roots(roots))
 
     steps = strategy.readings[0].trace
     assert strategy.readings[0].trace_note == ""
@@ -3356,7 +3357,7 @@ def test_the_walk_uses_the_handover_the_candidate_carries(tmp_path):
 def test_without_the_handover_the_walk_stops_at_the_worker_attribute(tmp_path):
     strategy, roots = _traceable(tmp_path)
 
-    strategy_mod.attach_traces(strategy, roots)
+    strategy_mod.attach_traces(strategy, fixture_roots(roots))
 
     assert [s.terminal for s in strategy.readings[0].trace if s.terminal] == [
         models.STOP_PARAMETER
@@ -3366,7 +3367,7 @@ def test_without_the_handover_the_walk_stops_at_the_worker_attribute(tmp_path):
 def test_a_tree_the_map_was_not_built_from_is_not_walked(tmp_path):
     strategy, roots = _traceable(tmp_path, blob_sha="0" * 40)
 
-    strategy_mod.attach_traces(strategy, roots)
+    strategy_mod.attach_traces(strategy, fixture_roots(roots))
 
     assert strategy.readings[0].trace == []
     assert "not the one that was mapped" in strategy.readings[0].trace_note
@@ -3375,7 +3376,7 @@ def test_a_tree_the_map_was_not_built_from_is_not_walked(tmp_path):
 def test_no_source_tree_leaves_the_reading_as_coordinates(tmp_path):
     strategy, _roots = _traceable(tmp_path)
 
-    strategy_mod.attach_traces(strategy, {})
+    strategy_mod.attach_traces(strategy, fixture_roots({}))
 
     assert strategy.readings[0].trace == []
     assert strategy.readings[0].trace_note == ""
@@ -3419,7 +3420,7 @@ def test_a_junctions_arm_is_explained_by_the_writes_that_reach_it(tmp_path):
         readings=[reading],
     )
 
-    strategy_mod.attach_traces(strategy, {"pandajedi": root})
+    strategy_mod.attach_traces(strategy, fixture_roots({"pandajedi": root}))
 
     bound = [s.line for s in reading.trace if s.name == "sql" and s.kind == models.TRACE_BINDING]
     assert bound == [5]
@@ -3621,7 +3622,7 @@ def test_evaluating_keeps_the_skeleton_the_walk_already_built(tmp_path):
     tree twice.
     """
     strategy, roots = _traceable(tmp_path)
-    strategy_mod.attach_traces(strategy, roots)
+    strategy_mod.attach_traces(strategy, fixture_roots(roots))
     assert strategy.readings[0].skeleton, "fixture walks nothing"
     before = strategy.readings[0].skeleton
 
@@ -3737,7 +3738,7 @@ def main():
         derived_from=VERSION,
     )
 
-    strategy_mod._attach_exit_traces(entry, {"pandaserver": root}, strategy, None)
+    strategy_mod._attach_exit_traces(entry, fixture_roots({"pandaserver": root}), strategy, None)
 
     (leaving,) = entry.exits
     assert leaving.decided_at == 10

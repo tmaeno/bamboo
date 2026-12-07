@@ -30,6 +30,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import attribution, heldfrom, readback, sql, sqltext
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 from tests.test_codemap_rg import RG_REL, RG_SPEC, RG_SPEC_REL, _rg_line, _rg_modules
 from tests.test_codemap_rn import RN_CHECK_OWNER, RN_SKIP_TEST, RN_TASKS
 
@@ -84,7 +85,7 @@ def _rb_arms(
     with *prefix*, each branch's outcome *outcome* or the value its bind store binds."""
     modules = _rb_modules(text, spec, tmp_path)
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     start = _rg_line(text, "def _check_task_with_unprocessed_inputs(")
     lines = [
@@ -229,7 +230,7 @@ def test_a_function_s_own_statements_and_commits_are_no_call_between(tmp_path: P
     a run writing the column is a write, a commit a commit."""
     modules = _rg_modules(RN_TASKS, tmp_path)
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     with sql.across_calls(calls), sqltext.with_schema(RB_SCHEMA, {}, {}):
         record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
@@ -277,7 +278,7 @@ def test_a_field_chain_off_self_is_read_for_its_changes_without_failing(tmp_path
     name read is placed where the chain's root is, as the reader reads a line off a self field's way."""
     modules = _rg_modules(RN_TASKS, tmp_path)
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     with sql.across_calls(calls), sqltext.with_schema(RB_SCHEMA, {}, {}):
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
@@ -389,7 +390,7 @@ def test_a_value_made_of_the_column_read_is_no_read_back_though_its_way_ends_at_
             SourceModule(package="pandaserver", rel_path=rel, tree=parsed[1], source=source, blob_sha=blob_sha(source))
         )
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     line = next(n for n, text in enumerate(RB_SPLIT.splitlines(), 1) if text.strip().startswith('varMap[":splitRule"] = '))
     junction = JunctionNode(

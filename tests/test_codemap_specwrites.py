@@ -6,6 +6,7 @@ from pathlib import Path
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.panda import specwrites
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -102,7 +103,7 @@ def _writes(tmp_path: Path) -> dict[tuple[str, int], specwrites.NameWrite]:
     (root / "__init__.py").write_text("")
     (root / "spec.py").write_text(_SPEC)
     (root / "uses.py").write_text(_USES)
-    types = calls_mod.Types({PACKAGE: root}, {})
+    types = calls_mod.Types(fixture_roots({PACKAGE: root}), {})
     return {
         (write.function, write.line): write for write in specwrites.name_writes(types)
     }

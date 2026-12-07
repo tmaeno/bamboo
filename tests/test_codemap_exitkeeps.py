@@ -15,6 +15,7 @@ from bamboo.codemap.core.models import (
     SourceModule,
 )
 from bamboo.codemap.panda import exitkeeps
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 FILE = f"{PACKAGE}/m"
@@ -70,7 +71,7 @@ def _fragment(tmp_path: Path) -> MapFragment:
             statements=found.statements,
             anchor=Anchor(package=PACKAGE, file=FILE, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({PACKAGE: root}, [FILE])
+        for found in trace.function_prints(fixture_roots({PACKAGE: root}), [FILE])
     ]
     junctions = [
         JunctionNode(

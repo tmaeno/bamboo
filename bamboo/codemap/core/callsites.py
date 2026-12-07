@@ -1387,22 +1387,6 @@ def _reads_self_value(value: ast.expr) -> bool:
     )
 
 
-def build_index(types: C.Types, corpus_of: "dict[str, object] | None" = None) -> DefIndex:
-    """The definition index on the resolver's own trees: each corpus file of *types* as a :class:`Module` of the
-    corpus *corpus_of* names for its package (``panda`` / ``panda-server`` by default)."""
-    from bamboo.codemap.core.keys import Corpus
-
-    default = Corpus("panda", "panda-server")
-    modules = []
-    for file in types.corpus_files():
-        tree = types.tree(file)
-        if tree is None:
-            continue
-        corpus = (corpus_of or {}).get(file.partition("/")[0], default)
-        modules.append((Module(corpus, file), tree))  # type: ignore[arg-type]
-    return DefIndex(modules)
-
-
 _STORING = frozenset({"append", "add", "put", "put_nowait", "insert", "extend", "setdefault", "update", "appendleft"})
 
 

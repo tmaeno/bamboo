@@ -18,6 +18,7 @@ from bamboo.codemap.core.models import (
     SourceModule,
 )
 from bamboo.codemap.panda import mustprints
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pandajedi"
 FILE = "pandajedi/jediorder/ContentsFeeder.py"
@@ -82,7 +83,7 @@ def _read(tmp_path: Path) -> GuardFrom:
             statements=found.statements,
             anchor=Anchor(package=PACKAGE, file=FILE, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({PACKAGE: tmp_path / PACKAGE}, [FILE])
+        for found in trace.function_prints(fixture_roots({PACKAGE: tmp_path / PACKAGE}), [FILE])
     ]
     guard = GuardFrom(
         owner=f"{FILE}::feed_contents_to_tasks",
@@ -194,7 +195,7 @@ def test_a_loop_s_prints_say_which_a_turn_prints_once_every_turn_or_unless_it_le
             count=len(found.statements),
             statements=found.statements,
         )
-        for found in trace.function_prints({PACKAGE: tmp_path / PACKAGE}, [FILE])
+        for found in trace.function_prints(fixture_roots({PACKAGE: tmp_path / PACKAGE}), [FILE])
     ]
     assert mustprints.attach_loop_prints(prints, modules) == 2
     named = {number: name for name, number in LOOP_LINES.items()}
@@ -298,7 +299,7 @@ def _pb_read(text: str, tmp_path: Path) -> GuardFrom:
             statements=found.statements,
             anchor=Anchor(package=PACKAGE, file=PB_FILE, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({PACKAGE: tmp_path / PACKAGE}, [PB_FILE])
+        for found in trace.function_prints(fixture_roots({PACKAGE: tmp_path / PACKAGE}), [PB_FILE])
     ]
     guard = GuardFrom(
         owner=f"{PB_FILE}::runImpl",

@@ -4,6 +4,7 @@
 from bamboo.codemap.core import view
 from bamboo.codemap.panda import attribution, heldfrom, sql
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 
 MAP_ID, VERSION = "m", "v"
 
@@ -140,7 +141,7 @@ def _ru_build(tmp_path, text):
     (tmp_path / "pkg" / "__init__.py").write_text("")
     _source, tree = calls_mod.parsed(path)
     modules = [SourceModule(package="pkg", rel_path=rel, tree=tree, source=text, blob_sha=blob_sha(text))]
-    calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pkg": tmp_path / "pkg"}))
     with sql.across_calls(calls):
         fragment = MapFragment(
             map_id=MAP_ID, derived_from=VERSION, reach_graph=view.reach_rows(calls, MAP_ID, VERSION, _DatabaseLeaves())

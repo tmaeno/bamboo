@@ -60,6 +60,7 @@ from bamboo.codemap.panda import (
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -931,7 +932,7 @@ def _build(
             )
         )
     roots = {PACKAGE: root}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     with sql.across_calls(calls):
         nodes = [
             FunctionPrintsNode(
@@ -951,7 +952,7 @@ def _build(
                 ),
             )
             for found in trace.function_prints(
-                roots, [module.rel_path for module in modules], calls
+                fixture_roots(roots), [module.rel_path for module in modules], calls
             )
         ]
         junctions = []
@@ -1488,7 +1489,7 @@ def _keyed_columns(
         modules.append(
             SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=tree, source=text, blob_sha=blob_sha(text))
         )
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))
     func = next(
         node
         for module in modules
@@ -1566,7 +1567,7 @@ def test_a_column_named_by_a_key_and_changed_by_an_amount_is_a_branch_at_each_fr
     ]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
     attributor.learn_table_classes(modules)
-    with sql.across_calls(sqlwrite.corpus_calls(modules, {PACKAGE: root})):
+    with sql.across_calls(sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))):
         _subjects, junctions, *_rest = sqlwrite.extract(modules, "panda", "test", attributor)
     branches = {
         junction.subject: sorted((branch.outcome, branch.line) for branch in junction.branches)
@@ -9674,7 +9675,7 @@ def test_a_kept_recorder_under_a_flag_set_where_the_status_differed_is_taken_whe
         modules.append(
             SourceModule(package=PACKAGE, rel_path=f"{PACKAGE}/{name}.py", tree=tree, source=text, blob_sha=blob_sha(text))
         )
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: root}))
     flow_file = f"{PACKAGE}/flow.py"
 
     def at(marker: str) -> int:
@@ -9951,7 +9952,7 @@ def test_a_print_says_the_literals_and_defaults_its_holes_parameters_are_handed(
         )
         for name, text in (("spec", SPEC), ("la", HANDED_LITERALS))
     ]
-    calls = sqlwrite.corpus_calls(modules, {PACKAGE: tmp_path / PACKAGE})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({PACKAGE: tmp_path / PACKAGE}))
     with sql.across_calls(calls):
         reader = runs.start(fragment, modules, calls)
         given = runs.print_handed(reader)

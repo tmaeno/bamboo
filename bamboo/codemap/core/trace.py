@@ -58,8 +58,16 @@ import re
 import string
 import sys
 from collections import Counter, deque
-from pathlib import Path
-from typing import Any, Callable, Iterator, NamedTuple, Optional, Sequence, cast
+from typing import (
+    Any,
+    Callable,
+    Iterator,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    cast,
+)
 
 from bamboo.codemap.core import astwalk, callfacts, pathcond
 from bamboo.codemap.core import calls as calls_mod
@@ -2647,7 +2655,7 @@ def _raised_in(node: ast.AST, classify: Classifier, resolve, typed=None) -> tupl
 class _Walk:
     def __init__(
         self,
-        roots: dict[str, Path],
+        roots: Mapping[str, calls_mod.Root],
         classify: Classifier,
         budget: Budget,
         observed: str = "",
@@ -2782,7 +2790,7 @@ class _Walk:
         # own: the caller index and the declared-type reading hold that tree's
         # nodes -- see ``calls.parsed``.  What this walk has read is still its
         # own, and that is what the file budget counts.
-        held = calls_mod.parsed(root / relative)
+        held = calls_mod.parsed(root.path / relative)
         if held is None:
             logger.debug("trace: %s unreadable", file)
             return None
@@ -5928,7 +5936,7 @@ class Walked(NamedTuple):
 
 
 def exit_guard(
-    roots: dict[str, Path],
+    roots: Mapping[str, calls_mod.Root],
     *,
     file: str,
     owner: str,
@@ -5993,7 +6001,7 @@ def exit_guard(
 
 
 def walk(
-    roots: dict[str, Path],
+    roots: Mapping[str, calls_mod.Root],
     *,
     file: str,
     owner: str,
@@ -6118,7 +6126,7 @@ class Asker:
 
     def __init__(
         self,
-        roots: dict[str, Path],
+        roots: Mapping[str, calls_mod.Root],
         *,
         file: str,
         owner: str,
@@ -6232,7 +6240,7 @@ class Asker:
 
 
 def walk_from_print(
-    roots: dict[str, Path],
+    roots: Mapping[str, calls_mod.Root],
     *,
     file: str,
     line: int,
@@ -6315,7 +6323,7 @@ def walk_from_print(
 
 
 def walk_from_line(
-    roots: dict[str, Path],
+    roots: Mapping[str, calls_mod.Root],
     *,
     file: str,
     line: int,
@@ -6371,7 +6379,7 @@ class FunctionPrints(NamedTuple):
 
 
 def function_prints(
-    roots: dict[str, Path], files: Sequence[str], calls: Optional["calls_mod.Calls"] = None
+    roots: Mapping[str, calls_mod.Root], files: Sequence[str], calls: Optional["calls_mod.Calls"] = None
 ) -> Iterator[FunctionPrints]:
     """Every function in *files* that makes a logging call or a built-in ``print()``, with the rows each call prints;
     and each module whose own body prints (:func:`emit.print_calls`), as ``file::<module>``.

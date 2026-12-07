@@ -24,6 +24,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import runnable, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.codemap_roots import fixture_roots
 
 SPEC = "pandaserver/taskbuffer/TaskSpec.py"
 UTILS = "pandaserver/taskbuffer/TaskUtils.py"
@@ -154,7 +155,7 @@ def found(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Runnable]:
                 blob_sha=blob_sha(text),
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     lines = textwrap.dedent(SOURCES[DRIVER]).splitlines()
     junctions = [
@@ -305,7 +306,7 @@ def test_one_reading_says_how_each_call_makes_its_value_and_a_runnable_stops_on_
         source=text,
         blob_sha=blob_sha(text),
     )
-    calls = sqlwrite.corpus_calls([module], {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     (func,) = [
         one
@@ -418,7 +419,7 @@ def carried(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[str, ..
         source=CARRIED_SOURCE,
         blob_sha=blob_sha(CARRIED_SOURCE),
     )
-    calls = sqlwrite.corpus_calls([module], {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     trees = {CARRIED: module.tree}
     found: dict[str, tuple[str, ...]] = {}
@@ -470,7 +471,7 @@ def test_the_fields_a_condition_s_definition_reads_through_what_it_runs_are_aske
         source=CARRIED_SOURCE,
         blob_sha=blob_sha(CARRIED_SOURCE),
     )
-    calls = sqlwrite.corpus_calls([module], {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     line = next(n for n, held in enumerate(CARRIED_SOURCE.splitlines(), 1) if held.rstrip().endswith("# B1"))
     junction = JunctionNode(

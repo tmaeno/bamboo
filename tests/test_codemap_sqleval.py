@@ -16,6 +16,7 @@ import pytest
 
 from bamboo.codemap.core import pathcond
 from bamboo.codemap.panda import sql, sqleval, sqltext
+from tests.codemap_roots import fixture_roots
 
 
 @pytest.fixture(autouse=True)
@@ -1376,7 +1377,7 @@ def _read_side(tmp_path, text: str) -> dict:
     attributor = attribution.SpecAttributor(
         progress.spec_attributes(modules), attribution.class_bases(modules)
     )
-    calls = sqlwrite.corpus_calls(modules, {"pkg": root})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pkg": root}))
     with sql.across_calls(calls):
         return sqlwrite.read_side(modules, attributor, calls).statements
 
@@ -1788,7 +1789,7 @@ def _corpus_executions(tmp_path, text: str, name: str) -> list:
         source=text,
         blob_sha=blob_sha(text),
     )
-    calls = sqlwrite.corpus_calls([module], {"pkg": root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({"pkg": root}))
     func = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name
     )

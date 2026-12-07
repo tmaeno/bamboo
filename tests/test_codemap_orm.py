@@ -13,6 +13,7 @@ from bamboo.codemap.orm.assemble import FieldWrite, assemble, write_condition
 from bamboo.codemap.orm.resolve import resolve, settler
 from bamboo.codemap.orm.schema import module_constants, read_models
 from bamboo.codemap.orm.writes import scan_function
+from tests.codemap_roots import fixture_roots
 
 MODELS = """
 from django.db import models
@@ -401,7 +402,12 @@ def from_request(order, data):
         (tmp_path / rel).write_text(text)
         parsed[rel] = (text, _parse(text, rel, rel[:-3].replace("/", "."))[2])
     models = read_models((rel, rel[:-3].replace("/", "."), tree) for rel, (_t, tree) in parsed.items())
-    calls = Calls(Types({"shop": tmp_path / "shop"}, {rel: (blob_sha(t), tree) for rel, (t, tree) in parsed.items()}))
+    calls = Calls(
+        Types(
+            fixture_roots({"shop": tmp_path / "shop"}),
+            {rel: (blob_sha(t), tree) for rel, (t, tree) in parsed.items()},
+        )
+    )
     tree = parsed["shop/remote.py"][1]
     func = next(f for f in tree.body if isinstance(f, ast.FunctionDef))
     constants = module_constants(tree)

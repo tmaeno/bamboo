@@ -20,6 +20,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import sql, streamfiles
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
+from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pkg"
 
@@ -147,7 +148,7 @@ def _corpus(tmp_path: Path):
         path = tmp_path / streamfiles.TEMPLATES / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     modules = [
         SourceModule(
             package=PACKAGE,

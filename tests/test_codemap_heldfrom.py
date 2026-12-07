@@ -35,6 +35,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import attribution, endpoints, heldfrom, sql, sqltext
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 
 PROXY = "pandaserver/taskbuffer/db_proxy_mods/task_module.py"
 DBPROXY = "pandaserver/taskbuffer/OraDBProxy.py"
@@ -171,7 +172,7 @@ def _build(
         "pandaserver": tmp_path / "pandaserver",
         "pandajedi": tmp_path / "pandajedi",
     }
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     assert calls is not None
     junctions = [
         JunctionNode(
@@ -1027,7 +1028,7 @@ def test_a_send_of_the_corpus_s_client_is_a_way_into_its_route_s_handler(tmp_pat
                 blob_sha=blob_sha(text),
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     trees = {module.rel_path: module.tree for module in modules}
     sends = [(site.file, site.call, node, route) for site, route, node in endpoints.sent_sites(calls, trees)]
@@ -1921,7 +1922,7 @@ def test_a_print_of_a_call_s_value_is_a_hole_every_row_of_the_print_has(tmp_path
             count=len(found.statements),
             statements=found.statements,
         )
-        for found in trace.function_prints({"pandaserver": tmp_path / "pandaserver"}, [MERGE])
+        for found in trace.function_prints(fixture_roots({"pandaserver": tmp_path / "pandaserver"}), [MERGE])
     ]
     passed = printed_holes_are_rows(fragment)
     assert passed.passed, passed.failures
@@ -2428,7 +2429,7 @@ def returned(tmp_path_factory: pytest.TempPathFactory) -> dict[str, set[tuple]]:
                 blob_sha=blob_sha(text),
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     trees = {module.rel_path: module.tree for module in modules}
     caller = next(
@@ -2572,7 +2573,7 @@ def test_a_way_through_a_factory_reads_the_changes_of_the_family_the_factory_han
     (root / "__init__.py").write_text("")
     for name, text in (("factory", _FACTORY), ("plugins", _PLUGINS), ("m", _KNIGHTS)):
         (root / f"{name}.py").write_text(textwrap.dedent(text))
-    calls = calls_mod.Calls(calls_mod.Types({"pkg": root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
     trees = {
         f"pkg/{name}.py": calls.types.tree(f"pkg/{name}.py")
         for name in ("factory", "plugins", "m")
@@ -2755,7 +2756,7 @@ def spec_fields(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FieldFrom
                 blob_sha=blob_sha(text),
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     trees = {module.rel_path: module.tree for module in modules}
     with sql.across_calls(calls):
@@ -3190,7 +3191,7 @@ def test_an_object_whose_class_hands_out_a_field_holds_as_elements_what_its_cons
     (root / "__init__.py").write_text("")
     for name, text in (("handing", _HANDING), ("m", _HANDED)):
         (root / f"{name}.py").write_text(textwrap.dedent(text))
-    calls = calls_mod.Calls(calls_mod.Types({"pkg": root}, {}))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
     trees = {f"pkg/{name}.py": calls.types.tree(f"pkg/{name}.py") for name in ("handing", "m")}
     run = next(n for n in ast.walk(trees["pkg/m.py"]) if isinstance(n, ast.FunctionDef) and n.name == "run")
 
@@ -3597,7 +3598,7 @@ def test_a_print_hole_says_whether_its_value_is_the_run_s_own_row_or_another_s(t
                 package="pandaserver", rel_path=rel, tree=parsed[1], source=textwrap.dedent(text), blob_sha=blob_sha(text)
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     trees = {module.rel_path: module.tree for module in modules}
     line = {
@@ -3794,7 +3795,7 @@ def test_a_print_hole_s_row_is_read_by_the_terms_its_function_fills_on_the_colum
                 package="pandaserver", rel_path=rel, tree=parsed[1], source=textwrap.dedent(text), blob_sha=blob_sha(text)
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandaserver": tmp_path / "pandaserver"}))
     assert calls is not None
     trees = {module.rel_path: module.tree for module in modules}
     line = {

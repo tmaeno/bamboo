@@ -46,6 +46,7 @@ from bamboo.codemap.core.models import (
     CALL_TIME,
     Runnable,
 )
+from bamboo.codemap.panda import corpora
 from bamboo.codemap.panda.runnable import last_binding, read_call
 
 #: How many definitions deep a run goes, one calling the next.
@@ -122,7 +123,7 @@ class Corpus:
 
     def __init__(self, source_root: Path, packages: Sequence[str] = PACKAGES):
         base = Path(source_root).expanduser().resolve()
-        roots = {package: base / package for package in packages if (base / package).is_dir()}
+        roots = corpora.panda_roots({package: base / package for package in packages if (base / package).is_dir()})
         self.calls = Calls(Types(roots, {}))
         self.types = self.calls.types
 

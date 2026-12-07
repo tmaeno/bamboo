@@ -10,6 +10,7 @@ from bamboo.codemap.core import view
 from bamboo.codemap.core.pathcond import attach_parents
 from bamboo.codemap.panda import attribution, flow, heldfrom, keycolumns, sql
 from bamboo.codemap.panda.recognizers import loopcut, progress, sqlwrite
+from tests.codemap_roots import fixture_roots
 from tests.test_codemap import _SPECS, MAP_ID, VERSION, _keyed_corpus, _module
 
 _REL = "pandaserver/daemons/scripts/datasetManager.py"
@@ -1301,7 +1302,7 @@ def _flagged_exits(tmp_path, text=None, markers=("F2", "F4")):
     path.write_text(text)
     parsed = calls_mod.parsed(path)
     modules = [SourceModule(package=package, rel_path=file, tree=parsed[1], source=text, blob_sha=blob_sha(text))]
-    sqlwrite_mod.corpus_calls(modules, {package: tmp_path / package})
+    sqlwrite_mod.corpus_calls(modules, fixture_roots({package: tmp_path / package}))
     prints = [
         FunctionPrintsNode(
             name=f"m:{found.owner}",
@@ -1314,7 +1315,7 @@ def _flagged_exits(tmp_path, text=None, markers=("F2", "F4")):
             statements=found.statements,
             anchor=Anchor(package=package, file=file, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({package: tmp_path / package}, [file])
+        for found in trace.function_prints(fixture_roots({package: tmp_path / package}), [file])
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
     exitkeeps.attach(fragment, modules, None)
@@ -1380,7 +1381,7 @@ def _handled_exit(tmp_path):
     path.write_text(_HANDLED)
     parsed = calls_mod.parsed(path)
     modules = [SourceModule(package=package, rel_path=file, tree=parsed[1], source=_HANDLED, blob_sha=blob_sha(_HANDLED))]
-    calls = sqlwrite_mod.corpus_calls(modules, {package: tmp_path / package})
+    calls = sqlwrite_mod.corpus_calls(modules, fixture_roots({package: tmp_path / package}))
     record = view.reach_record(calls, "m", "v")
     prints = [
         FunctionPrintsNode(
@@ -1394,7 +1395,7 @@ def _handled_exit(tmp_path):
             statements=found.statements,
             anchor=Anchor(package=package, file=file, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({package: tmp_path / package}, [file])
+        for found in trace.function_prints(fixture_roots({package: tmp_path / package}), [file])
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
     exitkeeps.attach(fragment, modules, record)
@@ -1464,7 +1465,7 @@ def test_an_exception_no_handler_catches_says_the_turn_s_certain_prints_and_what
             statements=found.statements,
             anchor=Anchor(package=package, file=file, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({package: tmp_path / package}, [file])
+        for found in trace.function_prints(fixture_roots({package: tmp_path / package}), [file])
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
     exitkeeps.attach(fragment, modules, None)
@@ -2043,7 +2044,9 @@ def _packed_reader(tmp_path, sources=None):
                 package="pandaserver", rel_path=rel, tree=parsed[1], source=textwrap.dedent(text), blob_sha=blob_sha(text)
             )
         )
-    calls = sqlwrite.corpus_calls(modules, {"pandaserver": tmp_path / "pandaserver"})
+    # Each package a module walked is of is a root, so each module is named by its own distribution.
+    packages = {"pandaserver", *(module.rel_path.split("/")[0] for module in modules)}
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({package: tmp_path / package for package in packages}))
     assert calls is not None
     trees = {module.rel_path: module.tree for module in modules}
     schema = {"jedi_dataset_contents": frozenset({"jeditaskid", "fileid", "lfn"})}
@@ -3402,7 +3405,7 @@ def test_an_uncaught_exception_may_skip_what_any_raising_call_reaches_a_later_tr
             statements=found.statements,
             anchor=Anchor(package=package, file=file, line_start=found.func.lineno, line_end=found.func.end_lineno),
         )
-        for found in trace.function_prints({package: tmp_path / package}, [file])
+        for found in trace.function_prints(fixture_roots({package: tmp_path / package}), [file])
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
     exitkeeps.attach(fragment, modules, None)
@@ -3432,7 +3435,7 @@ def test_a_handler_mark_says_the_statements_of_its_try_that_may_raise_into_it(tm
     tree = ast.parse(_JOB_REPORT)
     pathcond_mod.attach_parents(tree)
     module = SourceModule(package=package, rel_path=file, tree=tree, source=_JOB_REPORT, blob_sha=blob_sha(_JOB_REPORT))
-    calls = sqlwrite.corpus_calls([module], {package: root})
+    calls = sqlwrite.corpus_calls([module], fixture_roots({package: root}))
     marks = {one.line: one for one in handlermarks.handler_marks([module], calls, {})}
     lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(_JOB_REPORT.splitlines(), 1) if "  # " in held}
 
@@ -5082,7 +5085,7 @@ def _aa2_keeps(tmp_path, files):
             SourceModule(package=rel.split("/")[0], rel_path=rel, tree=parsed[1], source=text, blob_sha=blob_sha(text))
         )
     roots = {top: tmp_path / top for top in {rel.split("/")[0] for rel in files}}
-    calls = sqlwrite_mod.corpus_calls(modules, roots)
+    calls = sqlwrite_mod.corpus_calls(modules, fixture_roots(roots))
     record = view.reach_record(calls, "m", "v")
     prints = [
         FunctionPrintsNode(
@@ -5099,7 +5102,7 @@ def _aa2_keeps(tmp_path, files):
                 line_end=found.func.end_lineno,
             ),
         )
-        for found in trace.function_prints(roots, list(files))
+        for found in trace.function_prints(fixture_roots(roots), list(files))
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
     exitkeeps.attach(fragment, modules, record, calls=calls)
@@ -7055,7 +7058,7 @@ def test_a_route_handing_a_list_of_labels_restricts_the_rows_to_them(tmp_path):
         for name, text in (("db", _LABELLED_LOCK), ("main", main))
     ]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
 
@@ -7131,7 +7134,7 @@ def test_a_route_s_display_once_changed_or_of_the_same_length_leaves_the_test_op
         for name, text in (("db", _SPELLED_COUNTER), ("main", main))
     ]
     attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     with sql.across_calls(calls):
         side = sqlwrite.read_side(modules, attributor, calls)
 
@@ -8529,7 +8532,7 @@ def _d1_prints(tmp_path):
             count=len(found.statements),
             statements=found.statements,
         )
-        for found in trace.function_prints({"pandaserver": tmp_path / "pandaserver"}, [rel])
+        for found in trace.function_prints(fixture_roots({"pandaserver": tmp_path / "pandaserver"}), [rel])
     ]
     return prints, modules
 
@@ -8897,7 +8900,7 @@ def _bd2(tmp_path, master: str = BD2_MASTER):
     record_file = tmp_path / "record.json"
     record_file.write_text(json.dumps(BD2_RECORD))
     recorded, _stamp = calls_mod.read_recorded(record_file)
-    calls = sqlwrite.corpus_calls(modules, {"pandajedi": tmp_path / "pandajedi"}, recorded)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandajedi": tmp_path / "pandajedi"}), recorded)
     with sql.across_calls(calls):
         record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
 
@@ -11983,7 +11986,7 @@ def _tc_build(tmp_path, text, targets=()):
         modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
     (tmp_path / "pkg" / "__init__.py").write_text("")
     roots = {"pkg": tmp_path / "pkg"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     with sql.across_calls(calls):
         cuts, _silent = loopcut.extract(modules, MAP_ID, VERSION, set())
         prints = [
@@ -11997,7 +12000,7 @@ def _tc_build(tmp_path, text, targets=()):
                 count=len(found.statements),
                 statements=found.statements,
             )
-            for found in trace.function_prints(roots, [module.rel_path for module in modules], calls)
+            for found in trace.function_prints(fixture_roots(roots), [module.rel_path for module in modules], calls)
         ]
         fragment = MapFragment(
             map_id=MAP_ID,
@@ -12580,7 +12583,7 @@ def _jm_build(tmp_path, text):
         modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
     (tmp_path / "pkg" / "__init__.py").write_text("")
     roots = {"pkg": tmp_path / "pkg"}
-    calls = sqlwrite.corpus_calls(modules, roots)
+    calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
     line = _kw_at(text, "# JM_ARM")
     junctions = [
         JunctionNode(
@@ -12606,7 +12609,7 @@ def _jm_build(tmp_path, text):
                 count=len(found.statements),
                 statements=found.statements,
             )
-            for found in trace.function_prints(roots, [module.rel_path for module in modules], calls)
+            for found in trace.function_prints(fixture_roots(roots), [module.rel_path for module in modules], calls)
         ]
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, MAP_ID, VERSION)
@@ -12824,7 +12827,7 @@ def test_a_put_value_s_stop_says_where_in_the_value_it_sits_and_a_read_of_anothe
         _source, tree = calls_mod.parsed(path)
         modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
     (tmp_path / "pkg" / "__init__.py").write_text("")
-    calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pkg": tmp_path / "pkg"}))
     junctions = [
         JunctionNode(
             name=f"m:ks:{function}",
@@ -13113,7 +13116,7 @@ def _uc_read(tmp_path):
         _source, tree = calls_mod.parsed(path)
         modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
     (tmp_path / "pkg" / "__init__.py").write_text("")
-    calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pkg": tmp_path / "pkg"}))
     junctions = [
         JunctionNode(
             name=f"m:uc:{marker}",
@@ -13534,7 +13537,7 @@ def test_a_kept_write_at_a_flush_says_the_recorders_after_the_flushed_statement(
         _source, tree = calls_mod.parsed(path)
         modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
     (tmp_path / "pkg" / "__init__.py").write_text("")
-    calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pkg": tmp_path / "pkg"}))
     flow_file = "pkg/flow.py"
 
     def at(marker):
@@ -13677,7 +13680,7 @@ def _hre_recorder(tmp_path, text, own="job"):
         _source, tree = calls_mod.parsed(path)
         modules.append(SourceModule(package="pkg", rel_path=rel, tree=tree, source=body, blob_sha=blob_sha(body)))
     (tmp_path / "pkg" / "__init__.py").write_text("")
-    calls = sqlwrite.corpus_calls(modules, {"pkg": tmp_path / "pkg"})
+    calls = sqlwrite.corpus_calls(modules, fixture_roots({"pkg": tmp_path / "pkg"}))
     flow_file = "pkg/flow.py"
     with sql.across_calls(calls):
         fragment = MapFragment(
