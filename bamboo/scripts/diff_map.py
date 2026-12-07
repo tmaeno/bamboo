@@ -80,6 +80,8 @@ def _report(result: diff.MapDiff, top: int) -> None:
             "\nnote: both builds carry the same version stamp, so differences "
             "here are not release drift."
         )
+    for note in result.notes:
+        click.echo(f"\nnote: {note}")
 
     # Changes are counted twice over: one node can differ in several fields,
     # and a reader comparing "changed" with "unchanged" needs both numbers to

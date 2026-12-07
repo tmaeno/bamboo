@@ -611,6 +611,9 @@ class MapDiff(BaseModel):
     changes: list[Change] = Field(default_factory=list)
     moved: list[str] = Field(default_factory=list)
     unchanged: int = 0
+    #: What the two builds' stamps say differently where no part is compared -- the distributions two builds of one
+    #: pin read (:func:`_stamp_notes`).  Said, not counted: a note does not make the builds differ.
+    notes: list[str] = Field(default_factory=list)
 
     def drift(self) -> list[Change]:
         """Changes to the reasoning behind a decision."""
@@ -856,6 +859,27 @@ def _anchor_ref(node: Any) -> Optional[str]:
     return anchor.as_ref() if anchor else None
 
 
+def _distributions_said(fragment: MapFragment) -> str:
+    if fragment.distributions is None:
+        return "none (a dump from before the stamp named them)"
+    return "; ".join(
+        f"{one.system}:{one.distribution} [{', '.join(one.packages)}]" + (f" {one.version}" if one.version else "")
+        for one in fragment.distributions
+    )
+
+
+def _stamp_notes(old: MapFragment, new: MapFragment) -> list[str]:
+    """The stamp's ``distributions`` is not a compared part (:data:`NOT_COMPARED_PARTS`): between pins they differ by
+    design.  Between two builds of one pin (one ``derived_from``) a change -- the distribution table edited, a package
+    moved -- would then show nowhere, so it is said here (the auditor's review of the corpus item, 2026-12-07)."""
+    if old.derived_from != new.derived_from or old.distributions == new.distributions:
+        return []
+    return [
+        f"the distributions differ between two builds of one pin: before {_distributions_said(old)}; "
+        f"after {_distributions_said(new)}"
+    ]
+
+
 def compare(old: MapFragment, new: MapFragment) -> MapDiff:
     """Diff two builds of the same map.
 
@@ -866,7 +890,7 @@ def compare(old: MapFragment, new: MapFragment) -> MapDiff:
     """
     before = _index(old)
     after = _index(new)
-    diff = MapDiff(old_version=old.derived_from, new_version=new.derived_from)
+    diff = MapDiff(old_version=old.derived_from, new_version=new.derived_from, notes=_stamp_notes(old, new))
 
     gone = sorted(set(before) - set(after))
     arrived = sorted(set(after) - set(before))

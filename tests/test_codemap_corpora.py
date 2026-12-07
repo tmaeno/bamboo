@@ -245,3 +245,22 @@ def test_6b_the_view_opener_takes_its_roots_only_from_the_stamp(tmp_path: Path) 
     other = {"pandaserver": calls_mod.Root(root / "pandaserver", Corpus("panda", "panda-common"))}
     with pytest.raises(corpora.RootsMismatch):
         opener(tmp_path / "dump.json", root, roots=other)
+
+
+def test_diff_says_when_two_builds_of_one_pin_read_other_distributions() -> None:
+    """``distributions`` is not a compared part -- between pins it differs by design -- so a change between two builds
+    of one pin (the table edited, a package moved) is said as a note; between pins, or unchanged, nothing is said."""
+    from bamboo.codemap.core import diff  # noqa: PLC0415
+    from bamboo.codemap.core.models import MapFragment  # noqa: PLC0415
+
+    before = MapFragment(map_id="panda", derived_from="source-root:/pin", distributions=None)
+    after = MapFragment(map_id="panda", derived_from="source-root:/pin", distributions=STAMP)
+    (note,) = diff.compare(before, after).notes
+    assert note == (
+        "the distributions differ between two builds of one pin: before none (a dump from before the stamp named "
+        "them); after panda:panda-common [pandacommon]; panda:panda-server [pandajedi, pandaserver]"
+    )
+    assert diff.compare(before, after).identical  # a note, not a difference
+    assert diff.compare(after, after).notes == []
+    other_pin = MapFragment(map_id="panda", derived_from="source-root:/other", distributions=None)
+    assert diff.compare(other_pin, after).notes == []
