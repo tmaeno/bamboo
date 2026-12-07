@@ -7588,6 +7588,12 @@ class MapFragment(BaseModel):
     #: (:func:`~bamboo.codemap.core.calls.read_recorded`) -- or ``""``, the code alone.  A reader computing at query
     #: time reads module names the same way only with the same record.
     instance_record: str = ""
+    #: The type checker the CallSite records' types are read with -- ``mypy <version>, python <major>.<minor>
+    #: <platform>`` (``core.types_mypy``; design p216 4.1) -- or ``""`` (a fragment of no build).
+    types_from: str = Field(default="", exclude_if=lambda value: not value)
+    #: The modules the corpus reads as its own that mypy found nowhere (``calls.Calls.missed_corpus_modules``): a
+    #: defect of the join, failing the gate ``types-read-every-corpus-module``; empty in a good build.
+    types_missed: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     subjects: list[SubjectNode] = Field(default_factory=list)
     entities: list[EntityNode] = Field(default_factory=list)
     junctions: list[JunctionNode] = Field(default_factory=list)
@@ -7872,13 +7878,13 @@ class MapFragment(BaseModel):
     def extend(self, other: "MapFragment") -> None:
         """Merge *other* into this fragment in place.
 
-        Every part but the three that name the build and its inputs, read off
+        Every part but the four that name the build and its inputs, read off
         the model rather than listed here: a list of fields written out by hand
         is a second copy of the model, and the part added next is the one it
         drops.
         """
         for part in type(self).model_fields:
-            if part in ("map_id", "derived_from", "instance_record"):
+            if part in ("map_id", "derived_from", "instance_record", "types_from"):
                 continue
             held = getattr(self, part)
             if isinstance(held, dict):

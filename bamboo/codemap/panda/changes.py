@@ -1193,7 +1193,7 @@ class _Reading:
                 )
             if (
                 isinstance(value.func, (ast.Name, ast.Attribute))
-                and self.calls.types.library_class(file, value.func) in callfacts.COPIES
+                and self.calls.types.imported_name(file, value.func) in callfacts.COPIES
             ):
                 # The copy module's functions make a new object (:meth:`_copies`), not the one handed.
                 return False
@@ -1889,7 +1889,7 @@ def _copy_of(reading: "_Reading", file: str, node: ast.AST, holds, held: set[str
         and len(node.value.args) == 1
     ):
         return None
-    library = reading.calls.types.library_class(file, node.value.func)
+    library = reading.calls.types.imported_name(file, node.value.func)
     if library not in callfacts.COPIES:
         return None
     handed = node.value.args[0]

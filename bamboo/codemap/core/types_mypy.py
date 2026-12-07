@@ -9,11 +9,17 @@ this module:
 - :meth:`Types.callee_defs` -- the definitions a call runs, by the call's Span: a method of each class of a union
   receiver, an overloaded function's implementation (the ``@overload`` items are typing's, never run), the class a
   class call makes, an instance's ``__call__``;
-- :meth:`Types.mro` -- a corpus class's method resolution order.
+- :meth:`Types.value_callees` -- the definitions a call of a name's or an attribute's value would run, where no call
+  of it is written: a decorator, which Python calls;
+- :meth:`Types.mro` -- a corpus class's method resolution order;
+- :meth:`Types.overrides` -- the methods a corpus class runs of the corpus's that a class outside the corpus in its
+  order defines too: what outside code calling its own method may run instead (design p216 5.2.2).
 
 A class or function of the corpus is its :class:`DefKey`; one outside it its :class:`OutsideType`, by its fully
 qualified name.  Where mypy names no class -- an ``Any``, code mypy did not check -- the answer is :class:`Unknown` with
-why, never a guess.
+why, never a guess.  Code mypy finds unreachable -- a branch the annotations rule out, a platform's or a version's
+branch, a statement after a ``return`` -- is answered ``Unknown("unreachable")``: mypy does not check it, and Python
+runs a branch the annotations rule out wherever an annotation is wrong.
 
 mypy's nodes are joined to the ``ast`` nodes the map reads by their Span and kind.  mypy's own parser
 (``native_parser=False``) places every node at ``ast``'s numbers: its native parser (mypy 2's default) counts columns
@@ -49,9 +55,11 @@ from mypy.nodes import (
     LambdaExpr,
     MemberExpr,
     MypyFile,
+    NameExpr,
     Node,
     OverloadedFuncDef,
     TypeInfo,
+    Var,
 )
 from mypy.options import Options
 from mypy.server.subexpr import get_subexpressions
@@ -83,6 +91,9 @@ PYTHON_VERSION = (3, 11)
 PLATFORM = "linux"
 MYPY_VERSION = mypy.version.__version__
 
+#: The dump's stamp of the run (``MapFragment.types_from``).
+STAMP = f"mypy {MYPY_VERSION}, python {PYTHON_VERSION[0]}.{PYTHON_VERSION[1]} {PLATFORM}"
+
 #: ``None``'s class, as a union member: ``Optional[B]`` is ``B`` and this.
 NONE_TYPE = OutsideType("builtins.None")
 
@@ -93,7 +104,9 @@ class Unknown:
 
     - mypy's ``Any``: ``unannotated``, ``explicit``, ``missing-import`` (a module outside the corpus and the standard
       library), ``omitted-generics``, ``error``, ``special-form``, ``artifact``;
-    - ``not-checked``: mypy gave the expression no type (code it found unreachable, an annotation, a join miss);
+    - ``unreachable``: the expression is in code mypy finds unreachable (it reports the statement, or its semantic
+      analysis drops the block: ``if sys.platform == "win32":``);
+    - ``not-checked``: mypy gave the expression no type (an annotation, a join miss);
     - ``class-without-def``: a corpus class no ``class`` statement makes (``namedtuple(...)``, ``NewType``);
     - ``def-not-indexed``: a corpus definition the definition index does not hold;
     - ``generated``: a method mypy makes for a corpus class (a dataclass's ``__init__``);
@@ -120,6 +133,10 @@ Callees = Union[tuple[Callee, ...], Unknown]
 Mro = Union[tuple[Union[DefKey, OutsideType, Unknown], ...], Unknown]
 
 NOT_CHECKED = Unknown("not-checked")
+UNREACHABLE = Unknown("unreachable")
+#: mypy's report of a statement it finds unreachable (``warn_unreachable``): the statement and the ones after it in its
+#: block are not checked.
+_UNREACHABLE_STATEMENT = "Statement is unreachable"
 
 #: How many misses :attr:`Types.misses` keeps for one outcome and kind of expression.
 MISSES_KEPT = 50
@@ -187,10 +204,29 @@ class Types:
         mros: dict[DefKey, Mro],
         report: Counter[str],
         misses: tuple[str, ...] = (),
+        unreachable: Optional[dict[Module, tuple[_Place, ...]]] = None,
+        values: Optional[dict[Span, Callees]] = None,
+        overrides: Optional[dict[DefKey, tuple[DefKey, ...]]] = None,
+        missing_modules: frozenset[str] = frozenset(),
+        wrapped: Optional[dict[Span, DefKey]] = None,
+        declared: Optional[dict[Span, Receivers]] = None,
+        bound: Optional[dict[Span, Receivers]] = None,
+        bound_callees: Optional[dict[Span, Callees]] = None,
     ) -> None:
         self._receivers = receivers
         self._callees = callees
+        self._values = values or {}
+        self._overrides = overrides or {}
+        #: The modules the corpus imports that mypy found nowhere -- neither given (the corpus) nor in the standard
+        #: library: a value of one is ``Unknown("missing-import")``.
+        self.missing_modules = missing_modules
+        self._wrapped = wrapped or {}
+        self._declared = declared or {}
+        self._bound = bound or {}
+        self._bound_callees = bound_callees or {}
         self._mros = mros
+        #: The statements of each module mypy finds unreachable, by their places.
+        self._unreachable = unreachable or {}
         #: Where the join missed, as ``path:line:col outcome kind name``: every definition that did not join, and up
         #: to :data:`MISSES_KEPT` names, attributes and calls per outcome and kind.
         self.misses = misses
@@ -201,16 +237,69 @@ class Types:
         self.report = report
 
     def receiver_classes(self, span: Span) -> Receivers:
-        """The classes the value of the expression at *span* is an instance of."""
-        return self._receivers.get(span, NOT_CHECKED)
+        """The classes the value of the expression at *span* is an instance of.  In code mypy finds unreachable, a
+        name's or an attribute's: the type mypy binds it to where it is bound (:meth:`bound_receivers`), else
+        ``Unknown("unreachable")``."""
+        found = self._receivers.get(span)
+        if found is None or found == UNREACHABLE:
+            bound = self._bound.get(span)
+            if bound is not None:
+                return bound
+        return found if found is not None else self._unchecked(span)
+
+    def bound_receivers(self, span: Span) -> Optional[Receivers]:
+        """In code mypy finds unreachable (it checks none of it), the classes of the name or attribute at *span* by the
+        type mypy binds the variable to where it is bound -- a module's or a function's variable, an attribute its
+        class declares (tmaeno 2026-12-07, D3; Q3a's reading); ``None`` where mypy gives it none."""
+        return self._bound.get(span)
 
     def callee_defs(self, call_span: Span) -> Callees:
-        """The definitions the call at *call_span* runs, as mypy binds them."""
-        return self._callees.get(call_span, NOT_CHECKED)
+        """The definitions the call at *call_span* runs, as mypy binds them.  In code mypy finds unreachable, a call
+        on an attribute of a module outside the corpus runs what semantic analysis binds the attribute to, named as
+        checked code names it (``posixpath.join`` for ``os.path.join``; tmaeno 2026-12-07, B), else
+        ``Unknown("unreachable")``."""
+        found = self._callees.get(call_span)
+        if found is None or found == UNREACHABLE:
+            bound = self._bound_callees.get(call_span)
+            if bound is not None:
+                return bound
+        return found if found is not None else self._unchecked(call_span)
+
+    def value_callees(self, span: Span) -> Callees:
+        """The definitions a call of the value of the name or attribute at *span* runs: a function's, a method's, a
+        class's (no call is written there: ``@deco`` is called by Python)."""
+        found = self._values.get(span)
+        return found if found is not None else self._unchecked(span)
+
+    def unreachable(self, span: Span) -> bool:
+        """Whether *span* is in code mypy finds unreachable (it checks none of it)."""
+        return _inside(span, self._unreachable.get(span.module, ()))
+
+    def _unchecked(self, span: Span) -> Unknown:
+        """Why mypy has no answer at *span*: code it finds unreachable, or an expression it gave no type."""
+        return UNREACHABLE if self.unreachable(span) else NOT_CHECKED
 
     def mro(self, cls: DefKey) -> Mro:
         """The method resolution order of the corpus class *cls*, itself first."""
         return self._mros.get(cls, NOT_CHECKED)
+
+    def wrapped_def(self, span: Span) -> Optional[DefKey]:
+        """The corpus definition the decorators of the name or attribute at *span* wrap, where the name's value is an
+        object, not a function (``@lru_cache`` makes a ``functools._lru_cache_wrapper``): what a call of it may run is
+        the reader's to say (``stdlib_facts.RUNS_THE_WRAPPED``)."""
+        return self._wrapped.get(span)
+
+    def declared_receivers(self, span: Span) -> Optional[Receivers]:
+        """The classes the attribute at *span* is declared as, where mypy reports an error at a call on it with the
+        type it narrowed the attribute to (``self.add_result = None`` ... ``self.add_result.is_temporary()``: mypy keeps
+        an attribute's narrowing across calls that may set it); ``None`` elsewhere."""
+        return self._declared.get(span)
+
+    def overrides(self, cls: DefKey) -> tuple[DefKey, ...]:
+        """The corpus methods an object of *cls* runs whose names a class outside the corpus after them in its order
+        defines too (``emit`` of a ``logging.Handler`` subclass): what that class's own code may run in their place.
+        ``object``'s names are not counted (every class has them), nor ``__init__`` and ``__new__`` (a class call's)."""
+        return self._overrides.get(cls, ())
 
 
 def module_id(module: Module) -> str:
@@ -230,6 +319,7 @@ def _options(cache_dir: Optional[str]) -> Options:
     options.export_types = True
     options.preserve_asts = True
     options.check_untyped_defs = True
+    options.warn_unreachable = True  # its reports say which statements mypy did not check (``unreachable``)
     options.follow_imports = "silent"
     options.ignore_missing_imports = True
     options.no_site_packages = True
@@ -263,7 +353,14 @@ def check(sources: Iterable[tuple[Module, bytes]], index: DefIndex, cache_dir: O
         _options(cache_dir),
     )
     reader = _Reader(modules, index, built.types)
+    reader.missing_modules = frozenset(built.manager.missing_modules)
     reader.report["mypy-errors"] = len(built.errors)
+    by_path = {f"/{module.corpus.system}/{module.corpus.distribution}/{module.path}": module for module in texts}
+    for path, infos in built.manager.errors.error_info_map.items():
+        reported = by_path.get(path)
+        for info in infos if reported is not None else ():
+            if info.code is not None and info.code.code == "unreachable" and info.message == _UNREACHABLE_STATEMENT:
+                reader.unreachable_from(reported, info.line, info.column)  # type: ignore[arg-type]
     read = {name: built.files[name] for name in modules if name in built.files}
     reader.report["modules-mypy-left-out"] = len(modules) - len(read)
     for name, tree in read.items():
@@ -290,6 +387,13 @@ class _Reader:
         self.misses: list[str] = []
         self.module: Optional[Module] = None
         self.interned: dict[Any, Any] = {}
+        self.unreachable: dict[Module, list[_Place]] = {}
+        #: In code mypy finds unreachable: what it binds each name and attribute to (:meth:`Types.bound_receivers`).
+        self.bound: dict[Span, Receivers] = {}
+        #: In code mypy finds unreachable: what a call on an attribute of a module outside the corpus runs
+        #: (:meth:`Types.callee_defs`).
+        self.bound_callees: dict[Span, Callees] = {}
+        self.missing_modules: frozenset[str] = frozenset()
 
     # --- definitions ------------------------------------------------------------------------------------------
 
@@ -304,6 +408,8 @@ class _Reader:
         while pending:
             node = pending.pop()
             if isinstance(node, Block):
+                if node.is_unreachable and node.body:
+                    self.unreachable_from(module, node.body[0].line, node.body[0].column)
                 pending.extend(node.body)
             elif isinstance(node, OverloadedFuncDef):
                 self.corpus_overloads.add(node)
@@ -350,6 +456,18 @@ class _Reader:
             self.func_keys[node] = key
             self.report["defs-joined"] += 1
 
+    def unreachable_from(self, module: Module, line: int, column: int) -> None:
+        """The ``ast`` statement of *module* starting at *line*, *column* and the ones after it in its body: code mypy
+        does not check."""
+        for body in _bodies(self.index.trees[module]):
+            at = next((i for i, one in enumerate(body) if (one.lineno, one.col_offset) == (line, column)), None)
+            if at is not None:
+                held = self.unreachable.setdefault(module, [])
+                held.extend(_place(one) for one in body[at:] if _place(one) not in held)  # type: ignore[arg-type]
+                self.report["unreachable-statements"] += len(body) - at
+                return
+        self.misses.append(f"{module.path}:{line}:{column} unjoined unreachable statement")
+
     # --- expressions ------------------------------------------------------------------------------------------
 
     def join(self, module: Module, tree: MypyFile) -> None:
@@ -371,7 +489,12 @@ class _Reader:
                 value = next(i for i in at[_place(part.value)] if nodes[i] is part.value)
                 at.setdefault(moved, []).append(value)
         taken: set[int] = set()
+        unreachable = self.unreachable.get(module, ())
         for expr in get_subexpressions(tree):
+            if unreachable and isinstance(expr, (NameExpr, MemberExpr)) and expr.end_line is not None:
+                self._bind_unreachable(module, expr, unreachable, at, nodes)
+            if unreachable and isinstance(expr, CallExpr) and isinstance(expr.callee, MemberExpr):
+                self._bind_unreachable_callee(module, expr, unreachable, at, nodes)
             typ = self.type_map.get(expr)
             kinds = _AST_KINDS.get(type(expr).__name__)
             if typ is None:
@@ -401,6 +524,77 @@ class _Reader:
                 self.report["joined"] += 1
                 self.joined.append((Span(module, *_place(node)), expr, typ, isinstance(node, ast.Call)))
 
+    def _bind_unreachable(
+        self,
+        module: Module,
+        expr: Union[NameExpr, MemberExpr],
+        unreachable: Iterable[_Place],
+        at: dict[_Place, list[int]],
+        nodes: list[ast.expr],
+    ) -> None:
+        """Record what mypy binds the name or attribute *expr* to, where *expr* is in code mypy finds unreachable."""
+        if expr.end_line is None or expr.end_column is None:
+            return
+        place = (expr.line, expr.column, expr.end_line, expr.end_column)
+        kinds = _AST_KINDS[type(expr).__name__]
+        fits = [i for i in at.get(place, ()) if isinstance(nodes[i], kinds) and _same_name(expr, nodes[i])]
+        if len(fits) != 1:
+            return
+        span = Span(module, *_place(nodes[fits[0]]))  # type: ignore[arg-type]
+        if not _inside(span, unreachable):
+            return
+        var = self._bound_variable(expr)
+        if var is not None and var.type is not None:
+            self.bound[span] = self._receivers(var.type)
+            self.report["bound-unreachable"] += 1
+
+    def _bind_unreachable_callee(
+        self,
+        module: Module,
+        expr: CallExpr,
+        unreachable: Iterable[_Place],
+        at: dict[_Place, list[int]],
+        nodes: list[ast.expr],
+    ) -> None:
+        """Record what a call on an attribute of a module outside the corpus runs, where the call is in code mypy finds
+        unreachable: the definition semantic analysis binds the attribute to, as :meth:`_def_ref` names a checked
+        call's (``json.dumps``, ``posixpath.join``, ``time.time``).  A corpus module's call is placed by its module."""
+        if expr.end_line is None or expr.end_column is None:
+            return
+        assert isinstance(expr.callee, MemberExpr)
+        base = expr.callee.expr
+        if not isinstance(base, (NameExpr, MemberExpr)) or not isinstance(base.node, MypyFile):
+            return
+        if base.node.fullname in self.modules or expr.callee.node is None:
+            return
+        place = (expr.line, expr.column, expr.end_line, expr.end_column)
+        fits = [i for i in at.get(place, ()) if isinstance(nodes[i], ast.Call)]
+        if len(fits) != 1:
+            return
+        span = Span(module, *_place(nodes[fits[0]]))  # type: ignore[arg-type]
+        if not _inside(span, unreachable):
+            return
+        ref = self._def_ref(expr.callee.node)
+        if isinstance(ref, OutsideType):
+            self.bound_callees[span] = (ref,)
+            self.report["bound-unreachable-callee"] += 1
+
+    def _bound_variable(self, expr: Union[NameExpr, MemberExpr]) -> Optional[Var]:
+        """The variable mypy binds *expr* to: a name's; an attribute's of a module, or of ``self`` (its class's)."""
+        if isinstance(expr.node, Var):
+            return expr.node
+        if not isinstance(expr, MemberExpr):
+            return None
+        base = expr.expr
+        if isinstance(base, NameExpr) and isinstance(base.node, MypyFile):
+            symbol = base.node.names.get(expr.name)
+        elif isinstance(base, NameExpr) and isinstance(base.node, Var) and base.node.type is not None:
+            owner = get_proper_type(base.node.type)
+            symbol = owner.type.get(expr.name) if isinstance(owner, Instance) else None
+        else:
+            symbol = None
+        return symbol.node if symbol is not None and isinstance(symbol.node, Var) else None
+
     def _count(self, outcome: str, expr: Expression) -> None:
         kind = type(expr).__name__
         self.report[outcome] += 1
@@ -415,7 +609,18 @@ class _Reader:
     def answers(self) -> Types:
         receivers: dict[Span, Receivers] = {}
         callees: dict[Span, Callees] = {}
+        values: dict[Span, Callees] = {}
+        wrapped: dict[Span, DefKey] = {}
+        declared: dict[Span, Receivers] = {}
+        spans = {id(expr): span for span, expr, _typ, _call in self.joined}
         for span, expr, typ, is_call in self.joined:
+            if _inside(span, self.unreachable.get(span.module, ())):
+                # mypy types the first statement it reports unreachable: what it says there is not a checked answer
+                self.report["joined-unreachable"] += 1
+                receivers[span] = UNREACHABLE
+                if is_call:
+                    callees[span] = UNREACHABLE
+                continue
             if span in receivers:
                 self.report["span-of-two"] += 1
                 receivers[span] = Unknown("span-of-two")
@@ -426,8 +631,52 @@ class _Reader:
             if is_call:
                 assert isinstance(expr, CallExpr)
                 callees[span] = self._intern(self._callee_of_call(expr))
+                on = expr.callee.expr if isinstance(expr.callee, MemberExpr) else None
+                if callees[span] == Unknown("error") and isinstance(on, MemberExpr) and id(on) in spans:
+                    var = self._declared_attribute(on)
+                    if var is not None and var.type is not None:
+                        declared[spans[id(on)]] = self._intern(self._receivers(var.type))
+            elif isinstance(expr, (NameExpr, MemberExpr)) and isinstance(
+                get_proper_type(typ), (CallableType, Overloaded)
+            ):
+                values[span] = self._intern(self._callees(typ))
+            elif (
+                isinstance(expr, (NameExpr, MemberExpr))
+                and isinstance(expr.node, Decorator)
+                and isinstance(get_proper_type(typ), Instance)
+                and isinstance(ref := self._def_ref(expr.node), DefKey)
+            ):
+                wrapped[span] = ref
         mros = {key: self._intern(self._mro(info)) for info, key in self.class_keys.items()}
-        return Types(receivers, callees, mros, self.report, tuple(self.misses))
+        overrides = {key: found for info, key in self.class_keys.items() if (found := self._overrides(info))}
+        unreachable = {module: tuple(held) for module, held in self.unreachable.items()}
+        return Types(
+            receivers,
+            callees,
+            mros,
+            self.report,
+            tuple(self.misses),
+            unreachable,
+            values,
+            overrides,
+            self.missing_modules,
+            wrapped,
+            declared,
+            {span: self._intern(found) for span, found in self.bound.items()},
+            self.bound_callees,
+        )
+
+    def _declared_attribute(self, on: MemberExpr) -> Optional[Var]:
+        """The variable the attribute *on* reads, its type the one mypy gives the variable -- its declaration where it
+        is annotated (``self.x: C | None = None``), not the narrowing at *on*.  (``Var.is_inferred`` is set for an
+        annotated attribute of ``self`` too, so it does not tell the two apart.)"""
+        if isinstance(on.node, Var):
+            var: Optional[Var] = on.node
+        else:
+            owner = get_proper_type(self.type_map.get(on.expr))
+            symbol = owner.type.get(on.name) if isinstance(owner, Instance) else None
+            var = symbol.node if symbol is not None and isinstance(symbol.node, Var) else None
+        return var
 
     def _intern(self, value: Any) -> Any:
         return self.interned.setdefault(value, value)
@@ -568,6 +817,24 @@ class _Reader:
             return node.info.module_name in self.modules
         return node.fullname.rpartition(".")[0] in self.modules
 
+    def _overrides(self, info: TypeInfo) -> tuple[DefKey, ...]:
+        found: list[DefKey] = []
+        seen: set[str] = set()
+        for position, base in enumerate(info.mro):
+            for name, symbol in base.names.items():
+                if name in seen or not isinstance(symbol.node, (FuncDef, Decorator, OverloadedFuncDef)):
+                    continue
+                seen.add(name)  # the first class of the order binding the name is the one whose method runs
+                if base not in self.class_keys or name in _CONSTRUCTION:
+                    continue
+                later = info.mro[position + 1 :]
+                outside = [one for one in later if one not in self.class_keys and one.fullname != "builtins.object"]
+                if any(name in one.names for one in outside):
+                    ref = self._def_ref(symbol.node)
+                    if isinstance(ref, DefKey) and ref not in found:
+                        found.append(ref)
+        return tuple(found)
+
     def _mro(self, info: TypeInfo) -> Mro:
         found: list[Union[DefKey, OutsideType, Unknown]] = []
         for base in info.mro:
@@ -581,6 +848,8 @@ class _Reader:
 
 
 NO_DEFINITION = Unknown("no-definition")
+#: A class call's methods: not what outside code calls on an object it is handed (:meth:`Types.overrides`).
+_CONSTRUCTION = frozenset({"__init__", "__new__", "__init_subclass__", "__class_getitem__"})
 
 
 def _info_of(t: Any) -> Optional[TypeInfo]:
@@ -597,6 +866,22 @@ def _info_of(t: Any) -> Optional[TypeInfo]:
     if isinstance(t, (CallableType, Overloaded)) and t.is_type_obj():
         return t.type_object()
     return None
+
+
+def _inside(span: Span, places: Iterable[_Place]) -> bool:
+    start, end = (span.line, span.col), (span.end_line, span.end_col)
+    return any((line, col) <= start and end <= (end_line, end_col) for line, col, end_line, end_col in places)
+
+
+def _bodies(tree: ast.Module) -> Iterable[list[ast.stmt]]:
+    """Every statement list of *tree*: a module's, a def's, a class's, a branch's, a handler's."""
+    for node in ast.walk(tree):
+        for name in ("body", "orelse", "finalbody"):
+            held = getattr(node, name, None)
+            if isinstance(held, list) and held and isinstance(held[0], ast.stmt):
+                yield held
+        for case in getattr(node, "cases", ()) or ():
+            yield case.body
 
 
 def _addressable(tree: ast.Module) -> tuple[list[ast.expr], list[ast.FormattedValue]]:

@@ -54,12 +54,10 @@ OBJECT_INIT_RUNS_NOTHING = register(
     "object_init_runs_nothing", PREMISE, "object.__init__ runs no corpus code"
 ).name
 BUILTIN_RUNS_NO_CORPUS_CODE = register(
-    "builtin_runs_no_corpus_code", PREMISE, "the builtin runs no corpus code (core.stdlib_facts.RUNS_NO_CORPUS_CODE)"
-).name
-BUILTIN_DUNDER_UNCHECKED = register(
-    "builtin_dunder_unchecked",
-    ASSUMPTION,
-    "the builtin runs no corpus dunder of its arguments -- provisional until step 6 checks each site with mypy's types",
+    "builtin_runs_no_corpus_code",
+    PREMISE,
+    "the builtin runs no corpus code: one of core.stdlib_facts.RUNS_NO_CORPUS_CODE, or one running a dunder of its "
+    "arguments that no class mypy gives them binds in the corpus (python:no-corpus-dunder, checked per site)",
 ).name
 OUTSIDE_RETURNS_OUTSIDE = register(
     "outside_returns_outside", ASSUMPTION, "a value code outside the corpus returns is no corpus object"

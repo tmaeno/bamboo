@@ -90,6 +90,7 @@ from bamboo.codemap.core.calls import (
     spells,
     tested_parameters,
 )
+from bamboo.codemap.core.keys import Corpus
 from bamboo.codemap.core.models import (
     CALL_READING_ROUTE,
     CHANGE_METHOD,
@@ -3993,6 +3994,10 @@ def _module_of(node: ast.AST) -> Optional[ast.Module]:
     return node if isinstance(node, ast.Module) else None
 
 
+#: The corpus each package of PanDA's is of: panda-common's own; the rest panda-server's (``calls.DEFAULT_CORPUS``).
+CORPORA = {"pandacommon": Corpus("panda", "panda-common")}
+
+
 def corpus_calls(
     modules: list[SourceModule], roots: Optional[dict[str, Path]], recorded: Optional[Recorded] = None
 ) -> Optional[Calls]:
@@ -4008,7 +4013,7 @@ def corpus_calls(
     for module in modules:
         attach_parents(module.tree)
         walked[module.rel_path] = (module.blob_sha, module.tree)
-    return Calls(Types(roots, walked, recorded))
+    return Calls(Types(roots, walked, recorded), CORPORA, {module.rel_path: module.source for module in modules})
 
 
 def read_side(

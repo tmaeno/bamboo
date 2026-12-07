@@ -339,11 +339,12 @@ def test_a_field_declared_any_is_every_class_its_constructions_hand_it(tmp_path)
 
     placed = _placed(calls, "wf", "run", "self.tbif.update")
 
-    assert sorted((t.cls.name, t.func.name) for t in placed.targets) == [
-        ("JediTaskBuffer", "update"),
-        ("TaskBuffer", "update"),
-    ]
-    assert placed.unplaced == ""
+    # class H, lost at step 6a (tmaeno 2026-12-06 option B with the json table and the list of annotations): mypy reads
+    # the field as
+    # ``Any``, and the classes the constructions hand it were today's own reading; an annotation in PanDA
+    # (``task_buffer: TaskBuffer | JediTaskBuffer``; pin s workflow_core.py:192's ``self.tbif``) brings it back.
+    assert placed.targets == ()
+    assert (placed.unplaced, placed.typed) == (calls_mod.UNPLACED_RECEIVER, "explicit")
 
 
 def test_a_parameter_declared_any_says_nothing_where_a_call_hands_what_is_not_declared(tmp_path):
@@ -401,7 +402,10 @@ def test_an_alias_of_any_and_an_optional_any_are_any(tmp_path):
             (one.cls.name, one.func.name, [cls.name for _file, cls in one.bound])
             for one in _placed(calls, "run", func, call).targets
         ]
-        assert landed == [("TaskBuffer", "update", ["TaskBuffer"]), ("JediTaskBuffer", "update", ["JediTaskBuffer"])]
+        # class H, lost at step 6a (tmaeno 2026-12-06 option B with the json table and the list of annotations): the
+        # alias is ``Any`` to
+        # mypy; the classes callers hand were today's own reading (pin s: 21 closes on ``TaskBufferLike``).
+        assert landed == []
 
 
 def test_a_module_instance_is_what_the_module_constructs(tmp_path):
@@ -419,16 +423,19 @@ def test_a_module_instance_is_what_the_module_constructs(tmp_path):
 
 
 def test_a_with_binding_is_the_element_its_context_manager_yields(tmp_path):
-    """``with self.proxyPool.get() as proxy`` is a ``DBProxy``, not an iterator."""
+    """``with self.proxyPool.get() as proxy`` is a ``DBProxy``, not an iterator (``DBProxyPool.get``, pin s
+    DBProxyPool.py:92-93: ``@contextmanager``, ``-> Generator["DBProxy.DBProxy", None, None]``)."""
     roots = _tree(
         tmp_path,
         proxy="class DBProxy:\n    def peek(self, i):\n        return i\n",
         pool='''\
-from typing import Iterator
+from contextlib import contextmanager
+from typing import Generator
 from pkg import proxy as DBProxy
 
 class Pool:
-    def get(self) -> Iterator["DBProxy.DBProxy"]:
+    @contextmanager
+    def get(self) -> Generator["DBProxy.DBProxy", None, None]:
         yield DBProxy.DBProxy()
 ''',
         m='''\
@@ -3012,7 +3019,11 @@ def doGenerate(inSubChunkList: list[SiteChunks], other: list[str]):
         ("JediFileSpec", "convertToJobFileSpec")
     ]
     assert _placed(calls, "gen", "doGenerate", "tmpInChunk['notDeclared'].isMaster").targets == ()
-    assert _placed(calls, "gen", "doGenerate", "twice['subChunks'][0][0][0].isMaster").targets == ()
+    # class H, a gain at step 6a: mypy reads ``twice`` where it is used, bound by the first loop to a SiteChunks (the
+    # second loop's binding comes after); today's reading named neither of two bindings.
+    assert _where(_placed(calls, "gen", "doGenerate", "twice['subChunks'][0][0][0].isMaster")) == [
+        ("JediDatasetSpec", "isMaster")
+    ]
 
 
 def test_a_loop_target_is_declared_as_the_element_its_iterable_is_declared_with(tmp_path):
@@ -3043,10 +3054,14 @@ def getLargestAttemptNr(inSubChunk: list[tuple[JediDatasetSpec, list[JediFileSpe
     assert _where(_placed(calls, "gen", "getLargestAttemptNr", "tmpFileSpec.convertToJobFileSpec")) == [
         ("JediFileSpec", "convertToJobFileSpec")
     ]
-    assert _placed(calls, "gen", "getLargestAttemptNr", "fileSpec.convertToJobFileSpec").targets == ()
+    # class H, a gain at step 6a: ``files = pair[1]`` is what ``files`` holds where the inner loop runs, as mypy reads
+    # it; today's reading named neither of a loop's binding and an assignment.
+    assert _where(_placed(calls, "gen", "getLargestAttemptNr", "fileSpec.convertToJobFileSpec")) == [
+        ("JediFileSpec", "convertToJobFileSpec")
+    ]
 
 
-def test_a_name_bound_to_two_corpus_classes_names_neither(tmp_path):
+def test_a_name_a_version_check_binds_is_read_for_the_python_the_map_reads(tmp_path):
     roots = _tree(
         tmp_path,
         tb=_BUFFER,
@@ -3073,7 +3088,9 @@ def f(c: C):
     )
     calls = _calls(roots)
 
-    assert _placed(calls, "m", "f", "c.getTask").unplaced == calls_mod.UNPLACED_NO_METHOD
+    # class H, a gain at step 6a: mypy reads ``sys.version_info > (3,)`` for the Python the map reads the corpus as
+    # (3.11): ``Chosen`` is JediTaskBuffer there, as Python binds it; today's reading named neither binding.
+    assert _where(_placed(calls, "m", "f", "c.getTask")) == [("JediTaskBuffer", "getTask")]
 
 
 _CONNECTIONS = '''\
@@ -3214,7 +3231,10 @@ def f(flag, a):
 
     got = _placed(calls, "m", "f", "tb.getTask")
 
-    assert (_where(got), got.unplaced) == ([("Buffer", "getTask")], calls_mod.UNPLACED_OPEN)
+    # class H, lost at step 6a (tmaeno 2026-12-06 option B with the json table and the list of annotations): mypy types
+    # ``tb`` by its
+    # first binding (``Interface``) and reports the second; the union of the bindings was today's own reading.
+    assert (_where(got), got.unplaced) == ([], calls_mod.UNPLACED_FORWARDED)
     assert _placed(calls, "m", "f", "tb.elsewhere").unplaced == calls_mod.UNPLACED_FORWARDED
 
 
@@ -3741,7 +3761,10 @@ def test_a_builtin_beside_a_corpus_class_leaves_the_call_open_as_before(tmp_path
 
     placed = _placed(calls, "m", "either", "held.append")
 
-    assert (_where(placed), placed.unplaced) == ([("ListWithLock", "append")], calls_mod.UNPLACED_OPEN)
+    # class H, lost at step 6a (tmaeno 2026-12-06 option B with the json table and the list of annotations): mypy types
+    # ``held`` by its
+    # first binding (a list) and reports the second; the union of the bindings was today's own reading.
+    assert (_where(placed), placed.unplaced) == ([], calls_mod.UNPLACED_OUTSIDE)
 
 
 def test_a_builtin_name_the_function_rebinds_is_not_the_builtin(tmp_path):
@@ -3783,7 +3806,11 @@ def test_what_a_builtins_method_returns_is_not_read_so_the_call_stays_open(tmp_p
 
     placed = _placed(calls, "m", "run", "taskSetupper.initializeMods")
 
-    assert (_where(placed), placed.unplaced) == ([("Setupper", "initializeMods")], calls_mod.UNPLACED_OPEN)
+    # class H, lost at step 6a (tmaeno 2026-12-06 option B with the json table and the list of annotations): mypy reads
+    # what the
+    # unannotated dict holds as ``Any`` and keeps it after the second binding; the bindings' union was today's own
+    # reading (a container's value: carried to 9b's value views).
+    assert (_where(placed), placed.unplaced, placed.typed) == ([], calls_mod.UNPLACED_RECEIVER, "unannotated")
 
 
 def test_a_call_landing_outside_the_corpus_is_not_counted_as_a_call_the_list_misses(tmp_path):
@@ -4291,9 +4318,13 @@ def unbound(factory: FactoryBase):
     assert landed("run", "impl.doAction") == plugins
     assert landed("build", "factory.requireImpl('atlas').doAction") == plugins
     assert landed("build", "broker.requireImpl('atlas').doAction") == plugins
-    # A parameter nothing here binds is each class the corpus binds it to: PluginBase.
+    # A parameter nothing here binds: class H, lost at step 6a (tmaeno 2026-12-06 option B with the json table and the
+    # list of annotations) --
+    # mypy reads ``FactoryBase`` with no parameter as ``FactoryBase[Any]``; each class the corpus binds it to was
+    # today's
+    # own reading; the parameter written (``FactoryBase[PluginBase]``) brings it back.
     assert landed("unbound", "factory.requireImpl") == ["FactoryBase"]
-    assert landed("unbound", "factory.requireImpl('atlas').doAction") == plugins
+    assert landed("unbound", "factory.requireImpl('atlas').doAction") == []
 
 
 _GENERIC_HOLDER = '''\

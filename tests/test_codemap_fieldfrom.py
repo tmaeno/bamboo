@@ -305,10 +305,10 @@ ARMS = (
 )
 
 
-def _corpus(tmp_path: Path) -> tuple[list[SourceModule], calls_mod.Calls]:
-    """:data:`SOURCES` written under *tmp_path*, as modules, and the corpus's calls."""
+def _corpus(tmp_path: Path, sources: dict[str, str] | None = None) -> tuple[list[SourceModule], calls_mod.Calls]:
+    """*sources* (:data:`SOURCES`) written under *tmp_path*, as modules, and the corpus's calls."""
     modules = []
-    for rel, text in SOURCES.items():
+    for rel, text in (sources or SOURCES).items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(text))
@@ -849,7 +849,17 @@ RESULT_CLASS = f"{RESULT}::AdderResult"
 def conditioned(tmp_path_factory: pytest.TempPathFactory) -> tuple[MapFragment, list[tuple[str, str]]]:
     """ARM's junction with A1's test its path condition, read with the fields of self the definitions the condition
     calls read (:func:`runnable.condition_fields`) handed to the guards' reading; and those fields."""
-    modules, calls = _corpus(tmp_path_factory.mktemp("conditioned"))
+    # The generator's ``add_result`` declared as pin s declares it (adder_gen.py:93): mypy then places
+    # ``self.add_result.is_succeeded()`` at AdderResult's (step 6a; undeclared, mypy types it by its first binding,
+    # None).
+    declared = dict(SOURCES)
+    declared[GEN] = SOURCES[GEN].replace(
+        "        from pandaserver.dataservice.holder import Holder\n",
+        "        from pandaserver.dataservice.holder import Holder; "
+        "from pandaserver.dataservice.adder_result import AdderResult\n",
+    ).replace("self.add_result = None  # G1", "self.add_result: AdderResult | None = None  # G1")
+    assert declared[GEN].count("\n") == SOURCES[GEN].count("\n")  # the lines the junction names stay where they are
+    modules, calls = _corpus(tmp_path_factory.mktemp("conditioned"), declared)
     test = textwrap.dedent(SOURCES[GEN]).splitlines()[_line(GEN, "A1") - 1].strip()[3:].split(":  #")[0]
     junction = JunctionNode(
         name="m:ARM",

@@ -10188,8 +10188,12 @@ def test_a_call_on_a_receiver_declared_as_classes_that_find_its_method_at_one_de
 ):
     """P90 Q3 (U): feed_contents_to_tasks' ``self.taskBufferIF`` is declared the interface or the buffer, and the
     interface forwards to the buffer, so getTaskWithID_JEDI's ``tuple[bool, JediTaskSpec | None]`` types the taskSpec
-    156 unpacks: its ``setOnHold()`` (763) is placed, as is a method on an assigned result (``whole``).  A union whose
-    classes each define the method (``apart``) is not read."""
+    156 unpacks: its ``setOnHold()`` (763) is placed, as is a method on an assigned result (``whole``).  Step 6a: the
+    interface's calls go over the pipe, and what they return is what the forwarded method declares (tmaeno
+    2026-12-06, option B with the json table and the list of annotations); a union whose classes each define the method
+    (``apart``) is read too, as
+    mypy reads it -- both return ``tuple[bool, JediTaskSpec | None]`` (class H, a gain: today's reading read no
+    return of a call landing at two definitions)."""
     from tests.test_codemap_runs import _line
 
     _fragment, rows = _p90(tmp_path)
@@ -10204,7 +10208,7 @@ def test_a_call_on_a_receiver_declared_as_classes_that_find_its_method_at_one_de
 
     assert placed("feed", "A2") == "pkg/spec.py::JediTaskSpec.setOnHold"
     assert placed("whole", "U2") == "pkg/spec.py::JediTaskSpec.setOnHold"
-    assert placed("apart", "U1") == ""
+    assert placed("apart", "U1") == "pkg/spec.py::JediTaskSpec.setOnHold"
 
 
 def test_what_a_call_returns_holds_in_its_key_the_argument_the_callee_selected_its_row_by(tmp_path):

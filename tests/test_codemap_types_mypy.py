@@ -337,7 +337,36 @@ def test_a_class_no_class_statement_makes(run):
 def test_unannotated_bodies_are_checked_and_unreachable_code_is_not(run):
     _index, types = run
     assert types.callee_defs(a_call("b.f()")) == (_a("A.f"),)
-    assert types.callee_defs(a_call("A().f()", "return A().f()")) == Unknown("not-checked")
+    # a platform's branch: its semantic analysis drops the block
+    assert types.callee_defs(a_call("A().f()", "return A().f()")) == Unknown("unreachable")
+
+
+_NARROWED = """\
+def target() -> None:
+    pass
+
+def go(x: int) -> int:
+    if isinstance(x, str):
+        target()
+        target()
+    target()
+    return 1
+    target()
+"""
+
+
+def test_a_statement_mypy_reports_unreachable_and_the_ones_after_it_say_so():
+    module = Module(CORPUS, "fx/n.py")
+    sources = [(module, _NARROWED.encode())]
+    types = check(sources, read_modules(sources))
+    calls = [n for n in ast.walk(ast.parse(_NARROWED)) if isinstance(n, ast.Call)]
+    said = {
+        n.lineno: types.callee_defs(Span(module, n.lineno, n.col_offset, n.end_lineno, n.end_col_offset))
+        for n in calls
+    }
+    assert said[6] == said[7] == said[10] == Unknown("unreachable")  # narrowed away; after a return
+    assert said[8] == (DefKey(module, "target"),)
+    assert types.report["unreachable-statements"] == 3
 
 
 def test_local_definitions(run):

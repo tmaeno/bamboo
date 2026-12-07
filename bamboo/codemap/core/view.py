@@ -11,7 +11,7 @@ keys.  It is deleted at step 9 (a strict xfail test holds that).
 from __future__ import annotations
 
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional, Union, cast
 
 from bamboo.codemap.core import calls as C
@@ -197,12 +197,15 @@ class Edge:
 
 @dataclass
 class Hole:
-    """Today's ``ReachHole`` meaning: ``why`` is the reason's text before today's ``:``."""
+    """Today's ``ReachHole`` meaning: ``why`` is the reason's text before today's ``:``.  *held_by* is the owner of the
+    scope whose site it is -- a lambda's, for a hole a row holds of a lambda in its function (:meth:`Spelled.row_holes`)
+    --: a reader collecting holes over a closure counts one once by it (not compared)."""
 
     line: int
     callee: str
     why: str
     for_classes: list[str]
+    held_by: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -242,6 +245,7 @@ class Spelled:
             self._scopes.setdefault(spell(scope), scope)
         self._edges: dict[str, list[Edge]] = {}
         self._holes: dict[str, list[Hole]] = {}
+        self._lambdas: Optional[dict[Scope, list[DefKey]]] = None
 
     def owners(self) -> list[str]:
         """Every owner holding a site."""
@@ -337,11 +341,36 @@ class Spelled:
                 else:
                     continue
                 classes = self._classes(outcome.for_classes)
-                hole = Hole(one.site.span.line, self._text(one.site), why, list(classes))
+                hole = Hole(one.site.span.line, self._text(one.site), why, list(classes), owner)
                 held.setdefault((hole.line, hole.callee, hole.why, classes), hole)
         holes = sorted(held.values(), key=lambda one: (one.line, one.callee, one.why, one.for_classes))
         self._holes[owner] = holes
         return holes
+
+    def nested_holes(self, owner: str) -> list[Hole]:
+        """The holes of the lambdas in *owner*'s scope (through lambdas in them, not through a ``def``, which has its
+        own row): a lambda is a scope of the records with no row of its own."""
+        scope = self._scopes.get(owner)
+        if not isinstance(scope, DefKey) or self.sites.index is None:
+            return []
+        if self._lambdas is None:
+            self._lambdas = {}
+            for key, record in self.sites.index.records.items():
+                if record.kind == "lambda":
+                    self._lambdas.setdefault(record.parent, []).append(key)
+        found: list[Hole] = []
+        todo = list(self._lambdas.get(scope, ()))
+        while todo:
+            inner = todo.pop(0)
+            found += self.holes(self.spell(inner))
+            todo += self._lambdas.get(inner, [])
+        return found
+
+    def row_holes(self, owner: str) -> list[Hole]:
+        """*owner*'s holes and those of the lambdas in its function (:meth:`nested_holes`): a row's holes as its
+        readers by line read them -- a lambda's line is read as the function's around it (tmaeno 2026-12-07, Q2; until
+        step 9 asks a call's own scope)."""
+        return [*self.holes(owner), *self.nested_holes(owner)]
 
     def lines_closed_by(self, owner: str, names: Iterable[str]) -> list[int]:
         """The lines of *owner*'s sites an outcome of which a rule of *names* closed (``ReachNode.database`` for
@@ -410,8 +439,9 @@ def edges_of(row: "ReachNode") -> list[Edge]:
 
 
 def holes_in(row: "ReachNode") -> list[Hole]:
-    """*row*'s holes (today's ``row.holes``)."""
-    return _held(row._spelled, row.owner).holes(row.owner)
+    """*row*'s holes (today's ``row.holes``), the holes of the lambdas in its function with them
+    (:meth:`Spelled.row_holes`)."""
+    return _held(row._spelled, row.owner).row_holes(row.owner)
 
 
 def settled_of(row: "ReachNode") -> Counter[str]:
@@ -443,6 +473,11 @@ class _Edited:
     def holes(self, owner: str) -> list[Hole]:
         found = self.spelled.holes(owner)
         return [*(one for one in found if self.keep_hole(one)), *self.extra_holes] if owner == self.owner else found
+
+    def row_holes(self, owner: str) -> list[Hole]:
+        if owner != self.owner:
+            return self.spelled.row_holes(owner)
+        return [*self.holes(owner), *(one for one in self.spelled.nested_holes(owner) if self.keep_hole(one))]
 
     def __getattr__(self, name: str) -> object:
         return getattr(self.spelled, name)

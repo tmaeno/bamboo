@@ -2242,7 +2242,7 @@ def _regex_constant(pattern: ast.expr, flags: list[ast.expr], types: Any, file: 
             return True
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
             return flag(node.left) and flag(node.right)
-        held = types.library_class(file, node) if isinstance(node, (ast.Name, ast.Attribute)) else None
+        held = types.imported_name(file, node) if isinstance(node, (ast.Name, ast.Attribute)) else None
         return held is not None and held[0] == "re"
 
     return isinstance(pattern, ast.Constant) and isinstance(pattern.value, str) and all(flag(one) for one in flags)
@@ -4493,7 +4493,7 @@ class _Reader:
                 return made.holds
         if not isinstance(called, (ast.Name, ast.Attribute)):
             return ""
-        library = self.calls.types.library_class(file, called)
+        library = self.calls.types.imported_name(file, called)
         return callfacts.LIBRARY_CONTAINERS.get(library, "") if library is not None else ""
 
     def _receiver(
@@ -4578,7 +4578,7 @@ class _Reader:
         constant or ``re.<FLAG>`` joined by ``|``; ``None`` otherwise."""
         types = self.calls.types
         called = made.func
-        library = types.library_class(file, called)
+        library = types.imported_name(file, called)
         if library is not None and library[0] == "re" and library[1] in _REGEX_MATCHES:
             if len(made.args) < 2 or made.keywords or any(isinstance(one, ast.Starred) for one in made.args):
                 return None
@@ -4601,7 +4601,7 @@ class _Reader:
         ):
             return None
         compiled = _compiled_pattern(func, called.value.id, types.tree(file))
-        if compiled is None or types.library_class(file, compiled.func) != ("re", "compile"):
+        if compiled is None or types.imported_name(file, compiled.func) != ("re", "compile"):
             return None
         if compiled.keywords or not compiled.args or not _regex_constant(compiled.args[0], compiled.args[1:], types, file):
             return None
@@ -4641,7 +4641,7 @@ class _Reader:
             and not _bound_here(func, called.value.id)
         ):
             return None
-        library = types.library_class(file, called)
+        library = types.imported_name(file, called)
         named = ".".join(library) if library is not None else ast.unparse(called)
         hooks: list[str] = []
         if library in callfacts.JSON_MAKERS:

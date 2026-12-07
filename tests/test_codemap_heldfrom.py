@@ -2505,9 +2505,14 @@ def test_a_field_of_what_a_call_returns_is_read_in_the_callee_at_its_returns(
 
 
 _FACTORY = """\
-    from typing import Generic, TypeVar
+    from typing import Generic, Protocol, TypeVar
 
-    T = TypeVar("T")
+
+    class _Plugin(Protocol):
+        def refresh(self) -> None: ...
+
+
+    T = TypeVar("T", bound=_Plugin)  # as pin s's FactoryBase.py:12-17 binds it
 
 
     class FactoryBase(Generic[T]):

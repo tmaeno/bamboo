@@ -38,10 +38,21 @@ import re
 import weakref
 from collections import Counter
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, NamedTuple, Optional, Sequence, cast
+from typing import (
+    Callable,
+    Iterable,
+    Iterator,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Union,
+    cast,
+)
 
-from bamboo.codemap.core import callfacts, pathcond
+from bamboo.codemap.core import callfacts, pathcond, stdlib_facts, types_mypy
 from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, NotFound, span_of
+from bamboo.codemap.core.keys import Corpus, DefKey, Module, OutsideType, Span
 
 #: Why a call could not be placed.  Each is a class of the census, so the
 #: count of calls the walk could not enter says what would enter them.
@@ -75,6 +86,12 @@ UNPLACED_BY_MODULE = "a module its function's parameter names: read at each call
 #: in (a :class:`Target`).
 LAUNCHED_BY = "_launched_by"
 MODULE_TARGET = "_module_target"
+#: The attribute a call the map makes holds -- no call written in the source, at the Span of one that may be (a store's
+#: ``__setattr__``, an operator's dunder, a starter's call of its target, a decorator applied): :data:`MADE_OF_VALUE`
+#: where the callee is an expression of the source (a target handed, a decorator), so mypy is asked what a call of its
+#: value runs; :data:`MADE_ALONE` where the callee is made too, so mypy has nothing to say of it.
+MADE = "_cm_made"
+MADE_OF_VALUE, MADE_ALONE = "value", "alone"
 #: What a class says of a name it supplies only by forwarding, the reason
 #: that says more first.
 _FORWARDING = (UNPLACED_FORWARDED, UNPLACED_GETATTRIBUTE)
@@ -102,6 +119,32 @@ _STARTERS = callfacts.STARTERS
 #: hook, and then it is what the hook returns.  The map reads the corpus's
 #: annotations and not typeshed's, so it is said here.
 _COPIES = callfacts.COPIES
+
+#: The corpus a file is of where its package names none (:attr:`Calls.corpus_of`).
+DEFAULT_CORPUS = Corpus("panda", "panda-server")
+#: mypy's cache directory for :attr:`Calls.typed`: what mypy reads besides the corpus (typeshed's stubs).  ``None`` --
+#: a build -- writes none; the tests set one outside every tree, as mypy runs once per fixture.
+MYPY_CACHE: Optional[str] = None
+
+#: The rules the resolver places a call by where mypy's types alone do not (design p216 5.2.2; step 6a's design,
+#: x13_cx/p220/design_step6.md section 2): named in each target's ``rule`` (an outside callee's: in the close).
+RULE_PIPE = "panda:jedi-taskbuffer-pipe"  # a base bound under TYPE_CHECKING, forwarded over a pipe (Types.forwarded)
+#: The same forwarding in the process itself (TaskBuffer -> DBProxy on pin 8ba70531; none on pin s): told from the pipe
+#: by the alias's kind at 6a (an ``Any`` alias is a pipe proxy's), a provisional name -- its name and its reading (what
+#: ``__getattr__`` hands the call to) are shown to tmaeno before the v / d builds (tmaeno 2026-12-06 two rules).
+RULE_FORWARDED_IN_PROCESS = "panda:forwarded-in-process"
+RULE_READ_OUTSIDE = "panda:read-outside"  # a corpus definition read as outside (callfacts.READ_OUTSIDE)
+RULE_OVERRIDE_INHERITED = "python:override-inherited"  # an outside base's start() runs the corpus's run
+RULE_BUILT_WITH = "python:runs-what-it-was-built-with"  # TimedMethod(f, t).run() runs f (Calls._handed_on)
+RULE_HANDED_IN = "python:handed-in"  # a parameter called, every caller handing it one definition
+RULE_CONSTRUCTED = "python:constructed"  # a local or a field holding a class, called
+RULE_CACHE_WRAPPED = "python:functools-cache-runs-the-wrapped"  # stdlib_facts.RUNS_THE_WRAPPED
+RULE_DECLARED = "python:attribute-declared-type"  # an attribute mypy narrowed and errs on: its declared type
+RULE_UNREACHABLE = "python:mypy-unreachable"  # a call in code mypy finds unreachable, placed by the source
+RULE_OVERRIDE_HANDED = "python:override-handed"  # an object handed to outside code: its overrides of outside methods
+#: A type variable mypy reads as its bound, a Protocol whose methods never run: the classes ``self``'s class binds it
+#: to (Types.declared with the classes ``self`` can be; FactoryBase.getImpl's ``tmpImpl.refresh()``).
+RULE_TYPE_PARAMETER = "python:type-parameter-bound"
 
 
 class RecordedClass(NamedTuple):
@@ -379,6 +422,12 @@ class Placed(NamedTuple):
     forwarded: tuple[ast.expr, ...] = ()
     kept_at: str = ""
     built: bool = False
+    #: The rule that placed the call where mypy's types alone do not (the ``RULE_*`` names); for a call placed
+    #: outside, the rule that reads its callee as outside.  Empty where mypy's types place it.
+    rule: str = ""
+    #: Why mypy names no class of the receiver (or no definition of a name called): :class:`types_mypy.Unknown`'s
+    #: reason, where the placing says the receiver is undeclared.
+    typed: str = ""
 
     @property
     def returns_none(self) -> bool:
@@ -492,6 +541,38 @@ def _bound_defs(
 _SCOPES: "weakref.WeakKeyDictionary[ast.AST, frozenset[str]]" = weakref.WeakKeyDictionary()
 
 
+def _literal_class(node: ast.expr) -> Optional[OutsideType]:
+    """The class of the literal *node*'s value, as Python makes it and mypy names it in checked code: a constant's by
+    its value's type (``builtins.str``, ``builtins.int``, ``builtins.None`` ...), an f-string ``builtins.str``;
+    ``None`` for anything else."""
+    if isinstance(node, ast.JoinedStr):
+        return OutsideType("builtins.str")
+    if not isinstance(node, ast.Constant):
+        return None
+    if node.value is None:
+        return types_mypy.NONE_TYPE
+    return OutsideType("builtins." + ("ellipsis" if node.value is Ellipsis else type(node.value).__name__))
+
+
+def _bound_by_import_only(scope: ast.AST, name: str) -> bool:
+    """Whether the function *scope* binds *name* by an ``import`` and in no other way (a parameter, a store, a
+    ``def`` or ``class``): Python's binding of a name imported inside the function (``from psycopg2.errors import
+    LockNotAvailable``, WrappedCursor.py:283), outside where the module is (tmaeno 2026-12-07 D2, the auditor's
+    condition)."""
+    imported = other = False
+    arguments = getattr(scope, "args", None)
+    if arguments is not None:
+        every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
+        other = any(one is not None and one.arg == name for one in every)
+    other = other or any(one.name == name for one in bound_defs(scope))
+    for node in own_nodes(scope):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == name:
+            other = True
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            imported = imported or any((alias.asname or alias.name).split(".")[0] == name for alias in node.names)
+    return imported and not other
+
+
 def _scope_names(scope: ast.AST) -> frozenset[str]:
     """The names *scope* binds.  A function: its parameters, the names its own body stores or imports, the ``def``
     and ``class`` statements it runs.  A module: an assignment at its level, any import in it (the names
@@ -579,6 +660,11 @@ def _extends_property(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDe
         and decorator.value.id == node.name
         for decorator in node.decorator_list
     )
+
+
+def _binds(target: ast.expr, name: str) -> bool:
+    """Whether the assignment or loop target *target* binds *name* (itself, or in a tuple or list it unpacks)."""
+    return any(isinstance(one, ast.Name) and one.id == name for one in ast.walk(target))
 
 
 def _function_binding(defs: Iterable[ast.stmt], name: str) -> Optional[ast.FunctionDef | ast.AsyncFunctionDef]:
@@ -901,8 +987,28 @@ def receiver_parameter(target: Target) -> Optional[str]:
 class Calls:
     """Calls read against one tree, with a corpus index built the first time it is asked."""
 
-    def __init__(self, types: Types) -> None:
+    def __init__(
+        self, types: Types, corpus_of: Optional[dict[str, Corpus]] = None, sources: Optional[dict[str, str]] = None
+    ) -> None:
         self.types = types
+        #: The corpus of each package's files, by the package (``pandacommon``: panda-common); any other's is
+        #: :data:`DEFAULT_CORPUS`.
+        self.corpus_of = dict(corpus_of or {})
+        #: The text of each file the build parsed itself (its walked trees'), by the file: what mypy reads of it.  A
+        #: file not here is read from its root.
+        self.sources = dict(sources or {})
+        self._def_index: Optional[DefIndex] = None
+        self._typed: Optional[types_mypy.Types] = None
+        self._defs: Optional[dict[DefKey, tuple[str, ast.AST]]] = None
+        self._named_defs: Optional[dict[tuple[object, str], list]] = None
+        self._missed_modules: Optional[list[str]] = None
+        #: :meth:`mro_of` by the class's ``id``; :meth:`_method_of` by the class's ``id`` and the name.
+        self._mros: dict[int, tuple[list[tuple[str, ast.ClassDef]], bool]] = {}
+        self._methods: dict[tuple[int, str], Placed] = {}
+        #: The calls :meth:`_pipe_bound` is placing now: one met again on the way is a cycle, and says nothing.
+        self._piping: set[int] = set()
+        #: How the resolver's questions to mypy went: the build report's counts.
+        self.typed_report: Counter[str] = Counter()
         #: By the call, and by the classes ``self`` is bound to where the call reads it.
         self._placed: dict[object, Placed] = {}
         #: :meth:`_generic_self` per function.
@@ -934,6 +1040,201 @@ class Calls:
         self._by_module: dict[int, Optional[tuple[str, ast.Call]]] = {}
         self._module_made: dict[tuple[int, str], Optional[CallSite]] = {}
         types.handed_to = self.handed_classes
+
+    # -- mypy's types (design p216 4; step 6a) ---------------------------------
+
+    @property
+    def index(self) -> DefIndex:
+        """The definition index on this reading's own trees: each corpus file as a :class:`Module` of its corpus."""
+        if self._def_index is None:
+            modules = []
+            walked = (one for one in self.types.walked if not is_test_module(one) and not left_out(one))
+            for file in sorted({*self.types.corpus_files(), *walked}):
+                tree = self.types.tree(file)
+                if tree is not None:
+                    modules.append((Module(self.corpus_of.get(file.partition("/")[0], DEFAULT_CORPUS), file), tree))
+            self._def_index = DefIndex(modules)
+        return self._def_index
+
+    @property
+    def typed(self) -> types_mypy.Types:
+        """mypy's types of the corpus (:func:`types_mypy.check`): run once, over the files :attr:`index` holds."""
+        if self._typed is None:
+            sources: list[tuple[Module, bytes]] = []
+            for module in self.index.trees:
+                text = self.sources.get(module.path)
+                if text is not None:
+                    sources.append((module, text.encode()))
+                    continue
+                package, _, relative = module.path.partition("/")
+                root = self.types.roots.get(package)
+                if root is not None and (root / relative).is_file():
+                    sources.append((module, (root / relative).read_bytes()))
+                else:
+                    self.typed_report["module-without-text"] += 1  # a tree handed in with no text: not read by mypy
+            self._typed = types_mypy.check(sources, self.index, cache_dir=MYPY_CACHE)
+        return self._typed
+
+    def missed_corpus_modules(self) -> list[str]:
+        """The modules mypy found nowhere that the corpus reads as its own: a file of the corpus on its root, neither
+        left out nor a test (:func:`left_out`, :func:`is_test_module`).  Every corpus file read is given to mypy, so
+        one is a defect of that join; a value mypy then calls ``Unknown("missing-import")`` may be the corpus's, and
+        missing-import is read as outside nowhere while one is (tmaeno 2026-12-06 missing-import read as outside, with
+        the guard; the
+        build's gate ``types-read-every-corpus-module``)."""
+        if self._missed_modules is None:
+            missed: list[str] = []
+            for name in sorted(self.typed.missing_modules):
+                top, _, rest = name.partition(".")
+                root = self.types.roots.get(top)
+                if root is None:
+                    continue
+                path = rest.replace(".", "/")
+                for relative in (f"{path}.py", f"{path}/__init__.py") if rest else ("__init__.py",):
+                    file = f"{top}/{relative}"
+                    if (root / relative).is_file() and not left_out(file) and not is_test_module(file):
+                        missed.append(name)
+                        break
+            self._missed_modules = missed
+        return self._missed_modules
+
+    def span(self, file: str, node: ast.AST) -> Optional[Span]:
+        """*node*'s Span, where *file* is a module of the corpus."""
+        module = self.index.module_at(file)
+        return None if isinstance(module, NotFound) else span_of(module, node)
+
+    def in_unreachable(self, file: str, node: ast.AST) -> bool:
+        """Whether *node* is in code mypy finds unreachable (:meth:`types_mypy.Types.unreachable`): a site there says
+        so -- a call's placing, a site's targets (the auditor's A67 2)."""
+        span = self.span(file, node)
+        return span is not None and self.typed.unreachable(span)
+
+    def receiver_types(self, file: str, node: ast.expr) -> types_mypy.Receivers:
+        """mypy's classes of *node*'s value (:meth:`types_mypy.Types.receiver_classes`).  A literal in code mypy finds
+        unreachable is of the class the language gives it (:func:`_literal_class`; tmaeno 2026-12-07, item 2): mypy
+        types none of that code, and the literal needs no reading."""
+        span = self.span(file, node)
+        if span is None:
+            return types_mypy.NOT_CHECKED
+        answer = self.typed.receiver_classes(span)
+        if answer == types_mypy.UNREACHABLE:
+            literal = _literal_class(node)
+            if literal is not None:
+                return (literal,)
+        return answer
+
+    def callee_types(self, file: str, call: ast.Call) -> types_mypy.Callees:
+        """mypy's definitions *call* runs (:meth:`types_mypy.Types.callee_defs`); for a call the map makes
+        (:data:`MADE`),
+        what a call of its callee's value runs, or nothing."""
+        made = getattr(call, MADE, None)
+        if made == MADE_OF_VALUE:
+            return self.value_types(file, call.func)
+        if made is not None:
+            return types_mypy.NOT_CHECKED
+        span = self.span(file, call)
+        return types_mypy.NOT_CHECKED if span is None else self.typed.callee_defs(span)
+
+    def value_types(self, file: str, node: ast.expr) -> types_mypy.Callees:
+        """mypy's definitions a call of *node*'s value runs (:meth:`types_mypy.Types.value_callees`)."""
+        span = self.span(file, node)
+        return types_mypy.NOT_CHECKED if span is None else self.typed.value_callees(span)
+
+    def definition(self, key: DefKey) -> Optional[tuple[str, ast.AST]]:
+        """The file and the node of the definition *key* names in this reading's trees."""
+        if self._defs is None:
+            found: dict[DefKey, tuple[str, ast.AST]] = {}
+            for module, tree in self.index.trees.items():
+                for node in walk(tree):
+                    held = getattr(node, KEY_ATTRIBUTE, None)
+                    if isinstance(held, DefKey) and isinstance(node, _NESTED):
+                        found[held] = (module.path, node)
+            self._defs = found
+        return self._defs.get(key)
+
+    def bound_now(self, key: DefKey) -> list[DefKey]:
+        """What a name mypy binds to the definition *key* holds once its scope has run: *key*, unless a later
+        definition in the scope rebinds the name (its index binding ``replaced``) -- mypy keeps the first of a name
+        defined again (and reports it), Python the last -- then each later one that is not itself replaced."""
+        record = self.index.records.get(key)
+        if record is None or record.binding != "replaced":
+            return [key]
+        if self._named_defs is None:
+            held: dict[tuple[object, str], list] = {}
+            for one in self.index.records.values():
+                held.setdefault((one.parent, one.name), []).append(one)
+            self._named_defs = held
+        start = (record.span.line, record.span.col)
+        later = [
+            one.key
+            for one in self._named_defs.get((record.parent, record.name), ())
+            if one.binding != "replaced" and (one.span.line, one.span.col) > start
+        ]
+        self.typed_report["callee-rebound"] += 1
+        return later or [key]
+
+    def class_of(self, key: DefKey) -> Optional[tuple[str, ast.ClassDef]]:
+        """The corpus class *key* names, as ``(file, node)``."""
+        held = self.definition(key)
+        if held is None or not isinstance(held[1], ast.ClassDef):
+            return None
+        return held[0], held[1]
+
+    def mro_of(self, declared: tuple[str, ast.ClassDef]) -> tuple[list[tuple[str, ast.ClassDef]], bool]:
+        """``(the corpus classes of *declared*'s method resolution order, itself first; whether a base is Any)``, as
+        mypy reads it (:meth:`types_mypy.Types.mro`).  A class mypy gives no order -- one it found unreachable --
+        is its own order."""
+        file, cls = declared
+        held = self._mros.get(id(cls))
+        if held is None:
+            self.index  # noqa: B018 -- the keys on the trees' nodes
+            key = getattr(cls, KEY_ATTRIBUTE, None)
+            answer = self.typed.mro(key) if isinstance(key, DefKey) else types_mypy.NOT_CHECKED
+            if isinstance(answer, types_mypy.Unknown):
+                self.typed_report[f"mro-{answer.reason}"] += 1
+                held = ([declared], False)
+            else:
+                order: list[tuple[str, ast.ClassDef]] = []
+                for one in answer:
+                    found = self.class_of(one) if isinstance(one, DefKey) else None
+                    if found is not None:
+                        order.append(found)
+                checker_only = self._checker_only(order)
+                order = [one for one in order if id(one[1]) not in checker_only]
+                held = (order or [declared], any(isinstance(one, types_mypy.Unknown) for one in answer))
+            self._mros[id(cls)] = held
+        return held
+
+    def _checker_only(self, order: list[tuple[str, ast.ClassDef]]) -> set[int]:
+        """``id`` of each class of mypy's *order* reached through a base named only for a type checker
+        (:meth:`Types.type_only`: ``class TaskBuffer(_DBProxyAPI)``, the name a DBProxy under ``TYPE_CHECKING``):
+        mypy reads ``TYPE_CHECKING`` as true, Python builds the class without it -- a method of such a class runs on
+        the object the forwarding hands the call to (:meth:`Types.forwarded`), not on this one."""
+        found: set[int] = set()
+        for where, holder in order:
+            for base in holder.bases:
+                if not self.types.type_only(where, base):
+                    continue
+                named = self.types.class_named(where, base)
+                if named is not None:
+                    found.add(id(named[1]))
+                    self.index  # noqa: B018
+                    key = getattr(named[1], KEY_ATTRIBUTE, None)
+                    above = self.typed.mro(key) if isinstance(key, DefKey) else ()
+                    for one in above if not isinstance(above, types_mypy.Unknown) else ():
+                        held = self.class_of(one) if isinstance(one, DefKey) else None
+                        if held is not None:
+                            found.add(id(held[1]))
+        return found
+
+    def mro_types(self, declared: tuple[str, ast.ClassDef]) -> tuple[Union[DefKey, OutsideType], ...]:
+        """mypy's method resolution order of *declared*, corpus and outside classes alike; empty where it gives none."""
+        self.index  # noqa: B018
+        key = getattr(declared[1], KEY_ATTRIBUTE, None)
+        answer = self.typed.mro(key) if isinstance(key, DefKey) else types_mypy.NOT_CHECKED
+        if isinstance(answer, types_mypy.Unknown):
+            return ()
+        return tuple(one for one in answer if not isinstance(one, types_mypy.Unknown))
 
     # -- where a call lands -------------------------------------------------
 
@@ -991,6 +1292,7 @@ class Calls:
             ast.copy_location(held, store)
             ast.copy_location(held.func, store)
             held.parent = getattr(store, "parent", None)  # type: ignore[attr-defined]
+            setattr(held, MADE, MADE_ALONE)
             self._stores[id(store)] = held
         return held
 
@@ -1013,6 +1315,7 @@ class Calls:
             ast.copy_location(held, operation)
             ast.copy_location(held.func, operation)
             held.parent = getattr(operation, "parent", None)  # type: ignore[attr-defined]
+            setattr(held, MADE, MADE_ALONE)
             self._operations[key] = held
         return held
 
@@ -1023,10 +1326,11 @@ class Calls:
 
         What a call of *value* would land at, where *value* names a function,
         a method or a class -- read as :meth:`callees` reads the callee, for
-        the classes ``self`` can be (*bound*).  Most arguments name data, and
+        the classes ``self`` can be (*bound*): a name by the scopes that bind
+        it (:meth:`_named`), a method off ``self``, ``super()``, a module, or
+        the classes mypy gives its receiver.  Most arguments name data, and
         nothing is called where one is handed, so nothing is read further for
-        them: not what a local or a field holds (:meth:`_constructed`), and
-        not what an undeclared object can be (:meth:`Types.candidates`).
+        them: not what a local or a field holds (:meth:`_constructed`).
         Empty where *value* names no definition this reads.
         """
         if isinstance(value, ast.Name):
@@ -1045,14 +1349,18 @@ class Calls:
         module = self.types.module_named(file, receiver)
         if module is not None:
             return self._module_member(module, value.attr).targets
-        named = self.types.class_named(file, receiver)
-        if named is not None:
-            return tuple(one._replace(bound=()) for one in self._method_of(named, value.attr).targets)
-        declared = self.types.declared(file, func, receiver, bound=bound)
-        if declared is not None:
-            classes = list(dict.fromkeys(one for each in sorted(declared, key=_class_key) for one in self.objects_of(each)))
-            return self._method_of_any(classes, value.attr).targets
-        return ()
+        answer = self.receiver_types(file, receiver)
+        if isinstance(answer, types_mypy.Unknown):
+            return ()
+        on_class = [
+            found for one in answer if isinstance(one, types_mypy.ClassObject) and (found := self._corpus(one.cls))
+        ]
+        if on_class:
+            return tuple(
+                one._replace(bound=()) for each in on_class for one in self._method_of(each, value.attr).targets
+            )
+        classes = self._instances(answer)[0]
+        return self._method_of_any(classes, value.attr).targets if classes else ()
 
     def objects_of(self, declared: tuple[str, ast.ClassDef]) -> list[tuple[str, ast.ClassDef]]:
         """The classes an object declared as *declared* can be: it and each of its subclasses in the corpus.
@@ -1080,6 +1388,21 @@ class Calls:
     def _place(
         self, file: str, func: ast.AST, call: ast.Call, bound: tuple[tuple[str, ast.ClassDef], ...] = ()
     ) -> Placed:
+        """Where *call* lands (:meth:`callees`): by mypy's types of its callee or its receiver, and the resolver's own
+        rules where those alone do not place it, each named in :attr:`Placed.rule` (step 6a).  A call in code mypy
+        finds unreachable is placed by the source, its rule :data:`RULE_UNREACHABLE`: Python runs a branch the
+        annotations rule out wherever an annotation is wrong."""
+        placed = self._placing(file, func, call, bound)
+        if self.in_unreachable(file, call):
+            # Its origin stays countable apart from reachable code (the auditor's A67 2): the targets' rule, the
+            # placing's typed reason -- "unreachable", whatever mypy's binding of the receiver or callee said.
+            placed = placed._replace(typed=types_mypy.UNREACHABLE.reason)
+            return placed._replace(rule=RULE_UNREACHABLE) if placed.targets else placed
+        return placed
+
+    def _placing(
+        self, file: str, func: ast.AST, call: ast.Call, bound: tuple[tuple[str, ast.ClassDef], ...] = ()
+    ) -> Placed:
         named_module = getattr(call, MODULE_TARGET, None)
         if named_module is not None:
             return Placed((named_module,))
@@ -1087,7 +1410,7 @@ class Calls:
             return Placed((), UNPLACED_BY_MODULE)
         called = call.func
         if isinstance(called, ast.Name):
-            named = self._named(file, func, called.id)
+            named = self._called_name(file, func, call, called)
             if named.unplaced == UNPLACED_NAME and func is not None:
                 return self._constructed(file, func, called) or self._handed_in(file, func, called) or named
             return named
@@ -1104,7 +1427,7 @@ class Calls:
             classes = list(bound) or self.objects_of(cls)
             method = self._method_of_any(classes, called.attr)
             if method.unplaced == UNPLACED_NO_METHOD:
-                started = self._started(classes, called.attr)
+                started = self._started(classes, called.attr) or self._inherited(file, call, classes)
                 if started is not None:
                     return started
                 if receiver.id == "self":
@@ -1131,38 +1454,233 @@ class Calls:
         module = self.types.module_named(file, receiver)
         if module is not None:
             return self._module_member(module, called.attr)
-        # ``JobBrokerBase.__init__(self, ...)``: a method read off its class.
-        owner_class = self.types.class_named(file, receiver)
-        if owner_class is not None:
-            placed = self._method_of(owner_class, called.attr)._replace(on_class=True)
-            return placed._replace(targets=tuple(one._replace(bound=self._handed_self(file, func, call, bound)) for one in placed.targets))
+        return self._on_receiver(file, func, call, called, bound)
+
+    def _on_receiver(
+        self,
+        file: str,
+        func: ast.AST,
+        call: ast.Call,
+        called: ast.Attribute,
+        bound: tuple[tuple[str, ast.ClassDef], ...],
+    ) -> Placed:
+        """Where ``<receiver>.<name>(...)`` lands, by the classes mypy gives the receiver (step 6a's seam, design
+        x13_cx/p220/design_step6.md 3.1)."""
+        answer = self.receiver_types(file, called.value)
+        declared = self._declared_over_narrowed(file, call, called)
+        if declared is not None:
+            placed = self._on_classes(file, call, called, declared, bound)
+            return placed._replace(rule=RULE_DECLARED, typed="error") if placed.targets else placed
+        on_class = (
+            [held for one in answer if isinstance(one, types_mypy.ClassObject) and (held := self._corpus(one.cls))]
+            if not isinstance(answer, types_mypy.Unknown)
+            else []
+        )
+        if on_class:
+            # ``JobBrokerBase.__init__(self, ...)``: a method read off its class.
+            handed = self._handed_self(file, func, call, bound)
+            found: list[Target] = []
+            reasons: list[str] = []
+            for one in on_class:
+                placed = self._method_of(one, called.attr)
+                found += [target._replace(bound=handed) for target in placed.targets if target not in found]
+                reasons.append(placed.unplaced)
+            if found:
+                return Placed(tuple(found), on_class=True)
+            return Placed((), reasons[0], on_class=True)
         # ``timed_method.run(job_id, ...)``: the function it was built with, called with them.
         forwarded = self._handed_on(file, func, call)
         if forwarded is not None:
             return forwarded
-        # ``tmpImpl.refresh()`` in ``FactoryBase.getImpl``: ``tmpImpl`` is declared ``T``, read by ``self``'s classes.
-        declared = self.types.declared(file, func, receiver, bound=bound)
+        if isinstance(answer, types_mypy.Unknown):
+            return self._unknown_receiver(file, func, call, called, answer, bound)
+        classes, outside = self._instances(answer)
+        if classes and any(self._protocol(one) for one in classes):
+            return self._type_parameter(file, func, called, classes, bound)
+        if not classes:
+            if not outside and not answer:
+                self.typed_report["receiver-never"] += 1
+                return Placed((), UNPLACED_RECEIVER, typed="never")
+            # ``tmp_list.append(x)``, ``self.logger.debug(...)``: a class outside the corpus, its methods its own.
+            return Placed((), UNPLACED_OUTSIDE)
+        # ``self.conn: WrappedOracleConn | WrappedPostgresConn`` -- each class mypy gives, and each class an object of
+        # one can be; beside a class outside the corpus, the call may land on either.
+        placed = self._method_of_any(classes, called.attr, opened=bool(outside))
+        if placed.unplaced == UNPLACED_NO_METHOD:
+            return self._started(classes, called.attr) or self._inherited(file, call, classes) or placed
+        return placed
+
+    def _declared_over_narrowed(self, file: str, call: ast.Call, called: ast.Attribute) -> Optional[tuple]:
+        """The classes an attribute receiver is declared as, where mypy reports an error at *call* with the type it
+        narrowed the attribute to (:meth:`types_mypy.Types.declared_receivers`; tmaeno 2026-12-07 Q3a): mypy's own
+        declaration, not the narrowing it keeps across calls that may set the attribute (adder_gen.py:428 on pin s)."""
+        if self.callee_types(file, call) != types_mypy.Unknown("error"):
+            return None
+        span = self.span(file, called.value)
+        found = self.typed.declared_receivers(span) if span is not None else None
+        return found if isinstance(found, tuple) else None
+
+    def _on_classes(
+        self,
+        file: str,
+        call: ast.Call,
+        called: ast.Attribute,
+        answer: tuple,
+        bound: tuple[tuple[str, ast.ClassDef], ...],
+    ) -> Placed:
+        """Where ``<receiver>.<name>(...)`` lands on a receiver of the classes *answer*, as :meth:`_on_receiver` reads
+        mypy's."""
+        classes, outside = self._instances(answer)
+        if not classes:
+            return Placed((), UNPLACED_OUTSIDE)
+        placed = self._method_of_any(classes, called.attr, opened=bool(outside))
+        if placed.unplaced == UNPLACED_NO_METHOD:
+            return self._started(classes, called.attr) or self._inherited(file, call, classes) or placed
+        return placed
+
+    def _protocol(self, declared: tuple[str, ast.ClassDef]) -> bool:
+        """Whether *declared* is a ``typing.Protocol``: its methods are signatures, run by no object."""
+        return any(self.types.imported_name(declared[0], base) == ("typing", "Protocol") for base in declared[1].bases)
+
+    def _type_parameter(
+        self,
+        file: str,
+        func: ast.AST,
+        called: ast.Attribute,
+        classes: list[tuple[str, ast.ClassDef]],
+        bound: tuple[tuple[str, ast.ClassDef], ...],
+    ) -> Placed:
+        """A receiver mypy types as a Protocol -- a type variable's bound, inside the generic class (``tmpImpl`` in
+        ``FactoryBase.getImpl``, ``T = TypeVar("T", bound=_Plugin)``): no Protocol method runs; the classes the
+        type variable is bound to by ``self``'s class (*bound*), else by each class the corpus binds it in, run --
+        read as :meth:`Types.declared` reads a type parameter (:data:`RULE_TYPE_PARAMETER`)."""
+        declared = self.types.declared(file, func, called.value, bound=bound) if func is not None else None
+        kept = [one for one in classes if not self._protocol(one)]
+        found = sorted({*kept, *(declared or ())}, key=_class_key)
+        objects = list(dict.fromkeys(one for each in found for one in self.objects_of(each)))
+        placed = self._method_of_any(objects, called.attr) if objects else Placed((), UNPLACED_NO_METHOD)
+        self.typed_report["type-parameter-bound"] += 1
+        return placed._replace(rule=RULE_TYPE_PARAMETER) if placed.targets else placed
+
+    def _instances(self, answer: tuple) -> tuple[list[tuple[str, ast.ClassDef]], list[OutsideType]]:
+        """``(every class an object of a corpus class of *answer* can be, the classes outside the corpus)``; ``None``
+        is no class a method runs on (a call on it raises)."""
+        corpus = sorted(
+            (found for one in answer if isinstance(one, DefKey) and (found := self._corpus(one))), key=_class_key
+        )
+        outside = [one for one in answer if isinstance(one, OutsideType) and one != types_mypy.NONE_TYPE]
+        outside += [
+            one.cls for one in answer if isinstance(one, types_mypy.ClassObject) and isinstance(one.cls, OutsideType)
+        ]
+        return list(dict.fromkeys(one for each in corpus for one in self.objects_of(each))), outside
+
+    def _corpus(self, key: Union[DefKey, OutsideType]) -> Optional[tuple[str, ast.ClassDef]]:
+        return self.class_of(key) if isinstance(key, DefKey) else None
+
+    def _unknown_receiver(
+        self,
+        file: str,
+        func: ast.AST,
+        call: ast.Call,
+        called: ast.Attribute,
+        answer: types_mypy.Unknown,
+        bound: tuple[tuple[str, ast.ClassDef], ...] = (),
+    ) -> Placed:
+        """A receiver mypy names no class of: outside where the callee is (``json.dumps``: a module mypy gives no
+        type, its function one outside) or the receiver's root is imported from outside; else undeclared, with
+        mypy's reason (:attr:`Placed.typed`) -- a value of a module outside the corpus and the standard library
+        (``missing-import``) is closed as a value outside code returned (``core.callsites``)."""
+        callee = self.callee_types(file, call)
+        if isinstance(callee, tuple) and callee and all(isinstance(one, OutsideType) for one in callee):
+            return Placed((), UNPLACED_OUTSIDE)
+        if answer == types_mypy.UNREACHABLE:
+            # Code mypy finds unreachable is placed by the source (:data:`RULE_UNREACHABLE`, as a name is in
+            # :meth:`_named`; the rule is set by :meth:`_place`).
+            self.typed_report["receiver-unreachable"] += 1
+            return self._by_source(file, func, call, called, bound)._replace(typed=answer.reason)
+        named = self._callee_named(callee, called.attr)
+        if named is not None:
+            # ``with self.proxyPool.get() as proxy: proxy.checkBanUser(...)``: mypy gives the receiver no type but
+            # names the method the call runs -- an object of a class whose order holds it.
+            self.typed_report["receiver-unchecked-callee-named"] += 1
+            return named
+        root = called.value
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if isinstance(root, ast.Name) and self.types.imported_from_outside(file, root.id):
+            return Placed((), UNPLACED_OUTSIDE)
+        piped = self._pipe_returned(file, func, called, root, bound)
+        if piped is not None:
+            return piped
+        self.typed_report[f"receiver-{answer.reason}"] += 1
+        return Placed((), UNPLACED_RECEIVER, typed=answer.reason)
+
+    def _callee_named(self, callee: types_mypy.Callees, name: str) -> Optional[Placed]:
+        """Where a call lands whose receiver mypy gives no class but whose callee it names (*callee*, corpus methods):
+        the method *name* on every object of the classes defining them; ``None`` where mypy names none, or one not a
+        corpus class's method."""
+        if not isinstance(callee, tuple):
+            return None
+        keys = [one for one in callee if isinstance(one, DefKey)]
+        if not keys or len(keys) != len(callee):
+            return None
+        owners: list[tuple[str, ast.ClassDef]] = []
+        for one in keys:
+            held = self.definition(one)
+            parent = getattr(held[1], "parent", None) if held is not None else None
+            if held is None or not isinstance(parent, ast.ClassDef):
+                return None
+            owners.append((held[0], parent))
+        classes = list(dict.fromkeys(one for each in sorted(owners, key=_class_key) for one in self.objects_of(each)))
+        placed = self._method_of_any(classes, name)
+        return placed if placed.targets else None
+
+    def classes_by_source(self, file: str, func: ast.AST, node: ast.expr) -> Optional[list[tuple[str, ast.ClassDef]]]:
+        """Every corpus class *node*'s value can be in code mypy finds unreachable and binds to no type, read by the
+        source as :meth:`_by_source` reads a receiver; ``[]`` for a builtin's or an outside value (a root imported
+        from outside, D1), ``None`` where it cannot say -- an empty reading not opened too (the auditor's A65: a value
+        today's reading has no binding for is unknown, not outside)."""
+        if self._root_imported_from_outside(file, node):
+            return []
+        declared = self.types.declared(file, func, node)
         if declared is not None:
-            # ``self.conn: WrappedOracleConn | WrappedPostgresConn`` -- each
-            # class it is declared as, as for the values below, and each
-            # class an object declared so can be.
-            classes = list(dict.fromkeys(one for each in sorted(declared, key=_class_key) for one in self.objects_of(each)))
+            ordered = sorted(declared, key=_class_key)
+            return list(dict.fromkeys(one for each in ordered for one in self.objects_of(each)))
+        candidates, opened = self.types.candidates(file, func, node)
+        if opened or not candidates:
+            return None
+        built = [
+            (where, built_class)
+            for where, name in sorted(candidates)
+            if where != BUILTIN and (built_class := self.types.class_def(where, name)) is not None
+        ]
+        return list(dict.fromkeys(one for each in built for one in self.objects_of(each)))
+
+    def _by_source(
+        self,
+        file: str,
+        func: ast.AST,
+        call: ast.Call,
+        called: ast.Attribute,
+        bound: tuple[tuple[str, ast.ClassDef], ...],
+    ) -> Placed:
+        """Where ``<receiver>.<name>(...)`` in code mypy finds unreachable lands, read by the source as before step 6a
+        (:meth:`Types.declared`, else :meth:`Types.candidates`): Python runs a branch the annotations rule out
+        wherever an annotation is wrong (:data:`RULE_UNREACHABLE`; 6b reads it from mypy, locked)."""
+        receiver = called.value
+        declared = self.types.declared(file, func, receiver, bound=bound) if func is not None else None
+        if declared is not None:
+            classes = list(
+                dict.fromkeys(one for each in sorted(declared, key=_class_key) for one in self.objects_of(each))
+            )
             placed = self._method_of_any(classes, called.attr)
             if placed.unplaced == UNPLACED_NO_METHOD:
                 return self._started(classes, called.attr) or placed
             return placed
-        # Nothing declares it -- or it is declared ``Any`` -- so read what it
-        # was built from.  Every class it can be is a target; where some way
-        # of building it cannot be read, that is said beside them.
-        candidates, opened = self.types.candidates(file, func, receiver)
+        candidates, opened = self.types.candidates(file, func, receiver) if func is not None else ([], True)
         builtin = {name for where, name in candidates if where == BUILTIN}
         if builtin and len(builtin) == len(candidates) and not opened:
-            # ``tmp_list = []`` ... ``tmp_list.append(x)``: a builtin type's
-            # method, as on a literal above -- and no call to a corpus
-            # function of that name (:meth:`Calls.missed`).
             return Placed((), UNPLACED_OUTSIDE)
-        # Beside a class of the corpus, a builtin is as open as it was before
-        # it was told apart: the call may land on either.
         opened = opened or bool(builtin)
         built = [
             (where, built_class)
@@ -1175,12 +1693,164 @@ class Calls:
         started = self._started(built, called.attr)
         if started is not None:
             return started._replace(unplaced=UNPLACED_OPEN) if opened else started
-        root = receiver
+        if self._root_imported_from_outside(file, receiver):
+            return Placed((), UNPLACED_OUTSIDE)  # as today's reading ends (D1)
+        return Placed((), UNPLACED_RECEIVER)
+
+    def _root_imported_from_outside(self, file: str, value: ast.expr) -> bool:
+        """Whether *value*'s root is a name imported from outside the corpus (``os.path``, ``msvcrt``)."""
+        root = value
         while isinstance(root, ast.Attribute):
             root = root.value
-        if isinstance(root, ast.Name) and self.types.imported_from_outside(file, root.id):
-            return Placed((), UNPLACED_OUTSIDE)
-        return Placed((), UNPLACED_RECEIVER)
+        return isinstance(root, ast.Name) and self.types.imported_from_outside(file, root.id)
+
+    def _pipe_returned(
+        self,
+        file: str,
+        func: ast.AST,
+        called: ast.Attribute,
+        root: ast.expr,
+        bound: tuple[tuple[str, ast.ClassDef], ...],
+    ) -> Optional[Placed]:
+        """A receiver holding what a call over the pipe returned (tmaeno 2026-12-06, option B with the json table and
+        the list of annotations): mypy
+        reads the pipe proxy as ``Any``, so what its calls return is ``Any`` too; the pipe rule (:data:`RULE_PIPE`)
+        says which method runs, and what comes back is a copy of what that method declares it returns -- read as
+        :meth:`Types.declared` reads the method's return annotation, the value unpacked or iterated.  ``None`` where
+        the receiver's name is bound to no such value (``taskSpec`` in ``tmpStat, taskSpec =
+        self.taskBufferIF.getTaskWithID_JEDI(...)``, ContentsFeeder 156 on pin s, is)."""
+        if not isinstance(root, ast.Name) or func is None or isinstance(func, ast.Module):
+            return None
+        if not self._pipe_bound(file, func, root.id, 0):
+            return None
+        declared = self.types.declared(file, func, called.value, bound=bound)
+        if not declared:
+            return None
+        classes = list(dict.fromkeys(one for each in sorted(declared, key=_class_key) for one in self.objects_of(each)))
+        placed = self._method_of_any(classes, called.attr)
+        if not placed.targets:
+            return None
+        self.typed_report["pipe-returned"] += 1
+        return placed._replace(rule=RULE_PIPE)
+
+    def _pipe_bound(self, file: str, func: ast.AST, name: str, depth: int) -> bool:
+        """Whether *name* in *func* is bound -- assigned, unpacked, or a loop's element -- to what a call the pipe rule
+        places returns, or to a name so bound (two hops at most)."""
+        for node in own_nodes(func):
+            if isinstance(node, ast.Assign) and any(_binds(target, name) for target in node.targets):
+                value: Optional[ast.expr] = node.value
+            elif isinstance(node, (ast.For, ast.AsyncFor)) and _binds(node.target, name):
+                value = node.iter
+            else:
+                continue
+            if isinstance(value, ast.Call) and id(value) not in self._piping:
+                self._piping.add(id(value))
+                try:
+                    if self.callees(file, func, value).rule == RULE_PIPE:
+                        return True
+                finally:
+                    self._piping.discard(id(value))
+            elif isinstance(value, ast.Name) and depth < 1 and self._pipe_bound(file, func, value.id, depth + 1):
+                return True
+        return False
+
+    def _called_name(self, file: str, func: Optional[ast.AST], call: ast.Call, called: ast.Name) -> Placed:
+        """Where a name called lands, as mypy binds it (:meth:`callee_types`): a function, a class built
+        (:meth:`_built`), outside.  A builtin no scope binds is its row's (``core.callsites``); a name mypy gives no
+        definition of (a parameter, a lambda, an ``Any``) is :data:`UNPLACED_NAME`, with mypy's reason; code mypy
+        finds unreachable is read by the source (:meth:`_named`)."""
+        scope = func if func is not None else self.types.tree(file)
+        if scope is not None and self.types.is_builtin(file, scope, called.id):
+            return Placed((), UNPLACED_NAME)
+        answer = self.callee_types(file, call)
+        if answer == types_mypy.UNREACHABLE:
+            return self._named(file, func, called.id)  # type: ignore[arg-type]
+        if isinstance(answer, types_mypy.Unknown):
+            local = (
+                scope is not None
+                and not isinstance(scope, ast.Module)
+                and called.id in _scope_names(scope)
+                and not _bound_by_import_only(scope, called.id)
+            )
+            if (
+                not local
+                and self.types.imported_from_outside(file, called.id)
+                and (answer.reason != "missing-import" or not self.missed_corpus_modules())
+            ):
+                # A name imported from outside the corpus: ``cast`` and ``TypeVar``, which mypy reads as special
+                # forms, as a receiver imported from outside is (:meth:`_unknown_receiver`); a module's mypy found
+                # nowhere only while it read every module the corpus reads.
+                return Placed((), UNPLACED_OUTSIDE)
+            self.typed_report[f"name-{answer.reason}"] += 1
+            return Placed((), UNPLACED_NAME, typed=answer.reason)
+        wrapped = self._wrapped_called(file, called, answer)
+        if wrapped is not None:
+            return wrapped
+        return self._defs_called(answer)
+
+    def _wrapped_called(self, file: str, called: ast.expr, answer: tuple) -> Optional[Placed]:
+        """A call of a library wrapper that runs the corpus function it wraps (:data:`stdlib_facts.RUNS_THE_WRAPPED`:
+        ``@lru_cache(maxsize=1) def _get_malloc_trim()``, PandaUtils.py:140 on pin s): that function, as mypy binds
+        the name to it (:meth:`types_mypy.Types.wrapped_def`), its rule :data:`RULE_CACHE_WRAPPED`."""
+        if not any(isinstance(one, OutsideType) and one.fqname in stdlib_facts.RUNS_THE_WRAPPED for one in answer):
+            return None
+        span = self.span(file, called)
+        key = self.typed.wrapped_def(span) if span is not None else None
+        held = self.definition(key) if key is not None else None
+        if held is None:
+            return None
+        self.typed_report["cache-runs-the-wrapped"] += 1
+        return Placed((Target(held[0], held[1], None),), rule=RULE_CACHE_WRAPPED)
+
+    def _defs_called(self, answer: tuple) -> Placed:
+        """What a call runs that mypy binds to *answer*'s definitions: a function, a class built, outside."""
+        targets: list[Target] = []
+        reasons: list[str] = []
+        outside = read_outside_too = built = False
+        rebound = [one for each in answer for one in (self.bound_now(each) if isinstance(each, DefKey) else [each])]
+        for one in rebound:
+            held = self.definition(one) if isinstance(one, DefKey) else None
+            if held is None:
+                outside = True  # outside the corpus (or a definition no tree of this reading holds)
+                continue
+            where, node = held
+            if read_outside(module_of(where), *one.qualname.split(".")):
+                read_outside_too = True
+                continue
+            if isinstance(node, ast.ClassDef):
+                placed = self._built((where, node))
+                built = True
+                targets += [target for target in placed.targets if target not in targets]
+                if not placed.targets:
+                    reasons.append(placed.unplaced)
+            elif Target(where, node, None) not in targets:
+                targets.append(Target(where, node, None))
+        if targets:
+            return Placed(tuple(targets), UNPLACED_OPEN if outside or read_outside_too or reasons else "", built=built)
+        if reasons and not outside and not read_outside_too:
+            return Placed((), reasons[0])
+        return Placed((), UNPLACED_OUTSIDE, rule=RULE_READ_OUTSIDE if read_outside_too and not outside else "")
+
+    def _built(self, declared: tuple[str, ast.ClassDef]) -> Placed:
+        """What building an object of *declared* runs in the corpus (design p216 4.4): a corpus metaclass's
+        ``__call__``, and the ``__new__`` and the ``__init__`` its method resolution order binds first in the corpus.
+        :data:`UNPLACED_NO_INIT` where it runs none of them (``core.callsites`` reads what runs instead)."""
+        targets = [*self._metaclass_calls(declared)]
+        for name in ("__new__", "__init__"):
+            targets += [one for one in self._method_of(declared, name).targets if one not in targets]
+        return Placed(tuple(targets), built=True) if targets else Placed((), UNPLACED_NO_INIT)
+
+    def _metaclass_calls(self, declared: tuple[str, ast.ClassDef]) -> list[Target]:
+        """The ``__call__`` of a corpus metaclass a class of *declared*'s order names (``class C(metaclass=M)``)."""
+        found: list[Target] = []
+        for where, holder in self.mro_of(declared)[0]:
+            for keyword in holder.keywords:
+                if keyword.arg != "metaclass":
+                    continue
+                meta = self.types.class_named(where, keyword.value)
+                if meta is not None:
+                    found += [one for one in self._method_of(meta, "__call__").targets if one not in found]
+        return found
 
     def _handed_self(
         self, file: str, func: ast.AST, call: ast.Call, bound: tuple[tuple[str, ast.ClassDef], ...]
@@ -1201,28 +1871,62 @@ class Calls:
         return Target(file, node, cls)
 
     def _method_of(self, declared: tuple[str, ast.ClassDef], name: str, depth: int = 0) -> Placed:
-        """Where *name* lands on an object whose class is *declared* itself: the first definition in its method resolution order.
+        """Where *name* lands on an object whose class is *declared* itself: the first definition in its method
+        resolution order, as mypy reads it (:meth:`mro_of`).  A method the map reads as outside
+        (:func:`read_outside`) is outside, its rule :data:`RULE_READ_OUTSIDE`.
 
         Where none defines it, and the class names another only for a type
-        checker (:meth:`Types.forwarded`) -- ``class TaskBuffer(_DBProxyAPI)``
-        -- the call is that class's: its ``__getattr__`` hands it to an object
-        of that class, which runs the method as its own (``self`` a DBProxy,
-        not the TaskBuffer).
+        checker (:meth:`Types.forwarded`) -- ``JediTaskBufferInterface(_Proxied)``
+        with ``_Proxied: Any = JediTaskBuffer`` -- the call is that class's: its
+        ``__getattr__`` hands it over a pipe to a process running an object of
+        that class, which runs the method as its own (:data:`RULE_PIPE`).
         """
+        if depth == 0:
+            held = self._methods.get((id(declared[1]), name))
+            if held is None:
+                held = self._methods[(id(declared[1]), name)] = self._method_in(declared, name, 0)
+            return held
+        return self._method_in(declared, name, depth)
+
+    def _method_in(self, declared: tuple[str, ast.ClassDef], name: str, depth: int) -> Placed:
         file, cls = declared
-        order = self.types.mro(file, cls)
+        order = self.mro_of(declared)[0]
         for where, holder in order:
-            found = self._declared_in(where, holder, name)
-            if found is not None:
-                return Placed((found._replace(bound=(declared,)),))
+            node = _function_binding(holder.body, name)
+            if node is None:
+                continue
+            if read_outside(module_of(where), holder.name, name):
+                return Placed((), UNPLACED_OUTSIDE, rule=RULE_READ_OUTSIDE)
+            return Placed((Target(where, node, holder, bound=(declared,)),))
         for forwarded in self.types.forwarded(file, cls) if depth < Types.FORWARDS else ():
             placed = self._method_of(forwarded, name, depth + 1)
             if placed.targets:
-                return placed
+                rule = RULE_PIPE if self.mro_of(declared)[1] else RULE_FORWARDED_IN_PROCESS
+                self._report_forwarding(declared, rule)
+                return placed._replace(rule=rule)
         for hook, reason in (("__getattr__", UNPLACED_FORWARDED), ("__getattribute__", UNPLACED_GETATTRIBUTE)):
             if any(self._declared_in(where, holder, hook) is not None for where, holder in order):
                 return Placed((), reason)
         return Placed((), UNPLACED_NO_METHOD)
+
+    def _report_forwarding(self, declared: tuple[str, ast.ClassDef], rule: str) -> None:
+        """Count a forwarded placing with what the class's ``__getattr__`` returns, as mypy types it -- the object the
+        call is handed to -- beside the rule the alias's kind chose: the two readings side by side in the build's
+        report, so a pipe proxy typed some day by its class shows (the auditor's A57)."""
+        handed: set[str] = set()
+        for where, holder in self.mro_of(declared)[0]:
+            hook = _function_binding(holder.body, "__getattr__")
+            if hook is None:
+                continue
+            for value in returns(hook):
+                answer = self.receiver_types(where, value)
+                handed |= (
+                    {answer.reason}
+                    if isinstance(answer, types_mypy.Unknown)
+                    else {one.qualname if isinstance(one, DefKey) else getattr(one, "fqname", "?") for one in answer}
+                )
+            break
+        self.typed_report[f"forwarded {declared[1].name} {rule} hands {'|'.join(sorted(handed)) or '?'}"] += 1
 
     def _after(
         self, owned: tuple[str, ast.ClassDef], name: str, bound: tuple[tuple[str, ast.ClassDef], ...] = ()
@@ -1240,7 +1944,7 @@ class Calls:
         file, cls = owned
         found_for: list[tuple[Target, tuple[str, ast.ClassDef]]] = []
         for where, holder in list(bound) or self.objects_of(owned):
-            order = self.types.mro(where, holder)
+            order = self.mro_of((where, holder))[0]
             at = next((index for index, (_file, one) in enumerate(order) if one is cls), None)
             for place, base in order[at + 1:] if at is not None else ():
                 found = self._declared_in(place, base, name)
@@ -1269,17 +1973,27 @@ class Calls:
         """
         found_for: list[tuple[Target, tuple[str, ast.ClassDef]]] = []
         forwarded: set[str] = set()
+        rules: set[str] = set()
+        outside = False
         for one in classes:
             placed = self._method_of(one, name)
             found_for.extend((target, one) for target in placed.targets)
+            if placed.targets and placed.rule:
+                rules.add(placed.rule)
             if not placed.targets and placed.unplaced in _FORWARDING:
                 forwarded.add(placed.unplaced)
+            outside = outside or (not placed.targets and placed.unplaced == UNPLACED_OUTSIDE)
+        if len(rules) > 1:
+            self.typed_report["rules-mixed"] += 1
         targets = _grouped(found_for)
+        rule = min(rules) if rules else ""
         if targets:
-            return Placed(targets, UNPLACED_OPEN if opened or forwarded else "")
+            return Placed(targets, UNPLACED_OPEN if opened or forwarded or outside else "", rule=rule)
         for reason in _FORWARDING:
             if reason in forwarded:
                 return Placed((), reason)
+        if outside:
+            return Placed((), UNPLACED_OUTSIDE, rule=RULE_READ_OUTSIDE)
         return Placed((), UNPLACED_NO_METHOD)
 
     def _started(self, classes: list[tuple[str, ast.ClassDef]], name: str) -> Optional[Placed]:
@@ -1298,15 +2012,43 @@ class Calls:
         placed = self._method_of_any(starting, callfacts.RUN) if starting else None
         if placed is None or not placed.targets:
             return None
-        return placed._replace(thread=True)
+        return placed._replace(thread=True, rule=RULE_OVERRIDE_INHERITED)
+
+    def _inherited(self, file: str, call: ast.Call, classes: list[tuple[str, ast.ClassDef]]) -> Optional[Placed]:
+        """A call on an object of *classes* that runs a method their class outside the corpus defines -- mypy binds
+        the callee there (``parser.get(...)`` on a ``LiveConfigParser``) --: that method may call any of their
+        overrides of the outside class's methods (design p216 5.2.2, ``python:override-inherited``; an upper bound,
+        as typeshed does not say what the outside method calls).  A starter's ``run`` is the ``start()`` rule's."""
+        callee = self.callee_types(file, call)
+        if isinstance(callee, types_mypy.Unknown) or not any(isinstance(one, OutsideType) for one in callee):
+            return None
+        found_for = [(target, one) for one in classes for target in self.overrides_of(one)]
+        targets = _grouped(found_for)
+        return Placed(targets, rule=RULE_OVERRIDE_INHERITED) if targets else None
+
+    def overrides_of(self, declared: tuple[str, ast.ClassDef]) -> list[Target]:
+        """The methods an object of *declared* runs that override a method of a class outside the corpus in its
+        order (:meth:`types_mypy.Types.overrides`), but a starter's ``run``: what that class's code may call."""
+        self.index  # noqa: B018
+        key = getattr(declared[1], KEY_ATTRIBUTE, None)
+        found: list[Target] = []
+        for one in self.typed.overrides(key) if isinstance(key, DefKey) else ():
+            held = self.definition(one)
+            record = self.index.records.get(one)
+            owner = self.class_of(record.cls) if record is not None and record.cls is not None else None
+            if held is None or owner is None:
+                continue
+            if one.qualname.rpartition(".")[2] == callfacts.RUN and self.starts_run(declared):
+                continue
+            found.append(Target(held[0], held[1], owner[1], bound=(declared,)))
+        return found
 
     def starts_run(self, declared: tuple[str, ast.ClassDef]) -> bool:
-        """Whether *declared* is built on a library class whose ``start()`` runs ``run`` (:data:`_STARTERS`)."""
-        for where, holder in self.types.mro(*declared):
-            for base in holder.bases:
-                if self.types.library_class(where, base) in _STARTERS:
-                    return True
-        return False
+        """Whether *declared* is built on a library class whose ``start()`` runs ``run``: one of
+        :data:`callfacts.STARTER_TYPES` in its method resolution order, as mypy reads it."""
+        return any(
+            isinstance(one, OutsideType) and one.fqname in callfacts.STARTER_TYPES for one in self.mro_types(declared)
+        )
 
     # -- a call a starter makes, and one a launcher by a module's name makes ---
 
@@ -1340,7 +2082,7 @@ class Calls:
         target = keywords.get("target")
         if target is None or len(keywords) != len(call.keywords):
             return None
-        if self.types.library_class(file, called) not in _STARTERS and not self._starts_its_target(file, called):
+        if self.types.imported_name(file, called) not in _STARTERS and not self._starts_its_target(file, called):
             return None
         if not self.named_callables(file, func, target):
             return None
@@ -1364,6 +2106,7 @@ class Calls:
         ast.copy_location(made, call)
         made.parent = getattr(call, "parent", None)  # type: ignore[attr-defined]
         setattr(made, LAUNCHED_BY, call)
+        setattr(made, MADE, MADE_OF_VALUE)
         return made
 
     def _starts_its_target(self, file: str, called: ast.expr) -> bool:
@@ -1411,7 +2154,7 @@ class Calls:
             node
             for node in walk(declared[1])
             if isinstance(node, ast.Call)
-            and self.types.library_class(declared[0], node.func) in _STARTERS
+            and self.types.imported_name(declared[0], node.func) in _STARTERS
             and {one.arg: _self_field(one.value) for one in node.keywords if one.arg in ("target", "args")}
             == {"target": fields["target"], "args": fields["args"]}
         ]
@@ -1679,7 +2422,7 @@ class Calls:
                 isinstance(statement, ast.Assign)
                 and len(statement.targets) == 1
                 and isinstance(statement.targets[0], ast.Name)
-                and self.types.library_class(targets[0].file, called) in _STARTERS
+                and self.types.imported_name(targets[0].file, called) in _STARTERS
                 and not value.args
                 and {one.arg: getattr(one.value, "id", None) for one in value.keywords}
                 == {"target": own, "args": var, **({"kwargs": kw} if kw else {})}
@@ -1791,6 +2534,7 @@ class Calls:
             on_class=on_class.pop(),
             forwarded=tuple(handed),
             kept_at=kept.pop() if len(kept) == 1 else "",
+            rule=RULE_BUILT_WITH,
         )
 
     def _built_with(self, cls: tuple[str, ast.ClassDef], construction: ast.Call, method: str) -> Optional[ast.expr]:
@@ -1937,7 +2681,7 @@ class Calls:
                 if len(lineage) > 1:
                     built += [one for one in self.subclasses(*lineage[1]) if one not in built]
         placed = self._method_of_any(built, "__init__", opened)
-        return placed._replace(built=True) if placed.targets else None
+        return placed._replace(built=True, rule=RULE_CONSTRUCTED) if placed.targets else None
 
     def _named(self, file: str, func: ast.AST, name: str) -> Placed:
         # A function or a class defined inside this one, or inside one that
@@ -1947,8 +2691,7 @@ class Calls:
         while scope is not None:
             node = binding(bound_defs(scope), name)
             if isinstance(node, ast.ClassDef):
-                init = self._method_of((file, node), "__init__")
-                return init._replace(built=True) if init.targets else Placed((), UNPLACED_NO_INIT)
+                return self._built((file, node))
             if node is not None:
                 return Placed((Target(file, node, None),))
             scope = self.types.enclosing_function(file, scope)
@@ -1960,8 +2703,7 @@ class Calls:
             return Placed((Target(file, defined, None),))
         constructed = self.types.class_named(file, ast.Name(id=name, ctx=ast.Load()))
         if constructed is not None:
-            init = self._method_of(constructed, "__init__")
-            return init._replace(built=True) if init.targets else Placed((), UNPLACED_NO_INIT)
+            return self._built(constructed)
         held = self.types.imports(file).get(name)
         if held is not None:
             module, attribute = held
@@ -1973,12 +2715,13 @@ class Calls:
 
     def _module_member(self, file: str, name: str) -> Placed:
         tree = self.types.tree(file)
-        if tree is None or read_outside(module_of(file), name):
+        if tree is None:
             return Placed((), UNPLACED_OUTSIDE)
+        if read_outside(module_of(file), name):
+            return Placed((), UNPLACED_OUTSIDE, rule=RULE_READ_OUTSIDE)
         node = binding(tree.body, name)
         if isinstance(node, ast.ClassDef):
-            init = self._method_of((file, node), "__init__")
-            return init._replace(built=True) if init.targets else Placed((), UNPLACED_NO_INIT)
+            return self._built((file, node))
         if node is not None:
             return Placed((Target(file, node, None),))
         held = self.types.imports(file).get(name)
@@ -2162,7 +2905,7 @@ class Calls:
         """A parameter called -- ``run(sql, names)`` in ``schema_info._read_oracle`` -- placed at the callables every
         call of the function hands it (:meth:`handed_callables`); ``None`` where they are not read."""
         targets = self.handed_callables(file, func, called.id, 0)
-        return Placed(targets) if targets else None
+        return Placed(targets, rule=RULE_HANDED_IN) if targets else None
 
     def handed_callables(self, file: str, func: ast.AST, name: str, depth: int) -> tuple[Target, ...]:
         """The definitions every call of *func* hands its parameter *name*, a callable it calls.
@@ -3827,8 +4570,10 @@ class Types:
         self._imports[file] = found
         return found
 
-    def library_class(self, file: str, expression: ast.expr) -> Optional[tuple[str, str]]:
-        """``(module, name)`` of the imported class *expression* names in *file*, or ``None``.
+    def imported_name(self, file: str, expression: ast.expr) -> Optional[tuple[str, str]]:
+        """``(module, name)`` of what *expression* names in *file* through an import, or ``None``: a class or a
+        function, of the corpus or outside it alike (``library_class`` until step 6a, renamed: it never said the
+        name is outside the corpus; the auditor's A47 1).
 
         ``threading.Thread`` under ``import threading``, ``Thread`` under
         ``from threading import Thread``, ``msg_processor.MsgProcAgentBase``
@@ -4397,7 +5142,7 @@ class Types:
 
     def outside_bases(self, file: str, cls: ast.ClassDef) -> Optional[frozenset[tuple[str, str]]]:
         """``(module, name)`` of each base outside the corpus in *cls*'s order (:meth:`built_outside`'s), read through
-        the imports (:meth:`library_class`); ``None`` where one cannot be read so -- ``class MySMTP(smtplib.SMTP)``
+        the imports (:meth:`imported_name`); ``None`` where one cannot be read so -- ``class MySMTP(smtplib.SMTP)``
         is ``("smtplib", "SMTP")``."""
         found: set[tuple[str, str]] = set()
         for where, holder in self.mro(file, cls):
@@ -4406,7 +5151,7 @@ class Types:
                 named = head.attr if isinstance(head, ast.Attribute) else getattr(head, "id", "")
                 if named in ("object", "Generic", "Protocol") or self.class_named(where, head) is not None:
                     continue
-                library = self.library_class(where, head) if isinstance(head, (ast.Name, ast.Attribute)) else None
+                library = self.imported_name(where, head) if isinstance(head, (ast.Name, ast.Attribute)) else None
                 if library is None:
                     return None
                 found.add(library)
@@ -4428,7 +5173,7 @@ class Types:
             found: set[tuple[str, str]] = set()
             for member in _members(annotation):
                 head = member.value if isinstance(member, ast.Subscript) else member
-                library = self.library_class(where, head) if isinstance(head, (ast.Name, ast.Attribute)) else None
+                library = self.imported_name(where, head) if isinstance(head, (ast.Name, ast.Attribute)) else None
                 if library is None or not self._library(library):
                     return None
                 found.add(library)
@@ -4442,7 +5187,7 @@ class Types:
         for value in values:
             if not isinstance(value, ast.Call) or not isinstance(value.func, (ast.Name, ast.Attribute)):
                 return None
-            library = self.library_class(file, value.func)
+            library = self.imported_name(file, value.func)
             if library is None or not self._library(library) or library not in self.annotated_libraries():
                 return None
             found.add(library)
@@ -4475,7 +5220,7 @@ class Types:
                         annotations.append(node.annotation)
                     for annotation in annotations:
                         for named in _annotation_names(annotation):
-                            library = self.library_class(file, named)
+                            library = self.imported_name(file, named)
                             if library is not None and self._library(library):
                                 found.add(library)
             self._annotated = frozenset(found)

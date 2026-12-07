@@ -469,14 +469,19 @@ class _Reader:
         holes: dict[tuple[str, int, str], view.Hole] = {}
         held_in: dict[tuple[str, int, str], list[Node]] = {}
         reached: dict[str, tuple[ReadSiteNode, list[tuple[str, str]]]] = {}
+        # A lambda's hole is held by the row of the function around it and by the lambda's own owner, which the
+        # closure enters through an edge (no row): one hole, counted once, under the first that holds it.
+        first: dict[tuple[str, int, str], tuple[str, int, str]] = {}
         for node in came:
             function, cls = node
-            for hole in view.holes_in(record.rows[function]):
+            row = record.rows.get(function)
+            for hole in view.holes_in(row) if row is not None else record.spelled.holes(function):
                 if not hole.for_classes or cls in hole.for_classes:
-                    holes.setdefault((function, hole.line, hole.callee), hole)
-                    held_in.setdefault((function, hole.line, hole.callee), []).append(
-                        node
+                    key = first.setdefault(
+                        (hole.held_by or function, hole.line, hole.callee), (function, hole.line, hole.callee)
                     )
+                    holes.setdefault(key, hole)
+                    held_in.setdefault(key, []).append(node)
             for site in self.sites.get(function, ()):
                 reached.setdefault(site.name, (site, []))[1].append(node)
         fills = _Fills(record, code, came, owner, shut)

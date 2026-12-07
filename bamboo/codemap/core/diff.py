@@ -352,6 +352,11 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the instance record the calls were read with, an input of the build like derived_from; "
         "two builds compared must have read the same one"
     ),
+    "types_missed": _REPORT,
+    "types_from": (
+        "the type checker the CallSite records' types are read with, an input of the build like derived_from; "
+        "two builds compared must have read with the same one"
+    ),
     "diagnostics": _REPORT,
     "enumeration_writes": _REPORT,
     "coverage": _REPORT,

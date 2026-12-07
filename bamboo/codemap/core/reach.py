@@ -329,7 +329,7 @@ class _Receivers:
         if named in ("Any", "object"):
             return _UNKNOWN, f"declared {named}"
         library = (
-            self.types.library_class(file, head)
+            self.types.imported_name(file, head)
             if isinstance(head, (ast.Name, ast.Attribute))
             else None
         )
@@ -516,7 +516,7 @@ class _Receivers:
         called = call.func
         if placed.unplaced == C.UNPLACED_OUTSIDE:
             library = (
-                self.types.library_class(file, called)
+                self.types.imported_name(file, called)
                 if isinstance(called, (ast.Name, ast.Attribute))
                 else None
             )
@@ -2835,13 +2835,14 @@ class ReachGraph:
 
     def hole_at(self, file: str, call: ast.Call) -> Optional[tuple[str, int, str]]:
         """``(owner, line, callee)`` where the record holds *call* as a hole (:class:`~bamboo.codemap.core.view.Hole`),
-        else ``None``."""
+        else ``None``: by its line, in the row of the function around it -- a lambda's hole there too, as the
+        function's (:meth:`~bamboo.codemap.core.view.Spelled.row_holes`; asking a call's own scope is step 9's)."""
         owner = self.function_at(file, call.lineno)
         row = self.rows.get(owner) if owner is not None else None
         if row is None:
             return None
         callee = _cut(call.func)
-        if any(hole.line == call.lineno and hole.callee == callee for hole in self.spelled.holes(row.owner)):
+        if any(hole.line == call.lineno and hole.callee == callee for hole in self.spelled.row_holes(row.owner)):
             return owner, call.lineno, callee  # type: ignore[return-value]
         return None
 
@@ -2919,12 +2920,17 @@ class ReachGraph:
                 )
         came = self.closure(starts)
         owners = list(dict.fromkeys(owner for owner, _cls in came))
-        holes: list[str] = []
+        # A row holds the holes of the lambdas in its function (``Spelled.row_holes``) and a lambda the closure enters
+        # its own: one hole, said once, under the first that holds it.
+        said: dict[tuple[str, int, str, str], str] = {}
         for owner, cls in came:
-            for hole in self.spelled.holes(owner):
+            for hole in self.spelled.row_holes(owner) if owner in self.rows else self.spelled.holes(owner):
                 if not hole.for_classes or cls in hole.for_classes:
-                    holes.append(f"{owner}:{hole.line} {hole.callee} -- {hole.why}")
-        holes = list(dict.fromkeys(holes))
+                    said.setdefault(
+                        (hole.held_by or owner, hole.line, hole.callee, hole.why),
+                        f"{owner}:{hole.line} {hole.callee} -- {hole.why}",
+                    )
+        holes = list(dict.fromkeys(said.values()))
         holes.extend(
             f"{owner} -- a write the record has no function for"
             for owner in destination.unmatched

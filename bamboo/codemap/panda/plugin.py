@@ -30,6 +30,7 @@ from bamboo.codemap.core import (
     reach,
     reading,
     trace,
+    types_mypy,
     view,
 )
 from bamboo.codemap.core import calls as calls_mod
@@ -38,7 +39,6 @@ from bamboo.codemap.core.base import CodeMapPlugin
 from bamboo.codemap.core.excluded import Excluder
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.gitsource import describe as _git_describe
-from bamboo.codemap.core.keys import Corpus
 from bamboo.codemap.core.models import (
     LOG_FILES_OF_MODULE,
     LOG_FILES_STREAM,
@@ -359,6 +359,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         lap = _Lap()
         self._calls = sqlwrite.corpus_calls(self._modules, self._roots, self._recorded)
         lap("the corpus's calls")
+        if self._calls is not None:
+            report = self._calls.typed.report  # mypy's run over the corpus (core.types_mypy), before any call is placed
+            lap("mypy's types")
+            said = " ".join(f"{key}={value}" for key, value in sorted(report.items()))
+            logger.info("PandaCodeMapPlugin: mypy %s", said)
         # The objects' records, by owner, once :meth:`_run` makes them: what the values a write takes are read on.
         self._records: dict[str, ReachNode] = {}
         owner_of = reach._Names(self._calls.types).of if self._calls is not None else (lambda func: None)
@@ -386,6 +391,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             map_id=self.map_id,
             derived_from=self._version,
             instance_record="" if self._recorded is None else self._record_stamp,
+            types_from=types_mypy.STAMP if self._calls is not None else "",
+            types_missed=self._calls.missed_corpus_modules() if self._calls is not None else [],
         )
         enums, enum_coverage = errorcode.extract(self._modules, self.map_id, self._version)
         fragment.value_enums.extend(enums)
@@ -589,6 +596,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # A row (reach.graph) is a function's record of its objects and rows; its calls, holes and closes are
             # the CallSite records', read through the interim view (core.view; step 5, x13_cx/p219).
             builder, found, index = self._call_sites()
+            logger.info(
+                "PandaCodeMapPlugin: placed on mypy's types %s",
+                " ".join(f"{key!r}={value}" for key, value in sorted(self._calls.typed_report.items())),
+            )
             spelled = self._spelled_view(builder, found, index)
             fragment.reach_graph.extend(
                 reach.graph(
@@ -1591,7 +1602,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         database reading and the sends of its client (:mod:`bamboo.codemap.core.callsites`)."""
         assert self._calls is not None
         trees = {module.rel_path: module.tree for module in self._modules}
-        index = callsites.build_index(self._calls.types, {"pandacommon": Corpus("panda", "panda-common")})
+        index = self._calls.index
         builder = callsites.Builder(
             self._calls,
             index,

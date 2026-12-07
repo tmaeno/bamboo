@@ -391,6 +391,10 @@ ROW_COUNT = "rowcount"
 #: list, a str, an int, a float, a bool or None, and each value inside one of those --, by ``(module, name)``; and the
 #: keywords that hand them a function making other values, ``object_hook`` and the like.
 JSON_MAKERS = frozenset({("json", "loads"), ("json", "load")})
+#: :data:`JSON_MAKERS` as mypy names them: typeshed says they return ``Any``, the library says JSON's values -- a dict,
+#: a list, a str, a number, a bool or None, and so is every value in them (rule ``python:json-values``, read on mypy's
+#: path at step 6a; tmaeno 2026-12-06).  The import-spelled JSON_MAKERS goes with its readers at 6b.
+JSON_TYPES = frozenset({"json.loads", "json.load"})
 JSON_HOOKS = frozenset({"object_hook", "object_pairs_hook", "cls", "parse_float", "parse_int", "parse_constant"})
 
 #: The standard library's classes whose ``put()`` hands a value to whoever ``get()``s it -- another thread, another
@@ -409,6 +413,23 @@ QUEUES = frozenset(
         ("asyncio", "PriorityQueue"),
     }
 )
+#: :data:`QUEUES` as mypy names their classes (the defining module's name: ``multiprocessing.Queue()`` makes a
+#: ``multiprocessing.queues.Queue``): what a reader of mypy's types looks a receiver up in (step 6a).  The
+#: import-spelled :data:`QUEUES` goes with its readers at step 6b.
+QUEUE_TYPES = frozenset(
+    {
+        "queue.Queue",
+        "queue.LifoQueue",
+        "queue.PriorityQueue",
+        "_queue.SimpleQueue",
+        "multiprocessing.queues.Queue",
+        "multiprocessing.queues.JoinableQueue",
+        "multiprocessing.queues.SimpleQueue",
+        "asyncio.queues.Queue",
+        "asyncio.queues.LifoQueue",
+        "asyncio.queues.PriorityQueue",
+    }
+)
 QUEUE_PUTS, QUEUE_GETS = (
     frozenset({"put", "put_nowait"}),
     frozenset({"get", "get_nowait"}),
@@ -418,6 +439,10 @@ QUEUE_PUTS, QUEUE_GETS = (
 #: ``(module, name)``.  ``pandacommon``'s ``GenericThread`` is one too, a class of the corpus built on
 #: ``threading.Thread``.
 STARTERS = frozenset({("threading", "Thread"), ("multiprocessing", "Process")})
+#: :data:`STARTERS` as mypy names them in a class's method resolution order: the classes defining ``start`` and
+#: ``run`` (``multiprocessing.Process`` is ``multiprocessing.context.Process``, built on this ``BaseProcess``).  What
+#: :meth:`~bamboo.codemap.core.calls.Calls.starts_run` reads (step 6a); :data:`STARTERS` goes with its readers at 6b.
+STARTER_TYPES = frozenset({"threading.Thread", "multiprocessing.process.BaseProcess"})
 #: The standard library's classes whose object holds a function it is handed only to call it, on a thread or in a
 #: process -- ``Thread(target=f)``, ``Timer(interval, f)``, ``Process(target=f)`` --: their methods hand back nothing
 #: of it, and the call of the function is the construction's (a callable handed is taken as called).
@@ -479,15 +504,16 @@ CATCH_ALL = frozenset({"Exception", "BaseException"})
 #: what it is handed, as a library's does (``dc_req_spec.pack(row)`` fills ``dc_req_spec``).  Their bodies say less:
 #: ``naive_utcnow`` returns ``aware_utcnow().replace(tzinfo=None)``, ``pack`` sets each attribute through a method of
 #: its own.
-READ_OUTSIDE = frozenset(
-    {
-        "pandacommon.pandautils.PandaUtils.naive_utcnow",
-        "pandacommon.pandautils.PandaUtils.batched",
-        "pandacommon.pandautils.PandaUtils.get_sql_IN_bind_variables",
-        "pandacommon.pandautils.thread_utils.WeightedLists",
-        "pandacommon.pandautils.base.SpecBase.pack",
-    }
-)
+#:
+#: Each row with its reason (step 6a names the rule in the records, ``panda:read-outside``; tmaeno, 2026-12-06): step 7
+#: (pandacommon whole) decides each row -- followed through its body, or kept with its reason.
+READ_OUTSIDE: dict[str, str] = {
+    "pandacommon.pandautils.PandaUtils.naive_utcnow": "the clock (TIME): its body returns aware_utcnow() naive",
+    "pandacommon.pandautils.PandaUtils.batched": "chunking (CHUNKING): an iterator helper over what it is handed",
+    "pandacommon.pandautils.PandaUtils.get_sql_IN_bind_variables": "the IN-list helper the SQL reading spells binds by",
+    "pandacommon.pandautils.thread_utils.WeightedLists": "a library container (LIBRARY_CONTAINERS), its methods too",
+    "pandacommon.pandautils.base.SpecBase.pack": "a method keeping what it is handed, as a library's does",
+}
 #: The files of a package the corpus reads only in part, by package.  The pin holds panda-common's whole package, so
 #: the code run from the pin imports it; of it the corpus reads ``pandautils``' ``base``, ``PandaUtils``,
 #: ``thread_utils`` and ``net_utils`` and the package files above them.  It walks past the other files, as though the
@@ -507,6 +533,35 @@ PACKAGE_FILES: dict[str, frozenset[str]] = {
 }
 
 #: The dunders each operator calls: what ``a * b`` is, where a class of the corpus defines one.
+#: A comparison's dunders: ``a < b`` runs ``a.__lt__(b)``, then ``b.__gt__(a)`` where that gives nothing back.
+COMPARE_DUNDERS: dict[type, tuple[str, str]] = {
+    ast.Eq: ("__eq__", "__eq__"),
+    ast.NotEq: ("__ne__", "__ne__"),
+    ast.Lt: ("__lt__", "__gt__"),
+    ast.LtE: ("__le__", "__ge__"),
+    ast.Gt: ("__gt__", "__lt__"),
+    ast.GtE: ("__ge__", "__le__"),
+}
+#: The dunders Python looks up in order on an object's class for one implicit call, the first its class binds
+#: running: ``a != b`` runs ``__eq__`` where no ``__ne__`` is bound (``object.__ne__``), a truth test ``__len__``
+#: where no ``__bool__``, ``x in o`` iterates ``o`` where no ``__contains__``, an f-string's ``{o}`` ``str(o)``.
+IMPLICIT_CHAINS: dict[str, tuple[str, ...]] = {
+    "__ne__": ("__ne__", "__eq__"),
+    "__bool__": ("__bool__", "__len__"),
+    "__contains__": ("__contains__", "__iter__", "__getitem__"),
+    "__format__": ("__format__", "__str__", "__repr__"),
+    "__str__": ("__str__", "__repr__"),
+    "__del__": ("__del__",),
+}
+#: The callees that pickle or copy their first argument, as mypy names them, and what they look up on its class.
+PICKLES: dict[str, tuple[str, ...]] = {
+    "_pickle.dump": ("__reduce_ex__", "__reduce__", "__getstate__"),  # pickle.dump: typeshed defines it in _pickle
+    "_pickle.dumps": ("__reduce_ex__", "__reduce__", "__getstate__"),
+    "copy.copy": ("__copy__", "__reduce_ex__", "__reduce__", "__getstate__"),
+    "copy.deepcopy": ("__deepcopy__", "__reduce_ex__", "__reduce__", "__getstate__"),
+}
+#: The names a call of :data:`PICKLES` is spelled with: a site is read only there.
+PICKLE_SPELLINGS = frozenset({"dump", "dumps", "copy", "deepcopy"})
 OPERATOR_DUNDERS: dict[type, tuple[str, ...]] = {
     op: (f"__{name}__", f"__r{name}__", f"__i{name}__")
     for op, name in (
@@ -666,7 +721,7 @@ def change(
     """``(kind, system, callee)`` where *call*, made in *func*, changes something beside PanDA's tables; ``None`` for
     any other call.
 
-    Read off the imports (:meth:`calls.Types.library_class`, :meth:`calls.Types.library_classes`): a file
+    Read off the imports (:meth:`calls.Types.imported_name`, :meth:`calls.Types.library_classes`): a file
     (:data:`FILE_CHANGES`, a path's :data:`PATH_CHANGES`; the builtin ``open`` or a library's -- ``gzip``'s,
     ``tarfile``'s -- with a mode holding one of :data:`CHANGING_MODES`, or one not read), a process
     (:data:`PROCESS_STARTS`), or another system: a function, a class or an object's method of a package
@@ -683,7 +738,7 @@ def change(
         and called.id not in types.imports(file)
     ):
         return _opened(call, "open")
-    held = types.library_class(file, called)
+    held = types.imported_name(file, called)
     if held is not None and held[0].split(".")[0] not in types.roots:
         module, name = held
         if name == "open":
@@ -1576,7 +1631,11 @@ def meaning(
         # receiver a Method could say it of (bamboo.codemap.panda.changes reads it).
         return Meaning(BUILTIN, Method()) if not slot.changes else _UNKNOWN
     from bamboo.codemap.core.calls import BUILTIN as BUILTIN_CLASS
-    from bamboo.codemap.core.calls import UNPLACED_NO_METHOD
+    from bamboo.codemap.core.calls import (
+        RULE_READ_OUTSIDE,
+        UNPLACED_NO_METHOD,
+        UNPLACED_OUTSIDE,
+    )
 
     if placed is None:
         try:
@@ -1607,7 +1666,10 @@ def meaning(
         if said is not None:
             return Meaning(LIBRARY, said)
         return Meaning(LIBRARY, KEEPS_ALL, "library_keeps_what_it_is_handed")
-    if placed.unplaced == UNPLACED_NO_METHOD:
+    # A method the map reads as outside (READ_OUTSIDE) is placed outside by its rule since step 6a, as a class with no
+    # such method was before: read as one.
+    read_outside = placed.unplaced == UNPLACED_OUTSIDE and placed.rule == RULE_READ_OUTSIDE
+    if placed.unplaced == UNPLACED_NO_METHOD or read_outside:
         try:
             declared = types.declared(file, func, receiver)
         except Exception:  # noqa: BLE001

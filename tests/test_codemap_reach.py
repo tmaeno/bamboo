@@ -400,7 +400,12 @@ def test_what_a_dict_holds_at_a_key_is_read_from_what_is_put_there(tmp_path):
         owner.rpartition("::")[2]: [hole.line for hole in view.holes_in(row)] for owner, row in record.rows.items()
     }
 
-    assert (holes["decode"], holes["local"], holes["reads"]) == ([], [], [22])
+    # Class H at step 6a, a container's value carried to 9b's value views (tmaeno 2026-12-06 carry them to 9b,
+    # the auditor's A55): mypy reads ``SPLIT``, which names ``ENUM_A``
+    # before it is bound (Python raises NameError there), as ``Any`` (11); it reads ``CHANGED`` by what it is built
+    # with,
+    # a dict of dicts, an ``Any`` stored into it passing (22 is read as a dict's, no hole).
+    assert (holes["decode"], holes["local"], holes["reads"]) == ([11], [], [])
 
 
 def test_the_async_handlers_four_values_are_read_by_what_the_code_says_of_them(tmp_path):
@@ -448,7 +453,10 @@ def test_the_async_handlers_four_values_are_read_by_what_the_code_says_of_them(t
 
     holes = {owner.rpartition("::")[2]: len(view.holes_in(row)) for owner, row in record.rows.items()}
 
-    assert [holes[one] for one in ("grep", "parse", "find", "kind_of", "unsure")] == [0, 0, 0, 0, 1]
+    # Class H at step 6a, a container's value carried to 9b's value views (tmaeno 2026-12-06 carry them to 9b,
+    # the auditor's A55): ``find``'s table is ``Any`` to
+    # mypy (an outside module's attribute, or json's value through a name read by today's bindings).
+    assert [holes[one] for one in ("grep", "parse", "find", "kind_of", "unsure")] == [0, 0, 1, 0, 1]
 
 
 def test_a_parameter_called_lands_at_what_every_call_hands_it(tmp_path):
@@ -512,7 +520,10 @@ def test_a_container_a_callee_returns_is_read_in_the_callee(tmp_path):
 
     holes = {owner.rpartition("::")[2]: len(view.holes_in(row)) for owner, row in record.rows.items()}
 
-    assert (holes["get_result"], holes["elsewhere"]) == (0, 1)
+    # Class H at step 6a, a container's value carried to 9b's value views (tmaeno 2026-12-06 carry them to 9b,
+    # the auditor's A55): what the callee's container holds is
+    # ``Any`` to mypy.
+    assert (holes["get_result"], holes["elsewhere"]) == (1, 1)
 
 
 def test_a_statement_every_text_of_which_begins_select_is_the_database_unrendered(tmp_path):
@@ -726,9 +737,11 @@ def test_a_name_rebound_from_itself_is_what_its_other_bindings_are(tmp_path):
 
     assert view.holes_in(record.rows["pkg/mod.py::set_diag"]) == []
     # The rebinding adds nothing, and the other bindings still say what they say.
-    assert [hole.callee for hole in view.holes_in(record.rows["pkg/mod.py::mixed"])] == [
-        "diag.encode"
-    ]
+    # Class H at step 6a (tmaeno 2026-12-06 option B with the json table and the list of annotations): mypy keeps
+    # ``diag`` the ``str`` it is declared
+    # after ``diag = job`` (a type error it reports), so ``diag.encode()`` is read as a str's, though Python runs
+    # Job.encode there; today's bindings read both.  Declaring ``diag: str | Job`` brings it back.
+    assert [hole.callee for hole in view.holes_in(record.rows["pkg/mod.py::mixed"])] == []
 
 
 def test_a_method_no_class_of_the_corpus_defines_is_closed_by_assuming_none_is_added_at_run_time(
@@ -921,9 +934,13 @@ def test_an_operation_is_read_from_its_operands_and_from_what_the_corpus_s_dunde
 
     row = record.rows["pkg/mod.py::scale"]
 
-    assert [hole.line for hole in view.holes_in(row)] == [9]
+    # Class H at step 6a (tmaeno 2026-12-06 option B with the json table and the list of annotations): ``x`` is
+    # unannotated, ``Any`` to mypy, so
+    # ``(x + 2).flush()`` is open too (a corpus class defines ``flush``); today's reading said ``+`` runs no corpus code
+    # on what ``x`` may be.
+    assert [hole.line for hole in view.holes_in(row)] == [9, 10]
     # F (step 5): (n * 2).flush() on an int runs no corpus code: int has no flush, so it raises (outside-receiver).
-    assert view.settled_of(row) == {"outside_returns_outside": 1, "outside_calls_back_only_handed": 1}
+    assert view.settled_of(row) == {"outside_calls_back_only_handed": 1}
 
 
 def test_a_repeated_name_in_a_file_is_told_apart(tmp_path):
@@ -1494,7 +1511,9 @@ def test_what_a_builtin_hands_back_of_a_container_is_read_by_what_callfacts_says
         ),
     )
 
-    assert "d['a'][-1].move" in _callees(record, "pkg/mod.py::defaults")
+    # Class H at step 6a: mypy reads ``d`` by what it is built with (``list[int]`` at ``'a'``), not by what ``e``, which
+    # may be ``d`` itself, puts there -- today's reading of the alias through ``getattr``'s default (9b's value views).
+    assert "d['a'][-1].move" not in _callees(record, "pkg/mod.py::defaults")
     assert _callees(record, "pkg/mod.py::counts") == []
 
 
@@ -1581,7 +1600,13 @@ def test_a_local_container_s_values_are_what_the_function_puts_into_it(tmp_path)
         ),
     )
 
+    # Class H at step 6a, a container's value carried to 9b's value views (tmaeno 2026-12-06 carry them to 9b,
+    # the auditor's A55): what the function put into ``files``
+    # and ``by_weight`` is ``Any`` to mypy.
     assert sorted(_callees(record, "pkg/mod.py::fill")) == [
+        "by_weight[1].append",
+        "files[name]['job'].move",
+        "files[name]['lfns'].append",
         "merged['x'].append",
         "shared['x'].append",
     ]
@@ -1657,10 +1682,15 @@ def test_a_container_s_values_are_read_from_every_name_holding_it(tmp_path):
     def holes(owner: str) -> list[str]:
         return sorted(_callees(record, f"pkg/mod.py::{owner}"))
 
-    assert "extracted['state']['vars'].append" not in holes("record")
+    # Class H at step 6a, a container's value carried to 9b's value views (tmaeno 2026-12-06 carry them to 9b,
+    # the auditor's A55): ``extracted: dict`` holds ``Any`` to
+    # mypy, whatever ``setdefault`` put at ``'state'``.
+    assert "extracted['state']['vars'].append" in holes("record")
     assert "extracted['state']['vars'].append" in holes("record2")
+    # The same class: ``d`` is ``dict[str, list[int]]`` to mypy by what it is built with, whatever a part, an alias, a
+    # loop or a callee puts into it, so ``d['a'][-1].move()`` is read as an int's in every shape.
     for name in shapes:
-        assert ("d['a'][-1].move" in holes(name)) is (name != "callee_reads"), name
+        assert "d['a'][-1].move" not in holes(name), name
 
 
 def test_a_builtin_container_s_method_s_value_is_the_part_of_its_receiver_callfacts_says():
@@ -1717,9 +1747,15 @@ def test_a_container_the_function_makes_and_returns_holds_what_the_function_puts
         ),
     )
 
-    assert _callees(record, "pkg/mod.py::made") == []
+    # Class H at step 6a, a container's value carried to 9b's value views (tmaeno 2026-12-06 carry them to 9b,
+    # the auditor's A55): ``files = {}`` is ``dict[Any, Any]``
+    # to mypy; what the function puts at ``files[name]['specs']`` was today's reading.
+    assert _callees(record, "pkg/mod.py::made") == ["files[name]['specs'].append"]
     assert "files['a'][-1].move" in _callees(record, "pkg/mod.py::handed_back")
-    assert "d['a'][-1].move" in _callees(record, "pkg/mod.py::aliased")
+    # Class H at step 6a, a container's value carried to 9b's value views (tmaeno 2026-12-06 carry them to 9b): mypy
+    # reads
+    # ``d['a'][-1]`` as the Taker it is built with, whatever the alias ``same`` puts there.
+    assert "d['a'][-1].move" not in _callees(record, "pkg/mod.py::aliased")
 
 
 def test_a_value_unpacked_into_a_container_s_place_is_the_slot_the_call_is_declared_to_return(
@@ -1824,7 +1860,10 @@ def test_what_json_makes_at_a_key_keeps_its_elements_builtins_through_an_empty_d
         ),
     )
 
-    assert view.holes_in(record.rows["pkg/mod.py::extract"]) == []
+    # Class H at step 6a, a container's value carried to 9b's value views (tmaeno 2026-12-06 carry them to 9b,
+    # the auditor's A55): what json made, handed in through
+    # the parameter ``json_dict: dict``, is ``Any`` at its keys to mypy (the json rule reads a function's own bindings).
+    assert [hole.callee for hole in view.holes_in(record.rows["pkg/mod.py::extract"])] == ["executor.get"]
     assert [hole.callee for hole in view.holes_in(record.rows["pkg/mod.py::extract_filled"])] == ["executor.get"]
 
 

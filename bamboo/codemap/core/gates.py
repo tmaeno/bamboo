@@ -1407,11 +1407,13 @@ def reach_records_resolve(fragment: MapFragment) -> GateResult:
     A lambda is a scope of the CallSite records with no row (rows are per
     function): an edge into it is followed through the view, not dropped.
     A reader asking by line (``ReachGraph.function_at``, ``is_database``,
-    ``hole_at``) reads a lambda's line as the function's around it, whose
-    record no longer holds the lambda's calls, so a database line or a hole
-    in a lambda fails here rather than being read nowhere (tmaeno,
-    2026-12-06; asking by position or key is step 9's, locked by
-    ``test_step9_a_line_of_a_lambda_is_asked_by_its_own_scope``).
+    ``hole_at``) reads a lambda's line as the function's around it, so a
+    database line in a lambda fails here rather than being read nowhere
+    (tmaeno, 2026-12-06), and a hole in a lambda is held by the row of the
+    function around it as the function's (``view.holes_in``, ``hole_at``;
+    tmaeno, 2026-12-07): one no function's row holds -- a lambda at a
+    module's or a class's top -- fails.  Asking by position or key is step
+    9's, locked by ``test_step9_a_line_of_a_lambda_is_asked_by_its_own_scope``.
     """
     from bamboo.codemap.core import reach
 
@@ -1437,18 +1439,22 @@ def reach_records_resolve(fragment: MapFragment) -> GateResult:
                 failures.append(f"{row.owner}:{call.line} enters {call.to} as {call.runs_as}, not among its classes")
             if call.line not in call.lines or call.lines != sorted(set(call.lines)):
                 failures.append(f"{row.owner}:{call.line} goes into {call.to} from lines {call.lines}, not holding it in order")
+    held_by_rows = {
+        (hole.held_by, hole.line, hole.callee) for row in fragment.reach_graph for hole in view.holes_in(row)
+    }
     for owner, key in sorted(lambdas.items()):
+        failures.extend(
+            f"{owner}:{hole.line} a hole in a lambda no function's row holds: a reader by line reads it nowhere"
+            for hole in spelled.holes(owner)
+            if (hole.held_by, hole.line, hole.callee) not in held_by_rows
+        )
         for one in spelled.sites.calls_from(key):
-            for outcome in one.outcomes:
-                if outcome.open or outcome.raised:
-                    held = "a hole"
-                elif outcome.closed is not None and outcome.closed.name in spelled.database_names:
-                    held = "a database line"
-                else:
-                    continue
+            if any(
+                outcome.closed is not None and outcome.closed.name in spelled.database_names for outcome in one.outcomes
+            ):
                 failures.append(
-                    f"{owner}:{one.site.span.line} {held} in a lambda: a reader by line reads it as the function's"
-                    " around it"
+                    f"{owner}:{one.site.span.line} a database line in a lambda: a reader by line reads it as the"
+                    " function's around it"
                 )
                 break
     record = reach.ReachGraph(fragment.reach_graph, spelled)
@@ -3176,6 +3182,21 @@ def call_sites_are_well_formed(fragment: MapFragment) -> GateResult:
     )
 
 
+def types_read_every_corpus_module(fragment: MapFragment) -> GateResult:
+    """mypy read every module the corpus reads as its own (``calls.Calls.missed_corpus_modules``): one it found
+    nowhere is a defect of the join, and with one the build reads mypy's ``missing-import`` as outside nowhere (tmaeno
+    2026-12-06 missing-import read as outside, with the guard; the auditor's A56)."""
+    return GateResult(
+        gate="types-read-every-corpus-module",
+        passed=not fragment.types_missed,
+        checked=len(fragment.types_missed),
+        unit="corpus modules mypy found nowhere",
+        question="Did mypy read every module the corpus reads as its own?",
+        finding="a corpus module mypy found nowhere: its values were read as missing imports",
+        failures=list(fragment.types_missed[:50]),
+    )
+
+
 def run_production(fragment: MapFragment, ev: "evidence.Evidence") -> list[GateResult]:
     """Run the gates that need production evidence.
 
@@ -3233,6 +3254,8 @@ def run_all(fragment: MapFragment) -> list[GateResult]:
         results.append(history_pairs_resolve(fragment))
     if fragment.call_sites or fragment.defs or fragment.reach_graph:
         results.append(call_sites_are_well_formed(fragment))
+    if fragment.types_from:
+        results.append(types_read_every_corpus_module(fragment))
     if fragment.reach_graph:
         results.append(reach_records_resolve(fragment))
         results.append(implicit_dunders_reach_no_write(fragment))

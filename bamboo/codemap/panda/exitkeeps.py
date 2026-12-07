@@ -1192,7 +1192,7 @@ def _resolved_class(file: str, expression: ast.expr, calls) -> Optional[tuple]:
     found = calls.types.class_named(file, expression)
     if found is not None:
         return ("corpus", found[0], found[1])
-    outside = calls.types.library_class(file, expression)
+    outside = calls.types.imported_name(file, expression)
     return ("outside", outside[0], outside[1]) if outside is not None else None
 
 

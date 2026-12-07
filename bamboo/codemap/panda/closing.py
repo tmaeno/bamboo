@@ -61,13 +61,25 @@ def _driver_name(call: ast.Call) -> Optional[str]:
     return None
 
 
-def database_rule(call: ast.Call, placed: Any, said: str) -> str:
-    """How the database call *call*, placed *placed*, met the assumption *said*."""
+def database_rule(call: ast.Call, placed: Any, said: str, receiver: tuple[str, ...] = ()) -> Optional[str]:
+    """How the database call *call*, placed *placed*, met the assumption *said*: a driver's call by the driver classes
+    mypy gives its receiver (*receiver*, the classes' names; design step 6a D4 -- mypy has no definition of a
+    connection's forwarded methods, so not the callee's); a call with no receiver building a driver's wrapper
+    (``WrappedCursor(self.conn)``, OraDBProxy.py:175 on pin s) by the class it builds, as before 6a (tmaeno
+    2026-12-07, Q4); else by the name it is held under; ``None`` where none names it."""
     if said == DRIVER_TALKS_ONLY_TO_DB:
-        for target in placed.targets:
-            if target.cls is not None and target.cls.name in callfacts.DRIVER_CLASSES:
-                return f"class-declared:{target.cls.name}"
+        drivers = sorted(name for name in receiver if name in callfacts.DRIVER_CLASSES)
+        if not drivers and placed is not None and getattr(placed, "built", False):
+            drivers = sorted(
+                {
+                    target.cls.name
+                    for target in placed.targets
+                    if target.cls is not None and target.cls.name in callfacts.DRIVER_CLASSES
+                }
+            )
+        if drivers:
+            return f"class-declared:{'|'.join(drivers)}"
         name = _driver_name(call)
-        return f"name:{name}" if name is not None else "name:?"
+        return f"name:{name}" if name is not None else None
     method = call.func.attr if isinstance(call.func, ast.Attribute) else "?"
     return f"panda:sql-runner:{method}"

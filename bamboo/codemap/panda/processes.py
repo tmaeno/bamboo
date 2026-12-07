@@ -73,7 +73,7 @@ def _built_on(calls: Calls, declared: tuple[str, ast.ClassDef]) -> Optional[tupl
     """The library starter *declared* is built on (:data:`_KINDS`), through its bases; ``None`` where none."""
     for where, holder in calls.types.mro(*declared):
         for base in holder.bases:
-            library = calls.types.library_class(where, base)
+            library = calls.types.imported_name(where, base)
             if library in _KINDS:
                 return library
     return None
@@ -81,7 +81,7 @@ def _built_on(calls: Calls, declared: tuple[str, ast.ClassDef]) -> Optional[tupl
 
 def _started_by(calls: Calls, ids: _Ids, site: CallSite) -> Optional[tuple[str, str]]:
     """``(by, kind)`` of the starter *site* builds: a library starter, or a class of the corpus built on one."""
-    library = calls.types.library_class(site.file, site.call.func)
+    library = calls.types.imported_name(site.file, site.call.func)
     if library in _KINDS:
         return ".".join(library), _KINDS[library]
     declared = calls.types.class_named(site.file, site.call.func)
@@ -403,8 +403,8 @@ def _dotted(file: str) -> str:
 
 
 def _library(calls: Calls, file: str, expression: ast.expr) -> Optional[tuple[str, str]]:
-    """``(module, name)`` *expression* names through *file*'s imports (:meth:`Types.library_class`), or ``None``."""
-    return calls.types.library_class(file, expression) if isinstance(expression, (ast.Name, ast.Attribute)) else None
+    """``(module, name)`` *expression* names through *file*'s imports (:meth:`Types.imported_name`), or ``None``."""
+    return calls.types.imported_name(file, expression) if isinstance(expression, (ast.Name, ast.Attribute)) else None
 
 
 def _constructions(calls: Calls, file: str, values: list[ast.expr]) -> Optional[frozenset[tuple[str, str]]]:

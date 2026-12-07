@@ -26130,6 +26130,8 @@ def test_a_bind_holding_a_name_bound_in_each_arm_is_read_beside_the_arm():
 #: HP-5 (4), adder_gen's shape (pin s): the generator makes its plugin handed its own task, the plugin's base keeps it
 #: as a field, a method of the plugin sets its status, and the generator flushes its own task after.
 _HP5_PLUGIN = '''
+from typing import Any
+
 from pandaserver.taskbuffer.Specs import JediTaskSpec
 
 
@@ -26155,7 +26157,7 @@ class Plugin(PluginBase):
 class Gen:
     def __init__(self, taskSpec: JediTaskSpec):
         self.taskSpec = taskSpec
-        self.plugin = None
+        self.plugin: Plugin | None = None  # HP5_FIELD
 
     def execute_plugin(self):
         self.plugin = Plugin(self.taskSpec, extra=1)
@@ -26166,6 +26168,20 @@ class Gen:
         jediTaskID = self.taskSpec.jediTaskID
         self.taskBufferIF.setTaskStatus_JEDI(self.taskSpec, {"jediTaskID": jediTaskID}, [taskStatus])  # HP5_FLUSH
 '''
+
+
+def test_hp5_s_hop_is_lost_through_a_field_declared_any(tmp_path):
+    """Class H, lost at step 6a (tmaeno 2026-12-06 option B with the json table and the list of annotations): the field
+    declared ``Any`` as pin s
+    declares adder_gen's (adder_gen.py:92), ``self.plugin.execute()`` is placed nowhere, and the kept hop through
+    ``execute_plugin`` is not read; PanDA's annotation (``AdderPluginBase | None``) brings it back, no map rule."""
+    text = _HP5_PLUGIN.replace("self.plugin: Plugin | None = None  # HP5_FIELD", "self.plugin: Any = None  # HP5_FIELD")
+    froms, _keys = _flushed(
+        tmp_path, text, "pandajedi/jediorder/Gen.py",
+        more={"pandaserver/taskbuffer/db_proxy_mods/status_module.py": _KEPT_PROXY},
+    )
+    (kept,) = [one for one in froms if one.unread == KEY_KEPT and one.owner.endswith("::check")]
+    assert "execute_plugin" not in {hop.owner.rpartition("::")[2] for hop in kept.kept_hops if not hop.open}
 
 
 @pytest.mark.parametrize(
@@ -26213,7 +26229,11 @@ def test_an_object_a_construction_keeps_as_a_field_is_the_path_handed_to_it(tmp_
     keeps it as ``self.job`` (AdderPluginBase 43), so what ``self.adder_plugin.execute()`` keeps at the plugin's
     ``.job`` is at the generator's ``self.job`` too -- which ``process_job_report`` then persists.  One object only:
     a field one constructor binds by a plain assignment of the parameter, nothing binding it again, the handed path
-    not bound again after the construction."""
+    not bound again after the construction.
+
+    The reader on the plugin field declared as the annotation route would write it (``Plugin | None``): pin s
+    declares it ``Any`` (adder_gen.py:92), which step 6a reads as no class --
+    test_hp5_s_hop_is_lost_through_a_field_declared_any."""
     rel = "pandajedi/jediorder/Gen.py"
     text = _HP5_PLUGIN.replace(old, new) if old else _HP5_PLUGIN
     froms, _keys = _flushed(

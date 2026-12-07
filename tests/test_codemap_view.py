@@ -91,7 +91,8 @@ def test_the_interim_view_gives_today_s_edges_holes_and_settles(tmp_path):
     assert [one.to for one in lambdas] == [f"{PACKAGE}/m.py::start.<locals>.<lambda>"]  # a lambda handed: class C
     (hole,) = view.holes_in(row)
     assert (hole.line, hole.callee, hole.why) == (21, "unknown.step", "the receiver's class is not declared")
-    assert view.settled_of(row) == {"object_init_runs_nothing": 1, "builtin_dunder_unchecked": 1}  # Child(), sorted
+    # Child(), sorted([]): a list runs no corpus dunder, checked per site with mypy's types (step 6a)
+    assert view.settled_of(row) == {"object_init_runs_nothing": 1, "builtin_runs_no_corpus_code": 1}
     record = reach.ReachGraph(rows)
     came = record.closure([f"{PACKAGE}/m.py::start"])
     assert (f"{PACKAGE}/m.py::start.<locals>.<lambda>", "") in came  # the closure enters a lambda handed
@@ -236,19 +237,50 @@ def _lambda_record(tmp_path: Path) -> tuple[reach.ReachGraph, calls_mod.Calls]:
     return view.reach_record(calls), calls
 
 
-def test_an_edge_into_a_lambda_needs_no_row_but_a_hole_in_a_lambda_fails_the_gate(tmp_path):
+def test_an_edge_into_a_lambda_needs_no_row_and_its_hole_is_held_by_the_function_s_row(tmp_path):
+    """tmaeno 2026-12-07 Q2 (rb6as: 7 holes in update_job's lambdas, pilot_api.py:550-560): a row holds the holes of
+    the lambdas in its function as its own (``view.holes_in``, ``hole_at``) -- every reader by line agrees --, each
+    marked with the lambda it is of (``Hole.held_by``); the gate passes them.  A lambda whose hole no function's row
+    holds (at a module's top) fails it."""
     from bamboo.codemap.core import gates
     from bamboo.codemap.core.models import MapFragment
 
     record, _calls = _lambda_record(tmp_path)
+    risky, its_lambda = f"{PACKAGE}/m.py::risky", f"{PACKAGE}/m.py::risky.<locals>.<lambda>"
     assert f"{PACKAGE}/m.py::start.<locals>.<lambda>" not in record.rows  # rows are per function
+    held = [(hole.line, hole.held_by) for hole in view.holes_in(record.rows[risky]) if hole.callee == "unknown.step"]
+    assert held == [(8, its_lambda)]
+    assert [hole.held_by for hole in record.spelled.holes(its_lambda)] == [its_lambda]
     fragment = MapFragment(map_id="m", derived_from="v", reach_graph=list(record.rows.values()))
     view.attach(fragment, record.spelled)
-    result = gates.reach_records_resolve(fragment)
-    # start's lambda only calls helper: its edge passes.  risky's holds a hole a reader by line cannot see.
-    assert result.failures == [
-        f"{PACKAGE}/m.py::risky.<locals>.<lambda>:8 a hole in a lambda: a reader by line reads it as the function's"
-        " around it"
+    assert gates.reach_records_resolve(fragment).failures == []
+    # The closure enters the lambda (the sort's key) and holds risky's row: the hole is said once.
+    reached = record.reach([risky], reach.Destination({}, []), by_name=False)
+    assert [one for one in reached.holes if " unknown.step -- " in one] == [
+        f"{risky}:8 unknown.step -- " + held_why(record)
+    ]
+
+
+def held_why(record: reach.ReachGraph) -> str:
+    (hole,) = record.spelled.holes(f"{PACKAGE}/m.py::risky.<locals>.<lambda>")
+    return hole.why
+
+
+def test_a_hole_in_a_lambda_no_function_s_row_holds_fails_the_gate(tmp_path):
+    from bamboo.codemap.core import gates
+    from bamboo.codemap.core.models import MapFragment
+
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(
+        "class Job:\n    def top(self):\n        pass\n\nON_TOP = sorted([1], key=lambda one: unknown.top())\n"
+    )
+    record = view.reach_record(calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {})))
+    fragment = MapFragment(map_id="m", derived_from="v", reach_graph=list(record.rows.values()))
+    view.attach(fragment, record.spelled)
+    assert gates.reach_records_resolve(fragment).failures == [
+        f"{PACKAGE}/m.py::<lambda>:5 a hole in a lambda no function's row holds: a reader by line reads it nowhere"
     ]
 
 

@@ -49,6 +49,18 @@ def _no_panda_in_field_tests(request: pytest.FixtureRequest, monkeypatch: pytest
     monkeypatch.setattr(panda_client, "_call_api", refuse)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _mypy_stub_cache(tmp_path_factory: pytest.TempPathFactory):
+    """mypy's cache of typeshed's stubs for the map's resolver, outside every tree: mypy runs once per fixture
+    corpus (``calls.Calls.typed``), and reads the stubs from here after the first.  A build writes no cache."""
+    from bamboo.codemap.core import calls  # noqa: PLC0415
+
+    held = calls.MYPY_CACHE
+    calls.MYPY_CACHE = str(tmp_path_factory.mktemp("mypy-stubs"))
+    yield
+    calls.MYPY_CACHE = held
+
+
 def pytest_configure(config: pytest.Config) -> None:
     missing = [m for m in _REQUIRED_IMPORTS if importlib.util.find_spec(m) is None]
     if missing:

@@ -20,10 +20,18 @@ around it.  A comprehension's sites are its enclosing scope's.  An annotation is
 - ``operator:<dunder>``: each dunder an operator may run, where a corpus class defines it, at the ``BinOp``'s,
   ``UnaryOp``'s or ``AugAssign``'s Span;
 - ``enter`` / ``exit``: a ``with`` item's manager, where a corpus class defines the dunder, at the item's
-  ``context_expr`` Span.
+  ``context_expr`` Span;
+- class K (design p216 11.1; step 6a), each at the Span of the operand whose class's dunder runs -- a comparison
+  (``compare:<the operator's dunder>``, ``contains``) at its pair's, from the left operand's start to the
+  comparator's end, both operands' dunders its targets (T8) --, kept only where a
+  class mypy gives it binds the dunder in the corpus: ``getattr`` (an attribute read: ``__getattribute__``,
+  ``__getattr__``, a property's getter, a descriptor's ``__get__``), ``compare:<dunder>``, ``contains``, ``truth``,
+  ``format`` (an f-string's ``{...}``, ``%``), ``pickle`` (pickling and copying), ``post_init`` (a dataclass's,
+  at the call building it) and ``del`` (``del name``).
 
-The kinds that need the receiver's type to count (``getattr``, comparisons, ``format``, ...) come with mypy's types
-(step 6).
+Step 6a places every site on mypy's types (``core.types_mypy``, through ``calls.Calls``): a receiver's classes, a
+callee's definitions, a class's order; the resolver's own rules where those alone do not place a call are named in
+the records (``Target.rule``, a close's rule, ``placing.typed`` with mypy's reason).
 """
 
 from __future__ import annotations
@@ -33,7 +41,14 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional, Union
 
-from bamboo.codemap.core import callfacts, closing, keys, reach, stdlib_facts
+from bamboo.codemap.core import (
+    callfacts,
+    closing,
+    keys,
+    reach,
+    stdlib_facts,
+    types_mypy,
+)
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, DefRecord, span_of
 from bamboo.codemap.core.keys import (
@@ -41,6 +56,7 @@ from bamboo.codemap.core.keys import (
     DefKey,
     Module,
     ModuleBody,
+    OutsideType,
     Scope,
     SiteKey,
     Span,
@@ -75,6 +91,8 @@ class Site:
     arguments: tuple[Optional[ast.expr], ...] = ()
     placed_in: Optional[ast.AST] = None
     operation: Optional[ast.AST] = None  # operator, enter / exit: the operation or the ``with`` statement
+    #: Other ``(operand, dunder)`` the site may run: a comparison's reflected dunder on its right operand.
+    also: tuple[tuple[ast.expr, str], ...] = ()
 
 
 def defined_methods(index: DefIndex) -> frozenset[str]:
@@ -123,8 +141,8 @@ class _Walk:
         self.func: Optional[ast.AST] = None  # the innermost ``def`` around the node visited, else the module
         self._decorated: Optional[ast.AST] = None  # the def or class whose decorators are being read
 
-    def site(self, node: ast.AST, kind: str, scope: Scope, **parts: object) -> None:
-        key = SiteKey(span_of(self.module, node), kind)
+    def site(self, node: ast.AST, kind: str, scope: Scope, span: Optional[Span] = None, **parts: object) -> None:
+        key = SiteKey(span if span is not None else span_of(self.module, node), kind)
         self.found.append(Site(key, scope, node, placed_in=self.func, **parts))  # type: ignore[arg-type]
 
     # --- scopes -------------------------------------------------------------------------------------------------
@@ -204,6 +222,7 @@ class _Walk:
     # --- sites --------------------------------------------------------------------------------------------------
 
     def _sites(self, node: ast.AST, scope: Scope) -> None:
+        self._implicit(node, scope)
         if isinstance(node, ast.Call):
             self.site(node, "call", scope)
             self._handed(node, scope)
@@ -228,6 +247,76 @@ class _Walk:
                         self.site(
                             manager, kind, scope, operand=manager, dunder=dunder, arguments=none, operation=node
                         )
+
+    def _defines(self, *dunders: str) -> bool:
+        return any(one in self.defined for one in dunders)
+
+    def _implicit(self, node: ast.AST, scope: Scope) -> None:
+        """Class K (design p216 11.1; step 6a): the dunders Python runs with no call written -- an attribute read, a
+        comparison, ``in``, a truth test, formatting, pickling and copying, a dataclass's ``__post_init__``,
+        ``del`` --, each a site where some corpus class defines a dunder it may run; the Builder keeps one only where
+        a class mypy gives the operand binds it."""
+        defined = self._defines
+        chains = callfacts.IMPLICIT_CHAINS
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            if defined("__getattribute__", "__getattr__", "__get__") or node.attr in self.defined:
+                self.site(node, "getattr", scope, operand=node.value, dunder="__getattribute__",
+                          arguments=(ast.Constant(node.attr),))  # fmt: skip
+        elif isinstance(node, ast.Compare):
+            # One site per pair, keyed from the left operand's start to the comparator's end (T8, spec v0.10 2.1:
+            # chained or not); which operand's dunder runs is its targets' business, not the key's.
+            for left, op, right in zip([node.left, *node.comparators], node.ops, node.comparators, strict=False):
+                if isinstance(op, (ast.In, ast.NotIn)):
+                    kind, runs = "contains", [(right, "__contains__")]
+                elif type(op) in callfacts.COMPARE_DUNDERS:
+                    forward, reflected = callfacts.COMPARE_DUNDERS[type(op)]
+                    kind, runs = f"compare:{forward}", [(left, forward), (right, reflected)]
+                else:
+                    continue  # ``is``: no dunder
+                runs = [(operand, dunder) for operand, dunder in runs if defined(*chains.get(dunder, (dunder,)))]
+                if runs:
+                    (operand, dunder), *also = runs
+                    span = Span(self.module, left.lineno, left.col_offset, right.end_lineno or right.lineno,
+                                right.end_col_offset if right.end_col_offset is not None else right.col_offset)
+                    self.site(left, kind, scope, span=span, operand=operand, dunder=dunder,
+                              arguments=(right if operand is left else left,), also=tuple(also))  # fmt: skip
+        elif isinstance(node, ast.JoinedStr):
+            for part in node.values:
+                if isinstance(part, ast.FormattedValue):
+                    dunder = "__repr__" if part.conversion in (ord("r"), ord("a")) else (
+                        "__str__" if part.conversion == ord("s") else "__format__"
+                    )
+                    if defined(*chains.get(dunder, (dunder,))):
+                        self.site(part.value, "format", scope, operand=part.value, dunder=dunder)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and isinstance(node.left, ast.Constant):
+            if isinstance(node.left.value, str) and defined(*chains["__str__"]):
+                for item in node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]:
+                    self.site(item, "format", scope, operand=item, dunder="__str__")
+        elif isinstance(node, ast.Call):
+            if defined("__post_init__"):
+                self.site(node, "post_init", scope, operand=node.func, dunder="__post_init__")
+            spelled = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if spelled in callfacts.PICKLE_SPELLINGS and node.args and defined(*callfacts.PICKLES["copy.deepcopy"]):
+                self.site(node, "pickle", scope, operand=node.args[0], dunder="__reduce_ex__")
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and defined("__del__"):
+                    self.site(target, "del", scope, operand=target, dunder="__del__")
+        tested: list[ast.expr] = []
+        if isinstance(node, (ast.If, ast.While, ast.IfExp, ast.Assert)):
+            tested = [node.test]
+        elif isinstance(node, ast.BoolOp):
+            tested = list(node.values)
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            tested = [node.operand]
+        elif isinstance(node, ast.comprehension):
+            tested = list(node.ifs)
+        if defined(*chains["__bool__"]):
+            for one in tested:
+                if not isinstance(one, (ast.Compare, ast.BoolOp, ast.Constant)) and not (
+                    isinstance(one, ast.UnaryOp) and isinstance(one.op, ast.Not)
+                ):
+                    self.site(one, "truth", scope, operand=one, dunder="__bool__")
 
     def _operation(self, node: Union[ast.BinOp, ast.AugAssign], left: ast.expr, right: ast.expr, scope: Scope) -> None:
         """``a * b`` runs ``a.__mul__(b)``, and ``b.__rmul__(a)`` where that gives nothing back; ``a *= b`` runs
@@ -292,7 +381,10 @@ if set(PLACING.values()) != set(closing.PLACING_CODES):
 #: A leaf reading (today's ``reach.Leaves``): for a call already placed, ``("database", assumption)`` or
 #: ``("hole", why)``, else ``None``; and the rule a database leaf met (``panda:sql-runner:<method>``, ``name:cur``).
 Leaves = Callable[[str, ast.AST, ast.Call, C.Placed], Optional[tuple[str, str]]]
-DatabaseRule = Callable[[ast.Call, C.Placed, str], str]
+#: The rule naming how a database leaf met its assumption, given the call, its placing, the assumption and the names of
+#: the classes mypy gives the call's receiver (a corpus class by its name, one outside by its full name); ``None`` where
+#: nothing names it (the call stays open).
+DatabaseRule = Callable[[ast.Call, C.Placed, str, tuple[str, ...]], Optional[str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +424,8 @@ class Outcome:
     closed: Optional[Closed] = None
     open: Optional[str] = None
     raised: Optional[str] = None
+    #: Why mypy names no class where the placing says the receiver is undeclared (``types_mypy.Unknown``'s reason).
+    typed: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.placing is not None and self.placing not in closing.PLACING_CODES:
@@ -369,7 +463,6 @@ class Builder:
         self.index = index
         self.leaves = leaves
         self.database_rule = database_rule
-        self.receivers = reach._Receivers(calls, leaves)
         #: ``(file, line)`` -> the assumption: a call the layer above reads as the database only once every
         #: function's records are, where *leaves* left its statement unread (PanDA's ``objects.attach``: a runner
         #: running what its function's callees put, ``runner_runs_callees_sql``; design 5.2).
@@ -456,6 +549,8 @@ class Builder:
             return self._call(file, site, self._decorator_call(site.node), leaves=False)
         if kind == "handed":
             return self._handed(file, site)
+        if kind in _K_KINDS or kind.startswith("compare:"):
+            return self._k(file, site)
         return self._implicit(file, site)
 
     # --- calls ------------------------------------------------------------------------------------------------
@@ -475,7 +570,14 @@ class Builder:
                 kind, said = "database", late
             if kind == "database":
                 self.database_names.add(said)
-                rule = self.database_rule(call, placed, said) if self.database_rule is not None else f"panda:{said}"
+                rule = (
+                    self.database_rule(call, placed, said, self._receiver_names(file, call))
+                    if self.database_rule is not None
+                    else f"panda:{said}"
+                )
+                if rule is None:
+                    self.report["database-unnamed-open"] += 1
+                    return (Outcome(placing="receiver-undeclared", open="receiver-undeclared"),)
                 return (Outcome(closed=self._closed(said, rule)),)
             return (Outcome(open="statement-not-read"),)
         objects = self._objects(file, func)
@@ -490,7 +592,46 @@ class Builder:
                 found.append(Outcome(for_classes, raised=type(error).__name__))
                 continue
             found.append(outcome)
+        try:
+            handed = self._handed_overrides(file, call)
+        except Exception as error:  # noqa: BLE001
+            return (*found, Outcome(raised=type(error).__name__))
+        if handed:
+            found = [one if one.raised else replace(one, targets=_with(one.targets, handed)) for one in found]
         return tuple(found)
+
+    def _handed_overrides(self, file: str, call: ast.Call) -> tuple[Target, ...]:
+        """What outside code may call on the objects and classes of the corpus *call* hands it: each override of
+        an outside class's method (design p216 5.2.2, ``python:override-handed``; ``logger.addHandler(Handler())``
+        -> ``Handler.emit``), in the mode the callee runs what it is handed (5.5's table, else callback).  A value
+        the walk makes a ``handed`` site of (a name, an attribute) is that site's."""
+        outside = self._outside_callee(file, None, call)
+        if outside is None:
+            return ()
+        found: list[Target] = []
+        for keyword, item in _arguments(call):
+            if not isinstance(item, _HANDED):
+                found += [one for one in self._overrides(file, item, outside, keyword) if one not in found]
+        return tuple(found)
+
+    def _overrides(self, file: str, value: ast.expr, outside: str, keyword: Optional[str]) -> list[Target]:
+        """The overrides of outside methods of the corpus classes *value* is an object or a class of, handed to the
+        outside callee *outside* under *keyword*."""
+        answer = self.calls.receiver_types(file, value)
+        if isinstance(answer, types_mypy.Unknown):
+            return []
+        classes = self.calls._instances(answer)[0]
+        classes += [
+            built
+            for one in answer
+            if isinstance(one, types_mypy.ClassObject) and (built := self.calls._corpus(one.cls))
+        ]
+        mode = stdlib_facts.handed_mode(outside, keyword) or HANDED_MODE
+        found: list[Target] = []
+        for one in classes:
+            held = self._targets(tuple(self.calls.overrides_of(one)), mode, None, C.RULE_OVERRIDE_HANDED)
+            found += [target for target in held if target not in found]
+        return found
 
     def _outside_factory(self, file: str, site: Site) -> bool:
         """Whether *site* decorates with the value a call placed outside the corpus returns (``@dataclass(...)``,
@@ -540,35 +681,36 @@ class Builder:
         outside = closing.OUTSIDE_CALLS_BACK_ONLY_HANDED
         reads_receiver = reason == C.UNPLACED_RECEIVER or (reason == C.UNPLACED_OUTSIDE and attr in reach._PUTS)
         if reads_receiver and isinstance(called, ast.Attribute):
-            kind, _detail = self.receivers.of(file, func, called.value)  # type: ignore[arg-type]
+            kind, detail = self._receiver_kind(file, func, called.value)
             if kind == reach._QUEUE and attr in reach._PUTS:
                 if reach._given_back(self.calls, file, func, call):  # type: ignore[arg-type]
                     return replace(outcome, closed=self._closed(closing.QUEUE_GIVEN_BACK, "python:queue-given-back"))
                 return replace(outcome, open="queue-may-carry-work")
             if reason == C.UNPLACED_OUTSIDE or kind in (reach._BUILTIN, reach._QUEUE):
-                return replace(outcome, closed=self._closed(outside, "python:outside-receiver"))
+                rule = "python:json-values" if detail == _JSON_VALUE else "python:outside-receiver"
+                return replace(outcome, closed=self._closed(outside, rule))
             if kind == reach._OUTSIDE:
                 return replace(outcome, closed=self._closed(closing.OUTSIDE_RETURNS_OUTSIDE, "python:outside-value"))
             if attr not in self.defined:
                 return replace(outcome, closed=self._closed(closing.NO_RUNTIME_METHODS, f"name:{attr}"))
             return replace(outcome, open=outcome.placing)
         if reason == C.UNPLACED_OUTSIDE:
-            return replace(outcome, closed=self._closed(outside, "python:outside-receiver"))
+            return replace(outcome, closed=self._closed(outside, placed.rule or "python:outside-receiver"))
         if reason == C.UNPLACED_NO_INIT:
-            return self._no_init(file, called, outcome)
+            return self._no_init(file, call, outcome)
         if reason == C.UNPLACED_NAME:
             if isinstance(called, ast.Name) and self.types.is_builtin(file, func, called.id):  # type: ignore[arg-type]
-                return self._builtin(outcome, called.id, call)
+                return self._builtin(file, func, outcome, called.id, call)
             return replace(outcome, open="local-called")
         if reason == C.UNPLACED_NO_METHOD:
-            asked = reach._asked(self.calls, file, func, call, selves)  # type: ignore[arg-type]
+            asked = self._asked(file, call, selves)
             if (
                 attr == callfacts.START
-                and any(self.types.method(*one, callfacts.RUN) is not None for one in asked)
-                and any(self.types.built_outside(*one) for one in asked)
+                and any(self.calls._method_of(one, callfacts.RUN).targets for one in asked)
+                and any(self._built_outside(one) for one in asked)
             ):
                 return replace(outcome, open="outside-start")
-            if reach._outside_base(self.types, asked):
+            if asked and all(self._built_outside(one) for one in asked):
                 return replace(outcome, closed=self._closed(outside, "python:outside-base"))
             return replace(outcome, closed=self._closed(closing.NO_RUNTIME_METHODS, f"name:{attr}"))
         if not reason:
@@ -576,7 +718,114 @@ class Builder:
             return Outcome(outcome.for_classes, raised=closing.PLACED_NOWHERE)
         return replace(outcome, open="may-land-elsewhere" if reason == C.UNPLACED_OPEN else outcome.placing)
 
-    def _no_init(self, file: str, called: ast.expr, outcome: Outcome) -> Outcome:
+    def _receiver_names(self, file: str, call: ast.Call) -> tuple[str, ...]:
+        """The names of the classes mypy gives *call*'s receiver: a corpus class's own name, an outside one's full."""
+        if not isinstance(call.func, ast.Attribute):
+            return ()
+        answer = self.calls.receiver_types(file, call.func.value)
+        if isinstance(answer, types_mypy.Unknown):
+            return ()
+        return tuple(
+            one.qualname.rpartition(".")[2] if isinstance(one, DefKey) else one.fqname
+            for one in answer
+            if isinstance(one, (DefKey, OutsideType))
+        )
+
+    def _receiver_kind(self, file: str, func: Optional[ast.AST], receiver: ast.expr) -> tuple[str, str]:
+        """What mypy says a receiver no corpus class names is (``reach._Receivers``' kinds, design step 6a 3.1):
+        a builtin type's value, a queue (:data:`callfacts.QUEUE_TYPES`), another class outside the corpus, or
+        unknown with mypy's reason.  Where mypy says ``Any``: a value json makes is a builtin's
+        (:meth:`_json_made`), and a value of a module outside the corpus and the standard library an outside one --
+        unless mypy missed a module the corpus reads (``Calls.missed_corpus_modules``: the build's gate)."""
+        answer = self.calls.receiver_types(file, receiver)
+        if answer == types_mypy.UNREACHABLE and func is not None:
+            # Code mypy finds unreachable where it binds the receiver to no type: read by the source (D3; 6b, locked).
+            held = self.calls.classes_by_source(file, func, receiver)
+            if held == []:
+                return reach._OUTSIDE, "unreachable, outside by the source"
+            return reach._UNKNOWN, answer.reason
+        if isinstance(answer, types_mypy.Unknown) and self._json_made(file, func, receiver, 0):
+            return reach._BUILTIN, _JSON_VALUE
+        if answer == types_mypy.Unknown("missing-import") and not self.calls.missed_corpus_modules():
+            return reach._OUTSIDE, answer.reason  # a value of a module outside the corpus and the standard library
+        if isinstance(answer, types_mypy.Unknown):
+            return reach._UNKNOWN, answer.reason
+        names = [one.fqname for one in answer if isinstance(one, OutsideType)] + [
+            one.cls.fqname
+            for one in answer
+            if isinstance(one, types_mypy.ClassObject) and isinstance(one.cls, OutsideType)
+        ]
+        if len(names) != len(answer) or not names:
+            return reach._UNKNOWN, "corpus" if names or answer else "never"
+        queued = [one for one in names if one in callfacts.QUEUE_TYPES]
+        if queued:
+            return reach._QUEUE, queued[0]
+        if all(one.startswith("builtins.") for one in names):
+            return reach._BUILTIN, ",".join(names)
+        return reach._OUTSIDE, ",".join(names)
+
+    def _json_made(self, file: str, func: Optional[ast.AST], value: ast.expr, depth: int) -> bool:
+        """Whether *value* is what json makes (rule ``python:json-values``; :data:`callfacts.JSON_TYPES`): a call mypy
+        names one of them handed no hook (``object_hook=``: the hook makes the values), an item read from such a
+        value (``params['b']``, ``params.get('b')``), or a name every binding of which in the function is one or a
+        literal (two hops at most)."""
+        while isinstance(value, ast.Subscript):
+            value = value.value
+        if isinstance(value, ast.Call):
+            callee = self.calls.callee_types(file, value)
+            given = callee if isinstance(callee, tuple) else ()
+            names = {one.fqname for one in given if isinstance(one, OutsideType)}
+            if names & callfacts.JSON_TYPES:
+                return not any(one.arg in callfacts.JSON_HOOKS for one in value.keywords)
+            called = value.func
+            return (
+                isinstance(called, ast.Attribute)
+                and called.attr in _JSON_READS
+                and self._json_made(file, func, called.value, depth)
+            )
+        if not isinstance(value, ast.Name) or func is None or isinstance(func, ast.Module) or depth >= 2:
+            return False
+        bound: list[ast.expr] = []
+        for node in C.own_nodes(func):
+            if isinstance(node, ast.Assign) and any(C._binds(target, value.id) for target in node.targets):
+                bound.append(node.value)
+            elif isinstance(node, (ast.For, ast.AsyncFor)) and C._binds(node.target, value.id):
+                bound.append(node.iter)
+            elif isinstance(node, ast.arguments) and value.id in {
+                one.arg for one in (*node.posonlyargs, *node.args, *node.kwonlyargs)
+            }:
+                return False  # a parameter: what a caller hands
+        made = [one for one in bound if not isinstance(one, (ast.Dict, ast.List, ast.Constant))]
+        return bool(made) and all(self._json_made(file, func, one, depth + 1) for one in made)
+
+    def _asked(
+        self, file: str, call: ast.Call, selves: list[tuple[str, ast.ClassDef]]
+    ) -> list[tuple[str, ast.ClassDef]]:
+        """The classes a call placed at no method was looked up on: ``self``'s, or what mypy gives its receiver."""
+        receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+        if isinstance(receiver, ast.Name) and receiver.id in ("self", "cls"):
+            return selves
+        answer = self.calls.receiver_types(file, receiver) if receiver is not None else types_mypy.NOT_CHECKED
+        return [] if isinstance(answer, types_mypy.Unknown) else self.calls._instances(answer)[0]
+
+    def _built_outside(self, declared: tuple[str, ast.ClassDef]) -> bool:
+        """Whether *declared* is built on a class outside the corpus (``object`` aside), or on an ``Any`` base."""
+        order = self.calls.mro_types(declared)
+        return self.calls.mro_of(declared)[1] or any(
+            isinstance(one, OutsideType) and one.fqname != "builtins.object" for one in order
+        )
+
+    def _class_built(self, file: str, call: ast.Call) -> Optional[tuple[str, ast.ClassDef]]:
+        """The corpus class a call builds, as mypy binds the callee (a decorator's: its value's)."""
+        answer = self.calls.callee_types(file, call)
+        found = (
+            [held for one in answer if isinstance(one, DefKey) and (held := self.calls.class_of(one))]
+            if not isinstance(answer, types_mypy.Unknown)
+            else []
+        )
+        return found[0] if len(found) == 1 else None
+
+    def _no_init(self, file: str, call: ast.Call, outcome: Outcome) -> Outcome:
         """A class built with no ``__init__`` in the corpus (tmaeno, T11 item 3): ``object.__init__`` runs where no
         decorator made the class; a dataclass's generated ``__init__`` is a premise only where it runs no corpus code,
         else the outcome stays open; another decorated class, or one built outside, is the outside assumption.
@@ -585,11 +834,11 @@ class Builder:
         ``__new__`` in its MRO, or a metaclass that is a corpus class with ``__call__``: Python runs those, not code
         outside.  Its outcome stays open (tmaeno, 2026-12-06); step 6 names them as targets."""
         outside = closing.OUTSIDE_CALLS_BACK_ONLY_HANDED
-        built = self.types.class_named(file, called)
+        built = self._class_built(file, call)
         if built is not None and self._constructs_through_corpus(*built):
             self.report["construct-through-corpus-open"] += 1
             return replace(outcome, open="no-init-in-corpus")
-        if built is None or self.types.built_outside(*built):
+        if built is None or self._built_outside(built):
             return replace(outcome, closed=self._closed(outside, "python:outside-init"))
         if not built[1].decorator_list:
             return replace(outcome, closed=self._closed(closing.OBJECT_INIT_RUNS_NOTHING, "python:object-init"))
@@ -605,7 +854,7 @@ class Builder:
         """Whether building *cls* runs corpus code besides ``__init__``: a ``__new__`` a corpus class in its MRO
         binds, or a metaclass one of them names that is a corpus class binding ``__call__`` in its MRO -- or that
         is neither outside nor a class this reads, so may be one."""
-        for where, holder in self.types.mro(file, cls):
+        for where, holder in self.calls.mro_of((file, cls))[0]:
             if "__new__" in _bound_names(holder):
                 return True
             for keyword in holder.keywords:
@@ -615,15 +864,20 @@ class Builder:
                 if meta is None:
                     if not self._outside_name(where, keyword.value):
                         return True
-                elif any("__call__" in _bound_names(one) for _file, one in self.types.mro(*meta)):
+                elif any("__call__" in _bound_names(one) for _file, one in self.calls.mro_of(meta)[0]):
                     return True
         return False
 
     def _is_dataclass(self, file: str, cls: ast.ClassDef) -> bool:
-        named = [
-            self.types.library_class(file, one.func if isinstance(one, ast.Call) else one) for one in cls.decorator_list
-        ]
-        return ("dataclasses", "dataclass") in named
+        """Whether a decorator of *cls* is ``dataclasses.dataclass`` (``@dataclass``, ``@dataclass(...)``), as mypy
+        names what it calls."""
+        for one in cls.decorator_list:
+            answer = (
+                self.calls.callee_types(file, one) if isinstance(one, ast.Call) else self.calls.value_types(file, one)
+            )
+            if not isinstance(answer, types_mypy.Unknown) and OutsideType("dataclasses.dataclass") in answer:
+                return True
+        return False
 
     def _dataclass_init_runs_no_corpus_code(self, file: str, cls: ast.ClassDef) -> bool:
         """The four conditions of the premise ``dataclass_init_runs_no_corpus_code`` (spec v0.13 2.4): no
@@ -641,7 +895,7 @@ class Builder:
             )
             for one in cls.decorator_list
         )
-        mro = self.types.mro(file, cls)
+        mro = self.calls.mro_of((file, cls))[0]
         for _where, holder in mro:
             bound = _bound_names(holder)
             if "__post_init__" in bound or (not frozen and "__setattr__" in bound):
@@ -662,7 +916,7 @@ class Builder:
     def _class_var(self, file: str, annotation: ast.expr) -> bool:
         """Whether *annotation* is ``typing.ClassVar`` or a subscript of it: the name is no field."""
         named = annotation.value if isinstance(annotation, ast.Subscript) else annotation
-        return self.types.library_class(file, named) == ("typing", "ClassVar")
+        return self.types.imported_name(file, named) == ("typing", "ClassVar")
 
     def _field_runs_no_corpus_code(self, file: str, value: ast.expr) -> bool:
         """Whether the field whose class-body value is *value* is shown to run no corpus code in the generated
@@ -677,7 +931,7 @@ class Builder:
             pass
         if not isinstance(value, ast.Call):
             return False
-        if self.types.library_class(file, value.func) == ("dataclasses", "field"):
+        if self._callee_is(file, value, "dataclasses.field"):
             for keyword in value.keywords:
                 if keyword.arg == "default":
                     safe = self._field_runs_no_corpus_code(file, keyword.value)
@@ -688,8 +942,14 @@ class Builder:
                 if not safe:
                     return False
             return not value.args
-        made = self.types.class_named(file, value.func)
-        return made is not None and not any("__set__" in _bound_names(base) for _file, base in self.types.mro(*made))
+        made = self._class_built(file, value)
+        if made is None:
+            return False
+        return not any("__set__" in _bound_names(base) for _file, base in self.calls.mro_of(made)[0])
+
+    def _callee_is(self, file: str, call: ast.Call, fqname: str) -> bool:
+        answer = self.calls.callee_types(file, call)
+        return not isinstance(answer, types_mypy.Unknown) and OutsideType(fqname) in answer
 
     def _outside_name(self, file: str, value: ast.expr) -> bool:
         """Whether *value* names a builtin no scope binds, or a name (or an attribute of one) imported from
@@ -703,19 +963,88 @@ class Builder:
             return True
         return self.types.imported_from_outside(file, root.id)
 
-    def _builtin(self, outcome: Outcome, name: str, call: ast.Call) -> Outcome:
-        """A builtin name no scope binds, by :func:`stdlib_facts.row` (design 5.2.1)."""
+    def _builtin(self, file: str, func: Optional[ast.AST], outcome: Outcome, name: str, call: ast.Call) -> Outcome:
+        """A builtin name no scope binds, by :func:`stdlib_facts.row` (design 5.2.1).  A builtin running a dunder of
+        its arguments' classes is checked per site with mypy's types (step 6a): the dunder of each corpus class an
+        argument can be is a target (``python:builtin-dunder``); where none can run, the premise
+        ``python:no-corpus-dunder``; where an argument's class is unknown and the corpus defines such a dunder, open."""
         row = stdlib_facts.row(name, len(call.args))
         if row == stdlib_facts.NO_CORPUS_CODE:
             rule = "python:builtin-runs-no-corpus-code"
             return replace(outcome, closed=self._closed(closing.BUILTIN_RUNS_NO_CORPUS_CODE, rule))
         if row == stdlib_facts.A_DUNDER:
-            rule = "assume:builtin-dunder-unchecked"
-            return replace(outcome, closed=self._closed(closing.BUILTIN_DUNDER_UNCHECKED, rule))
+            return self._builtin_dunders(file, func, outcome, name, call)
         if row == stdlib_facts.ANYTHING:
             return replace(outcome, placing="dynamic", open="dynamic")
         self.report[f"builtin-unlisted:{name}"] += 1
         return replace(outcome, open="name-not-function")
+
+    def _builtin_dunders(
+        self, file: str, func: Optional[ast.AST], outcome: Outcome, name: str, call: ast.Call
+    ) -> Outcome:
+        """What a builtin of :data:`stdlib_facts.DUNDERS_RUN` runs at *call*: the dunders it looks up on each
+        argument's class, as a receiver's (:meth:`_dunders_of`); with no argument, none (``set()``); ``max`` and
+        ``min`` of two or more arguments compare them (:data:`stdlib_facts.COMPARED`).  The dunders it runs on the
+        elements it iterates open the call where a corpus class defines one (the element's class is not read: step
+        6b, locked), as every implicit kind's (spec 2.1)."""
+        own, elements = stdlib_facts.DUNDERS_RUN.get(name, ((), ()))
+        if name in stdlib_facts.COMPARING_SEVERAL and len(call.args) > 1:
+            own, elements = stdlib_facts.COMPARED
+        arguments = call.args[: stdlib_facts.DUNDER_ARGUMENTS.get(name)]
+        targets: list[Target] = []
+        unknown = False
+        for argument in arguments:
+            if isinstance(argument, ast.Starred):
+                unknown = unknown or any(one in self.defined for one in own)
+                continue
+            found, unread = self._dunders_of(file, argument, own, func=func)
+            targets += [one for one in found if one not in targets]
+            unknown = unknown or unread
+        if arguments:
+            unknown = unknown or any(one in self.defined for one in elements)
+        if targets:
+            return replace(outcome, targets=tuple(targets), open="receiver-undeclared" if unknown else None)
+        if unknown:
+            return replace(outcome, open="receiver-undeclared")
+        rule = "python:no-corpus-dunder"
+        return replace(outcome, closed=self._closed(closing.BUILTIN_RUNS_NO_CORPUS_CODE, rule))
+
+    def _dunders_of(
+        self,
+        file: str,
+        value: ast.expr,
+        chain: tuple[str, ...],
+        rule: Optional[str] = "python:builtin-dunder",
+        func: Optional[ast.AST] = None,
+    ) -> tuple[list[Target], bool]:
+        """``(the first of *chain* each corpus class *value* can be binds, as targets; whether its class is unknown
+        where the corpus defines one of *chain*)``: what Python runs looking a dunder up on *value*'s class.  Given the
+        function *func* it is read in, a value mypy gives no class is read as a receiver is (:meth:`_receiver_kind`:
+        what json makes a builtin's, a value of a module mypy found nowhere outside) and, in code mypy finds
+        unreachable, by the source (:meth:`calls.Calls.classes_by_source`, rule ``python:mypy-unreachable``)."""
+        if not any(one in self.defined for one in chain):
+            return [], False
+        answer = self.calls.receiver_types(file, value)
+        classes: list[tuple[str, ast.ClassDef]]
+        if answer == types_mypy.UNREACHABLE and func is not None:
+            held = self.calls.classes_by_source(file, func, value)
+            if held is None:
+                return [], True
+            classes, rule = held, C.RULE_UNREACHABLE
+        elif isinstance(answer, types_mypy.Unknown):
+            if func is not None and self._receiver_kind(file, func, value)[0] != reach._UNKNOWN:
+                return [], False
+            return [], True
+        else:
+            classes = self.calls._instances(answer)[0]
+        found: list[Target] = []
+        for cls in classes:
+            for dunder in chain:
+                placed = self.calls._method_of(cls, dunder)
+                if placed.targets:
+                    found += [one for one in self._targets(placed.targets, "inline", None, rule) if one not in found]
+                    break
+        return found, False
 
     def _decorator_call(self, decorator: ast.AST) -> ast.Call:
         """The call Python makes applying *decorator*: ``d(f)``, its callee the decorator's value."""
@@ -723,20 +1052,23 @@ class Builder:
         made = ast.Call(func=decorator, args=[], keywords=[])
         ast.copy_location(made, decorator)
         made.parent = getattr(decorator, "parent", None)  # type: ignore[attr-defined]
+        setattr(made, C.MADE, C.MADE_OF_VALUE)
         self._made.append(made)
         return made
 
     def _placed(self, placed: C.Placed, for_classes: tuple[DefKey, ...], want: Optional[str] = None) -> Outcome:
         mode = "thread" if placed.thread else "inline"
-        targets = self._targets(placed.targets, mode, want)
+        targets = self._targets(placed.targets, mode, want, placed.rule or None)
         placing = None
         if placed.unplaced:
             placing = PLACING.get(placed.unplaced)
             if placing is None:
                 raise ValueError(f"a reason with no code: {placed.unplaced!r}")
-        return Outcome(for_classes, targets, placing)
+        return Outcome(for_classes, targets, placing, typed=placed.typed or None)
 
-    def _targets(self, found: tuple[C.Target, ...], mode: str, want: Optional[str] = None) -> tuple[Target, ...]:
+    def _targets(
+        self, found: tuple[C.Target, ...], mode: str, want: Optional[str] = None, rule: Optional[str] = None
+    ) -> tuple[Target, ...]:
         targets: list[Target] = []
         for one in found:
             if want is not None and getattr(one.func, "name", None) != want:
@@ -746,7 +1078,7 @@ class Builder:
                 self.report["targets-without-key"] += 1
                 continue
             runs_as = tuple(k for _file, cls in one.bound if isinstance(k := getattr(cls, KEY_ATTRIBUTE, None), DefKey))
-            target = Target(key, runs_as, mode)
+            target = Target(key, runs_as, mode, rule)
             if target not in targets:
                 targets.append(target)
         return tuple(targets)
@@ -796,8 +1128,14 @@ class Builder:
                     return (Outcome(for_classes, raised=type(error).__name__),)
                 if named:
                     groups.append((for_classes, named))
+        try:
+            outside = self._outside_callee(file, func, call) if not isinstance(value, ast.Lambda) else None
+            keyword = next((one.arg for one in call.keywords if value is one.value), None)
+            overrides = tuple(self._overrides(file, value, outside, keyword)) if outside is not None else ()
+        except Exception as error:  # noqa: BLE001
+            return (Outcome(raised=type(error).__name__),)
         if not groups:
-            return ()
+            return (Outcome((), overrides),) if overrides else ()
         try:
             ways = self._handed_ways(file, func, call, value)
         except Exception as error:  # noqa: BLE001
@@ -813,6 +1151,7 @@ class Builder:
                 )
                 targets.extend(one for one in held if one not in targets)
             unread = any(mode == "unread" for mode, _rule in ways)
+            targets.extend(one for one in overrides if one not in targets)
             if targets:
                 found.append(Outcome(for_classes, tuple(targets), open="handed-mode-unread" if unread else None))
         return tuple(found)
@@ -841,23 +1180,21 @@ class Builder:
         return ways
 
     def _outside_callee(self, file: str, func: Optional[ast.AST], call: ast.Call) -> Optional[str]:
-        """``module.name`` (``module.Class.method`` for a method of an object of such a class) of *call*'s callee
-        where it is outside the corpus and named by an import or a builtin; ``None`` otherwise."""
+        """The name mypy gives *call*'s callee where it is outside the corpus: ``module.Class.method`` for a method of
+        an object of one class outside the corpus -- the receiver's class, which may inherit the method
+        (``concurrent.futures.thread.ThreadPoolExecutor.submit``) --, else the callee's own (``threading.Thread``,
+        ``builtins.sorted``); ``None`` where the callee is of the corpus or mypy names none (step 6a; the auditor's
+        A47 1: an import's name never said it is outside)."""
         called = call.func
-        if isinstance(called, ast.Name):
-            if self.types.is_builtin(file, func, called.id):  # type: ignore[arg-type]
-                return f"builtins.{called.id}"
-            held = self.types.library_class(file, called)
-            return f"{held[0]}.{held[1]}" if held is not None else None
-        if not isinstance(called, ast.Attribute):
-            return None
-        held = self.types.library_class(file, called)
-        if held is not None:
-            return f"{held[0]}.{held[1]}"
-        classes = self.types.library_classes(file, func, called.value)  # type: ignore[arg-type]
-        if classes is not None and len(classes) == 1:
-            ((module, name),) = classes
-            return f"{module}.{name}.{called.attr}"
+        if isinstance(called, ast.Attribute):
+            answer = self.calls.receiver_types(file, called.value)
+            if not isinstance(answer, types_mypy.Unknown):
+                classes = [one for one in answer if one != types_mypy.NONE_TYPE]
+                if len(classes) == 1 and isinstance(classes[0], OutsideType):
+                    return f"{classes[0].fqname}.{called.attr}"
+        callee = self.calls.callee_types(file, call)
+        if isinstance(callee, tuple) and len(callee) == 1 and isinstance(callee[0], OutsideType):
+            return callee[0].fqname
         return None
 
     def _parameter_way(
@@ -879,6 +1216,74 @@ class Builder:
         if "stored" in uses:
             return ("callback", "assume:stored-callable-called-later")
         return ("unread", None)
+
+    # --- class K: the dunders Python runs with no call written (design p216 11.1; step 6a) ----------------------
+
+    def _k(self, file: str, site: Site) -> tuple[Outcome, ...]:
+        """A class-K site's targets: the dunder each corpus class mypy gives the operand binds first of the kind's
+        chain (:data:`callfacts.IMPLICIT_CHAINS`); for ``getattr`` its ``__getattribute__``, its ``__getattr__``
+        where the name is no definition of the class, the getter of a property and a descriptor's ``__get__``; for
+        ``post_init`` the ``__post_init__`` of the corpus dataclass a call builds; for ``pickle`` what the pickling
+        or copying callee mypy names looks up.  None, and no record, where mypy names no corpus class."""
+        assert site.operand is not None and site.dunder is not None
+        kind = site.key.kind
+        try:
+            if kind == "getattr":
+                targets = self._getattr(file, site)
+            elif kind == "post_init":
+                built = self._class_built(file, cast_call(site.node))
+                found: tuple = ()
+                if built is not None and self._is_dataclass(*built):
+                    found = self.calls._method_of(built, "__post_init__").targets
+                targets = list(self._targets(found, "inline"))
+            elif kind == "pickle":
+                callee = self.calls.callee_types(file, cast_call(site.node))
+                given = callee if isinstance(callee, tuple) else ()
+                names = [one.fqname for one in given if isinstance(one, OutsideType)]
+                chain = next((callfacts.PICKLES[one] for one in names if one in callfacts.PICKLES), ())
+                targets = self._dunders_of(file, site.operand, chain, None)[0] if chain else []
+            else:
+                targets = []
+                for operand, dunder in ((site.operand, site.dunder), *site.also):
+                    chain = callfacts.IMPLICIT_CHAINS.get(dunder, (dunder,))
+                    targets += [one for one in self._dunders_of(file, operand, chain, None)[0] if one not in targets]
+        except Exception as error:  # noqa: BLE001
+            return (Outcome(raised=type(error).__name__),)
+        if targets and self.calls.in_unreachable(file, site.node):
+            # A site has no placing to say it: its targets do (the auditor's A67 2; tmaeno 2026-12-07, A).
+            targets = [replace(one, rule=C.RULE_UNREACHABLE) for one in targets]
+        return (Outcome((), tuple(targets)),) if targets else ()
+
+    def _getattr(self, file: str, site: Site) -> list[Target]:
+        assert site.operand is not None
+        answer = self.calls.receiver_types(file, site.operand)
+        if isinstance(answer, types_mypy.Unknown):
+            return []
+        name = str(site.arguments[0].value) if isinstance(site.arguments[0], ast.Constant) else ""
+        found: list[Target] = []
+        for cls in self.calls._instances(answer)[0]:
+            held = list(self.calls._method_of(cls, "__getattribute__").targets)
+            own = self.calls._method_of(cls, name).targets
+            if own and _is_property(own[0].func):
+                held += own
+            elif not own:
+                held += self.calls._method_of(cls, "__getattr__").targets
+                held += self._descriptor_gets(cls, name)
+            found += [one for one in self._targets(tuple(held), "inline") if one not in found]
+        return found
+
+    def _descriptor_gets(self, cls: tuple[str, ast.ClassDef], name: str) -> list[C.Target]:
+        """``__get__`` of the corpus class whose object a class of *cls*'s order binds *name* to in its body."""
+        for where, holder in self.calls.mro_of(cls)[0]:
+            for statement in holder.body:
+                targets = statement.targets if isinstance(statement, ast.Assign) else (
+                    [statement.target] if isinstance(statement, ast.AnnAssign) else []
+                )
+                if any(isinstance(one, ast.Name) and one.id == name for one in targets):
+                    value = getattr(statement, "value", None)
+                    made = self._class_built(where, value) if isinstance(value, ast.Call) else None
+                    return list(self.calls._method_of(made, "__get__").targets) if made is not None else []
+        return []
 
     # --- implicit dunders -------------------------------------------------------------------------------------
 
@@ -907,6 +1312,43 @@ class Builder:
             if outcome.targets:
                 found.append(Outcome(for_classes, outcome.targets))
         return tuple(found)
+
+
+#: What :meth:`Builder._receiver_kind` says of a value json makes, and the methods of a JSON value that read a value in
+#: it (a dict's and a list's).
+_JSON_VALUE = "a value json makes"
+_JSON_READS = frozenset({"get", "pop", "setdefault", "copy", "values", "items", "keys"})
+
+#: The class-K kinds (design p216 11.1) but ``compare:<dunder>``.
+_K_KINDS = frozenset({"getattr", "contains", "truth", "format", "pickle", "post_init", "del"})
+
+
+def _is_property(func: ast.AST) -> bool:
+    """Whether *func* is a property's getter (``@property``, ``@functools.cached_property``)."""
+    for decorator in getattr(func, "decorator_list", ()):
+        named = decorator.attr if isinstance(decorator, ast.Attribute) else getattr(decorator, "id", "")
+        if named in ("property", "cached_property"):
+            return True
+    return False
+
+
+def _with(targets: tuple[Target, ...], more: tuple[Target, ...]) -> tuple[Target, ...]:
+    return targets + tuple(one for one in more if one not in targets)
+
+
+def _arguments(call: ast.Call) -> Iterator[tuple[Optional[str], ast.expr]]:
+    """``(keyword, value)`` of each value *call* hands its callee: an argument, a keyword's value, an item of a list,
+    tuple or set display or a dict display's value handed (as the walk reads ``handed`` values)."""
+    for keyword, argument in (*((None, one) for one in call.args), *((one.arg, one.value) for one in call.keywords)):
+        value = argument.value if isinstance(argument, ast.Starred) else argument
+        if isinstance(value, _DISPLAYS):
+            items = [one.value if isinstance(one, ast.Starred) else one for one in value.elts]
+        elif isinstance(value, ast.Dict):
+            items = list(value.values)
+        else:
+            items = [value]
+        for item in items:
+            yield keyword, item
 
 
 def _text_node(site: Site) -> ast.AST:
@@ -1036,7 +1478,11 @@ def _outcome_json(outcome: Outcome) -> dict[str, Any]:
             }
             for one in outcome.targets
         ],
-        "placing": {"reason": outcome.placing} if outcome.placing is not None else None,
+        "placing": (
+            {"reason": outcome.placing, **({"typed": outcome.typed} if outcome.typed else {})}
+            if outcome.placing is not None
+            else None
+        ),
         "closed": (
             {"by": outcome.closed.by, "name": outcome.closed.name, "rule": outcome.closed.rule}
             if outcome.closed is not None

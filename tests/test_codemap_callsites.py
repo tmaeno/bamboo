@@ -3,6 +3,7 @@ in (spec v0.8 2.1; design p216 5.1)."""
 
 from __future__ import annotations
 
+import ast
 import textwrap
 from pathlib import Path
 
@@ -18,7 +19,15 @@ from bamboo.codemap.core.callsites import (
     sites,
 )
 from bamboo.codemap.core.corpus import read_modules
-from bamboo.codemap.core.keys import ClassBody, Corpus, DefKey, Module, ModuleBody
+from bamboo.codemap.core.keys import (
+    ClassBody,
+    Corpus,
+    DefKey,
+    Module,
+    ModuleBody,
+    OutsideType,
+    Span,
+)
 
 CORPUS = Corpus("panda", "panda-server")
 M = Module(CORPUS, "pkg/m.py")
@@ -271,7 +280,9 @@ def test_a_thread_start_and_self_calls_grouped_by_class(tmp_path):
     _builder, found = _built(tmp_path, **_THREADS)
     (start,) = _sites_in(found, "gen", 9)
     (outcome,) = start.outcomes
-    started = Target(_key("threads", "WorkerThread.run"), (_key("gen", "JobGeneratorThread"),), "thread")
+    started = Target(
+        _key("threads", "WorkerThread.run"), (_key("gen", "JobGeneratorThread"),), "thread", "python:override-inherited"
+    )
     assert outcome.targets == (started,)
     (inside,) = _sites_in(found, "threads", 8)
     assert inside.scope == _key("threads", "WorkerThread.run")
@@ -400,7 +411,7 @@ def test_closing_rules_name_each_close(tmp_path):
     )
     at = {line: _sites_in(found, "m", line) for line in range(20, 27)}
     assert _closed(at[20][0]) == ("assumption", "outside_calls_back_only_handed", "python:outside-receiver")
-    assert _closed(at[21][0]) == ("assumption", "builtin_dunder_unchecked", "assume:builtin-dunder-unchecked")
+    assert _closed(at[21][0]) == ("premise", "builtin_runs_no_corpus_code", "python:no-corpus-dunder")  # step 6a
     assert _closed(at[22][0]) == ("premise", "builtin_runs_no_corpus_code", "python:builtin-runs-no-corpus-code")
     assert _closed(at[23][0]) == ("open", "dynamic")
     assert _closed(at[24][0]) == ("open", "local-called")
@@ -428,6 +439,32 @@ def test_database_leaves_close_with_panda_s_rules(tmp_path):
     found = Builder(calls, build_index(calls.types), leaves, panda_closing.database_rule).build()
     assert _closed(_sites_in(found, "m", 2)[0]) == ("assumption", "driver_talks_only_to_db", "name:cur")
     assert _closed(_sites_in(found, "m", 3)[0]) == ("open", "statement-not-read")
+
+
+def test_step6a_a_driver_wrapper_built_is_named_by_the_class_it_builds(tmp_path):
+    """tmaeno 2026-12-07 Q4 (D4's "read at the build"): ``WrappedCursor(self.conn)`` has no receiver; the driver rule
+    names it by the class the call builds (mypy's callee), as before 6a -- not open (OraDBProxy.py:151 / 164 / 175 on
+    pin s, ``database-unnamed-open`` 3 at rb6as)."""
+    from bamboo.codemap.panda import closing as panda_closing
+
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(
+        "class WrappedCursor:\n    def __init__(self, conn):\n        self.conn = conn\n\n"
+        "def f(conn):\n    return WrappedCursor(conn)\n"
+    )
+    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: root}, {}))
+
+    def leaves(file, func, call, placed):
+        if isinstance(call.func, ast.Name) and call.func.id == "WrappedCursor":
+            return "database", panda_closing.DRIVER_TALKS_ONLY_TO_DB
+        return None
+
+    found = Builder(calls, build_index(calls.types), leaves, panda_closing.database_rule).build()
+    assert _closed(_sites_in(found, "m", 6)[0]) == (
+        "assumption", "driver_talks_only_to_db", "class-declared:WrappedCursor"
+    )
 
 
 def test_a_reason_off_the_list_is_refused():
@@ -815,30 +852,43 @@ class OutsideWithNew(threading.Thread):
 class Plain:
     pass
 
+def make_meta():
+    return type
+
+Made = make_meta()
+
+class ByMadeMeta(metaclass=Made):
+    pass
+
 def go():
     WithNew()
     ChildOfNew()
     Metaed()
     OutsideWithNew()
     Plain()
+    ByMadeMeta()
 """
 
 
-def test_a_class_built_through_a_corpus_new_or_metaclass_is_closed_by_no_init_rule(tmp_path):
+def test_a_class_built_through_a_corpus_new_or_metaclass_runs_them_and_no_init_rule_closes_it(tmp_path):
     # tmaeno, 2026-12-06: object-init, dataclass-init and outside-init do not close a class whose construction runs a
-    # corpus __new__ or a corpus metaclass's __call__; step 6 names those as targets.
+    # corpus __new__ or a corpus metaclass's __call__; step 6a names those as targets (p216 4.4), and a metaclass the
+    # source cannot name keeps the outcome open.
     builder, found = _built(tmp_path, m=_CONSTRUCTS)
-    held = ("open", "no-init-in-corpus")
-    expected = {
-        "WithNew()": held,
-        "ChildOfNew()": held,
-        "Metaed()": held,
-        "OutsideWithNew()": held,
+
+    def reached(call: str) -> list[DefKey]:
+        (site,) = _sites_in(found, "m", _line(_CONSTRUCTS, call))
+        return [target.def_ for outcome in site.outcomes for target in outcome.targets]
+
+    assert reached("WithNew()") == reached("ChildOfNew()") == [_key("m", "WithNew.__new__")]
+    assert reached("Metaed()") == [_key("m", "Meta.__call__")]
+    assert reached("OutsideWithNew()") == [_key("m", "OutsideWithNew.__new__")]
+    got = {call: _closed(_sites_in(found, "m", _line(_CONSTRUCTS, call))[0]) for call in ("Plain()", "ByMadeMeta()")}
+    assert got == {
         "Plain()": ("premise", "object_init_runs_nothing", "python:object-init"),
+        "ByMadeMeta()": ("open", "no-init-in-corpus"),
     }
-    got = {call: _closed(_sites_in(found, "m", _line(_CONSTRUCTS, call))[0]) for call in expected}
-    assert got == expected
-    assert builder.report["construct-through-corpus-open"] == 4
+    assert builder.report["construct-through-corpus-open"] == 1
 
 
 _MODULE_TOP = """\
@@ -881,10 +931,7 @@ def test_a_module_top_and_a_class_body_are_read_as_the_resolver_reads_a_module(t
     for line in [number for number, text in enumerate(_MODULE_TOP.splitlines(), 1) if text.strip() == "mapper.run()"]:
         (site,) = _sites_in(found, "m", line)  # at the module's top and in the class body: the module's name
         assert [outcome.targets for outcome in site.outcomes] == [(run,)]
-    # A limit until step 6: the resolver reads a class body's names as its module's, so a name the body binds is
-    # undeclared there.
-    (made,) = _sites_in(found, "m", _line(_MODULE_TOP, "made.run()"))
-    assert _closed(made) == ("open", "receiver-undeclared")
+    # A class body's own names are read as the class body binds them (step 6a; mypy): test_step6_a_class_body_...
     (stored,) = _sites_in(found, "m", _line(_MODULE_TOP, 'DEFAULT_SITE.sitename = "x"'), "setattr")
     assert [target.def_ for outcome in stored.outcomes for target in outcome.targets] == [
         _key("m", "SiteSpec.__setattr__")
@@ -926,12 +973,7 @@ def test_a_runner_the_layer_above_reads_late_is_closed_by_its_rule(tmp_path):
     assert _closed(_sites_in(found, "m", second)[0]) == ("open", "statement-not-read")
 
 
-# --- carried to step 6 (tmaeno, 2026-12-06): each fails today; strict, so step 6 cannot pass the suite while one is
-# left (a fixed item passes its test, and a strict xfail that passes fails the suite until its mark is removed) ---
-
-
-def _step6(reason: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=f"carried to step 6: {reason}")
+# --- carried to step 6 (tmaeno, 2026-12-06) and passed at step 6a: each was a strict xfail until then ---------------
 
 
 def _chain(deep: bool) -> str:
@@ -941,7 +983,6 @@ def _chain(deep: bool) -> str:
     return "\n".join([*lines, "    a6.foo()", ""])
 
 
-@_step6("a receiver's kind from mypy's type, not reach._Receivers, whose memo keeps a depth-cut answer")
 def test_step6_a_receivers_kind_does_not_depend_on_what_was_asked_first(tmp_path):
     got = []
     for name, deep in (("deep", True), ("alone", False)):
@@ -961,7 +1002,6 @@ def go():
 """
 
 
-@_step6("builtin_dunder_unchecked replaced by a per-site check with mypy's types (design 5.2.1 row 2)")
 def test_step6_a_builtin_that_runs_a_dunder_is_checked_per_site(tmp_path):
     _builder, found = _built(tmp_path, m=_SIZED)
     names = {outcome.closed.name for one in found for outcome in one.outcomes if outcome.closed}
@@ -992,7 +1032,6 @@ def go():
 """
 
 
-@_step6("a class called runs a corpus __new__ and a corpus metaclass's __call__ (p216 4.4's 'a class called' row)")
 def test_step6_a_class_called_names_its_new_and_its_metaclass_call(tmp_path):
     _builder, found = _built(tmp_path, m=_CONSTRUCTED)
 
@@ -1004,7 +1043,6 @@ def test_step6_a_class_called_names_its_new_and_its_metaclass_call(tmp_path):
     assert _key("m", "Meta.__call__") in reached("Metaed()")
 
 
-@_step6("a class body's own names read as the class body binds them, not as its module's")
 def test_step6_a_class_body_reads_its_own_names(tmp_path):
     _builder, found = _built(tmp_path, m=_MODULE_TOP)
     (made,) = _sites_in(found, "m", _line(_MODULE_TOP, "made.run()"))
@@ -1021,12 +1059,392 @@ def go(box: Box):
 """
 
 
-@_step6("the class-K implicit kinds (design 11: getattr, compare, contains, truth, format, pickle, post_init, del)")
 def test_step6_an_in_test_on_a_corpus_class_is_a_contains_site(tmp_path):
     _builder, found = _built(tmp_path, m=_CONTAINS)
     sites = _sites_in(found, "m", _line(_CONTAINS, "return 1 in box"), "contains")
     assert [target.def_ for one in sites for outcome in one.outcomes for target in outcome.targets] == [
         _key("m", "Box.__contains__")
+    ]
+    # Keyed by the pair, from the left operand's start to the comparator's end (T8), as the auditor's counter keys it.
+    (site,) = sites
+    span = site.site.span
+    assert (span.line, span.col, span.end_line, span.end_col) == (6, 11, 6, 19)
+
+
+_COMPARED = """\
+class Code:
+    def __eq__(self, other):
+        return True
+
+def go(a: int, code: Code, c: int):
+    return a == code == c
+"""
+
+
+def test_step6a_a_comparison_is_one_site_per_pair_keyed_by_the_pair(tmp_path):
+    """T8 (spec v0.10 2.1; the auditor's E1 on rb6as): ``a == code == c`` is two pairs, each one ``compare:__eq__``
+    site from its left operand's start to its comparator's end; ``code`` is in both, and its ``__eq__`` runs in both --
+    reflected in the first (``int.__eq__`` gives NotImplemented), forward in the second.  Keyed at the operand, the two
+    would share ``code``'s span."""
+    _builder, found = _built(tmp_path, m=_COMPARED)
+    line = _line(_COMPARED, "return a == code == c")
+    sites = sorted(_sites_in(found, "m", line, "compare:__eq__"), key=lambda one: one.site.span.col)
+    assert [(one.site.span.col, one.site.span.end_col) for one in sites] == [(11, 20), (16, 25)]
+    for one in sites:
+        assert [target.def_ for outcome in one.outcomes for target in outcome.targets] == [_key("m", "Code.__eq__")]
+
+
+# --- the 6a build's fixes (rb6as, ledger 2026-12-07 05:50:15 UTC; the auditor's A62) --------------------------------
+
+_HASHED = """\
+from typing import Any
+
+class Key:
+    def __hash__(self):
+        return 0
+
+    def __len__(self):
+        return 0
+
+def go(xs: list, keys: list[str], anything: Any):
+    a = set()
+    b = dict()
+    c = set(xs)
+    d = any(keys)
+    e = sorted(keys)
+    return a, b, c, d, e
+"""
+
+
+def _state(found, text: str, needle: str, file: str = "m", kind: str = "call") -> tuple:
+    site = min(_sites_in(found, file, _line(text, needle), kind), key=lambda one: one.site.span.col)  # the outermost
+    (outcome,) = site.outcomes
+    if outcome.open:
+        return ("open", outcome.open)
+    if outcome.closed is not None:
+        return ("closed", outcome.closed.rule)
+    return ("targets", tuple((target.def_.qualname, target.rule) for target in outcome.targets))
+
+
+def test_step6a_a_builtin_s_element_dunders_open_only_where_the_corpus_defines_one(tmp_path):
+    """C1 and tmaeno's Q1 (the auditor's clause): no argument runs no dunder (``set()``, ``dict()``); a set's
+    elements are hashed, opening the call where a corpus class defines ``__hash__``; ``any`` tests its elements'
+    truth (``__bool__``, else ``__len__``), ``sorted`` orders them (``__lt__`` / ``__gt__``, defined by no class
+    here).  The element's class is not read at 6a (6b, locked)."""
+    _builder, found = _built(tmp_path, m=_HASHED)
+    assert _state(found, _HASHED, "a = set()") == ("closed", "python:no-corpus-dunder")
+    assert _state(found, _HASHED, "b = dict()") == ("closed", "python:no-corpus-dunder")
+    assert _state(found, _HASHED, "c = set(xs)") == ("open", "receiver-undeclared")
+    assert _state(found, _HASHED, "d = any(keys)") == ("open", "receiver-undeclared")
+    assert _state(found, _HASHED, "e = sorted(keys)") == ("closed", "python:no-corpus-dunder")
+
+
+_COMPARED_BY_MAX = """\
+from typing import Any
+
+class Rank:
+    def __lt__(self, other):
+        return True
+
+    def __iter__(self):
+        return iter(())
+
+def go(a: Any, b: int, rank: Rank):
+    x = max(a, b)
+    y = min(rank, b)
+    z = max(a)
+    return x, y, z
+"""
+
+
+def test_step6a_max_and_min_of_several_arguments_compare_them(tmp_path):
+    """C1: ``max(a, b)`` compares its arguments (their ``__lt__`` / ``__gt__``), it iterates none: an argument mypy
+    gives no class opens the call only where a corpus class defines one of them; ``max(a)`` iterates ``a``."""
+    _builder, found = _built(tmp_path, m=_COMPARED_BY_MAX)
+    assert _state(found, _COMPARED_BY_MAX, "x = max(a, b)") == ("open", "receiver-undeclared")
+    assert _state(found, _COMPARED_BY_MAX, "y = min(rank, b)") == (
+        "targets",
+        (("Rank.__lt__", "python:builtin-dunder"),),
+    )
+    assert _state(found, _COMPARED_BY_MAX, "z = max(a)") == ("open", "receiver-undeclared")
+
+
+_ARGUMENTS = """\
+import json
+from typing import Any
+
+import nowhere_to_be_found
+
+class Shown:
+    def __str__(self):
+        return ""
+
+def go(text: str, anything: Any):
+    a = str(json.loads(text))
+    b = str(nowhere_to_be_found.value)
+    c = str(anything)
+    return a, b, c
+"""
+
+
+def test_step6a_an_argument_mypy_gives_no_class_is_read_as_a_receiver(tmp_path):
+    """C1: a builtin's argument mypy gives no class is read by the receivers' rules -- what json makes is a builtin's
+    (``python:json-values``), a value of a module mypy found nowhere outside the corpus --, and is open otherwise."""
+    _builder, found = _built(tmp_path, m=_ARGUMENTS)
+    assert _state(found, _ARGUMENTS, "a = str(json.loads(text))") == ("closed", "python:no-corpus-dunder")
+    assert _state(found, _ARGUMENTS, "b = str(nowhere_to_be_found.value)") == ("closed", "python:no-corpus-dunder")
+    assert _state(found, _ARGUMENTS, "c = str(anything)") == ("open", "receiver-undeclared")
+
+
+_SPECIAL_FORMS = """\
+from typing import Any, TypeVar, cast
+
+T = TypeVar("T")
+
+def go(value: Any) -> int:
+    return cast(int, value)
+"""
+
+
+def test_step6a_a_special_form_imported_from_outside_is_outside(tmp_path):
+    """C2: ``cast`` and ``TypeVar`` are names imported from outside the corpus; mypy reads their calls as special
+    forms (``Unknown("special-form")``), and they are closed as outside, as a receiver imported from outside is --
+    not ``local-called``."""
+    _builder, found = _built(tmp_path, m=_SPECIAL_FORMS)
+    assert _state(found, _SPECIAL_FORMS, 'T = TypeVar("T")')[0] == "closed"
+    assert _state(found, _SPECIAL_FORMS, "return cast(int, value)")[0] == "closed"
+
+
+_NARROWED_AWAY = """\
+class Worker:
+    def run(self) -> None:
+        pass
+
+class Holder:
+    def __init__(self) -> None:
+        self.worker: Worker | None = None
+
+    def go(self) -> None:
+        self.worker = None
+        self.refill()
+        if self.worker is not None:
+            self.worker.run()
+
+    def refill(self) -> None:
+        self.worker = Worker()
+"""
+
+
+def test_step6a_an_attribute_call_in_code_mypy_finds_unreachable_is_placed_by_mypy_s_binding(tmp_path):
+    """C3, then D3 (tmaeno 2026-12-07; the auditor's A66 / A67): mypy keeps ``self.worker``'s narrowing to ``None``
+    across ``self.refill()`` and finds the branch unreachable; Python runs it.
+    mypy checks none of the branch, but binds
+    ``self.worker`` where it is declared (``Worker | None``): the call is placed by that, its rule
+    ``python:mypy-unreachable`` (adder_gen.py:151 on pin s)."""
+    _builder, found = _built(tmp_path, m=_NARROWED_AWAY)
+    assert _state(found, _NARROWED_AWAY, "self.worker.run()") == (
+        "targets",
+        (("Worker.run", "python:mypy-unreachable"),),
+    )
+
+
+_UNCHECKED_RECEIVER = """\
+class Mixin:
+    def check(self) -> int:
+        return 1
+
+class Proxy(Mixin):
+    pass
+
+def go(proxy: Proxy) -> int:
+    return proxy.check()
+"""
+
+
+_UNBOUND_UNREACHABLE = """\
+class Worker:
+    def run(self) -> None:
+        pass
+
+class Holder:
+    def __init__(self) -> None:
+        self.worker: Worker | None = None
+
+    def make(self) -> Worker:
+        return Worker()
+
+    def go(self) -> None:
+        self.worker = None
+        self.refill()
+        if self.worker is not None:
+            self.make().run()
+
+    def refill(self) -> None:
+        self.worker = Worker()
+"""
+
+
+_UNREACHABLE_OUTSIDE = """\
+import json
+import sys
+
+from nowhere_logging import make_logger
+
+_logger = make_logger()
+
+def serialize(value):
+    return str(value)
+
+class Worker:
+    def debug(self, text: str) -> None:
+        pass
+
+class Holder:
+    def __init__(self) -> None:
+        self.worker: Worker | None = None
+
+    def go(self) -> None:
+        self.worker = None
+        self.refill()
+        if self.worker is not None:
+            _logger.debug("x")
+            json.dumps({}, default=serialize)
+            ghost.debug("y")
+
+    def refill(self) -> None:
+        self.worker = Worker()
+
+def windows() -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.setmode(1, 2)
+"""
+
+
+def test_step6a_d3_a_receiver_in_unreachable_code_closes_by_mypy_s_binding_or_the_source(tmp_path):
+    """D1 and D3 (tmaeno 2026-12-07; the auditor's A65-A67), in code mypy finds unreachable:
+    - ``_logger``: mypy binds it at the module's top to what ``make_logger`` returns, a module mypy found nowhere
+      (missing-import) -- outside, as rb5cs closed the 18 loggers (pilot_api.py:1026, datasetManager.py ...);
+    - ``json.dumps(..., default=serialize)``: a module imported from outside (D1, today's last rule restored) --
+      outside, so the callable it is handed is a callback, not ``handed-mode-unread`` (workflow_core.py:2739);
+    - ``msvcrt.setmode`` (a branch for another platform, no binding on this one): outside by the import (D1);
+    - ``ghost``: no binding, no reading of the source -- unknown, not outside (the auditor's A65: an empty reading
+      is unknown), open where the corpus defines the method.
+    Each placing says ``typed: unreachable`` (A67 2)."""
+    _builder, found = _built(tmp_path, m=_UNREACHABLE_OUTSIDE)
+    assert _state(found, _UNREACHABLE_OUTSIDE, '_logger.debug("x")') == ("closed", "python:outside-value")
+    assert _state(found, _UNREACHABLE_OUTSIDE, "msvcrt.setmode(1, 2)")[0] == "closed"
+    assert _state(found, _UNREACHABLE_OUTSIDE, 'ghost.debug("y")') == ("open", "receiver-undeclared")
+    (handed,) = _sites_in(found, "m", _line(_UNREACHABLE_OUTSIDE, "json.dumps({}, default=serialize)"), "handed")
+    assert [(target.def_.qualname, target.mode) for o in handed.outcomes for target in o.targets] == [
+        ("serialize", "callback")
+    ]
+    for needle in ('_logger.debug("x")', 'ghost.debug("y")'):
+        (site,) = _sites_in(found, "m", _line(_UNREACHABLE_OUTSIDE, needle))
+        assert [outcome.typed for outcome in site.outcomes] == ["unreachable"]
+
+
+_IMPORTED_INSIDE = """\
+def lock(cursor):
+    from nowhere_driver.errors import LockNotAvailable
+
+    raise LockNotAvailable("could not obtain lock on row")
+
+def shadowed(LockNotAvailable):
+    from nowhere_driver.errors import LockNotAvailable
+
+    raise LockNotAvailable("x")
+"""
+
+
+def test_step6a_d2_a_name_imported_from_outside_inside_the_function_is_outside(tmp_path):
+    """D2 (tmaeno 2026-12-07; the auditor's condition): a name the function binds only by an import of a module outside
+    the corpus is outside (WrappedCursor.py:283-285 on pin s); one it binds another way too (here a parameter) stays
+    a local called."""
+    _builder, found = _built(tmp_path, m=_IMPORTED_INSIDE)
+    assert _state(found, _IMPORTED_INSIDE, 'raise LockNotAvailable("could not obtain lock on row")')[0] == "closed"
+    assert _state(found, _IMPORTED_INSIDE, 'raise LockNotAvailable("x")') == ("open", "local-called")
+
+
+_NARROWED_ERROR = """\
+class Result:
+    def is_temporary(self) -> bool:
+        return False
+
+class Adder:
+    def __init__(self) -> None:
+        self.result: Result | None = None
+
+    def run(self) -> None:
+        self.result = None
+        self.execute()
+        self.result.is_temporary()
+
+    def execute(self) -> None:
+        self.result = Result()
+"""
+
+
+def test_step6a_an_attribute_mypy_narrowed_and_errs_on_is_read_as_declared(tmp_path):
+    """tmaeno 2026-12-07 Q3a (the auditor's reading): mypy keeps ``self.result``'s narrowing to ``None`` across
+    ``self.execute()`` and reports an error at ``is_temporary`` -- read as a builtin ``None``'s call, the call was
+    closed (adder_gen.py:428 / 440 on pin s).  Where mypy errs so, the attribute's declared type, mypy's own
+    declaration, places it; its rule ``python:attribute-declared-type``."""
+    _builder, found = _built(tmp_path, m=_NARROWED_ERROR)
+    assert _state(found, _NARROWED_ERROR, "self.result.is_temporary()") == (
+        "targets",
+        (("Result.is_temporary", "python:attribute-declared-type"),),
+    )
+
+
+_CACHED = """\
+from functools import cache, lru_cache
+
+@lru_cache(maxsize=1)
+def trimmer() -> int:
+    return 1
+
+@cache
+def table() -> dict:
+    return {}
+
+def go() -> int:
+    table()
+    return trimmer()
+"""
+
+
+def test_step6a_a_function_functools_caches_runs_when_its_wrapper_is_called(tmp_path):
+    """tmaeno 2026-12-07 Q3b (the auditor's naming): mypy names the callee of ``trimmer()``
+    ``functools._lru_cache_wrapper.__call__``, outside; the wrapper calls the function it wraps -- a library fact
+    (``stdlib_facts.RUNS_THE_WRAPPED``), its own rule, counted apart from ``python:runs-what-it-was-built-with``
+    (PandaUtils.py:173 on pin s)."""
+    _builder, found = _built(tmp_path, m=_CACHED)
+    rule = "python:functools-cache-runs-the-wrapped"
+    assert _state(found, _CACHED, "return trimmer()") == ("targets", (("trimmer", rule),))
+    assert _state(found, _CACHED, "table()") == ("targets", (("table", rule),))
+
+
+def test_step6a_a_receiver_mypy_left_unchecked_with_a_callee_it_names(tmp_path, monkeypatch):
+    """C4: where mypy gives the receiver no type (``with self.proxyPool.get() as proxy: proxy.checkBanUser(...)``,
+    TaskBuffer.py:242 on pin s: ``not-checked``) but names the method the call runs, the call runs it on every object
+    of the classes whose order holds it -- as if the receiver were declared the defining class."""
+    from bamboo.codemap.core import types_mypy
+
+    held = calls_mod.Calls.receiver_types
+
+    def unchecked(self, file, node):
+        if isinstance(node, ast.Name) and node.id == "proxy":
+            return types_mypy.NOT_CHECKED
+        return held(self, file, node)
+
+    monkeypatch.setattr(calls_mod.Calls, "receiver_types", unchecked)
+    _builder, found = _built(tmp_path, m=_UNCHECKED_RECEIVER)
+    (site,) = _sites_in(found, "m", _line(_UNCHECKED_RECEIVER, "return proxy.check()"))
+    (outcome,) = site.outcomes
+    assert [(target.def_, target.runs_as) for target in outcome.targets] == [
+        (_key("m", "Mixin.check"), (_key("m", "Mixin"), _key("m", "Proxy")))
     ]
 
 
@@ -1042,7 +1460,6 @@ def go(logger: logging.Logger):
 """
 
 
-@_step6("design 5.2.2: an outside base calls the corpus override (python:override-handed / -inherited)")
 def test_step6_an_outside_base_runs_the_corpus_override_it_is_handed(tmp_path):
     _builder, found = _built(tmp_path, m=_OVERRIDE)
     overrides = {
@@ -1065,7 +1482,6 @@ def go(x: int):
 """
 
 
-@_step6("a call in a branch mypy finds unreachable from the annotations carries a reason of its own (P1 then)")
 def test_step6_a_call_mypy_finds_unreachable_says_so(tmp_path):
     # Python runs such a branch (an annotation may be wrong), so it is not dead (step 3); whether it is placed by the
     # source or left open is step 6's question -- either way its record names why mypy did not check it.
@@ -1078,3 +1494,512 @@ def test_step6_a_call_mypy_finds_unreachable_says_so(tmp_path):
         if text
     ]
     assert any("unreachable" in text for text in said)
+
+
+# --- step 6a: the resolver on mypy's types (design x13_cx/p220/design_step6.md 3.3, 5) -------------------------------
+
+
+def test_a_corpus_function_imported_by_name_is_read_one_hop_not_as_outside(tmp_path):
+    # The auditor's A47 1: library_class named corpus imports too, so a callable handed to an imported corpus function
+    # was read by the outside table; mypy names the callee a corpus definition, and its parameter's use decides.
+    _builder, found = _built(
+        tmp_path,
+        lib="def runner(cb):\n    cb()\n",
+        m="from pkg.lib import runner\n\ndef work():\n    pass\n\ndef go():\n    runner(work)\n",
+    )
+    assert _ways(found, 7) == [("work", "inline", None, None)]
+
+
+_ENCODED = """\
+import json
+
+class Encoder(json.JSONEncoder):
+    def default(self, o):
+        return str(o)
+
+def go(o):
+    return json.dumps(o, cls=Encoder)
+"""
+
+
+def test_a_class_handed_to_json_dumps_as_cls_runs_its_overrides_inline(tmp_path):
+    _builder, found = _built(tmp_path, m=_ENCODED)
+    assert _ways(found, _line(_ENCODED, "return json.dumps(o, cls=Encoder)")) == [
+        ("Encoder.default", "inline", "python:override-handed", None)
+    ]
+
+
+_BY_RECEIVER = """\
+from concurrent.futures import ThreadPoolExecutor
+
+def work(x=None):
+    return 0
+
+def go(xs: list, pool: ThreadPoolExecutor):
+    xs.sort(key=work)
+    pool.submit(work)
+"""
+
+
+def test_handed_modes_by_the_receiver_s_class_mypy_gives(tmp_path):
+    # The handed tables' rows reached by mypy's receiver types (A45): list.sort's key, ThreadPoolExecutor.submit.
+    _builder, found = _built(tmp_path, m=_BY_RECEIVER)
+    assert _ways(found, _line(_BY_RECEIVER, "xs.sort(key=work)")) == [("work", "inline", None, None)]
+    assert _ways(found, _line(_BY_RECEIVER, "pool.submit(work)")) == [("work", "thread", None, None)]
+
+
+_PIPE = {
+    "buf": (
+        "class Task:\n"
+        "    status = ''\n\n"
+        "class JediTaskBuffer:\n"
+        "    def getTask(self, task: Task) -> None:\n"
+        "        task.status = 'read'\n"
+    ),
+    "iface": (
+        "from multiprocessing import Pipe\n"
+        "from typing import TYPE_CHECKING, Any\n\n"
+        "from pkg.buf import JediTaskBuffer, Task\n\n"
+        "if TYPE_CHECKING:\n"
+        "    _Proxied: Any = JediTaskBuffer\n"
+        "else:\n"
+        "    _Proxied = object\n\n"
+        "class CommandSendInterface:\n"
+        "    def __init__(self, conn):\n"
+        "        self.conn = conn\n\n"
+        "    def __call__(self, *args, **kwargs):\n"
+        "        self.conn.send((args, kwargs))\n"
+        "        return self.conn.recv()\n\n"
+        "class JediTaskBufferInterface(_Proxied):\n"
+        "    def __init__(self) -> None:\n"
+        "        self.parent, self.child = Pipe()\n\n"
+        "    def __getattr__(self, name):\n"
+        "        return CommandSendInterface(self.parent)\n\n"
+        "def go(iface: JediTaskBufferInterface, task: Task) -> str:\n"
+        "    iface.getTask(task)\n"
+        "    return task.status\n"
+    ),
+}
+
+
+def _piped(tmp_path):
+    _builder, found = _built(tmp_path, **_PIPE)
+    (site,) = _sites_in(found, "iface", _line(_PIPE["iface"], "iface.getTask(task)"))
+    return [target for outcome in site.outcomes for target in outcome.targets]
+
+
+def test_a_type_checking_alias_of_any_forwards_over_the_pipe_by_its_named_rule(tmp_path):
+    # D1 (tmaeno 2026-12-06 D1 as recommended): mypy reads the base as Any; the kept rule places the call at the class
+    # the
+    # child process runs, named panda:jedi-taskbuffer-pipe, targets as before.
+    assert [(one.def_.qualname, one.rule) for one in _piped(tmp_path)] == [
+        ("JediTaskBuffer.getTask", "panda:jedi-taskbuffer-pipe")
+    ]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="carried to 9b-9d: a call over the pipe hands copies")
+def test_a_call_over_the_pipe_crosses_a_process(tmp_path):
+    # The auditor's A51 condition, carried to 9b-9d's design (tmaeno 2026-12-06 D1 as recommended): the call runs in the
+    # child process, so it is not inline, and a field the callee sets on an object handed across (task.status) does
+    # not reach the caller's values afterwards.  The second clause is asserted here when 9b-9d's value view exists;
+    # no reader states it before (Calls.writes reads a method's own object).
+    assert all(one.mode != "inline" for one in _piped(tmp_path))
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="carried to 9b-9d: what crosses the pipe is a copy")
+def test_a_field_the_callee_sets_across_the_pipe_stays_out_of_the_caller_s_values(tmp_path):
+    # The auditor's A51 condition's second clause, locked apart from the mode (A58 2: a fixed mode alone must not take
+    # the lock off): ``getTask`` sets ``task.status = 'read'`` on its copy in the child process, so the caller's
+    # ``task.status`` read after the call holds none of it.  Asked through 9b's value view by its name (spec 11.3's
+    # values_along), as the path conditions' lock asks 9b's path_conditions.
+    from bamboo.codemap.core import view
+
+    builder, found = _built(tmp_path, **_PIPE)
+    sites = view.Sites(found, builder.index)
+    values_along = getattr(sites, "values_along", None)
+    assert values_along is not None, "carried to 9b"
+    line = _line(_PIPE["iface"], "return task.status")
+    (read,) = [
+        node
+        for node in ast.walk(ast.parse(_PIPE["iface"]))
+        if isinstance(node, ast.Attribute) and node.lineno == line and ast.unparse(node) == "task.status"
+    ]
+    span = Span(
+        Module(CORPUS, f"{PACKAGE}/iface.py"), read.lineno, read.col_offset, read.end_lineno, read.end_col_offset
+    )
+    assert "'read'" not in [str(one) for one in values_along(span)]
+
+
+_READ_OUTSIDE = {
+    "pandautils/__init__.py": "",
+    "pandautils/PandaUtils.py": (
+        "import datetime\n\n"
+        "def naive_utcnow():\n"
+        "    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)\n"
+    ),
+}
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="carried to step 7: each READ_OUTSIDE row decided")
+def test_step7_decides_each_row_read_as_outside(tmp_path):
+    # D3 (tmaeno 2026-12-06 D3 as recommended): READ_OUTSIDE is kept at 6a, named panda:read-outside, each row with its
+    # reason; step 7 (pandacommon whole) follows each row through its body or keeps it with its reason, and this lock
+    # is then rewritten for the rows kept.
+    root = tmp_path / "pandacommon"
+    for name, text in _READ_OUTSIDE.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    (root / "__init__.py").write_text("")
+    (tmp_path / PACKAGE).mkdir()
+    (tmp_path / PACKAGE / "__init__.py").write_text("")
+    caller = "from pandacommon.pandautils.PandaUtils import naive_utcnow\n\ndef go():\n    return naive_utcnow()\n"
+    (tmp_path / PACKAGE / "m.py").write_text(caller)
+    calls = calls_mod.Calls(calls_mod.Types({PACKAGE: tmp_path / PACKAGE, "pandacommon": root}, {}))
+    found = Builder(calls, build_index(calls.types)).build()
+    (site,) = _sites_in(found, "m", 4)
+    assert [outcome.closed.rule for outcome in site.outcomes if outcome.closed] != ["panda:read-outside"]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="carried to 9c-9e: the interim view's parts go")
+def test_9c_to_9e_drop_the_interim_reclose_and_database_names():
+    # Carried (design_changes.md, tmaeno's OK of step 6a's 3.4): Builder.reclose / _kept and Spelled.database_names
+    # are interim parts of step 5's view, deleted at 9c-9e.
+    from bamboo.codemap.core import view
+
+    assert not hasattr(Builder, "reclose")
+    assert "_kept" not in Builder.__init__.__code__.co_names
+    assert not hasattr(view.Spelled, "database_names")
+
+
+_MISSED = {
+    "m": "from pkg.broken import make\n\ndef go():\n    held = make()\n    held.run()\n",
+    "broken": "def make(:\n",  # the build cannot parse it, so mypy is not given it: an import mypy finds nowhere
+}
+
+
+def test_a_corpus_module_mypy_found_nowhere_fails_the_gate_and_missing_import_is_not_read_as_outside(tmp_path):
+    # tmaeno 2026-12-06 missing-import read as outside, with the guard, the auditor's A56: missing-import is a value of
+    # a module outside the
+    # corpus only while mypy read every module the corpus reads as its own; one it did not is a defect the build fails
+    # on.
+    from bamboo.codemap.core import gates
+    from bamboo.codemap.core.models import MapFragment
+
+    builder, found = _built(tmp_path, **_MISSED)
+    assert builder.calls.missed_corpus_modules() == ["pkg.broken"]
+    (site,) = _sites_in(found, "m", 5)
+    assert _closed(site) != ("assumption", "outside_returns_outside", "python:outside-value")
+    fragment = MapFragment(map_id="m", derived_from="v", types_from="mypy", types_missed=["pkg.broken"])
+    (gate,) = [one for one in gates.run_all(fragment) if one.gate == "types-read-every-corpus-module"]
+    assert (gate.passed, gate.failures) == (False, ["pkg.broken"])
+
+
+def test_a_module_outside_the_corpus_is_read_as_outside(tmp_path):
+    _builder, found = _built(tmp_path, m="import nosuchlib\n\ndef go():\n    held = nosuchlib.make()\n    held.run()\n")
+    (site,) = _sites_in(found, "m", 5)
+    assert _closed(site) == ("assumption", "outside_returns_outside", "python:outside-value")
+
+
+_CONTAINER_VALUE = """\
+def go():
+    held = {}
+    held["names"] = []
+    held["names"].append("x")
+"""
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="carried to 9b: a container's value at a key")
+def test_9b_reads_what_a_container_holds_at_a_key(tmp_path):
+    # tmaeno 2026-12-06 carry them to 9b (the auditor's A55 1): what a dict holds at a key is what spec 11.3's value
+    # views read
+    # (built at 9b); until then the call on what is read back is H at 6a (mypy: Any), named "container value, carried
+    # to 9b" in the build's classes -- not read through today's inference.
+    _builder, found = _built(tmp_path, m=_CONTAINER_VALUE)
+    (site,) = _sites_in(found, "m", _line(_CONTAINER_VALUE, 'held["names"].append("x")'))
+    assert _closed(site) == ("assumption", "outside_calls_back_only_handed", "python:outside-receiver")
+
+
+_TODAYS_TYPES = """\
+from typing import Generic, Protocol, TypeVar
+
+
+class _Plugin(Protocol):
+    def refresh(self) -> None: ...
+
+
+T = TypeVar("T", bound=_Plugin)
+
+
+class FactoryBase(Generic[T]):
+    def __init__(self) -> None:
+        self.implMap: dict[str, T] = {}
+
+    def getImpl(self, vo: str) -> T:
+        tmpImpl = self.implMap[vo]
+        tmpImpl.refresh()
+        return tmpImpl
+
+
+class Broker:
+    def refresh(self) -> None:
+        pass
+
+
+class Brokers(FactoryBase[Broker]):
+    pass
+
+
+class Meta(type):
+    def __call__(cls, *args, **kwargs):
+        return super().__call__(*args, **kwargs)
+
+
+class Metaed(metaclass=Meta):
+    pass
+
+
+def make():
+    Metaed()
+"""
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="carried to 6b: 6a's rules read today's Types")
+def test_6b_reads_6a_s_rules_from_mypy_not_today_s_types(tmp_path, monkeypatch):
+    _reads_6a_s_rules(tmp_path, monkeypatch, refuse=True)
+
+
+def test_6a_s_rules_place_these_today(tmp_path, monkeypatch):
+    _reads_6a_s_rules(tmp_path, monkeypatch, refuse=False)
+
+
+def _reads_6a_s_rules(tmp_path, monkeypatch, refuse: bool) -> None:
+    # The auditor's A58 3: 6a's rules call Types methods p216 4.3 drops -- the pipe's returns and a Protocol-bound type
+    # variable (Types.declared), the bases only a type checker sees (Types.type_only), a metaclass named in a class's
+    # header (Types.class_named).  6b reads each from mypy (the forwarded method's declared return, a subclass's base
+    # arguments, the TypeInfo's metaclass) or Types cannot be cut; until then the placements below need them.  Since
+    # the rebuild after rb6as (C3, D3): a receiver in code mypy finds unreachable and binds to no type -- a call's
+    # value, a variable it left untyped (12 of 49 on pin s) -- is read by the source (Types.declared, Types.candidates;
+    # rule python:mypy-unreachable): mypy gives no type there, so 6b decides how to read it.  The places are held as
+    # a list per pin (tmaeno 2026-12-07 item 3; pin s: x13_cx/p220/source_reading_6a.json), checked by every build we
+    # run; 6b's gate is "no place reads by the source".
+    for name in ("declared", "candidates", "type_only", "class_named"):
+        def refused(*args, _name=name, **kwargs):
+            raise RuntimeError(f"Types.{_name} is cut at 6b")
+
+        if refuse:
+            monkeypatch.setattr(calls_mod.Types, name, refused)
+    try:
+        _builder, piped = _built(tmp_path / "pipe", **_PIPE)
+        _builder, found = _built(tmp_path / "types", m=_TODAYS_TYPES)
+        _builder, narrowed = _built(tmp_path / "unreachable", m=_UNBOUND_UNREACHABLE)
+    except RuntimeError as error:
+        raise AssertionError(str(error)) from error
+    (site,) = _sites_in(piped, "iface", _line(_PIPE["iface"], "return task.status") - 1)
+
+    def reached(text: str) -> list[str]:
+        (one,) = _sites_in(found, "m", _line(_TODAYS_TYPES, text))
+        return [target.def_.qualname for outcome in one.outcomes for target in outcome.targets]
+
+    assert [target.def_.qualname for outcome in site.outcomes for target in outcome.targets] == [
+        "JediTaskBuffer.getTask"
+    ]
+    assert reached("tmpImpl.refresh()") == ["Broker.refresh"]
+    assert reached("Metaed()") == ["Meta.__call__"]
+    unreachable = max(  # the outer call, .run(), of the two the line holds
+        _sites_in(narrowed, "m", _line(_UNBOUND_UNREACHABLE, "self.make().run()")),
+        key=lambda one: one.site.span.end_col,
+    )
+    assert [target.def_.qualname for outcome in unreachable.outcomes for target in outcome.targets] == ["Worker.run"]
+
+
+_UNREACHABLE_MODULES = """\
+import json
+import os.path
+
+import nowhere_tools
+
+class Box:
+    @property
+    def size(self) -> int:
+        return 1
+
+def make(*args, **kwargs):
+    return None
+
+def go(o: int, box: Box) -> None:
+    a = json.dumps(o, cls=make)
+    p = os.path.join("a", "b")
+    if isinstance(o, str):
+        b = json.dumps(o, cls=make)
+        q = os.path.join("a", "b")
+        n = box.size
+        nowhere_tools.run(o)
+"""
+
+
+def _call_at(builder, text: str, needle: str) -> tuple[str, ast.Call]:
+    path = f"{PACKAGE}/m.py"
+    line = _line(text, needle)
+    tree = builder.calls.types.tree(path)
+    calls = [one for one in ast.walk(tree) if isinstance(one, ast.Call) and one.lineno == line]
+    return path, min(calls, key=lambda one: one.col_offset)  # the outer call of the line
+
+
+def test_step6a_a_a_k_site_in_unreachable_code_says_its_origin(tmp_path):
+    """A (tmaeno 2026-12-07; the auditor's A67 2): a K site has no placing, so in code mypy finds unreachable its
+    targets say it -- ``box.size`` read where ``box`` is bound by mypy (D3) runs the property's getter under the rule
+    python:mypy-unreachable (adder_gen.py:429, workflow_core.py:2708 on pin s)."""
+    _builder, found = _built(tmp_path, m=_UNREACHABLE_MODULES)
+    (site,) = _sites_in(found, "m", _line(_UNREACHABLE_MODULES, "n = box.size"), "getattr")
+    assert [(t.def_.qualname, t.rule) for o in site.outcomes for t in o.targets] == [
+        ("Box.size", "python:mypy-unreachable")
+    ]
+
+
+def test_step6a_b_a_module_s_function_in_unreachable_code_is_named_as_checked_code_names_it(tmp_path):
+    """B (tmaeno 2026-12-07; the auditor's (ii'')): in code mypy finds unreachable, a call on an attribute of a module
+    outside the corpus runs what semantic analysis binds the attribute to -- named as checked code names it
+    (``posixpath.join``, not ``os.path.join``), so a table keyed by mypy's name applies there as in checked code:
+    ``json.dumps(o, cls=make)`` runs ``make`` inline in both.  The placing still says ``typed: unreachable``."""
+    builder, found = _built(tmp_path, m=_UNREACHABLE_MODULES)
+    checked = builder.calls.callee_types(*_call_at(builder, _UNREACHABLE_MODULES, 'p = os.path.join("a", "b")'))
+    unreachable = builder.calls.callee_types(*_call_at(builder, _UNREACHABLE_MODULES, 'q = os.path.join("a", "b")'))
+    assert checked == unreachable == (OutsideType("posixpath.join"),)
+    ways = [
+        [(t.def_.qualname, t.mode) for o in handed.outcomes for t in o.targets]
+        for needle in ("a = json.dumps(o, cls=make)", "b = json.dumps(o, cls=make)")
+        for handed in _sites_in(found, "m", _line(_UNREACHABLE_MODULES, needle), "handed")
+    ]
+    assert ways == [[("make", "inline")], [("make", "inline")]]
+    for needle in ("b = json.dumps(o, cls=make)", 'q = os.path.join("a", "b")'):
+        (site,) = _sites_in(found, "m", _line(_UNREACHABLE_MODULES, needle))
+        assert [outcome.typed for outcome in site.outcomes] == ["unreachable"]
+
+
+def test_step6a_b_a_module_semantic_analysis_leaves_without_a_node_stays_outside(tmp_path):
+    """The auditor's guard on B: an attribute of a module mypy found nowhere (a third-party missing import) has no
+    definition to bind -- the call is read as before (mypy's binding of the name, missing-import; else D1's import
+    rule): outside, closed."""
+    _builder, found = _built(tmp_path, m=_UNREACHABLE_MODULES)
+    assert _state(found, _UNREACHABLE_MODULES, "nowhere_tools.run(o)")[0] == "closed"
+
+
+_UNREACHABLE_LITERALS = """\
+class Shown:
+    def __str__(self) -> str:
+        return "shown"
+
+def go(o: int) -> None:
+    if isinstance(o, str):
+        print("x")
+        print(f"{o}")
+"""
+
+
+def test_step6a_2_a_literal_in_unreachable_code_is_of_its_own_class(tmp_path, monkeypatch):
+    """Item 2 (tmaeno 2026-12-07; the auditor's A73): in code mypy finds unreachable a literal is of the class the
+    language gives it -- ``"x"`` a ``str``, ``f"{o}"`` a ``str`` -- so C1 closes ``print(...)`` with no corpus dunder
+    and without the source reading (get_panda_token.py:140-145 on pin s read their arguments by today's classes).
+    ``Shown`` defines ``__str__``, so C1 asks what each argument is."""
+    asked: list[str] = []
+    for name in ("classes_by_source", "_by_source"):
+        held = getattr(calls_mod.Calls, name)
+
+        def recorded(self, file, *args, _name=name, _held=held, **kwargs):
+            asked.append(_name)
+            return _held(self, file, *args, **kwargs)
+
+        monkeypatch.setattr(calls_mod.Calls, name, recorded)
+    _builder, found = _built(tmp_path, m=_UNREACHABLE_LITERALS)
+    for needle in ('print("x")', 'print(f"{o}")'):
+        assert _state(found, _UNREACHABLE_LITERALS, needle) == ("closed", "python:no-corpus-dunder")
+    assert asked == []
+
+
+# --- carried with locks (tmaeno 2026-12-07): the element's class to 6b, the K kinds not built to 6c -----------------
+
+_ELEMENTS = """\
+class Key:
+    def __hash__(self):
+        return 0
+
+    def __len__(self):
+        return 0
+
+def go(keys: list[Key], names: list[str]):
+    a = set(keys)
+    b = any(names)
+    return a, b
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="carried to 6b: a builtin's elements are read by mypy's type arguments (tmaeno 2026-12-07 Q1)",
+)
+def test_6b_a_builtin_s_elements_are_read_by_mypy_s_type_arguments(tmp_path):
+    """tmaeno 2026-12-07 Q1 (the auditor's clause): at 6a a builtin iterating its argument opens the call where a corpus
+    class defines the element's dunder, the element's class unread.  mypy's type arguments say it: ``set(keys)`` with
+    ``keys: list[Key]`` hashes Keys (``Key.__hash__``, a target), ``any(names)`` with ``names: list[str]`` tests strs
+    (no corpus code, closed)."""
+    _builder, found = _built(tmp_path, m=_ELEMENTS)
+    assert _state(found, _ELEMENTS, "a = set(keys)") == ("targets", (("Key.__hash__", "python:builtin-dunder"),))
+    assert _state(found, _ELEMENTS, "b = any(names)") == ("closed", "python:no-corpus-dunder")
+
+
+_K_LATER = """\
+class Box:
+    def __getitem__(self, key):
+        return 0
+
+    def __setitem__(self, key, value):
+        pass
+
+    def __delitem__(self, key):
+        pass
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise StopIteration
+
+    def __add__(self, other):
+        return self
+
+    def __delattr__(self, name):
+        pass
+
+def go(box: Box):
+    box[1]
+    box[1] = 2
+    del box[1]
+    for one in box:
+        pass
+    next(box)
+    box + box
+    del box.size
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="carried to step 6c: the class-K kinds not built at 6a (tmaeno 2026-12-07 E2; spec 2.1, step 4's row)",
+)
+@pytest.mark.parametrize("kind", ["getitem", "setitem", "delitem", "iter", "next", "delattr"])
+def test_6c_the_item_iteration_and_delete_kinds_are_sites(tmp_path, kind):
+    """The auditor's E2 on rb6as: spec 2.1's table and step 4's row put these in class K for step 6; 6a built none
+    (bounds on pin s where a corpus class defines the dunder: getitem 9,458, setitem 4,479, iter / next 2,970, del
+    27).  6c builds them with its own design, commit and build.  (``operator:<dunder>`` is built since step 4, kept
+    where a class mypy gives an operand binds the dunder: none on pin s --
+    :func:`test_an_operator_s_dunder_is_a_site`.)"""
+    _builder, found = _built(tmp_path, m=_K_LATER)
+    assert kind in {one.site.kind for one in found}
+
+
+def test_an_operator_s_dunder_is_a_site(tmp_path):
+    _builder, found = _built(tmp_path, m=_K_LATER)
+    (site,) = _sites_in(found, "m", _line(_K_LATER, "box + box"), "operator:__add__")
+    assert [target.def_ for outcome in site.outcomes for target in outcome.targets] == [_key("m", "Box.__add__")]

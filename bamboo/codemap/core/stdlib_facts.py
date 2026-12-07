@@ -18,7 +18,7 @@ RUNS_NO_CORPUS_CODE = frozenset(
 )  # fmt: skip
 
 #: Builtins that may run a dunder of an argument's class (``len`` -> ``__len__``): checked per site with mypy's types
-#: from step 6; until then closed by the provisional assumption ``builtin_dunder_unchecked`` (tmaeno, 2026-12-06).
+#: (step 6a; :data:`DUNDERS_RUN`).
 RUNS_A_DUNDER = frozenset(
     {"len", "str", "print", "repr", "format", "bool", "hash", "iter", "next", "list", "tuple", "set", "dict",
      "enumerate", "zip", "any", "all", "sum", "min", "max", "sorted", "int", "float", "range", "round", "abs",
@@ -28,9 +28,68 @@ RUNS_A_DUNDER = frozenset(
 #: Builtins that read or write an attribute by a name: as attribute access (the ``getattr`` kind, step 6).
 ATTRIBUTE_ACCESS = frozenset({"getattr", "hasattr", "setattr", "delattr"})
 
+_ITERATED = ("__iter__", "__getitem__")
+_STR = ("__str__", "__repr__")
+#: What each builtin of :data:`RUNS_A_DUNDER`, :data:`ATTRIBUTE_ACCESS` and :data:`RUNS_WHAT_IT_IS_HANDED` runs: ``(the
+#: dunders it looks up on an argument's class, the first its class binds running; those it runs on the elements it
+#: iterates, the first an element's class binds running)``.  Elements: a set's or a dict's keys are hashed
+#: (``__hash__``; a class defining ``__eq__`` and not ``__hash__`` is unhashable, and ``__eq__`` runs only between
+#: hashed keys), ``any`` / ``all`` test each one's truth, ``sum`` adds them, ``sorted`` / ``min`` / ``max`` order them.
+#: The element's class is not read at the call (mypy's type arguments: step 6b): where the corpus defines such a
+#: dunder, the call is open (tmaeno 2026-12-07, the auditor's clause).
+DUNDERS_RUN: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "len": (("__len__",), ()),
+    "str": (_STR, ()),
+    "print": (_STR, ()),
+    "format": (("__format__", *_STR), ()),
+    "repr": (("__repr__",), ()),
+    "bool": (("__bool__", "__len__"), ()),
+    "hash": (("__hash__",), ()),
+    "iter": (_ITERATED, ()),
+    "next": (("__next__",), ()),
+    "list": (_ITERATED, ()),
+    "tuple": (_ITERATED, ()),
+    "set": (_ITERATED, ("__hash__",)),
+    "dict": (("keys", "__getitem__", *_ITERATED), ("__hash__",)),
+    "enumerate": (_ITERATED, ()),
+    "zip": (_ITERATED, ()),
+    "any": (_ITERATED, ("__bool__", "__len__")),
+    "all": (_ITERATED, ("__bool__", "__len__")),
+    "sum": (_ITERATED, ("__add__", "__radd__")),
+    "min": (_ITERATED, ("__lt__", "__gt__")),
+    "max": (_ITERATED, ("__lt__", "__gt__")),
+    "sorted": (_ITERATED, ("__lt__", "__gt__")),
+    "int": (("__int__", "__index__", "__trunc__"), ()),
+    "float": (("__float__", "__index__"), ()),
+    "range": (("__index__",), ()),
+    "round": (("__round__",), ()),
+    "abs": (("__abs__",), ()),
+    "divmod": (("__divmod__", "__rdivmod__"), ()),
+    "vars": ((), ()),
+    "isinstance": (("__instancecheck__",), ()),
+    "getattr": (("__getattribute__", "__getattr__"), ()),
+    "hasattr": (("__getattribute__", "__getattr__"), ()),
+    "setattr": (("__setattr__",), ()),
+    "delattr": (("__delattr__",), ()),
+    "map": (_ITERATED, ()),
+    "filter": (_ITERATED, ()),
+}
+#: Builtins that, given two or more positional arguments, compare them rather than iterate the one: the dunders run on
+#: each argument's class (:data:`COMPARED`).
+COMPARING_SEVERAL = frozenset({"max", "min"})
+COMPARED: tuple[tuple[str, ...], tuple[str, ...]] = (("__lt__", "__gt__"), ())
+#: How many of a builtin's positional arguments its dunders run on, where not all: an attribute builtin's object only
+#: (``getattr(o, name, default)``), ``isinstance``'s class (its metaclass's ``__instancecheck__``).
+DUNDER_ARGUMENTS: dict[str, int] = {"getattr": 1, "hasattr": 1, "setattr": 1, "delattr": 1}
+
 #: Builtins that run a callable they are handed: the value's ``handed`` site holds the callable; the call itself
 #: iterates its argument, so it is read as :data:`RUNS_A_DUNDER`'s.
 RUNS_WHAT_IT_IS_HANDED = frozenset({"map", "filter"})
+
+#: The calls of a library's wrapper that run the corpus function it wraps, by the callee mypy names: functools'
+#: ``lru_cache`` and ``cache`` call the wrapped function on a miss (rule ``python:functools-cache-runs-the-wrapped``;
+#: tmaeno 2026-12-07 Q3b, a library fact counted apart from ``python:runs-what-it-was-built-with``).
+RUNS_THE_WRAPPED = frozenset({"functools._lru_cache_wrapper.__call__"})
 
 #: Builtins that may run anything: open, ``dynamic``.
 RUNS_ANYTHING = frozenset({"eval", "exec", "__import__"})
@@ -62,24 +121,27 @@ def row(name: str, arguments: int) -> str:
 
 THREAD, PROCESS, INLINE, CALLBACK = "thread", "process", "inline", "callback"
 
-#: ``module.name`` or ``module.Class.method`` of a callee outside the corpus -> the mode it runs what it is handed in.
+#: ``module.name`` or ``module.Class.method`` of a callee outside the corpus, as mypy names it (the defining module:
+#: ``multiprocessing.Process`` is ``multiprocessing.context.Process``; a method by the receiver's class) -> the mode it
+#: runs what it is handed in (step 6a re-keyed them; ``tests/test_codemap_stdlib_keys.py`` checks each against mypy).
 HANDED_MODES: dict[str, str] = {
     **dict.fromkeys(
-        ("threading.Thread", "threading.Timer", "concurrent.futures.ThreadPoolExecutor.submit",
-         "concurrent.futures.ThreadPoolExecutor.map"),
+        ("threading.Thread", "threading.Timer", "concurrent.futures.thread.ThreadPoolExecutor.submit",
+         "concurrent.futures.thread.ThreadPoolExecutor.map"),
         THREAD,
     ),
     **dict.fromkeys(
-        ("multiprocessing.Process", "multiprocessing.pool.Pool.apply", "multiprocessing.pool.Pool.apply_async",
+        ("multiprocessing.context.Process", "multiprocessing.pool.Pool.apply", "multiprocessing.pool.Pool.apply_async",
          "multiprocessing.pool.Pool.map", "multiprocessing.pool.Pool.map_async", "multiprocessing.pool.Pool.imap",
          "multiprocessing.pool.Pool.imap_unordered", "multiprocessing.pool.Pool.starmap",
-         "multiprocessing.pool.Pool.starmap_async", "concurrent.futures.ProcessPoolExecutor.submit",
-         "concurrent.futures.ProcessPoolExecutor.map"),
+         "multiprocessing.pool.Pool.starmap_async", "concurrent.futures.process.ProcessPoolExecutor.submit",
+         "concurrent.futures.process.ProcessPoolExecutor.map"),
         PROCESS,
     ),
     **dict.fromkeys(("builtins.map", "builtins.filter", "functools.reduce", "re.sub"), INLINE),
     **dict.fromkeys(
-        ("signal.signal", "atexit.register", "collections.defaultdict", "weakref.ref", "logging.Logger.addHandler"),
+        ("signal.signal", "atexit.register", "collections.defaultdict", "weakref.ReferenceType",
+         "logging.Logger.addHandler"),
         CALLBACK,
     ),
 }  # fmt: skip
