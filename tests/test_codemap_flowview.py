@@ -1,0 +1,367 @@
+"""The 8.3 views and 11.3's must_pass / cannot_pass (bamboo.codemap.core.flowview; step 9, increment (i))."""
+
+import ast
+import textwrap
+
+import pytest
+
+from bamboo.codemap.core.corpus import read_modules
+from bamboo.codemap.core.flowview import END, FlowView, ViewError
+from bamboo.codemap.core.keys import Binding, DefKey, Module, ModuleBody, SiteKey, Span
+from bamboo.codemap.core.reaching import reaching
+from tests.codemap_roots import FIXTURE
+
+M = Module(FIXTURE, "pkg/m.py")
+
+
+def _view(source: str) -> tuple[FlowView, str]:
+    text = textwrap.dedent(source)
+    return FlowView(read_modules([(M, text.encode())])), text
+
+
+def _at(view: FlowView, line: int) -> Span:
+    """The key of the statement starting at *line* (the outermost one there)."""
+    for node in ast.walk(view.index.trees[M]):
+        if isinstance(node, ast.stmt) and node.lineno == line:
+            return Span(M, node.lineno, node.col_offset, node.end_lineno or node.lineno, node.end_col_offset or 0)
+    raise AssertionError(f"no statement at {line}")
+
+
+def _def(qualname: str) -> DefKey:
+    return DefKey(M, qualname)
+
+
+# --- stmts_of, parent ------------------------------------------------------------------------------------------
+
+
+def test_stmts_of_gives_the_scope_s_own_statements_in_order_a_nested_def_but_not_its_body():
+    view, _ = _view(
+        """\
+        def f(c):
+            a = 1
+            if c:
+                b = 2
+            def g():
+                inner = 3
+            return a
+        """
+    )
+    found = [(one.key.line, one.stmt_type) for one in view.stmts_of(_def("f"))]
+    assert found == [(2, "Assign"), (3, "If"), (4, "Assign"), (5, "FunctionDef"), (7, "Return")]
+
+
+def test_parent_is_the_holding_statement_or_the_scope():
+    view, _ = _view(
+        """\
+        def f(c):
+            if c:
+                b = 2
+            return 1
+        """
+    )
+    assert view.parent(_at(view, 3)) == _at(view, 2)
+    assert view.parent(_at(view, 4)) == _def("f")
+    assert view.parent(_def("f")) == ModuleBody(M)
+
+
+# --- arms_of, exits_of, path_conditions ---------------------------------------------------------------------------
+
+
+def test_arms_of_runs_outer_to_inner_with_kinds_parts_and_test_spans():
+    view, _ = _view(
+        """\
+        def f(xs, c):
+            for x in xs:
+                try:
+                    if c:
+                        pass
+                    else:
+                        y = 1
+                except ValueError:
+                    z = 2
+            with open(c) as fh:
+                w = 3
+        """
+    )
+    arms = view.arms_of(_at(view, 7))
+    assert [(arm.key.stmt.line, arm.key.part, arm.kind) for arm in arms] == [
+        (2, "body", "for-body"),
+        (3, "body", "try-body"),
+        (4, "orelse", "if-else"),
+    ]
+    assert arms[2].test is not None and (arms[2].test.line, arms[2].test.col) == (4, 15)
+    handler = view.arms_of(_at(view, 9))
+    found = [(arm.key.part, arm.key.index, arm.kind) for arm in handler]
+    assert found == [("body", 0, "for-body"), ("handler", 0, "except")]
+    assert handler[1].test is not None and handler[1].test.line == 8
+    assert [arm.kind for arm in view.arms_of(_at(view, 11))] == ["with-body"]
+
+
+def test_exits_of_lists_returns_and_raises_with_arms_and_a_fall_off_only_where_a_way_runs_off():
+    view, _ = _view(
+        """\
+        def f(c):
+            if c:
+                return 1
+            raise ValueError(c)
+
+        def g(c):
+            if c:
+                return 1
+        """
+    )
+    exits = view.exits_of(_def("f"))
+    assert [(one.exit.kind, one.exit.stmt.line if one.exit.stmt else None) for one in exits] == [
+        ("return", 3),
+        ("raise", 4),
+    ]
+    assert [arm.kind for arm in exits[0].arms] == ["if-body"]
+    kinds = [one.exit.kind for one in view.exits_of(_def("g"))]
+    assert kinds == ["return", "fall_off"]
+
+
+def test_path_conditions_are_the_arms_of_the_site_s_statement():
+    view, text = _view(
+        """\
+        def f(c):
+            if c:
+                g(c)
+        """
+    )
+    call = next(node for node in ast.walk(view.index.trees[M]) if isinstance(node, ast.Call))
+    site = SiteKey(Span(M, call.lineno, call.col_offset, call.end_lineno, call.end_col_offset), "call")
+    assert [arm.kind for arm in view.path_conditions(site)] == ["if-body"]
+
+
+# --- must_pass / cannot_pass --------------------------------------------------------------------------------------
+
+
+SOURCE = """\
+def f(c, xs):
+    log("a")
+    if c:
+        log("b")
+    else:
+        log("c")
+    x = 1
+    for y in xs:
+        log("d")
+        if y:
+            continue
+        log("e")
+    z = 2
+    try:
+        g()
+        log("f")
+    except ValueError:
+        pass
+    w = 3
+"""
+
+
+def test_must_pass_one_statement_and_one_of_several():
+    view, _ = _view(SOURCE)
+    assert view.must_pass([_at(view, 2)], _at(view, 7))
+    assert not view.must_pass([_at(view, 4)], _at(view, 7))
+    assert view.must_pass([_at(view, 4), _at(view, 6)], _at(view, 7))
+
+
+def test_must_pass_reads_a_loop_that_may_not_run_and_a_try_body_that_may_raise():
+    view, _ = _view(SOURCE)
+    assert not view.must_pass([_at(view, 9)], _at(view, 13))
+    assert not view.must_pass([_at(view, 16)], _at(view, 19))
+
+
+def test_must_pass_over_one_turn_of_a_loop_region():
+    view, _ = _view(SOURCE)
+    loop = _at(view, 8)
+    assert view.must_pass([_at(view, 9)], _at(view, 12), region=loop)
+    assert not view.must_pass([_at(view, 12)], _at(view, 9), region=loop)
+
+
+def test_to_does_not_count_unless_to_ran():
+    view, _ = _view(SOURCE)
+    assert not view.must_pass([_at(view, 7)], _at(view, 7))
+    assert view.must_pass([_at(view, 7)], _at(view, 7), to_ran=True)
+
+
+def test_to_ran_counts_a_compound_statement_by_its_header():
+    view, _ = _view(
+        """\
+        def f():
+            if lock():
+                log("in")
+            done = 1
+        """
+    )
+    header = _at(view, 2)
+    assert view.must_pass([header], header, to_ran=True)
+    assert not view.must_pass([_at(view, 3)], header, to_ran=True)
+
+
+def test_must_pass_is_false_where_no_way_reaches_to_and_reads_the_end():
+    view, _ = _view(
+        """\
+        def f():
+            log("a")
+            return 1
+            log("never")
+
+        def g():
+            log("a")
+        """
+    )
+    assert not view.must_pass([_at(view, 2)], _at(view, 4))
+    assert view.must_pass([_at(view, 7)], END, region=_def("g"))
+
+
+def test_cannot_pass_reads_ways_through_and_one_turn():
+    view, _ = _view(
+        """\
+        def f(c, xs):
+            if c:
+                log("a")
+                return 1
+            x = 1
+            for y in xs:
+                first = y
+                log("end of turn")
+        """
+    )
+    assert view.cannot_pass([_at(view, 3)], _at(view, 5))
+    assert not view.cannot_pass([_at(view, 5)], _at(view, 7))
+    loop = _at(view, 6)
+    assert view.cannot_pass([_at(view, 8)], _at(view, 7), region=loop)
+    assert not view.cannot_pass([_at(view, 8)], _at(view, 7))
+
+
+def test_a_to_outside_the_region_is_refused():
+    view, _ = _view(SOURCE)
+    with pytest.raises(ViewError):
+        view.must_pass([_at(view, 9)], _at(view, 13), region=_at(view, 8))
+
+
+def test_core_reaching_takes_statements_that_write_nothing_as_killers():
+    view, _ = _view(
+        """\
+        def f(c):
+            notify()
+            if c:
+                log("x")
+            done = 1
+        """
+    )
+    func = view.index.trees[M].body[0]
+    call, branch, done = func.body
+    assert reaching(done, [func.args], [call]) == []
+    assert reaching(done, [func.args], [branch.body[0]]) == [func.args]
+
+
+# --- bindings_of, uses_of -----------------------------------------------------------------------------------------
+
+
+def test_bindings_of_follows_plain_locals_parameters_handlers_and_loop_targets():
+    view, _ = _view(
+        """\
+        def f(c, xs):
+            x = 1
+            if c:
+                x = 2
+            use(x, c)
+            for y in xs:
+                use(y)
+            try:
+                risky()
+            except ValueError as e:
+                use(e)
+            squares = [k * k for k in xs]
+            def g():
+                return x
+        """
+    )
+    found = {
+        (one.binding.name, one.binding.stmt.line): sorted(span.line for span in one.reads)
+        for one in view.bindings_of(_def("f"))
+    }
+    assert found[("x", 2)] == [5]
+    assert found[("x", 4)] == [5]
+    assert found[("c", 1)] == [3, 5]
+    assert found[("xs", 1)] == [6, 12]
+    assert found[("y", 6)] == [7]
+    assert found[("e", 10)] == [11]
+    assert found[("g", 13)] == []
+    assert ("k", 12) not in found
+
+
+def test_uses_of_gives_a_binding_s_reads_for_a_parameter_and_a_local():
+    view, _ = _view(
+        """\
+        def f(c):
+            x = c
+            return x
+        """
+    )
+    assert [span.line for span in view.uses_of(Binding(_at(view, 1), "c"))] == [2]
+    assert [span.line for span in view.uses_of(Binding(_at(view, 2), "x"))] == [3]
+
+
+# --- the panda-side stand-ins (map_design.md 2b) ------------------------------------------------------------------
+
+
+def test_stand_in_prints_of_gives_each_print_row_s_call_and_write_holders_the_writers():
+    from bamboo.codemap.panda.standin import StandIn
+
+    view, _ = _view(
+        """\
+        def f(c):
+            log.debug("a")
+            if c:
+                x = log.info("b")
+            update(c)
+
+        def h():
+            pass
+
+        def k():
+            pass
+        """
+    )
+    stand_in = StandIn(
+        view, prints=[("pkg/m.py", 1, [2, 4])], branch_lines=[("pkg/m.py", 5)], table_writers=["pkg/m.py::h"]
+    )
+    sites = stand_in.prints_of(_def("f"))
+    assert [(site.span.line, site.span.col, site.kind) for site in sites] == [(2, 4, "call"), (4, 12, "call")]
+    assert [view.statement_of(site.span).line for site in sites] == [2, 4]
+    assert stand_in.write_holders() == {_def("f"), _def("h")}
+    assert stand_in.prints_of(_def("k")) == []
+
+
+def test_a_loop_region_s_to_must_be_in_its_body_not_its_else():
+    view, _ = _view(
+        """\
+        def f(xs):
+            for x in xs:
+                log("turn")
+            else:
+                log("no break")
+        """
+    )
+    with pytest.raises(ViewError):
+        view.must_pass([_at(view, 3)], _at(view, 5), region=_at(view, 2))
+
+
+def test_stand_in_prints_of_takes_the_expression_call_on_a_shared_line_and_says_so():
+    from bamboo.codemap.panda.standin import StandIn
+
+    view, _ = _view(
+        """\
+        def f(c):
+            x = g(); log.info("a")
+            if c: log.debug("b")
+        """
+    )
+    stand_in = StandIn(view, prints=[("pkg/m.py", 1, [2, 3])], branch_lines=[], table_writers=[])
+    sites = stand_in.prints_of(_def("f"))
+    assert [(site.span.line, site.span.col) for site in sites] == [(2, 13), (3, 10)]
+    assert [view.statement_of(site.span).col for site in sites] == [13, 10]
+    assert stand_in.ambiguous == {("pkg/m.py", 2)}
