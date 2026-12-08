@@ -1,0 +1,352 @@
+"""PATH, increment (i): the ways a pass of a def, or one turn of a loop, falls off its end, and the print sites every
+way to a statement passes -- composed from the map's views alone.
+
+The querier's design draft 3.9, B.7 PATH, as increment (i)'s design narrows it (querier-inc1-design.draft3-1.md;
+tmaeno 2026-12-08: the five flow fields, Q1 (a), Q2 yes; no port of today's querier, so no reader of it switches to
+this module: it is checked by its tests, level 1 against every FallOff record, and the unseen question):
+
+- :meth:`Path.ways_out` returns the ``fall-off`` ways only (Q2).  The other kinds (``return``, ``raise``,
+  ``continue``, ``break``) join in the ExitKeeps / TurnKeeps increment.  ``from`` / ``avoiding`` are not built: no
+  reader in (i).
+- A :class:`Way` carries ``at``, ``before``, ``must_calls`` and ``may_calls`` (Q1 (a)).  ``under`` and
+  ``target_holes`` are not composed in (i) (FallOff's ``tests`` and ``names`` stay read from the record): they are
+  absent, not empty, so that no reader takes an empty list for "none".
+- :meth:`Path.must_show` returns ``before`` only; ``after``, ``cannot`` and ``cut_at`` are absent for the same reason.
+
+Callees (B.18.1 and the map's stand-ins, map_design.md 2b): the 8.3 views and 11.3's must_pass / cannot_pass
+(:class:`~bamboo.codemap.core.view.FlowView`), 2.3's calls_from and closure (:class:`~bamboo.codemap.core.view.Sites`),
+and :class:`~bamboo.codemap.panda.view.StandIn`'s prints_of and write_holders, imported from the published modules
+only (spec 0.7).  No source is read here (B.15 rule 6): every statement's kind, block and arm comes from the views,
+and whether a ``while``'s header falls through (it does not for ``while True``) is asked of must_pass / cannot_pass,
+as core.reaching reads the loop (tmaeno's "change it", draft 3.1 section 3).
+
+Every must_pass / cannot_pass call about the way's statement passes ``to_ran=True``: a run falling off after a
+statement ran it, so its own part counts (a simple statement whole, a compound one by its header, as reaching places
+it; spec v0.18 11.3).
+
+The rule for the statements a run falls off after is the one today's FallOff records are built by
+(``codemap/panda/exitkeeps.py`` ``_fall_offs`` / ``_ends_of``): the last statement of a block whose fall-through is
+the body's end -- each side of an ``if`` (the ``if`` itself where a side is missing), a ``try``'s ``else`` or body and
+each handler, or its ``finally``, a ``with``'s body, a loop's own ``break`` statements, its ``else``, and its header
+(a ``for``'s always; a ``while``'s where a way leaves it by its test, so not ``while True``'s), each ``case`` of a
+``match`` and the ``match`` itself -- kept where a way from the def's entry reaches it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal, Mapping, Optional, Union
+
+from bamboo.codemap.core.keys import DefKey, SiteKey, Span, StmtKey, display
+from bamboo.codemap.core.view import FlowView, Sites, StmtRef, ViewError
+from bamboo.codemap.panda.view import StandIn
+
+#: :attr:`Way.kind` of a way off the end of a body.  The only kind :meth:`Path.ways_out` returns in increment (i).
+FALL_OFF = "fall-off"
+
+Body = Union[DefKey, StmtKey]
+
+_LOOPS = frozenset({"For", "AsyncFor", "While"})
+_TRIES = frozenset({"Try", "TryStar"})
+_WITHS = frozenset({"With", "AsyncWith"})
+_EXITS = frozenset({"Return", "Raise", "Continue", "Break"})
+_LOOP_BODIES = frozenset({"for-body", "while-body"})
+
+#: A block: the statement (or the def, for its body) and which of its blocks -- the ArmKey's part and index.
+_Block = tuple[Union[StmtKey, DefKey], str, int]
+
+
+@dataclass(frozen=True)
+class Way:
+    """One way a pass of the body ends (B.7), as increment (i) composes it.
+
+    *at*: the statement the run falls off after.  *before*: the print sites on every way from the body's start to
+    it (``must_show(at, body).before``).  *must_calls*: each callee into an arm or a table's write that every way
+    there runs a call of, with its sites on a way there.  *may_calls*: each such callee some way there runs a call of
+    and not every way, with those sites."""
+
+    kind: str
+    at: StmtKey
+    before: tuple[SiteKey, ...]
+    must_calls: Mapping[DefKey, tuple[SiteKey, ...]]
+    may_calls: Mapping[DefKey, tuple[SiteKey, ...]]
+
+
+@dataclass(frozen=True)
+class Shown:
+    """``must_show``'s answer in increment (i): *before* only (B.7's ``after``, ``cannot``, ``cut_at`` are not built)."""
+
+    before: tuple[SiteKey, ...]
+
+
+class _Def:
+    """One def's statements as the views give them: kinds, blocks, the loops each sits in."""
+
+    def __init__(self, view: FlowView, def_: DefKey) -> None:
+        self.def_ = def_
+        self.refs: list[StmtRef] = view.stmts_of(def_)
+        self.kind: dict[StmtKey, str] = {one.key: one.stmt_type for one in self.refs}
+        self.blocks: dict[_Block, list[StmtKey]] = {}
+        #: the loops whose body holds the statement (``flow.loops_around``), outer to inner
+        self.loops: dict[StmtKey, list[StmtKey]] = {}
+        for one in self.refs:
+            arms = view.arms_of(one.key)
+            holder = view.parent(one.key)
+            if isinstance(holder, DefKey):
+                block: _Block = (holder, "body", 0)
+            else:
+                inner = arms[-1] if arms else None
+                if inner is None or inner.key.stmt != holder:
+                    raise ViewError(
+                        f"no arm of {display(holder)} holds {display(one.key)}"
+                    )
+                block = (holder, inner.key.part, inner.key.index)
+            self.blocks.setdefault(block, []).append(one.key)
+            self.loops[one.key] = [
+                arm.key.stmt for arm in arms if arm.kind in _LOOP_BODIES
+            ]
+
+    def has(self, stmt: StmtKey, part: str) -> bool:
+        return bool(self.blocks.get((stmt, part, 0)))
+
+    def indices(self, stmt: StmtKey, part: str) -> list[int]:
+        return sorted(
+            index
+            for (holder, one, index) in self.blocks
+            if holder == stmt and one == part
+        )
+
+    def within(self, loop: StmtKey) -> list[StmtKey]:
+        """The statements *loop*'s blocks hold, nested ones too."""
+        return [
+            one.key for one in self.refs if one.key != loop and _inside(one.key, loop)
+        ]
+
+
+def _inside(key: Span, outer: Span) -> bool:
+    return (outer.line, outer.col) <= (key.line, key.col) and (
+        key.end_line,
+        key.end_col,
+    ) <= (
+        outer.end_line,
+        outer.end_col,
+    )
+
+
+class Path:
+    """PATH's Outs of increment (i) over one reader's views (a FlowView and the Sites of the same index, and the
+    stand-ins over the same view)."""
+
+    def __init__(self, view: FlowView, stand_in: StandIn, sites: Sites) -> None:
+        self.view = view
+        self.stand_in = stand_in
+        self.sites = sites
+        self._defs: dict[DefKey, _Def] = {}
+        self._statements: dict[SiteKey, StmtKey] = {}
+        self._writes: dict[DefKey, bool] = {}
+        self._holders: Optional[set[DefKey]] = None
+
+    # --- Outs ---------------------------------------------------------------------------------------------------
+
+    def ways_out(self, body: Body) -> list[Way]:
+        """The fall-off ways of *body*: a def's pass, or one turn of the loop whose StmtKey is given (increment (i):
+        no other kind), in source order of *at*."""
+        def_, region, _loop = self._placed(body)
+        held = self._def(def_)
+        ends = self._ends(held, (region, "body", 0), region)
+        found = []
+        for at in sorted(dict.fromkeys(ends), key=lambda one: (one.line, one.col)):
+            if not self._reached(def_, at):
+                continue
+            must, may = self._callees(held, at, region)
+            found.append(Way(FALL_OFF, at, self._before(def_, at, region), must, may))
+        return found
+
+    def must_show(self, target: StmtKey, body: Optional[Body] = None) -> Shown:
+        """The print sites on every way from *body*'s start (the target's def by default, or one turn of a loop given
+        as its StmtKey) to *target*, *target*'s own part counted as passed (``to_ran``)."""
+        def_, region, _loop = self._placed(
+            body if body is not None else self._def_of(target)
+        )
+        return Shown(self._before(def_, target, region))
+
+    # --- the composition ------------------------------------------------------------------------------------------
+
+    def _placed(self, body: Body) -> tuple[DefKey, Body, Optional[StmtKey]]:
+        """(the def, the region for must_pass / cannot_pass, the loop or None)."""
+        if isinstance(body, DefKey):
+            return body, body, None
+        def_ = self._def_of(body)
+        if self._def(def_).kind.get(body) not in _LOOPS:
+            raise ViewError(f"{display(body)} is not a loop of {display(def_)}")
+        return def_, body, body
+
+    def _def_of(self, stmt: StmtKey) -> DefKey:
+        holder = self.view.parent(stmt)
+        while not isinstance(holder, DefKey):
+            if not isinstance(holder, Span):
+                raise ViewError(f"{display(stmt)} is in no def")
+            holder = self.view.parent(holder)
+        return holder
+
+    def _def(self, def_: DefKey) -> _Def:
+        held = self._defs.get(def_)
+        if held is None:
+            held = self._defs[def_] = _Def(self.view, def_)
+        return held
+
+    def _ends(self, held: _Def, block: _Block, region: Body) -> list[StmtKey]:
+        """The statements a run falls off the end of *block* after (exitkeeps ``_ends``), within *region*."""
+        statements = held.blocks.get(block, [])
+        return self._ends_of(held, statements[-1], region) if statements else []
+
+    def _ends_of(self, held: _Def, stmt: StmtKey, region: Body) -> list[StmtKey]:
+        kind = held.kind[stmt]
+        if kind in _EXITS:
+            return []
+        if kind == "If":
+            sides = self._ends(held, (stmt, "body", 0), region)
+            return sides + (
+                self._ends(held, (stmt, "orelse", 0), region)
+                if held.has(stmt, "orelse")
+                else [stmt]
+            )
+        if kind in _TRIES:
+            if held.has(stmt, "finally"):
+                return self._ends(held, (stmt, "finally", 0), region)
+            part = "orelse" if held.has(stmt, "orelse") else "body"
+            found = self._ends(held, (stmt, part, 0), region)
+            for index in held.indices(stmt, "handler"):
+                found += self._ends(held, (stmt, "handler", index), region)
+            return found
+        if kind in _WITHS:
+            return self._ends(held, (stmt, "body", 0), region)
+        if kind in _LOOPS:
+            breaks = [
+                one.key
+                for one in held.refs
+                if one.stmt_type == "Break" and held.loops[one.key][-1:] == [stmt]
+            ]
+            if held.has(stmt, "orelse"):
+                # under ``while True`` the else runs on no way: its statements are dropped as unreached
+                fall = self._ends(held, (stmt, "orelse", 0), region)
+            elif kind == "While":
+                fall = [stmt] if self._falls_through(held, stmt, region) else []
+            else:
+                # a ``for`` may run out of items before any turn and after each
+                fall = [stmt]
+            return fall + breaks
+        if kind == "Match":
+            found = []
+            for index in held.indices(stmt, "case"):
+                found += self._ends(held, (stmt, "case", index), region)
+            return found + [stmt]
+        return [stmt]
+
+    def _falls_through(self, held: _Def, loop: StmtKey, region: Body) -> bool:
+        """Whether a way leaves the ``while`` *loop* by its test, not by a ``break`` (none does for ``while True``).
+
+        core.reaching writes a ``while`` at the top of each pass and, where its test can be false, on its way out:
+        so a way leaves by the test where the loop's write reaches a point past it and not every such way passes a
+        statement of the loop's own.  The points asked: the def's end; for a turn of a loop, also the ``while``
+        itself, read at its header again in the region's next turn (the write at the top of a pass is placed after
+        the header is read, so a way back to the header that passes none of the loop's own statements left it by its
+        test).  A ``for``'s header is read only before its first turn, so it is not asked for.  Named limit: a turn of
+        a ``for`` core.reaching reads as running exactly once (``range(1)``) has no next turn, and a turn's end is not
+        a point the view answers in increment (i); there, with nothing past the ``for`` reaching the def's end, the
+        header is not counted, where FallOff counts it."""
+        targets: list[Union[StmtKey, Literal["end"]]] = ["end"]
+        if isinstance(region, Span):
+            targets.append(loop)
+        for one in targets:
+            if one == loop:
+                reached = not self.view.cannot_pass(
+                    [loop], loop, region=held.def_, start=loop, to_ran=True
+                )
+            else:
+                reached = not self.view.cannot_pass([loop], one, region=held.def_)
+            if reached and not self.view.must_pass(
+                held.within(loop), one, region=held.def_, start=loop
+            ):
+                return True
+        return False
+
+    def _reached(self, def_: DefKey, stmt: StmtKey) -> bool:
+        """Whether some way from *def_*'s entry reaches *stmt*."""
+        return not self.view.cannot_pass([stmt], stmt, region=def_, to_ran=True)
+
+    def _statement(self, site: SiteKey) -> StmtKey:
+        found = self._statements.get(site)
+        if found is None:
+            found = self._statements[site] = self.view.statement_of(site.span)
+        return found
+
+    def _before(
+        self, def_: DefKey, target: StmtKey, region: Body
+    ) -> tuple[SiteKey, ...]:
+        return tuple(
+            site
+            for site in self.stand_in.prints_of(def_)
+            if self.view.must_pass(
+                [self._statement(site)], target, region=region, to_ran=True
+            )
+        )
+
+    def _callees(
+        self, held: _Def, at: StmtKey, region: Body
+    ) -> tuple[dict[DefKey, tuple[SiteKey, ...]], dict[DefKey, tuple[SiteKey, ...]]]:
+        """(must_calls, may_calls) of the way off *at* (exitkeeps ``_callees_before``).  A call's statement is on a
+        way there where some way from the region's start through it reaches *at*, or where *at* is a loop's header
+        around it (a run falling off after the loop went through its body any number of times: may, never must)."""
+        sites: dict[DefKey, list[SiteKey]] = {}
+        for one in self.sites.calls_from(held.def_):
+            for outcome in one.outcomes:
+                for target in outcome.targets:
+                    listed = sites.setdefault(target.def_, [])
+                    if one.site not in listed:
+                        listed.append(one.site)
+        must: dict[DefKey, tuple[SiteKey, ...]] = {}
+        may: dict[DefKey, tuple[SiteKey, ...]] = {}
+        for callee in sorted(sites, key=lambda key: display(key)):
+            if not self._reaches_write(callee):
+                continue
+            statements = list(
+                dict.fromkeys(self._statement(site) for site in sites[callee])
+            )
+            on_way = {
+                stmt for stmt in statements if self._on_way(held, stmt, at, region)
+            }
+            if not on_way:
+                continue
+            kept = tuple(
+                sorted(
+                    (site for site in sites[callee] if self._statement(site) in on_way),
+                    key=lambda site: (site.span.line, site.span.col, site.kind),
+                )
+            )
+            if self.view.must_pass(statements, at, region=region, to_ran=True):
+                must[callee] = kept
+            else:
+                may[callee] = kept
+        return must, may
+
+    def _on_way(self, held: _Def, stmt: StmtKey, at: StmtKey, region: Body) -> bool:
+        if not self.view.cannot_pass([stmt], at, region=region, to_ran=True):
+            return True
+        if at not in held.loops.get(stmt, []):
+            return False
+        # the loops_around clause: *stmt* reached from the region's start, in the body of the loop *at* heads
+        return not self.view.cannot_pass([stmt], stmt, region=region, to_ran=True)
+
+    def _reaches_write(self, callee: DefKey) -> bool:
+        """Whether *callee* holds a writer arm or a table's write, or reaches one (``closure``)."""
+        found = self._writes.get(callee)
+        if found is None:
+            if self._holders is None:
+                self._holders = self.stand_in.write_holders()
+            holders = self._holders
+            found = callee in holders or any(
+                one in holders for one in self.sites.closure([callee])
+            )
+            self._writes[callee] = found
+        return found
