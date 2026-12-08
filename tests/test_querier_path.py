@@ -1,0 +1,467 @@
+"""PATH, increment (i) (bamboo.querier.path): the fall-off ways and must_show's ``before``, composed from the map's views
+(querier-inc1-design.draft3-1.md).  The fixture's Sites come from the resolver through Builder, as
+test_codemap_view.py builds them; the FlowView reads the same index."""
+
+from __future__ import annotations
+
+import textwrap
+from pathlib import Path as FsPath
+
+import pytest
+
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import view
+from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.keys import DefKey, Module, Span
+from bamboo.codemap.core.view import FlowView, ViewError
+from bamboo.codemap.panda.view import StandIn
+from bamboo.querier.path import FALL_OFF, Path, Shown, Way
+from tests.codemap_roots import FIXTURE, fixture_roots
+
+PACKAGE = "pkg"
+FILE = f"{PACKAGE}/m.py"
+M = Module(FIXTURE, FILE)
+
+_SOURCE = """\
+import logging
+
+log = logging.getLogger(__name__)
+
+
+def write():
+    pass
+
+
+def via():
+    write()
+
+
+def plain():
+    pass
+
+
+def g(c):
+    log.info("g start")
+    via()
+    if c:
+        write()
+        log.info("g in")
+
+
+def h(c):
+    if via():
+        log.info("h in")
+
+
+def lp(items):
+    for one in items:
+        via()
+
+
+def wt():
+    while True:
+        log.info("wt turn")
+        if done():
+            break
+
+
+def we():
+    while True:
+        break
+    else:
+        log.info("we never")
+
+
+def turns(items):
+    log.info("turns before")
+    for one in items:
+        log.info("turns start")
+        if one:
+            via()
+            continue
+        plain()
+
+
+def r(c):
+    if c:
+        return 1
+    log.info("r x")
+    return 2
+
+
+def u():
+    return 1
+    log.info("u dead")
+
+
+def mt(v):
+    match v:
+        case 1:
+            log.info("mt one")
+        case _:
+            pass
+
+
+def both(c):
+    if c:
+        via()
+    else:
+        write()
+        via()
+    log.info("both end")
+
+def tr(c):
+    try:
+        log.info("tr ok")
+    except ValueError:
+        log.info("tr failed")
+
+
+def tf():
+    try:
+        via()
+    finally:
+        log.info("tf done")
+
+
+def te():
+    try:
+        via()
+    except ValueError:
+        pass
+    else:
+        log.info("te else")
+
+
+def wi(f):
+    with f:
+        log.info("wi in")
+
+
+def ww(items, c):
+    for one in items:
+        while c:
+            via()
+
+
+def wwt(items):
+    for one in items:
+        while True:
+            if done():
+                break
+
+
+def dm(c):
+    while True:
+        while c:
+            via()
+
+
+def nb(items):
+    for one in items:
+        log.info("nb turn")
+        while True:
+            via()
+
+
+def wo(items, c):
+    for one in items:
+        while c:
+            via()
+    return 1
+
+
+def wn(items, c):
+    while True:
+        for one in items:
+            while c:
+                via()
+
+
+def w1(c):
+    for one in range(1):
+        while c:
+            via()
+    return 1
+"""
+
+
+def _line(marker: str) -> int:
+    """The line of the first source line holding *marker*."""
+    for number, text in enumerate(_SOURCE.splitlines(), 1):
+        if marker in text:
+            return number
+    raise AssertionError(f"no line holds {marker!r}")
+
+
+def _key(qualname: str) -> DefKey:
+    return DefKey(M, qualname, 0)
+
+
+@pytest.fixture(scope="module")
+def path(tmp_path_factory) -> Path:
+    root = tmp_path_factory.mktemp("fixture") / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(textwrap.dedent(_SOURCE))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: FsPath(root)}), {}))
+    index = calls.index
+    sites = view.Sites(Builder(calls, index).build(), index)
+    flow = FlowView(index)
+    prints = []
+    for _key, record in index.records.items():
+        if record.kind != "function":
+            continue
+        lines = [
+            number
+            for number, text in enumerate(_SOURCE.splitlines(), 1)
+            if "log.info(" in text
+            and record.span.line <= number <= record.span.end_line
+        ]
+        if lines:
+            prints.append((FILE, record.span.line, lines))
+    stand_in = StandIn(flow, prints, branch_lines=[], table_writers=[f"{FILE}::write"])
+    return Path(flow, stand_in, sites)
+
+
+def _ats(ways: list[Way]) -> list[int]:
+    return [way.at.line for way in ways]
+
+
+def _lines(sites) -> list[int]:
+    return [site.span.line for site in sites]
+
+
+def _calls(found) -> dict[str, list[int]]:
+    return {callee.qualname: _lines(sites) for callee, sites in found.items()}
+
+
+def _way(ways: list[Way], line: int) -> Way:
+    return next(way for way in ways if way.at.line == line)
+
+
+def _stmt(path: Path, line: int) -> Span:
+    """The outermost statement starting at *line*."""
+    for key in path.view.index.records:
+        if key.module != M:
+            continue
+        for ref in (
+            path.view.stmts_of(key)
+            if path.view.index.records[key].kind == "function"
+            else ()
+        ):
+            if ref.key.line == line:
+                return ref.key
+    raise AssertionError(f"no statement at {line}")
+
+
+# --- which statements a run falls off after ------------------------------------------------------------------------
+
+
+def test_an_if_with_no_else_is_itself_a_way_and_its_body_s_last_statement_another(path):
+    ways = path.ways_out(_key("g"))
+    assert _ats(ways) == [_line("    if c:"), _line('"g in"')]
+    assert {way.kind for way in ways} == {FALL_OFF}
+
+
+def test_every_way_s_prints_and_the_at_s_own_print_count(path):
+    ways = path.ways_out(_key("g"))
+    off_if = _way(ways, _line("    if c:"))
+    off_body = _way(ways, _line('"g in"'))
+    assert _lines(off_if.before) == [_line('"g start"')]
+    assert _lines(off_body.before) == [_line('"g start"'), _line('"g in"')]
+
+
+def test_callees_into_a_write_must_and_may_and_a_callee_reaching_none_is_left_out(path):
+    ways = path.ways_out(_key("g"))
+    off_if = _way(ways, _line("    if c:"))
+    off_body = _way(ways, _line('"g in"'))
+    start = _line("def g(")
+    # write() in the if's body runs after its header: on no way to the header
+    assert _calls(off_if.must_calls) == {"via": [start + 2]}
+    assert off_if.may_calls == {}
+    assert _calls(off_body.must_calls) == {"via": [start + 2], "write": [start + 4]}
+    assert off_body.may_calls == {}
+    assert "plain" not in _calls(off_body.must_calls) and "plain" not in _calls(
+        off_body.may_calls
+    )
+
+
+def test_a_call_in_the_if_s_test_counts_for_the_if_s_own_way_by_its_header(path):
+    ways = path.ways_out(_key("h"))
+    assert _ats(ways) == [_line("    if via():"), _line('"h in"')]
+    for way in ways:
+        assert _calls(way.must_calls) == {"via": [_line("    if via():")]}
+
+
+def test_a_loop_s_header_at_the_def_s_end_is_a_way_and_its_body_s_calls_are_may_only(
+    path,
+):
+    ways = path.ways_out(_key("lp"))
+    assert _ats(ways) == [_line("def lp(") + 1]
+    (way,) = ways
+    assert way.must_calls == {}
+    assert _calls(way.may_calls) == {"via": [_line("def lp(") + 2]}
+
+
+def test_while_true_falls_off_only_by_its_breaks(path):
+    ways = path.ways_out(_key("wt"))
+    assert _ats(ways) == [_line("            break")]
+    assert _lines(ways[0].before) == [_line('"wt turn"')]
+
+
+def test_while_true_s_else_runs_on_no_way(path):
+    assert _ats(path.ways_out(_key("we"))) == [_line("def we(") + 2]
+
+
+def test_a_turn_of_a_loop_its_prints_from_the_turn_s_start_and_a_call_that_continues_is_on_no_way(
+    path,
+):
+    loop = _stmt(path, _line("def turns(") + 2)
+    ways = path.ways_out(loop)
+    assert _ats(ways) == [_line("        plain()")]
+    (way,) = ways
+    assert _lines(way.before) == [_line('"turns start"')]
+    assert way.must_calls == {} and way.may_calls == {}
+    (whole,) = path.ways_out(_key("turns"))
+    assert whole.at == loop
+    assert _lines(whole.before) == [_line('"turns before"')]
+    assert _calls(whole.may_calls) == {"via": [_line("            via()")]}
+    assert whole.must_calls == {}
+
+
+def test_a_body_ending_in_return_has_no_fall_off_way(path):
+    assert path.ways_out(_key("r")) == []
+
+
+def test_an_unreached_last_statement_is_no_way(path):
+    assert path.ways_out(_key("u")) == []
+
+
+def test_match_each_case_and_the_match_itself(path):
+    start = _line("def mt(")
+    assert _ats(path.ways_out(_key("mt"))) == [start + 1, start + 3, start + 5]
+
+
+def test_a_callee_on_both_sides_is_must_with_the_sites_of_both(path):
+    (way,) = path.ways_out(_key("both"))
+    start = _line("def both(")
+    assert _calls(way.must_calls) == {"via": [start + 2, start + 5]}
+    assert _calls(way.may_calls) == {"write": [start + 4]}
+
+
+def test_a_try_s_body_and_each_handler(path):
+    assert _ats(path.ways_out(_key("tr"))) == [_line('"tr ok"'), _line('"tr failed"')]
+
+
+def test_a_try_s_finally_alone_when_it_has_one(path):
+    (way,) = path.ways_out(_key("tf"))
+    assert way.at.line == _line('"tf done"')
+    assert _lines(way.before) == [_line('"tf done"')]
+
+
+def test_a_try_s_else_in_place_of_its_body(path):
+    start = _line("def te(")
+    assert _ats(path.ways_out(_key("te"))) == [start + 4, start + 6]
+
+
+def test_a_with_s_body(path):
+    assert _ats(path.ways_out(_key("wi"))) == [_line('"wi in"')]
+
+
+def test_a_while_at_a_turn_s_end_falls_through_to_the_next_turn_unless_it_is_while_true(
+    path,
+):
+    start = _line("def ww(")
+    assert _ats(path.ways_out(_key("ww"))) == [start + 1]
+    loop = _stmt(path, start + 1)
+    (way,) = path.ways_out(loop)
+    assert way.at.line == start + 2
+    assert _calls(way.may_calls) == {"via": [start + 3]}
+    start = _line("def wwt(")
+    loop = _stmt(path, start + 1)
+    assert _ats(path.ways_out(loop)) == [start + 4]
+
+
+def test_a_while_alone_in_a_while_true_turn_falls_to_the_next_turn_by_the_outer_header(
+    path,
+):
+    start = _line("def dm(")
+    assert path.ways_out(_key("dm")) == []
+    (way,) = path.ways_out(_stmt(path, start + 1))
+    assert way.at.line == start + 2
+
+
+def test_a_while_true_with_no_break_at_a_turn_s_end_is_no_way(path):
+    start = _line("def nb(")
+    assert path.ways_out(_stmt(path, start + 1)) == []
+
+
+def test_a_while_alone_in_a_turn_falls_to_the_next_turn_with_no_way_to_the_def_s_end(
+    path,
+):
+    for name in ("wo", "wn"):
+        start = _line(f"def {name}(")
+        loop = _stmt(path, start + 1 + (name == "wn"))
+        (way,) = path.ways_out(loop)
+        assert way.at.line == loop.line + 1
+
+
+def test_named_limit_a_turn_of_a_for_run_exactly_once_holding_only_a_while(path):
+    # FallOff counts the while's header here; the view has no turn's end to ask in increment (i)
+    start = _line("def w1(")
+    assert path.ways_out(_stmt(path, start + 1)) == []
+
+
+# --- what increment (i) does not build ------------------------------------------------------------------------------
+
+
+def test_ways_out_returns_fall_off_ways_only(path):
+    for name in (
+        "g",
+        "h",
+        "lp",
+        "wt",
+        "we",
+        "turns",
+        "r",
+        "u",
+        "mt",
+        "both",
+        "tr",
+        "tf",
+        "te",
+        "wi",
+        "ww",
+        "wwt",
+        "dm",
+        "nb",
+        "wo",
+        "wn",
+        "w1",
+    ):
+        assert {way.kind for way in path.ways_out(_key(name))} <= {FALL_OFF}
+
+
+def test_the_fields_not_composed_in_increment_i_are_absent_not_empty(path):
+    way = path.ways_out(_key("g"))[0]
+    for name in ("under", "target_holes"):
+        assert not hasattr(way, name)
+    shown = path.must_show(way.at)
+    assert isinstance(shown, Shown)
+    for name in ("after", "cannot", "cut_at"):
+        assert not hasattr(shown, name)
+
+
+def test_must_show_s_before_is_the_way_s_before(path):
+    for name in ("g", "h", "wt", "both"):
+        for way in path.ways_out(_key(name)):
+            assert path.must_show(way.at).before == way.before
+    loop = _stmt(path, _line("def turns(") + 2)
+    for way in path.ways_out(loop):
+        assert path.must_show(way.at, loop).before == way.before
+
+
+def test_a_body_that_is_not_a_loop_is_refused(path):
+    with pytest.raises(ViewError):
+        path.ways_out(_stmt(path, _line('"g start"')))
