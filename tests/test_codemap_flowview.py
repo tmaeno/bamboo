@@ -365,3 +365,116 @@ def test_stand_in_prints_of_takes_the_expression_call_on_a_shared_line_and_says_
     assert [(site.span.line, site.span.col) for site in sites] == [(2, 13), (3, 10)]
     assert [view.statement_of(site.span).col for site in sites] == [13, 10]
     assert stand_in.ambiguous == {("pkg/m.py", 2)}
+
+
+# --- the dump read (core.view.sites_from_dump) --------------------------------------------------------------------
+
+
+def test_call_sites_and_defs_read_back_from_a_dump_equal_the_build_s(tmp_path):
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.callsites import (
+        Builder,
+        def_json,
+        defs_in_order,
+        site_json,
+    )
+    from tests.codemap_roots import fixture_roots
+
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(
+        textwrap.dedent(
+            """\
+            class Base:
+                def run(self):
+                    self.step()
+
+                def step(self):
+                    pass
+
+            class Child(Base):
+                def step(self):
+                    helper()
+
+            def helper():
+                pass
+
+            def start():
+                Child().run()
+                unknown.step()
+            """
+        )
+    )
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
+    index = calls.index
+    built = Builder(calls, index).build()
+    rows = [site_json(one) for one in built]
+    defs = [def_json(one) for one in defs_in_order(index)]
+    read = view.sites_from_dump(rows, defs, index)
+    assert read.found == built
+    assert [site_json(one) for one in read.found] == rows
+    assert [def_json(view.def_record_from_json(one)) for one in defs] == defs
+    assert {one.scope for one in read.found} == {one.scope for one in built}
+
+
+def test_a_dump_s_definition_the_tree_does_not_hold_is_refused():
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.callsites import def_json
+
+    view_, _ = _view(
+        """\
+        def f():
+            pass
+        """
+    )
+    record = view_.index.records[_def("f")]
+    row = def_json(record)
+    row["name"] = "g"
+    with pytest.raises(view.SourceMismatch):
+        view.sites_from_dump([], [row], view_.index)
+
+
+def test_the_views_are_published_through_core_view_and_panda_view():
+    from bamboo.codemap.core import view
+    from bamboo.codemap.panda import view as panda_view
+    from bamboo.codemap.panda.standin import StandIn
+
+    assert view.FlowView is FlowView
+    assert panda_view.StandIn is StandIn
+
+
+def test_a_tree_s_definition_the_dump_lacks_is_refused_and_an_index_needs_the_defs():
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.callsites import def_json
+
+    view_, _ = _view(
+        """\
+        def f():
+            pass
+
+        def g():
+            pass
+        """
+    )
+    only_f = [def_json(view_.index.records[_def("f")])]
+    with pytest.raises(view.SourceMismatch):
+        view.sites_from_dump([], only_f, view_.index)
+    with pytest.raises(ValueError):
+        view.sites_from_dump([], None, view_.index)
+
+
+def test_an_unregistered_closing_rule_names_panda_view():
+    from bamboo.codemap.core import view
+
+    row = {
+        "site": {"span": {"module": {"corpus": {"system": "test", "distribution": "fixture"}, "path": "pkg/m.py"},
+                          "line": 1, "col": 0, "end_line": 1, "end_col": 3}, "kind": "call"},
+        "scope": {"module_body": {"corpus": {"system": "test", "distribution": "fixture"}, "path": "pkg/m.py"}},
+        "callee": None,
+        "outcomes": [{"for_classes": [], "targets": [], "placing": None, "open": None, "raised": None,
+                      "closed": {"by": "assumption", "name": "no_such_rule_anywhere", "rule": "x"}}],
+    }
+    with pytest.raises(LookupError, match="panda.view"):
+        view.sites_from_dump([row])

@@ -12,12 +12,30 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Iterable,
+    Mapping,
+    Optional,
+    Union,
+    cast,
+)
 
 from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import reach
-from bamboo.codemap.core.callsites import PLACING, CallSite, Outcome, Target
-from bamboo.codemap.core.corpus import DefIndex
+from bamboo.codemap.core.callsites import PLACING, CallSite, Closed, Outcome, Target
+from bamboo.codemap.core.corpus import DefIndex, DefRecord
+from bamboo.codemap.core.flowview import END as END
+from bamboo.codemap.core.flowview import Arm as Arm
+from bamboo.codemap.core.flowview import BindingRef as BindingRef
+from bamboo.codemap.core.flowview import ExitRef as ExitRef
+from bamboo.codemap.core.flowview import FlowView as FlowView
+from bamboo.codemap.core.flowview import StmtRef as StmtRef
+from bamboo.codemap.core.flowview import ViewError as ViewError
+from bamboo.codemap.core.flowview import read_pin as read_pin
 from bamboo.codemap.core.keys import (
     ClassBody,
     DefKey,
@@ -31,6 +49,97 @@ if TYPE_CHECKING:
     from bamboo.codemap.core.models import MapFragment, ReachNode
 
 Scope = Union[DefKey, ModuleBody, ClassBody]
+
+
+class SourceMismatch(ValueError):
+    """A dump's definitions are not those of the pin tree a reader read (spec 8.5's ``source-mismatch``)."""
+
+
+def def_record_from_json(value: Mapping[str, Any]) -> DefRecord:
+    """A dump's ``defs`` row read back (the inverse of :func:`bamboo.codemap.core.callsites.def_json`)."""
+    cls = value.get("cls")
+    return DefRecord(
+        key=cast(DefKey, K.from_json(value["key"], "DefKey")),
+        kind=value["kind"],
+        span=cast(K.Span, K.from_json(value["span"], "Span")),
+        name=value["name"],
+        parent=cast(Scope, K.from_json(value["parent"], "Scope")),
+        cls=cast(DefKey, K.from_json(cls, "DefKey")) if cls is not None else None,
+        accessor=value["accessor"],
+        binding=value["binding"],
+        is_async=bool(value["is_async"]),
+    )
+
+
+def call_site_from_json(value: Mapping[str, Any]) -> CallSite:
+    """A dump's ``call_sites`` row read back (the inverse of :func:`bamboo.codemap.core.callsites.site_json`)."""
+    outcomes = []
+    for one in value["outcomes"]:
+        placing = one.get("placing")
+        closed = one.get("closed")
+        outcomes.append(
+            Outcome(
+                for_classes=tuple(cast(DefKey, K.from_json(cls, "DefKey")) for cls in one.get("for_classes") or []),
+                targets=tuple(
+                    Target(
+                        def_=cast(DefKey, K.from_json(target["def"], "DefKey")),
+                        runs_as=tuple(cast(DefKey, K.from_json(cls, "DefKey")) for cls in target.get("runs_as") or []),
+                        mode=target["mode"],
+                        rule=target.get("rule"),
+                    )
+                    for target in one.get("targets") or []
+                ),
+                placing=placing["reason"] if placing is not None else None,
+                typed=placing.get("typed") if placing is not None else None,
+                closed=_closed_from_json(closed) if closed is not None else None,
+                open=one["open"]["reason"] if one.get("open") is not None else None,
+                raised=one["raised"]["type"] if one.get("raised") is not None else None,
+            )
+        )
+    return CallSite(
+        site=cast(K.SiteKey, K.from_json(value["site"], "SiteKey")),
+        scope=cast(Scope, K.from_json(value["scope"], "Scope")),
+        outcomes=tuple(outcomes),
+        callee=value.get("callee"),
+    )
+
+
+def _closed_from_json(value: Mapping[str, Any]) -> Closed:
+    try:
+        return Closed(value["by"], value["name"], value["rule"])
+    except KeyError as error:
+        raise LookupError(
+            f"a site is closed by the unregistered rule {value.get('name')!r}: a reader of a PanDA dump imports "
+            "bamboo.codemap.panda.view, which registers PanDA's closing rules"
+        ) from error
+
+
+def sites_from_dump(
+    call_sites: Iterable[Mapping[str, Any]],
+    defs: Optional[Iterable[Mapping[str, Any]]] = None,
+    index: Optional[DefIndex] = None,
+) -> "Sites":
+    """Spec 2.3's views over a dump read: its ``call_sites`` read back, with *index* -- the reader's, from the pin tree
+    (:func:`read_pin`).  With *index*, the dump's *defs* are required and checked both ways: each must be the index's
+    record of its key, and the index must hold no key the dump's defs lack; otherwise :class:`SourceMismatch`.  A
+    raise proves the dump and the tree differ; a pass does not prove they are one build's (a body edit that changes
+    calls but no definition passes it): the pin check (``check_pin``), and later spec 8.5's stamp, do that.  A closing
+    rule a site names must be registered first: a reader of a PanDA dump imports :mod:`bamboo.codemap.panda.view`,
+    which registers PanDA's."""
+    if index is not None:
+        if defs is None:
+            raise ValueError("an index is checked against the dump's defs: pass them")
+        seen: set[DefKey] = set()
+        for row in defs:
+            record = def_record_from_json(row)
+            seen.add(record.key)
+            if index.records.get(record.key) != record:
+                raise SourceMismatch(f"{K.display(record.key)}: the dump's definition is not the tree's")
+        extra = set(index.records) - seen
+        if extra:
+            first = min(extra, key=lambda key: (key.module.path, key.qualname, key.ordinal))
+            raise SourceMismatch(f"{len(extra)} definition(s) of the tree are not the dump's, first {K.display(first)}")
+    return Sites([call_site_from_json(row) for row in call_sites], index)
 
 
 class Sites:
