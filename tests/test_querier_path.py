@@ -183,6 +183,26 @@ def w1(c):
         while c:
             via()
     return 1
+
+
+def one():
+    while 1:
+        via()
+
+
+def zero():
+    while 0:
+        via()
+
+
+def false():
+    while False:
+        via()
+
+
+def unread(s):
+    while not s.stop:
+        via()
 """
 
 
@@ -413,6 +433,14 @@ def test_named_limit_a_turn_of_a_for_run_exactly_once_holding_only_a_while(path)
     assert path.ways_out(_stmt(path, start + 1)) == []
 
 
+def test_the_while_shapes_tmaeno_s_answer_rests_on_answer_as_fall_off_does(path):
+    # FallOff's predicate (a truthy Constant test leaves by breaks only), as core.reaching carries it: ``while 1``
+    # has no header way; ``while 0``, ``while False`` and a test the views cannot read count the header
+    assert path.ways_out(_key("one")) == []
+    for name in ("zero", "false", "unread"):
+        assert _ats(path.ways_out(_key(name))) == [_line(f"def {name}(") + 1]
+
+
 # --- what increment (i) does not build ------------------------------------------------------------------------------
 
 
@@ -439,6 +467,10 @@ def test_ways_out_returns_fall_off_ways_only(path):
         "wo",
         "wn",
         "w1",
+        "one",
+        "zero",
+        "false",
+        "unread",
     ):
         assert {way.kind for way in path.ways_out(_key(name))} <= {FALL_OFF}
 
