@@ -518,7 +518,8 @@ def test_handed_modes_from_the_callee(tmp_path):
             threading.Thread(target=lambda: work()).start()
         """,
     )
-    assert _ways(found, 21) == [("work", "thread", None, None)]
+    # A launch (spec v0.23, 2.2): the starter's mode and python:launched, not the table's rule-less thread.
+    assert _ways(found, 21) == [("work", "thread", "python:launched", None)]
     assert _ways(found, 22) == [("work", "inline", None, None)]
     assert _ways(found, 23) == [("work", "callback", None, None)]
     assert _ways(found, 24) == [("work", "callback", "assume:outside-handed-callback", None)]
@@ -1731,6 +1732,72 @@ def test_ways_that_return_different_classes_leave_the_value_open(tmp_path):
     (site,) = _sites_in(found, "iface", _line(files["iface"], "held.mark()"))
     assert [target for outcome in site.outcomes for target in outcome.targets] == []
     assert [outcome.placing for outcome in site.outcomes] == ["receiver-undeclared"]
+
+
+_LAUNCHES = (
+    "import multiprocessing\n"
+    "import threading\n"
+    "from concurrent.futures import ThreadPoolExecutor\n\n"
+    "class ProcessWrapper(multiprocessing.Process):\n"
+    "    def __init__(self, target, args):\n"
+    "        multiprocessing.Process.__init__(self, target=self.wrapped)\n"
+    "        self.target = target\n"
+    "        self.args = args\n\n"
+    "    def wrapped(self):\n"
+    "        proc = multiprocessing.Process(target=self.target, args=self.args)\n"
+    "        proc.start()\n\n"
+    "class ThreadWrapper(threading.Thread):\n"
+    "    def __init__(self, target, args):\n"
+    "        threading.Thread.__init__(self, target=self.wrapped)\n"
+    "        self.target = target\n"
+    "        self.args = args\n\n"
+    "    def wrapped(self):\n"
+    "        thr = threading.Thread(target=self.target, args=self.args)\n"
+    "        thr.start()\n\n"
+    "def work(a, b=1):\n"
+    "    pass\n\n"
+    "def go(argv, opts):\n"
+    "    multiprocessing.Process(target=work, args=(1, 'x'))\n"
+    "    multiprocessing.Process(target=work, args=argv)\n"
+    "    threading.Thread(target=work, kwargs={'a': 2})\n"
+    "    threading.Thread(target=work, kwargs=opts)\n"
+    "    ProcessWrapper(target=work, args=(3,))\n"
+    "    ThreadWrapper(target=work, args=(4,))\n"
+    "    threading.Timer(5, work, args=(5,))\n"
+    "    ThreadPoolExecutor().submit(work, 6)\n"
+)
+
+
+def test_a_launch_s_handed_site_carries_the_starter_s_mode_and_python_launched(tmp_path):
+    # Spec v0.23, 2.2's launch item (tmaeno 2026-12-09, the launch's (A)): a ``target=`` handed site of a construction
+    # that starts a thread or process, by today's Calls.launched rule (target= a definition, no positional argument,
+    # every keyword named), gets the starter's mode and rule python:launched -- Thread thread, Process process, a
+    # class that starts its target its base starter's -- overriding the one-step reading and the handed-modes table
+    # (pin j's JediMaster 117, ProcessWrapper: callback before).  Timer's positional and an executor's submit are no
+    # launch: the table's mode, no rule.
+    _builder, found = _built(tmp_path, m=_LAUNCHES)
+
+    def ways(text: str, kind: str = "handed") -> list[tuple[str, str, object]]:
+        line = _line(_LAUNCHES, text)
+        return sorted(
+            {
+                (target.def_.qualname, target.mode, target.rule)
+                for one in _sites_in(found, "m", line, kind)
+                for outcome in one.outcomes
+                for target in outcome.targets
+            },
+            key=str,
+        )
+
+    launched = "python:launched"
+    assert ways("multiprocessing.Process(target=work, args=(1, 'x'))") == [("work", "process", launched)]
+    assert ways("multiprocessing.Process(target=work, args=argv)") == [("work", "process", launched)]
+    assert ways("threading.Thread(target=work, kwargs={'a': 2})") == [("work", "thread", launched)]
+    assert ways("threading.Thread(target=work, kwargs=opts)") == [("work", "thread", launched)]
+    assert ways("ProcessWrapper(target=work, args=(3,))") == [("work", "process", launched)]
+    assert ways("ThreadWrapper(target=work, args=(4,))") == [("work", "thread", launched)]
+    assert ways("threading.Timer(5, work, args=(5,))") == [("work", "thread", None)]
+    assert ways("ThreadPoolExecutor().submit(work, 6)") == [("work", "thread", None)]
 
 
 _READ_OUTSIDE = {

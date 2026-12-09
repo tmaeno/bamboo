@@ -159,6 +159,10 @@ RULE_CACHE_WRAPPED = "python:functools-cache-runs-the-wrapped"  # stdlib_facts.R
 RULE_DECLARED = "python:attribute-declared-type"  # an attribute mypy narrowed and errs on: its declared type
 RULE_UNREACHABLE = "python:mypy-unreachable"  # a call in code mypy finds unreachable, placed by the source
 RULE_OVERRIDE_HANDED = "python:override-handed"  # an object handed to outside code: its overrides of outside methods
+#: A starter's construction handing a definition by ``target=`` (:meth:`Calls.launched`): its handed site runs the
+#: definition on the thread or process it starts, handed what ``args=`` / ``kwargs=`` say (spec 2.2; tmaeno
+#: 2026-12-09, the launch's (A)).  It overrides the one-step reading and the handed-modes table at that site.
+RULE_LAUNCHED = "python:launched"
 #: A type variable mypy reads as its bound, a Protocol whose methods never run: the classes ``self``'s class binds it
 #: to (Types.declared with the classes ``self`` can be; FactoryBase.getImpl's ``tmpImpl.refresh()``).
 RULE_TYPE_PARAMETER = "python:type-parameter-bound"
@@ -917,6 +921,44 @@ def _keywords_left(call: ast.Call, func: ast.AST) -> ast.Dict:
             key.parent = found  # type: ignore[union-attr]
         _KEYWORDS_LEFT[(call, func)] = found
     return found
+
+
+def launch_call(call: ast.Call) -> Optional[ast.Call]:
+    """The call a construction's ``target=`` gets where the construction is a launch's shape (``Process.run`` calls
+    ``target(*args, **kwargs)``): no positional argument, not an ``__init__`` read off a class, ``target=`` given and
+    every keyword named.  ``args=`` a display hands its items by position, any other value as a ``*`` spread;
+    ``kwargs=`` a display with string keys hands them by name, any other value as a ``**`` spread.  The syntax only:
+    whether the callee is a starter, and ``target=`` a definition, is :meth:`Calls.launched`'s (a handed site's rule
+    :data:`RULE_LAUNCHED` records it).  ``None`` for any other call."""
+    called = call.func
+    if call.args or (isinstance(called, ast.Attribute) and called.attr == "__init__"):
+        return None
+    keywords = {one.arg: one.value for one in call.keywords if one.arg is not None}
+    target = keywords.get("target")
+    if target is None or len(keywords) != len(call.keywords):
+        return None
+    handed, mapping = keywords.get("args"), keywords.get("kwargs")
+    args: list[ast.expr] = (
+        list(handed.elts)
+        if isinstance(handed, (ast.Tuple, ast.List))
+        else [ast.copy_location(ast.Starred(value=handed, ctx=ast.Load()), handed)] if handed is not None else []
+    )
+    named: list[ast.keyword] = []
+    if isinstance(mapping, ast.Dict) and all(
+        isinstance(key, ast.Constant) and isinstance(key.value, str) for key in mapping.keys
+    ):
+        named = [
+            ast.keyword(arg=key.value, value=value)  # type: ignore[union-attr]
+            for key, value in zip(mapping.keys, mapping.values, strict=True)
+        ]
+    elif mapping is not None:
+        named = [ast.keyword(arg=None, value=mapping)]
+    made = ast.Call(func=target, args=args, keywords=named)
+    ast.copy_location(made, call)
+    made.parent = getattr(call, "parent", None)  # type: ignore[attr-defined]
+    setattr(made, LAUNCHED_BY, call)
+    setattr(made, MADE, MADE_OF_VALUE)
+    return made
 
 
 def bind(call: ast.Call, target: Target, on_class: bool = False) -> dict[str, Optional[ast.expr]]:
@@ -2105,38 +2147,14 @@ class Calls:
         return made
 
     def _launch(self, file: str, func: ast.AST, call: ast.Call) -> Optional[ast.Call]:
+        made = launch_call(call)
+        if made is None:
+            return None
         called = call.func
-        if call.args or (isinstance(called, ast.Attribute) and called.attr == "__init__"):
-            return None
-        keywords = {one.arg: one.value for one in call.keywords if one.arg is not None}
-        target = keywords.get("target")
-        if target is None or len(keywords) != len(call.keywords):
-            return None
         if self.types.imported_name(file, called) not in _STARTERS and not self._starts_its_target(file, called):
             return None
-        if not self.named_callables(file, func, target):
+        if not self.named_callables(file, func, made.func):
             return None
-        handed, mapping = keywords.get("args"), keywords.get("kwargs")
-        args: list[ast.expr] = (
-            list(handed.elts)
-            if isinstance(handed, (ast.Tuple, ast.List))
-            else [ast.copy_location(ast.Starred(value=handed, ctx=ast.Load()), handed)] if handed is not None else []
-        )
-        named: list[ast.keyword] = []
-        if isinstance(mapping, ast.Dict) and all(
-            isinstance(key, ast.Constant) and isinstance(key.value, str) for key in mapping.keys
-        ):
-            named = [
-                ast.keyword(arg=key.value, value=value)  # type: ignore[union-attr]
-                for key, value in zip(mapping.keys, mapping.values, strict=True)
-            ]
-        elif mapping is not None:
-            named = [ast.keyword(arg=None, value=mapping)]
-        made = ast.Call(func=target, args=args, keywords=named)
-        ast.copy_location(made, call)
-        made.parent = getattr(call, "parent", None)  # type: ignore[attr-defined]
-        setattr(made, LAUNCHED_BY, call)
-        setattr(made, MADE, MADE_OF_VALUE)
         return made
 
     def _starts_its_target(self, file: str, called: ast.expr) -> bool:

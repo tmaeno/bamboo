@@ -567,12 +567,23 @@ class FlowView:
             found.append(Param(args.kwarg.arg, "var-keyword", None))
         return found
 
-    def arguments_at(self, site: SiteKey, def_: DefKey, via: str = "instance") -> dict[str, Arg]:
+    def arguments_at(
+        self, site: SiteKey, def_: DefKey, via: str = "instance", *, launched: bool = False
+    ) -> dict[str, Arg]:
         """What the call at *site* hands each parameter of *def_*, one of its targets (11.3): as Python binds it,
         *via* the target's (spec v0.22: ``class`` where the method was read off its class, so the first argument goes
         to the first parameter) with the def's own kind -- a plain method, a classmethod, a staticmethod.  Read as
-        today's ``calls.bind`` / ``said`` and its spread readings (``spread_constant``, ``spread_items``)."""
-        call = self._expr(site.span)
+        today's ``calls.bind`` / ``said`` and its spread readings (``spread_constant``, ``spread_items``).
+
+        *launched*: the site is a handed site whose target's rule is ``python:launched`` (spec v0.23, 11.3 "arguments_at
+        at a launch"): bound as if ``target(*args, **kwargs)`` were called at the construction (:func:`calls.launch_call`:
+        ``args=`` a display by position, else a ``*`` spread; ``kwargs=`` a display with string keys by name, else a
+        ``**`` spread), with the handed target's *via*.  The caller derives it from the target's rule
+        (``target.rule == calls.RULE_LAUNCHED``), as *via* from the Target.  At any other handed site, and where the
+        construction is not of a launch's shape (a positional argument, an unnamed keyword), there is no call, and no
+        binding."""
+        node = self._expr(site.span)
+        call: Optional[ast.expr] = self._launch_at(node) if launched and not isinstance(node, ast.Call) else node
         if not isinstance(call, ast.Call):
             raise ViewError(f"no call at {site.span.module.path}:{site.span.line}:{site.span.col}")
         func = self._scope_node(def_)
@@ -611,6 +622,16 @@ class FlowView:
             else:
                 found[name] = Arg(self._span(value), "filled")
         return found
+
+    @staticmethod
+    def _launch_at(value: ast.AST) -> Optional[ast.Call]:
+        """The call a launch makes, for the ``target=`` value *value* of a construction of a launch's shape; ``None``
+        where *value* is no ``target=`` keyword's value, or the construction has another shape."""
+        keyword = getattr(value, "parent", None)
+        construction = getattr(keyword, "parent", None)
+        if not (isinstance(keyword, ast.keyword) and keyword.arg == "target" and isinstance(construction, ast.Call)):
+            return None
+        return _calls.launch_call(construction)
 
     def _in_tree(self, node: ast.AST) -> bool:
         """Whether *node* is an expression of the tree this view reads, not one a reading made up (a spread's item,

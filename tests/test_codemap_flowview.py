@@ -852,3 +852,56 @@ def test_the_value_stand_ins_take_a_binding_s_key_a_walrus_or_a_handler_too():
     assert stand.ruled_out(walrus.stmt, _def("f"), {"sim": None}) is True
     assert stand.params_tested(handler.stmt, _def("f")) == []
     assert stand.ruled_out(handler.stmt, _def("f"), {"sim": None}) is False
+
+
+_LAUNCHES = """\
+import multiprocessing
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+def work(a, b=1):
+    pass
+
+class K:
+    def launcher(self, module):
+        pass
+
+    def start(self):
+        multiprocessing.Process(target=self.launcher, args=("mod",))
+
+def go(argv, opts):
+    multiprocessing.Process(target=work, args=(1, "x"))
+    multiprocessing.Process(target=work, args=argv)
+    threading.Thread(target=work, kwargs={"a": 2})
+    threading.Thread(target=work, kwargs=opts)
+    threading.Timer(5, work, args=(5,))
+    ThreadPoolExecutor().submit(work, 6)
+    multiprocessing.Process(None, target=work)
+"""
+
+
+def test_arguments_at_a_launch_binds_as_if_the_target_were_called_at_the_construction():
+    """Spec v0.23, 11.3 "arguments_at at a launch" (tmaeno 2026-12-09, the launch's (A)): at a handed site whose
+    target's rule is python:launched, ``target(*args, **kwargs)`` as Process.run calls it -- args= a display by
+    position, any other value a ``*`` spread; kwargs= a string-key display by name, any other value a ``**`` spread;
+    the handed target's via (``self.launcher``: self bound).  At a handed site of another shape there is no call."""
+    view, text = _view(_LAUNCHES)
+
+    def bound(line: int, value: str, def_: str) -> dict:
+        span = _span_of_expr(view, text, line, value)
+        answer = view.arguments_at(SiteKey(span, "handed"), _def(def_), "instance", launched=True)
+        return {name: (arg.how, ast.unparse(view._expr(arg.expr)) if arg.expr is not None else None)
+                for name, arg in answer.items()}  # fmt: skip
+
+    assert bound(13, "self.launcher", "K.launcher") == {"module": ("filled", "'mod'")}
+    assert bound(16, "work", "work") == {"a": ("filled", "1"), "b": ("filled", "'x'")}
+    assert bound(17, "work", "work") == {"a": ("spread", None), "b": ("spread", None)}
+    assert bound(18, "work", "work") == {"a": ("filled", "2"), "b": ("default", "1")}
+    assert bound(19, "work", "work") == {"a": ("spread", None), "b": ("spread", None)}
+    # Timer's positional, an executor's submit, a construction with a positional argument (no launch by the rule, even
+    # said launched): no call at the site
+    for line in (20, 21, 22):
+        with pytest.raises(ViewError, match="no call at"):
+            bound(line, "work", "work")
+    with pytest.raises(ViewError, match="no call at"):  # not said to be a launch: as before v0.23
+        view.arguments_at(SiteKey(_span_of_expr(view, text, 16, "work"), "handed"), _def("work"))

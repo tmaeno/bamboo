@@ -376,6 +376,9 @@ PLACING = {
 
 #: A handed value's mode until the receiving callee's table is read (step 4, part 4).
 HANDED_MODE = "callback"
+#: multiprocessing's process base as mypy names it (callfacts.STARTER_TYPES): a class that starts its target and is built
+#: on it runs the target in a process (:meth:`Builder._launch_mode`).
+_PROCESS_BASE = "multiprocessing.process.BaseProcess"
 
 #: The placing codes the Builder gives itself, with their meaning: not a resolver's reason.  An implicit dunder's
 #: receiver declared ``object`` (spec v0.19, 2.1-2.2): any class's object, so its dunder may be any corpus class's.
@@ -1186,9 +1189,13 @@ class Builder:
     def _handed_ways(
         self, file: str, func: Optional[ast.AST], call: ast.Call, value: ast.expr
     ) -> list[tuple[str, Optional[str]]]:
-        """``(mode, rule)`` for each way the callee of *call* runs *value* handed to it (design 5.5): by the table of
-        callees outside the corpus, by what a corpus callee does with its parameter -- one hop -- else ``unread``."""
+        """``(mode, rule)`` for each way the callee of *call* runs *value* handed to it (design 5.5): a launch first
+        (today's :meth:`Calls.launched`: the starter's mode, rule :data:`~calls.RULE_LAUNCHED`; spec 2.2, tmaeno
+        2026-12-09), then by the table of callees outside the corpus, by what a corpus callee does with its parameter --
+        one hop -- else ``unread``."""
         keyword = next((one.arg for one in call.keywords if value is one.value), None)
+        if keyword == "target" and self.calls.launched(file, func, call) is not None:  # type: ignore[arg-type]
+            return [(self._launch_mode(file, func, call), C.RULE_LAUNCHED)]
         outside = self._outside_callee(file, func, call)
         if outside is not None:
             mode = stdlib_facts.handed_mode(outside, keyword)
@@ -1205,6 +1212,22 @@ class Builder:
             if way not in ways:
                 ways.append(way)
         return ways
+
+    def _launch_mode(self, file: str, func: Optional[ast.AST], call: ast.Call) -> str:
+        """Where a launch runs its target: a library starter's own mode (the handed-modes table at ``target=``), else
+        -- a class that starts its target (``ProcessWrapper``) -- ``process`` where ``multiprocessing``'s process base
+        is in its method resolution order, as mypy reads it, and ``thread`` otherwise (a class built on
+        ``threading.Thread``)."""
+        outside = self._outside_callee(file, func, call)
+        mode = stdlib_facts.handed_mode(outside, "target") if outside is not None else None
+        if mode in (stdlib_facts.THREAD, stdlib_facts.PROCESS):
+            return mode  # type: ignore[return-value]
+        declared = self.calls.types.class_named(file, call.func)
+        if declared is not None and any(
+            isinstance(one, OutsideType) and one.fqname == _PROCESS_BASE for one in self.calls.mro_types(declared)
+        ):
+            return stdlib_facts.PROCESS
+        return stdlib_facts.THREAD
 
     def _outside_callee(self, file: str, func: Optional[ast.AST], call: ast.Call) -> Optional[str]:
         """The name mypy gives *call*'s callee where it is outside the corpus: ``module.Class.method`` for a method of
