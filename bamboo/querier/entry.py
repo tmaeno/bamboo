@@ -40,6 +40,12 @@ KIND_CONSTANT = "constant"
 KIND_NAME = "name"
 #: value_of's stop for a parameter's own binding
 STOP_PARAMETER = "parameter"
+#: The site kind of a call (spec 2.1): a route is made of calls, not of a def handed as a value, a decorator or an
+#: implicit dunder (today's Calls.callers lists calls only)
+SITE_CALL = "call"
+#: The target mode of a send (spec 2.4): it hands the handler a request, not the call's arguments, and today's routes
+#: follow calls, not sends
+MODE_REQUEST = "request"
 
 
 @dataclass(frozen=True)
@@ -96,10 +102,13 @@ class Entry:
         return found
 
     def _callers(self, def_: DefKey) -> list[tuple[Any, str, tuple[Any, ...]]]:
-        """Each site placed at *def_* once, with how its call read the callee (the first target's ``via``: one call
-        reads its callee one way) and its open outcomes."""
+        """Each call placed at *def_* once, with how it read the callee (the first target's ``via``: one call reads its
+        callee one way) and its open outcomes.  Only calls (kind ``call``) and not sends (mode ``request``): today's
+        ``Calls.callers``, which a route is made of."""
         seen: dict[Any, tuple[Any, str, tuple[Any, ...]]] = {}
         for site, _outcome, target in self.sites.callers(def_):
+            if site.site.kind != SITE_CALL or target.mode == MODE_REQUEST:
+                continue
             if site.site not in seen:
                 seen[site.site] = (
                     site,
@@ -134,10 +143,10 @@ class Entry:
         return self.view.arguments_at(site.site, def_, self._via(site, def_))
 
     def _via(self, site: Any, def_: DefKey) -> str:
-        for one, _outcome, target in self.sites.callers(def_):
-            if one.site == site.site:
-                return str(target.via)
-        return "instance"
+        return next(
+            (via for one, via, _open in self._callers(def_) if one.site == site.site),
+            "instance",
+        )
 
     def params(self, def_: DefKey) -> set[str]:
         return {param.name for param in self.view.params_of(def_)}
