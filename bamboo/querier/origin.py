@@ -41,7 +41,6 @@ from bamboo.querier.entry import (
     KIND_CONSTANT,
     KIND_NAME,
     Entry,
-    spell,
 )
 
 #: RunHanded.how, the record's spelling (codemap models' HANDED_*)
@@ -241,7 +240,7 @@ class Origin:
     def written(self, name: str, def_: DefKey, sites: Sequence[Any]) -> Handed:
         """What the route *sites* hands *def_*'s *name*, read where it is written (today's _written)."""
         for index, site in enumerate(sites):
-            at = spell(site)
+            at = self.entry.spell(site)
             arg = self.entry.arguments(site, def_).get(name)
             if arg is None or arg.how in (ARG_DEFAULT, ARG_UNKNOWN):
                 default = self._default(def_, name)
