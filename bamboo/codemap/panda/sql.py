@@ -52,6 +52,7 @@ import string
 from typing import (
     TYPE_CHECKING,
     Callable,
+    Iterable,
     Iterator,
     NamedTuple,
     Optional,
@@ -2523,14 +2524,19 @@ def runners() -> dict[str, Runner]:
 
 
 def _corpus_runners(types) -> dict[str, Runner]:
+    trees = (types.tree(file) for file in types.corpus_files())
+    return runners_over(tree for tree in trees if tree is not None)
+
+
+def runners_over(trees: Iterable[ast.AST]) -> dict[str, Runner]:
+    """:func:`runners` read over *trees*: the build's own (:func:`_corpus_runners`), or a reader's, which holds no
+    corpus calls (:func:`bamboo.codemap.panda.view.runner_names`, the database's runner names handed to the sql
+    layer at read time)."""
     from bamboo.codemap.core.calls import own_nodes
 
     # Each function's calls by a name, and whether each runs one of the function's parameters as its statement.
     calling: list[tuple[str, list[tuple[str, bool]]]] = []
-    for file in types.corpus_files():
-        tree = types.tree(file)
-        if tree is None:
-            continue
+    for tree in trees:
         for func in walk(tree):
             if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
