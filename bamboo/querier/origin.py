@@ -37,24 +37,30 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
   call hands it (``arguments_at``); a spread or nothing said stops (today's ``handed_spread``); a default left is
   read in the callee where it is a constant.  A class built (a target ``__init__``) ends as the object.  In the
   callee only the call outcomes for the classes the target runs as (its ``runs_as``) are read, today's narrowing of
-  a call on ``self`` to the object's classes; a read that starts in a def reads every class ``self`` can be there;
+  a call on ``self`` to the object's classes; a read that starts in a def reads every class ``self`` can be there.
+  A way read in the callee is left out where a place of it there is a statement the constants the call alone hands
+  rule out (today's ``_handed_constants`` / ``_places_in`` / ``_ruled_out_in``, the map's ``ruled_out``);
+- a target of an unpacking (``value_of``'s ``unpacked`` stop, spec v0.27): its value read at its steps, as today's
+  ``_returned_at`` reads a return's element.  A display takes its element (``display_element``) one step at a time;
+  a name and a call carry the steps on; a parameter ends the way with the steps left on it (B.9's ``steps``), and a
+  callee's parameter so ended is read on in the caller at those steps, as today's ``_returned_at`` hands its step
+  ``[index]`` out; a starred target (no steps) and any other end with steps left stop ``unpacked``, the steps in
+  *what*;
 - every other expression stops, with its text: an attribute (a ``self`` field waits for Write / FieldFrom), an
-  operator, a subscript, a call outside the corpus (Expr, 7.2).  An unpacking stops: ``value_of`` says
-  ``unpacked`` with no value and no position, so ``display_element`` has nothing to read (raised with the map);
-- a callee already being read as the same classes on the way is a stop ``cycle`` (today's visit key, callee and
-  classes, less the field: no field is followed; no cap, B.15);
+  operator, a subscript, a call outside the corpus (Expr, 7.2);
+- a callee already being read as the same classes and steps on the way is a stop ``cycle`` (today's visit key,
+  callee, classes and index, less the field: no field is followed; no cap, B.15);
 - ``through`` runs in the order the value went: the innermost return first, the call handing a value in last.  The
-  route a record spells is :meth:`Origin.route`.
+  route a record spells is :meth:`Origin.route`: each call by its own first line (ENTRY's spelling), not *at*'s.
 
-Not built (absent, not empty, so no reader takes an empty list for "none"): B.9's ``steps``, ``needs``, ``keyed``,
-``changes`` and ``row_key``; today's ruling out of a callee's ways by the constants a call hands
-(``_handed_constants``), a generator's yields, and a class's fields.  No reader of today's querier switches to these
-(beta).
+Not built (absent, not empty, so no reader takes an empty list for "none"): B.9's attribute steps (``steps`` holds
+item steps only), ``needs``, ``keyed``, ``changes`` and ``row_key``; a generator's yields, and a class's fields.  No
+reader of today's querier switches to these (beta).
 
 Callees: :class:`~bamboo.querier.entry.Entry` (B.8's routes), 8.3's ``bindings_of`` / ``stmts_of`` / ``parent``,
 11.3's ``params_of`` / ``arguments_at`` / ``constant_value`` / ``value_of`` / ``values_along`` / ``returns_of``,
-2.3's ``calls_from`` / ``callers``, and the map's stand-ins ``expr_facts``, ``display_shape``, ``params_tested``,
-``ruled_out`` and ``arms_taken``.  No source is read here (B.15 rule 6).
+2.3's ``calls_from`` / ``callers``, and the map's stand-ins ``expr_facts``, ``display_shape``, ``display_element``,
+``params_tested``, ``ruled_out`` and ``arms_taken``.  No source is read here (B.15 rule 6).
 """
 
 from __future__ import annotations
@@ -62,7 +68,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence, Union
 
-from bamboo.codemap.core.keys import DefKey, SiteKey, Span, StmtKey
+from bamboo.codemap.core.keys import Binding, DefKey, SiteKey, Span, StmtKey
 from bamboo.codemap.core.view import UNSET, ArmsInconsistent, ValueStop, ViewError
 from bamboo.querier.entry import (
     ARG_DEFAULT,
@@ -107,6 +113,11 @@ STOP_OPEN = "open"
 STOP_SPREAD = "handed_spread"
 STOP_EXPRESSION = "expression"
 STOP_UNREACHED = "name-unreached"
+#: value_of's stop for a target of an unpacking (spec v0.27: its value and its steps), and the stop of a way that
+#: ends with an element still to take -- a starred target (no steps), or an end that is no display
+STOP_UNPACKED = "unpacked"
+#: The element places still to take of what a read gives, outer first (value_of's unpacked steps)
+_Steps = tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -158,12 +169,14 @@ class Through:
 class SourceWay:
     """One way a value comes from (B.9's SourceWay, as 7.5 builds it): *end*, *at* the statement it ends at (the
     def's span for a parameter), *chosen* each binding and return that was one of several, *through* each call, in
-    the order the value went."""
+    the order the value went, *steps* the item steps after the end (B.9's steps; 7.5 builds the element places an
+    unpacking leaves on a parameter, read on in the caller by what the call hands it)."""
 
     end: End
     at: Span
     chosen: tuple[StmtKey, ...] = ()
     through: tuple[Through, ...] = ()
+    steps: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -198,8 +211,8 @@ class Origin:
         self.view = entry.view
         self.stand_in = entry.stand_in
         self._types: dict[DefKey, dict[Any, str]] = {}
-        self._returned_by: dict[tuple[DefKey, _Classes], _Read] = {}
-        self._reading: set[tuple[DefKey, _Classes]] = set()
+        self._returned_by: dict[tuple[DefKey, _Classes, _Steps], _Read] = {}
+        self._reading: set[tuple[DefKey, _Classes, _Steps]] = set()
         self._along: dict[StmtKey, dict[Any, Any]] = {}
         self._calls: dict[Any, dict[Span, Any]] = {}
         self._handed: dict[tuple[Any, DefKey, str], Any] = {}
@@ -243,23 +256,44 @@ class Origin:
             for one in way.through
         )
 
-    def _value(self, expr: Span, at: StmtKey, scope: Any, classes: _Classes) -> _Read:
-        """The ways of the value of *expr*, read at the statement *at* in *scope*, run as one of *classes* (all the
-        classes ``self`` can be there where empty)."""
+    def _value(
+        self, expr: Span, at: StmtKey, scope: Any, classes: _Classes, steps: _Steps = ()
+    ) -> _Read:
+        """The ways of the value of *expr* -- of its element at *steps* where some are given --, read at the
+        statement *at* in *scope*, run as one of *classes* (all the classes ``self`` can be there where empty).
+
+        A display with steps left gives its element at the first (``display_element``, one step at a time), read on
+        with the rest; a name and a call carry the steps on; any other end with steps left stops ``unpacked``."""
         facts = self.stand_in.expr_facts(expr)
+        if facts.kind == KIND_DISPLAY and steps:
+            element = self.stand_in.display_element(expr, steps[:1])
+            if element is None:
+                return [], [SourceStop(STOP_UNPACKED, at, _at_steps(facts.text, steps))]
+            return self._value(element, at, scope, classes, steps[1:])
+        if facts.kind == KIND_NAME and facts.name is not None:
+            return self._name(facts.name, at, scope, classes, steps)
+        call = (
+            self._call_at(expr, scope)
+            if facts.kind not in (KIND_CONSTANT, KIND_DISPLAY)
+            else None
+        )
+        if call is not None:
+            return self._called(call, at, scope, classes, steps)
+        if steps:
+            return [], [SourceStop(STOP_UNPACKED, at, _at_steps(facts.text, steps))]
         if facts.kind == KIND_CONSTANT:
             return [SourceWay(End(END_CONSTANT, expr), at)], []
         if facts.kind == KIND_DISPLAY:
             return [SourceWay(End(END_DISPLAY, expr), at)], []
-        if facts.kind == KIND_NAME and facts.name is not None:
-            return self._name(facts.name, at, scope, classes)
-        call = self._call_at(expr, scope)
-        if call is not None:
-            return self._called(call, at, scope, classes)
         return [], [SourceStop(STOP_EXPRESSION, at, facts.text)]
 
-    def _name(self, name: str, at: StmtKey, scope: Any, classes: _Classes) -> _Read:
-        """Each write of *name* reaching *at* (values_along with no arm), read on."""
+    def _name(
+        self, name: str, at: StmtKey, scope: Any, classes: _Classes, steps: _Steps = ()
+    ) -> _Read:
+        """Each write of *name* reaching *at* (values_along with no arm), read on at *steps*.  A target of an
+        unpacking is read as its element: value_of's value at value_of's steps, then *steps* (spec v0.27); a starred
+        one (no steps) stops ``unpacked``.  A parameter ends a way with the steps left on it, read on in the caller
+        by what the call hands it (B.9's steps)."""
         try:
             along = self._along.get(at)
             if along is None:
@@ -275,22 +309,34 @@ class Origin:
         for one in reached:
             write = one.write.stmt if hasattr(one.write, "stmt") else one.write
             chosen = (write,) if several else ()
+            value, more = one.value, steps
+            if one.stop == STOP_UNPACKED and isinstance(one.write, Binding):
+                unpacked = self.view.value_of(one.write)
+                if isinstance(unpacked, ValueStop) and unpacked.steps is not None:
+                    value, more = unpacked.value, unpacked.steps + steps
             if one.stop == STOP_PARAMETER:
                 ways.append(
-                    SourceWay(End(END_PARAMETER, None, scope, name), write, chosen)
+                    SourceWay(
+                        End(END_PARAMETER, None, scope, name), write, chosen, (), steps
+                    )
                 )
-            elif one.stop or one.value is None:
+            elif value is None or (one.stop and value is one.value):
                 stops.append(SourceStop(one.stop or STOP_UNREACHED, write, name))
             else:
-                inner_ways, inner_stops = self._value(one.value, write, scope, classes)
+                inner_ways, inner_stops = self._value(
+                    value, write, scope, classes, more
+                )
                 ways += [_onto(way, chosen, ()) for way in inner_ways]
                 stops += inner_stops
         return ways, stops
 
-    def _called(self, call: Any, at: StmtKey, scope: Any, classes: _Classes) -> _Read:
+    def _called(
+        self, call: Any, at: StmtKey, scope: Any, classes: _Classes, steps: _Steps = ()
+    ) -> _Read:
         """The ways of what the call site *call* (in *scope*, its statement *at*, run as one of *classes*) returns,
-        each target's returns read in the callee as the classes it runs as, a parameter end read on in the caller.
-        Only the outcomes for *classes* are read (all of them where *classes* is empty)."""
+        at *steps*: each target's returns read in the callee as the classes it runs as, a parameter end read on in
+        the caller.  Only the outcomes for *classes* are read (all of them where *classes* is empty).  An object
+        built with steps left stops ``unpacked``."""
         ways: list[SourceWay] = []
         stops: list[SourceStop] = []
         outcomes = [
@@ -310,9 +356,15 @@ class Origin:
             callee = target.def_
             here = Through(at, callee, site=call)
             if callee.qualname.rsplit(".", 1)[-1] == "__init__":
+                if steps:
+                    text = self.stand_in.expr_facts(call.site.span).text
+                    stops.append(
+                        SourceStop(STOP_UNPACKED, at, _at_steps(text, steps), (here,))
+                    )
+                    continue
                 ways.append(SourceWay(End(END_OBJECT, call.site.span), at, (), (here,)))
                 continue
-            inner_ways, inner_stops = self._returned(callee, target.runs_as)
+            inner_ways, inner_stops = self._returned(callee, target.runs_as, steps)
             inner_ways = [
                 way
                 for way in inner_ways
@@ -335,6 +387,7 @@ class Origin:
                         at,
                         scope,
                         classes,
+                        way.steps,
                     )
                     ways += [
                         _onto(one, way.chosen, way.through + (here,))
@@ -347,11 +400,12 @@ class Origin:
                     ways.append(_onto(way, (), (here,)))
         return ways, stops
 
-    def _returned(self, callee: DefKey, classes: _Classes) -> _Read:
+    def _returned(self, callee: DefKey, classes: _Classes, steps: _Steps = ()) -> _Read:
         """The ways of what *callee* returns run as one of *classes*, read in it: each return statement's value (one
-        of several on *chosen*), cached per (callee, classes), today's visit key less the field (the rebuild follows
-        no field); a visit read again while it is being read is a stop ``cycle``."""
-        key = (callee, classes)
+        of several on *chosen*), its element at *steps* where some are given (today's ``_returned_at``), cached per
+        (callee, classes, steps), today's visit key less the field (the rebuild follows no field); a visit read
+        again while it is being read is a stop ``cycle``."""
+        key = (callee, classes, steps)
         cached = self._returned_by.get(key)
         if cached is not None:
             return cached
@@ -369,11 +423,16 @@ class Origin:
             several = len(returns) > 1
             for one in returns:
                 chosen = (one.at,) if several else ()
+                if one.value is None and steps:
+                    stops.append(
+                        SourceStop(STOP_UNPACKED, one.at, _at_steps("None", steps))
+                    )
+                    continue
                 if one.value is None:
                     ways.append(SourceWay(End(END_CONSTANT, None), one.at, chosen))
                     continue
                 inner_ways, inner_stops = self._value(
-                    one.value, one.at, callee, classes
+                    one.value, one.at, callee, classes, steps
                 )
                 ways += [_onto(way, chosen, ()) for way in inner_ways]
                 stops += inner_stops
@@ -393,9 +452,10 @@ class Origin:
         at: StmtKey,
         scope: Any,
         classes: _Classes,
+        steps: _Steps = (),
     ) -> _Read:
-        """The ways of what the call site *call* hands *callee*'s *parameter*, read in the caller (a default left, in
-        the callee, where it is a constant)."""
+        """The ways of what the call site *call* hands *callee*'s *parameter*, at *steps*, read in the caller (a
+        default left, in the callee, where it is a constant)."""
         try:
             arg = self.view.arguments_at(call.site, callee, via, launched=launched).get(
                 parameter
@@ -406,11 +466,11 @@ class Origin:
             return [], [SourceStop(STOP_SPREAD, at, parameter)]
         if arg.how == ARG_DEFAULT:
             if self.stand_in.expr_facts(arg.expr).kind == KIND_CONSTANT:
-                return [SourceWay(End(END_CONSTANT, arg.expr), at)], []
+                return self._value(arg.expr, at, scope, classes, steps)
             return [], [
                 SourceStop(STOP_EXPRESSION, at, self.stand_in.expr_facts(arg.expr).text)
             ]
-        return self._value(arg.expr, at, scope, classes)
+        return self._value(arg.expr, at, scope, classes, steps)
 
     def _ruled_out_in(
         self, places: Sequence[StmtKey], call: Any, callee: DefKey
@@ -723,6 +783,11 @@ class Origin:
         return value is UNSET
 
 
+def _at_steps(text: str, steps: _Steps) -> str:
+    """*text* with the element places still to take, as a stop's *what*: ``pair()[0]``."""
+    return text + "".join(f"[{one}]" for one in steps)
+
+
 def _places_in(read: Union[SourceWay, SourceStop]) -> list[StmtKey]:
     """Each place *read*, read in a callee, passes in it, as far as it says (today's ``_places_in``): the call on its
     way it came out of, else where it ends there (a parameter's end has none); and each binding or return of
@@ -741,7 +806,9 @@ def _onto(
     way: SourceWay, chosen: tuple[StmtKey, ...], through: tuple[Through, ...]
 ) -> SourceWay:
     """*way* read on outward: *chosen* after its own, *through* after its own (the order the value went)."""
-    return SourceWay(way.end, way.at, way.chosen + chosen, way.through + through)
+    return SourceWay(
+        way.end, way.at, way.chosen + chosen, way.through + through, way.steps
+    )
 
 
 def _stop_onto(stop: SourceStop, through: tuple[Through, ...]) -> SourceStop:
