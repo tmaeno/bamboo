@@ -8,6 +8,7 @@ route_constant / bound_again / bound_on_route) read on the fixture, except value
 from __future__ import annotations
 
 import textwrap
+from dataclasses import replace
 from pathlib import Path as FsPath
 
 import pytest
@@ -66,6 +67,14 @@ def outer():
 def rebinding(flag):
     flag = not flag
     target(flag)  # @REBINDING
+
+
+def keep(fn):
+    return fn
+
+
+def hands_it():
+    keep(target)  # @HANDED
 
 
 def nobody(flag):
@@ -217,6 +226,59 @@ def test_routes_into_a_def_end_at_the_first_caller_not_forwarding(
         (_at("NOBODY"),),  # a forwarder no call reaches ends the route itself
         (_at("RUN"), _at("VIA")),  # a method call, self bound
         (_at("MODULE"),),  # the module's own body: no parameters
+    }
+
+
+def test_a_def_handed_as_a_value_is_no_call_into_it(origin: Origin) -> None:
+    # keep(target) hands target as a value: Sites places a "handed" site at it, which a route does not take (today's
+    # Calls.callers lists calls only).  arguments_at would raise there: it is no call of target.
+    def_ = _def("target")
+    line = _line("HANDED")
+    handed = [
+        site
+        for site, _outcome, _target in origin.entry.sites.callers(def_)
+        if site.site.span.line == line
+    ]
+    assert handed and {site.site.kind for site in handed} == {"handed"}
+    assert all(
+        _at("HANDED") not in chain.spelled for chain in origin.entry.routes(def_)
+    )
+
+
+class _WithSend:
+    """Sites with one more target at *to*: a call into another def, read as a send (mode request) to *to*."""
+
+    def __init__(self, sites, to: DefKey, send) -> None:
+        self.sites, self.to, self.send = sites, to, send
+
+    def callers(self, def_):
+        found = list(self.sites.callers(def_))
+        if def_ == self.to:
+            site, outcome, target = self.send
+            found.append(
+                (
+                    site,
+                    outcome,
+                    replace(target, def_=def_, mode="request", rule="test:sent"),
+                )
+            )
+        return found
+
+
+def test_a_send_is_no_call_into_its_handler(origin: Origin) -> None:
+    # A send hands its handler a request, not the call's arguments; today's routes follow calls, not sends.  So a
+    # target of mode request at the def is no route, and the def's routes are as without it.
+    def_ = _def("target")
+    send = next(
+        one
+        for one in origin.entry.sites.callers(_def("target2"))
+        if one[0].site.span.line == _line("C2_SIM")
+    )
+    entry = Entry(
+        origin.view, _WithSend(origin.entry.sites, def_, send), origin.stand_in
+    )
+    assert {c.spelled for c in entry.routes(def_)} == {
+        c.spelled for c in origin.entry.routes(def_)
     }
 
 
