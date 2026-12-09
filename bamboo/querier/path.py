@@ -13,12 +13,18 @@ this module: it is checked by its tests, level 1 against every FallOff record, a
   absent, not empty, so that no reader takes an empty list for "none".
 - :meth:`Path.must_show` returns ``before`` only; ``after``, ``cannot`` and ``cut_at`` are absent for the same reason.
 
+Increment 7.5 (querier-inc75-design.draft3.md, tmaeno 2026-12-09) adds :meth:`Path.must_prints`: the prints an SQL
+arm's statement has on every way to the runs of the statements it feeds, today's ``panda/mustprints.py``
+``_on_the_way`` over the sql layer's ``runs_fed_by``.  No reader of today's querier switches to it (beta).
+
 Callees (B.18.1 and the map's stand-ins, map_design.md 2b): the 8.3 views and 11.3's must_pass / cannot_pass
 (:class:`~bamboo.codemap.core.view.FlowView`), 2.3's calls_from and closure (:class:`~bamboo.codemap.core.view.Sites`),
-and :class:`~bamboo.codemap.panda.view.StandIn`'s prints_of and write_holders, imported from the published modules
-only (spec 0.7).  No source is read here (B.15 rule 6): every statement's kind, block and arm comes from the views,
-and whether a ``while``'s header falls through (it does not for ``while True``) is asked of must_pass / cannot_pass,
-as core.reaching reads the loop (tmaeno's "change it", draft 3.1 section 3).
+and :class:`~bamboo.codemap.panda.view.StandIn`'s prints_of and write_holders; for must_prints, the sql
+layer's ``runs_fed_by`` (B.18.1's sql line, draft 3.11) and the panda layer's ``runner_names`` (the map's design
+1b, read at read time); imported from the published modules only (spec 0.7).  No source is read here (B.15
+rule 6): every statement's kind, block and arm comes from the views, and whether a ``while``'s header falls through
+(it does not for ``while True``) is asked of must_pass / cannot_pass, as core.reaching reads the loop (tmaeno's
+"change it", draft 3.1 section 3).
 
 Every must_pass / cannot_pass call about the way's statement passes ``to_ran=True``: a run falling off after a
 statement ran it, so its own part counts (a simple statement whole, a compound one by its header, as reaching places
@@ -35,11 +41,12 @@ each handler, or its ``finally``, a ``with``'s body, a loop's own ``break`` stat
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Mapping, Optional, Union
+from typing import Collection, Literal, Mapping, Optional, Union
 
 from bamboo.codemap.core.keys import DefKey, SiteKey, Span, StmtKey, display
 from bamboo.codemap.core.view import FlowView, Sites, StmtRef, ViewError
-from bamboo.codemap.panda.view import StandIn
+from bamboo.codemap.panda.view import StandIn, runner_names
+from bamboo.codemap.sql.view import runs_fed_by
 
 #: :attr:`Way.kind` of a way off the end of a body.  The only kind :meth:`Path.ways_out` returns in increment (i).
 FALL_OFF = "fall-off"
@@ -143,6 +150,7 @@ class Path:
         self.sites = sites
         self._defs: dict[DefKey, _Def] = {}
         self._statements: dict[SiteKey, StmtKey] = {}
+        self._runners: Optional[frozenset[str]] = None
         self._writes: dict[DefKey, bool] = {}
         self._holders: Optional[set[DefKey]] = None
 
@@ -169,6 +177,51 @@ class Path:
             body if body is not None else self._def_of(target)
         )
         return Shown(self._before(def_, target, region))
+
+    def must_prints(
+        self, fed: StmtKey, runners: Optional[Collection[str]] = None
+    ) -> tuple[SiteKey, ...]:
+        """The print sites of an SQL arm's statement *fed* (today's ``site.statement``): ``must_show(fed).before``,
+        and each print on every way from *fed* to every run of the statements its arm feeds (today's
+        ``_on_the_way``), in ``prints_of`` order.
+
+        The arm is the innermost one holding *fed* (``arms_of``), as ``runs_fed_by`` takes it; *runners* are the
+        names it reads a run by: by default the corpus's own, the panda layer's ``runner_names`` over the view's index
+        (the DB-API's and each function running a parameter as its statement; the querier holds none of them,
+        B.18.1).  A run by a name not among them is not found, and a print the way to it avoids would be kept (the
+        auditor's R89): an explicit set is for a fixture's own runner, not the DB-API's alone.  A run is
+        kept where it is not *fed* itself and some way from *fed* reaches it (reaching with no killers, in FlowView's
+        form: core.reaching takes AST nodes, which the querier does not hold).  With no run kept -- *fed* in no arm,
+        an arm feeding no statement, or none of its runs reached -- the answer is ``before`` alone, as today's ``if
+        not runs: return []``.  A print is on every way to a run where ``must_pass([print], to=run, start=fed)``:
+        *start* given as a statement is not itself passed, so the ways start after *fed* runs."""
+        def_ = self._def_of(fed)
+        before = set(self._before(def_, fed, def_))
+        runs: list[StmtKey] = []
+        arms = self.view.arms_of(fed)
+        if arms:
+            if runners is None:
+                if self._runners is None:
+                    self._runners = runner_names(self.view.index)
+                runners = self._runners
+            for site in runs_fed_by(self.view, arms[-1].key, runners):
+                run = self._statement(site)
+                if run == fed or run in runs:
+                    continue
+                if not self.view.cannot_pass([run], run, start=fed, to_ran=True):
+                    runs.append(run)
+        return tuple(
+            site
+            for site in self.stand_in.prints_of(def_)
+            if site in before
+            or (
+                runs
+                and all(
+                    self.view.must_pass([self._statement(site)], to=run, start=fed)
+                    for run in runs
+                )
+            )
+        )
 
     # --- the composition ------------------------------------------------------------------------------------------
 
