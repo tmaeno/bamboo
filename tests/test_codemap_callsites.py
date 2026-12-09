@@ -1602,7 +1602,10 @@ def test_a_call_over_the_pipe_crosses_a_process(tmp_path):
     # The auditor's A51 condition, carried to 9b-9d's design (tmaeno 2026-12-06 D1 as recommended): the call runs in the
     # child process, so it is not inline, and a field the callee sets on an object handed across (task.status) does
     # not reach the caller's values afterwards.  The second clause is asserted here when 9b-9d's value view exists;
-    # no reader states it before (Calls.writes reads a method's own object).
+    # no reader states it before (Calls.writes reads a method's own object).  9b-9d input (the auditor's Q254): a
+    # receiver of several classes labels its placing with one rule, chosen by spelling -- `JediTaskBufferInterface |
+    # JediTaskBuffer` on pin j reads panda:forwarded-in-process though one class crosses the pipe; whether a call crosses
+    # it is Placed.piped, never the label.
     assert all(one.mode != "inline" for one in _piped(tmp_path))
 
 
@@ -1628,6 +1631,106 @@ def test_a_field_the_callee_sets_across_the_pipe_stays_out_of_the_caller_s_value
         Module(CORPUS, f"{PACKAGE}/iface.py"), read.lineno, read.col_offset, read.end_lineno, read.end_col_offset
     )
     assert "'read'" not in [str(one) for one in values_along(span)]
+
+
+def _pipe_or_in_process(returned: str) -> dict[str, str]:
+    """Pin j's shape (ContentsFeeder 157): a receiver that is the pipe proxy or the JEDI task buffer, which reaches
+    DBProxy in-process through TaskBuffer's TYPE_CHECKING base.  *returned*: what JediTaskBuffer's own getTask returns,
+    or "" where it defines none and DBProxy's is reached on both ways."""
+    own = (
+        f"    def getTask(self, task_id: int) -> tuple[bool, {returned}]:  # type: ignore[override]\n"
+        f"        return True, {returned}()\n"
+        if returned
+        else "    pass\n"
+    )
+    return {
+        "proxy": (
+            "class Task:\n"
+            "    def mark(self) -> None:\n"
+            "        pass\n\n"
+            "class Other:\n"
+            "    def mark(self) -> None:\n"
+            "        pass\n\n"
+            "class DBProxy:\n"
+            "    def getTask(self, task_id: int) -> tuple[bool, Task]:\n"
+            "        return True, Task()\n"
+        ),
+        "buf": (
+            "from typing import TYPE_CHECKING, Any\n\n"
+            "from pkg.proxy import DBProxy, Other\n\n"
+            "if TYPE_CHECKING:\n"
+            "    _DBProxyAPI = DBProxy\n"
+            "else:\n"
+            "    _DBProxyAPI = object\n\n"
+            "class TaskBuffer(_DBProxyAPI):\n"
+            "    if not TYPE_CHECKING:\n"
+            "        def __getattr__(self, name: str) -> Any:\n"
+            "            return getattr(DBProxy(), name)\n\n"
+            "class JediTaskBuffer(TaskBuffer):\n" + own
+        ),
+        "iface": (
+            "from typing import TYPE_CHECKING, Any\n\n"
+            "from pkg.buf import JediTaskBuffer, TaskBuffer\n\n"
+            "if TYPE_CHECKING:\n"
+            "    _Proxied: Any = JediTaskBuffer\n"
+            "else:\n"
+            "    _Proxied = object\n\n"
+            "class JediTaskBufferInterface(_Proxied):\n"
+            "    def __getattr__(self, name):\n"
+            "        return None\n\n"
+            "def go(\n"
+            "    iface: 'JediTaskBufferInterface | JediTaskBuffer', buf: 'JediTaskBufferInterface | TaskBuffer'\n"
+            ") -> None:\n"
+            "    ok, task = iface.getTask(1)\n"
+            "    task.mark()\n"
+            "    ok, held = buf.getTask(1)\n"
+            "    held.mark()\n"
+        ),
+    }
+
+
+def _marked(found, files: dict[str, str], text: str) -> list[tuple[str, str | None]]:
+    (site,) = _sites_in(found, "iface", _line(files["iface"], text))
+    return [(target.def_.qualname, target.rule) for outcome in site.outcomes for target in outcome.targets]
+
+
+def test_a_receiver_of_the_pipe_or_in_process_reads_what_the_pipe_hands_back(tmp_path):
+    # The auditor's Q254 ((c1) on pin j, fix (A)): JediTaskBufferInterface crosses the pipe, JediTaskBuffer forwards to
+    # DBProxy in-process; the placing is labelled panda:forwarded-in-process (min by spelling), and the value it
+    # returns was left open.  Each class alone places task.mark (the next test); the two together must too.
+    files = _pipe_or_in_process("")
+    _builder, found = _built(tmp_path, **files)
+    (call,) = _sites_in(found, "iface", _line(files["iface"], "ok, task = iface.getTask(1)"))
+    assert [target.def_.qualname for outcome in call.outcomes for target in outcome.targets] == ["DBProxy.getTask"]
+    assert _marked(found, files, "task.mark()") == [("Task.mark", "panda:jedi-taskbuffer-pipe")]
+
+
+@pytest.mark.parametrize(
+    ("kind", "rule"), [("JediTaskBufferInterface", "panda:jedi-taskbuffer-pipe"), ("JediTaskBuffer", None)]
+)
+def test_each_class_alone_places_what_its_call_returns(tmp_path, kind, rule):
+    # The pipe proxy alone: the pipe's reading; JediTaskBuffer alone: mypy's types through the TYPE_CHECKING base.
+    files = _pipe_or_in_process("")
+    files["iface"] = files["iface"].replace("'JediTaskBufferInterface | JediTaskBuffer'", kind)
+    _builder, found = _built(tmp_path, **files)
+    assert _marked(found, files, "task.mark()") == [("Task.mark", rule)]
+
+
+def test_ways_that_return_different_classes_leave_the_value_open(tmp_path):
+    # The safe answer, locked (the auditor's Q255): where the pipe's way and the in-process way find different
+    # definitions (JediTaskBuffer.getTask -> Other, DBProxy.getTask -> Task), Types.declared names no class (its
+    # receiver of several classes must find one definition), so the value is not typed by one way alone; a union of
+    # the two would widen declared for every such receiver, a new reading (0 such placings on pin j).
+    files = _pipe_or_in_process("Other")
+    _builder, found = _built(tmp_path, **files)
+    (call,) = _sites_in(found, "iface", _line(files["iface"], "ok, held = buf.getTask(1)"))
+    assert sorted(target.def_.qualname for outcome in call.outcomes for target in outcome.targets) == [
+        "DBProxy.getTask",
+        "JediTaskBuffer.getTask",
+    ]
+    (site,) = _sites_in(found, "iface", _line(files["iface"], "held.mark()"))
+    assert [target for outcome in site.outcomes for target in outcome.targets] == []
+    assert [outcome.placing for outcome in site.outcomes] == ["receiver-undeclared"]
 
 
 _READ_OUTSIDE = {

@@ -451,6 +451,12 @@ class Placed(NamedTuple):
     #: Why mypy names no class of the receiver (or no definition of a name called): :class:`types_mypy.Unknown`'s
     #: reason, where the placing says the receiver is undeclared.
     typed: str = ""
+    #: Some class of the receiver has the call cross the pipe (:data:`RULE_PIPE`) where *rule* names another: a
+    #: receiver of several classes keeps one rule as its label (:meth:`Calls._method_of_any`), and
+    #: ``JediTaskBufferInterface | JediTaskBuffer`` on a pin where JediTaskBuffer forwards in-process is labelled
+    #: :data:`RULE_FORWARDED_IN_PROCESS`.  What the pipe hands back is read by this, not by the label
+    #: (:meth:`Calls._pipe_bound`; the auditor's Q254, ContentsFeeder 157 on pin j).
+    piped: bool = False
 
     @property
     def returns_none(self) -> bool:
@@ -1755,7 +1761,8 @@ class Calls:
 
     def _pipe_bound(self, file: str, func: ast.AST, name: str, depth: int) -> bool:
         """Whether *name* in *func* is bound -- assigned, unpacked, or a loop's element -- to what a call the pipe rule
-        places returns, or to a name so bound (two hops at most)."""
+        places returns, or to a name so bound (two hops at most).  A call placed over the pipe for some class of its
+        receiver counts, whichever rule its placing is labelled with (:attr:`Placed.piped`)."""
         for node in own_nodes(func):
             if isinstance(node, ast.Assign) and any(_binds(target, name) for target in node.targets):
                 value: Optional[ast.expr] = node.value
@@ -1766,7 +1773,8 @@ class Calls:
             if isinstance(value, ast.Call) and id(value) not in self._piping:
                 self._piping.add(id(value))
                 try:
-                    if self.callees(file, func, value).rule == RULE_PIPE:
+                    placed = self.callees(file, func, value)
+                    if placed.rule == RULE_PIPE or placed.piped:
                         return True
                 finally:
                     self._piping.discard(id(value))
@@ -2006,9 +2014,11 @@ class Calls:
         if len(rules) > 1:
             self.typed_report["rules-mixed"] += 1
         targets = _grouped(found_for)
-        rule = min(rules) if rules else ""
+        rule = min(rules) if rules else ""  # a label only: whether the call crosses the pipe is *piped*
         if targets:
-            return Placed(targets, UNPLACED_OPEN if opened or forwarded or outside else "", rule=rule)
+            return Placed(
+                targets, UNPLACED_OPEN if opened or forwarded or outside else "", rule=rule, piped=RULE_PIPE in rules
+            )
         for reason in _FORWARDING:
             if reason in forwarded:
                 return Placed((), reason)
