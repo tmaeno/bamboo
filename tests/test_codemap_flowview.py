@@ -1230,6 +1230,88 @@ def test_a_root_handed_to_a_call_changes_only_the_keys_the_hand_in_says():
     ]
 
 
+_SHAPED = """\
+def f(a, b, flows, other):
+    var_map = {":status": a, ":w_x": b}
+    for flow in flows:
+        tmp_key = f":w_{flow}"
+        var_map[tmp_key] = flow
+    point = 1
+    either = ":status" if other else ":x"
+    var_map[either] = 2
+    point = 2
+    exact = ":w_x"
+    var_map[exact] = 3
+    point = 3
+"""
+
+
+def test_a_computed_key_bound_to_an_f_string_cannot_select_a_key_outside_its_prefix():
+    """Rule 2's precision (the auditor's Q326 2): ``tmp_key = f":w_{flow}"`` selects only keys starting ``:w_`` --
+    ``:status`` keeps its one write, ``:w_x`` meets the selection."""
+    view, text = _view(_SHAPED)
+    (status,) = _chain_at(view, text, 6, "var_map", ":status")
+    assert status.stop == "" and status.selected_by is None
+    assert sorted(one.selected_by is not None for one in _chain_at(view, text, 6, "var_map", ":w_x")) == [False, True]
+
+
+def test_a_computed_key_bound_to_a_conditional_value_may_select_any_key():
+    """``either = ":status" if other else ":x"``: one binding whose value is no constant and no f-string."""
+    view, text = _view(_SHAPED)
+    assert sum(one.selected_by is not None for one in _chain_at(view, text, 9, "var_map", ":status")) == 1
+
+
+_SHAPED_MORE = """\
+def f(a, b, c, d, e, g, x, flows):
+    var_map = {":status": a, ":w_a": b, ":neg_a": c, ":a_b": d, ":a__b": e}
+    k = ":w_a"
+    if g:
+        k = f":w_{x}"
+    var_map[k] = 1
+    point = 1
+    for flow in flows:
+        var_map[f":neg_{flow}"] = 2
+    point = 2
+    for flow in flows:
+        var_map[f":a_{flow}_b"] = 3
+    point = 3
+"""
+
+
+def _selected_lines(view, text, line, key):
+    return sorted(one.write.line for one in _chain_at(view, text, line, "var_map", key) if one.selected_by)
+
+
+def test_a_computed_key_two_writes_reach_may_select_any_key():
+    """``k`` is reached by two writes (a constant and an f-string): any key, ``:status`` among them."""
+    view, text = _view(_SHAPED_MORE)
+    assert _selected_lines(view, text, 7, ":status") == [6]
+    assert _selected_lines(view, text, 7, ":w_a") == [6]
+
+
+def test_an_f_string_written_in_the_store_selects_only_its_prefix():
+    view, text = _view(_SHAPED_MORE)
+    assert 9 not in _selected_lines(view, text, 10, ":status")
+    assert 9 in _selected_lines(view, text, 10, ":neg_a")
+
+
+def test_a_key_shape_needs_room_for_its_prefix_and_suffix():
+    """``f":a_{flow}_b"`` starts ``:a_`` and ends ``_b``: ``:a_b`` (4 characters against the shape's 5) is not one of
+    its values, ``:a__b`` is."""
+    view, text = _view(_SHAPED_MORE)
+    assert 12 not in _selected_lines(view, text, 13, ":a_b")
+    assert 12 in _selected_lines(view, text, 13, ":a__b")
+
+
+def test_a_computed_key_bound_to_a_constant_selects_that_key_only():
+    """At the end, ``:w_x`` may be written by the constant ``exact`` (11), by ``either`` (8: a conditional value, so
+    any key) and by the loop's ``:w_`` keys (5); ``:status`` only by ``either``."""
+    view, text = _view(_SHAPED)
+    lines = sorted(one.write.line for one in _chain_at(view, text, 12, "var_map", ":w_x") if one.selected_by)
+    assert lines == [5, 8, 11]
+    assert [one.write.line for one in _chain_at(view, text, 12, "var_map", ":status") if one.selected_by] == [8]
+
+
 def test_an_update_by_a_mapping_holding_the_key_with_no_value_said_writes_it_unread():
     """The hand-in says the helper's map holds the key read, not what with: the update writes the key -- the earlier
     write is dead -- with no value, stop source-unread (spec 11.3's value stops; the auditor's Q320)."""

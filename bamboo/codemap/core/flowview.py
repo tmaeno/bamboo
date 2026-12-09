@@ -267,6 +267,47 @@ class FlowView:
                 if isinstance(key, DefKey):
                     self._defs[key] = node
 
+    def _shape_allows(
+        self, scope: ast.AST, write: "_ChainWrite", pattern: tuple[object, ...], steps: tuple[object, ...]
+    ) -> bool:
+        """Whether the one computed key of a selecting store may be the chain key's step at its place (rule 2's
+        precision, the auditor's Q326 2): yes where the key's shape says nothing (:meth:`_key_shape`), or the pattern
+        holds more than one computed step."""
+        places = [index for index, one in enumerate(pattern) if one is _SELECTED]
+        if len(places) != 1 or write.selected is None:
+            return True
+        shape = self._key_shape(scope, write.selected, write.statement)
+        if shape is None:
+            return True
+        step = steps[places[0]]
+        if not isinstance(step, str):
+            return False
+        prefix, suffix, exact = shape
+        if exact:
+            return step == prefix
+        return len(step) >= len(prefix) + len(suffix) and step.startswith(prefix) and step.endswith(suffix)
+
+    def _key_shape(self, scope: ast.AST, key: ast.expr, statement: ast.stmt) -> Optional[tuple[str, str, bool]]:
+        """``(prefix, suffix, exact)`` every value of a computed key has: a constant string's (exact), or an f-string's
+        leading and trailing constant parts -- the key itself, or a bare name's one reaching binding's value.  None
+        for anything else (several bindings, a format call, ``+``, ``%``): the key may be any."""
+        if isinstance(key, ast.Name):
+            bindings = [one for one in self._reads(scope, key, statement) if one is not None]
+            if len(bindings) != 1:
+                return None
+            value = self.value_of(bindings[0])
+            if not isinstance(value, Span):
+                return None
+            key = self._expr(value)
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            return key.value, "", True
+        if isinstance(key, ast.JoinedStr) and key.values:
+            first, last = key.values[0], key.values[-1]
+            prefix = first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else ""
+            suffix = last.value if len(key.values) > 1 and isinstance(last, ast.Constant) else ""
+            return prefix, suffix if isinstance(suffix, str) else "", False
+        return None
+
     def _may_change(self, name: ast.Name, steps: tuple[object, ...]) -> bool:
         """Whether the call *name* is handed to may change the chain key *steps* of it (rule 6): yes, unless *name* is
         an argument of a call whose changed keys the hand-in says, and the key's first step is not among them (spec
@@ -835,7 +876,9 @@ class FlowView:
             may = [
                 write if len(pattern) == len(steps) else replace(write, above=True)
                 for pattern, write in selected.get(root, ())
-                if _may_select(pattern, steps) and not any(one.statement is write.statement for one in writes)
+                if _may_select(pattern, steps)
+                and self._shape_allows(scope, write, pattern, steps)
+                and not any(one.statement is write.statement for one in writes)
             ]
             # A write of a proper prefix of the key replaced (or deleted) the container the key is read through: the
             # key's earlier writes are dead, and what it holds after comes through what was stored there -- rule 2's
