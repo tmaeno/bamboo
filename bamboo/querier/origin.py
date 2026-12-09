@@ -22,24 +22,55 @@ The rules are today's (``codemap/panda/runs.py`` ``_routes_handing`` / ``_writte
   expression's text, ``literal`` where it is a constant.
 - ``ruled_out``: the map's stand-in, on the constants the handed values give.
 
+Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds the return half of B.9's
+``sources``: :meth:`Origin.sources_of_name` (a name a statement reads: a GuardFrom's start) and
+:meth:`Origin.handed_sources` (what each call placed at a def hands a parameter: a ParameterFrom's), each a
+:class:`Sources` of :class:`SourceWay` and :class:`SourceStop`, followed as today's ``panda/heldfrom.py`` ``_call`` /
+``_at_call`` / ``_returned`` follow a call's return:
+
+- a name: each write reaching the read (``values_along`` with no arm), several of them each on ``chosen``;
+- a constant (``expr_facts``): an end; a display: an end, the display whole; a parameter of the def: an end;
+- a call placed at corpus targets (2.3 ``calls_from``, the site at the expression's span): for each target, each of
+  its returns (11.3 ``returns_of``; a bare ``return`` the constant None, as today's ``calls.returns``), read in the
+  callee; the call goes on ``through`` (B.9's ``{at, kind, callee}``, ``at`` the call's statement), and a return that
+  is one of several on ``chosen``.  A way ending at the callee's own parameter is read on in the caller: what the
+  call hands it (``arguments_at``); a spread or nothing said stops (today's ``handed_spread``); a default left is
+  read in the callee where it is a constant.  A class built (a target ``__init__``) ends as the object.  In the
+  callee only the call outcomes for the classes the target runs as (its ``runs_as``) are read, today's narrowing of
+  a call on ``self`` to the object's classes; a read that starts in a def reads every class ``self`` can be there;
+- every other expression stops, with its text: an attribute (a ``self`` field waits for Write / FieldFrom), an
+  operator, a subscript, a call outside the corpus (Expr, 7.2).  An unpacking stops: ``value_of`` says
+  ``unpacked`` with no value and no position, so ``display_element`` has nothing to read (raised with the map);
+- a callee already being read as the same classes on the way is a stop ``cycle`` (today's visit key, callee and
+  classes, less the field: no field is followed; no cap, B.15);
+- ``through`` runs in the order the value went: the innermost return first, the call handing a value in last.  The
+  route a record spells is :meth:`Origin.route`.
+
+Not built (absent, not empty, so no reader takes an empty list for "none"): B.9's ``steps``, ``needs``, ``keyed``,
+``changes`` and ``row_key``; today's ruling out of a callee's ways by the constants a call hands
+(``_handed_constants``), a generator's yields, and a class's fields.  No reader of today's querier switches to these
+(beta).
+
 Callees: :class:`~bamboo.querier.entry.Entry` (B.8's routes), 8.3's ``bindings_of`` / ``stmts_of`` / ``parent``,
-11.3's ``params_of`` / ``arguments_at`` / ``constant_value`` / ``value_of`` / ``values_along``, and the map's
-stand-ins ``expr_facts``, ``display_shape``, ``params_tested``, ``ruled_out`` and ``arms_taken``.  No source is read
-here (B.15 rule 6).
+11.3's ``params_of`` / ``arguments_at`` / ``constant_value`` / ``value_of`` / ``values_along`` / ``returns_of``,
+2.3's ``calls_from`` / ``callers``, and the map's stand-ins ``expr_facts``, ``display_shape``, ``params_tested``,
+``ruled_out`` and ``arms_taken``.  No source is read here (B.15 rule 6).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, Union
 
-from bamboo.codemap.core.keys import DefKey, Span
-from bamboo.codemap.core.view import UNSET, ArmsInconsistent, ValueStop
+from bamboo.codemap.core.keys import DefKey, SiteKey, Span, StmtKey
+from bamboo.codemap.core.view import UNSET, ArmsInconsistent, ValueStop, ViewError
 from bamboo.querier.entry import (
     ARG_DEFAULT,
     ARG_UNKNOWN,
     KIND_CONSTANT,
     KIND_NAME,
+    SITE_CALL,
+    STOP_PARAMETER,
     Entry,
 )
 
@@ -55,6 +86,27 @@ KEPT_FOR_PRINTS = (LITERAL, DEFAULT, BOUND)
 STOP_DELETED = "deleted"
 #: stmts_of's type of an ``if``
 IF = "If"
+#: expr_facts' kind of a list, tuple or set display
+KIND_DISPLAY = "display"
+#: arguments_at's how of an argument the call writes
+ARG_FILLED = "filled"
+
+#: End.kind of the ways 7.5 composes (B.9's ends: a constant read; a display, whole; a parameter of the def the read is
+#: in; an object a class's construction makes)
+END_CONSTANT = "constant"
+END_DISPLAY = "display"
+END_PARAMETER = "parameter"
+END_OBJECT = "object"
+#: Through.kind (B.9)
+CORPUS_CALL = "corpus-call"
+#: SourceStop.reason: a callee already being read on the way; a call placed nowhere (each open reason beside);
+#: a parameter a spread fills or nothing fills (today's handed_spread); an expression 7.5 does not follow (its text in
+#: *what*); a name no write reaches; a binding value_of gives no value for (its ValueStop kind, ``unpacked`` among them)
+STOP_CYCLE = "cycle"
+STOP_OPEN = "open"
+STOP_SPREAD = "handed_spread"
+STOP_EXPRESSION = "expression"
+STOP_UNREACHED = "name-unreached"
 
 
 @dataclass(frozen=True)
@@ -78,6 +130,66 @@ class RunCall:
     ruled_out: bool = False
 
 
+@dataclass(frozen=True)
+class End:
+    """Where a way ends (B.9's End): *kind* one of the END_ kinds; *expr* the constant's, display's or construction's
+    expression (None for a bare ``return``'s None and for a parameter); *def_* and *parameter* for a parameter end."""
+
+    kind: str
+    expr: Optional[Span] = None
+    def_: Optional[DefKey] = None
+    parameter: str = ""
+
+
+@dataclass(frozen=True)
+class Through:
+    """A call the value came through (B.9): *at* the call's statement, *callee* the def whose return it is or that the
+    call hands the value into."""
+
+    at: StmtKey
+    callee: DefKey
+    kind: str = CORPUS_CALL
+    #: The call's own site (a CallSite), which :meth:`Origin.route` spells by its first line, as ENTRY spells a
+    #: route's call (the auditor's R89): a call inside a statement of several lines is not spelled by *at*'s line.
+    site: Any = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class SourceWay:
+    """One way a value comes from (B.9's SourceWay, as 7.5 builds it): *end*, *at* the statement it ends at (the
+    def's span for a parameter), *chosen* each binding and return that was one of several, *through* each call, in
+    the order the value went."""
+
+    end: End
+    at: Span
+    chosen: tuple[StmtKey, ...] = ()
+    through: tuple[Through, ...] = ()
+
+
+@dataclass(frozen=True)
+class SourceStop:
+    """A way not followed to its end: *reason*, *at* where it stopped, *what* (an expression's text, a name, an open
+    reason), and the calls it came through so far."""
+
+    reason: str
+    at: Span
+    what: str = ""
+    through: tuple[Through, ...] = ()
+
+
+@dataclass(frozen=True)
+class Sources:
+    """B.9's Sources: the ways and the stops."""
+
+    ways: tuple[SourceWay, ...] = ()
+    stops: tuple[SourceStop, ...] = ()
+
+
+_Read = tuple[list[SourceWay], list[SourceStop]]
+#: The classes ``self`` runs as in a read (a Target's runs_as); empty for every class ``self`` can be there.
+_Classes = tuple[DefKey, ...]
+
+
 class Origin:
     """ORIGIN's handed values over the map's views (*entry*: ENTRY's routes on the same views)."""
 
@@ -86,6 +198,275 @@ class Origin:
         self.view = entry.view
         self.stand_in = entry.stand_in
         self._types: dict[DefKey, dict[Any, str]] = {}
+        self._returned_by: dict[tuple[DefKey, _Classes], _Read] = {}
+        self._reading: set[tuple[DefKey, _Classes]] = set()
+        self._along: dict[StmtKey, dict[Any, Any]] = {}
+        self._calls: dict[Any, dict[Span, Any]] = {}
+        self._handed: dict[tuple[Any, DefKey, str], Any] = {}
+
+    # --- 7.5: the return half of sources ----------------------------------------------------------------------
+
+    def sources_of_name(self, name: str, at: StmtKey) -> Sources:
+        """The ways of what *name* holds where the statement *at* reads it (a GuardFrom's start)."""
+        ways, stops = self._name(name, at, self._scope_of(at), ())
+        return Sources(tuple(ways), tuple(stops))
+
+    def handed_sources(
+        self, def_: DefKey, parameter: str
+    ) -> list[tuple[SiteKey, Sources]]:
+        """For each call placed at *def_* (ENTRY's callers: calls that are no send, and launches), the ways of what it
+        hands *parameter*, read in the caller, the call last on each way's *through* (a ParameterFrom's)."""
+        found: list[tuple[SiteKey, Sources]] = []
+        for site, via, launched, _open in self.entry._callers(def_):
+            at = self.view.statement_of(site.site.span)
+            last = Through(at, def_, site=site)
+            ways, stops = self._argument(
+                site, def_, via, launched, parameter, at, site.scope, ()
+            )
+            found.append(
+                (
+                    site.site,
+                    Sources(
+                        tuple(_onto(way, (), (last,)) for way in ways),
+                        tuple(_stop_onto(stop, (last,)) for stop in stops),
+                    ),
+                )
+            )
+        return found
+
+    def route(self, way: Any) -> tuple[str, ...]:
+        """*way*'s calls as a record spells its route: ``file:line`` of each call's statement, in *through*'s order."""
+        return tuple(
+            self.entry.spell(one.site)
+            if one.site is not None
+            else f"{one.at.module.path}:{one.at.line}"
+            for one in way.through
+        )
+
+    def _value(self, expr: Span, at: StmtKey, scope: Any, classes: _Classes) -> _Read:
+        """The ways of the value of *expr*, read at the statement *at* in *scope*, run as one of *classes* (all the
+        classes ``self`` can be there where empty)."""
+        facts = self.stand_in.expr_facts(expr)
+        if facts.kind == KIND_CONSTANT:
+            return [SourceWay(End(END_CONSTANT, expr), at)], []
+        if facts.kind == KIND_DISPLAY:
+            return [SourceWay(End(END_DISPLAY, expr), at)], []
+        if facts.kind == KIND_NAME and facts.name is not None:
+            return self._name(facts.name, at, scope, classes)
+        call = self._call_at(expr, scope)
+        if call is not None:
+            return self._called(call, at, scope, classes)
+        return [], [SourceStop(STOP_EXPRESSION, at, facts.text)]
+
+    def _name(self, name: str, at: StmtKey, scope: Any, classes: _Classes) -> _Read:
+        """Each write of *name* reaching *at* (values_along with no arm), read on."""
+        try:
+            along = self._along.get(at)
+            if along is None:
+                along = self._along[at] = self.view.values_along([], at)
+        except ViewError as error:
+            return [], [SourceStop(STOP_UNREACHED, at, f"{name}: {error}")]
+        reached = along.get(name) or []
+        if not reached:
+            return [], [SourceStop(STOP_UNREACHED, at, name)]
+        several = len(reached) > 1
+        ways: list[SourceWay] = []
+        stops: list[SourceStop] = []
+        for one in reached:
+            write = one.write.stmt if hasattr(one.write, "stmt") else one.write
+            chosen = (write,) if several else ()
+            if one.stop == STOP_PARAMETER:
+                ways.append(
+                    SourceWay(End(END_PARAMETER, None, scope, name), write, chosen)
+                )
+            elif one.stop or one.value is None:
+                stops.append(SourceStop(one.stop or STOP_UNREACHED, write, name))
+            else:
+                inner_ways, inner_stops = self._value(one.value, write, scope, classes)
+                ways += [_onto(way, chosen, ()) for way in inner_ways]
+                stops += inner_stops
+        return ways, stops
+
+    def _called(self, call: Any, at: StmtKey, scope: Any, classes: _Classes) -> _Read:
+        """The ways of what the call site *call* (in *scope*, its statement *at*, run as one of *classes*) returns,
+        each target's returns read in the callee as the classes it runs as, a parameter end read on in the caller.
+        Only the outcomes for *classes* are read (all of them where *classes* is empty)."""
+        ways: list[SourceWay] = []
+        stops: list[SourceStop] = []
+        outcomes = [
+            outcome
+            for outcome in call.outcomes
+            if not classes
+            or not outcome.for_classes
+            or set(outcome.for_classes) & set(classes)
+        ]
+        targets = [target for outcome in outcomes for target in outcome.targets]
+        for outcome in outcomes:
+            if outcome.open is not None or not outcome.targets:
+                stops.append(
+                    SourceStop(STOP_OPEN, at, outcome.open or outcome.placing or "")
+                )
+        for target in targets:
+            callee = target.def_
+            here = Through(at, callee, site=call)
+            if callee.qualname.rsplit(".", 1)[-1] == "__init__":
+                ways.append(SourceWay(End(END_OBJECT, call.site.span), at, (), (here,)))
+                continue
+            inner_ways, inner_stops = self._returned(callee, target.runs_as)
+            inner_ways = [
+                way
+                for way in inner_ways
+                if not self._ruled_out_in(_places_in(way), call, callee)
+            ]
+            inner_stops = [
+                stop
+                for stop in inner_stops
+                if not self._ruled_out_in(_places_in(stop), call, callee)
+            ]
+            stops += [_stop_onto(stop, (here,)) for stop in inner_stops]
+            for way in inner_ways:
+                if way.end.kind == END_PARAMETER and way.end.def_ == callee:
+                    handed_ways, handed_stops = self._argument(
+                        call,
+                        callee,
+                        target.via,
+                        False,
+                        way.end.parameter,
+                        at,
+                        scope,
+                        classes,
+                    )
+                    ways += [
+                        _onto(one, way.chosen, way.through + (here,))
+                        for one in handed_ways
+                    ]
+                    stops += [
+                        _stop_onto(stop, way.through + (here,)) for stop in handed_stops
+                    ]
+                else:
+                    ways.append(_onto(way, (), (here,)))
+        return ways, stops
+
+    def _returned(self, callee: DefKey, classes: _Classes) -> _Read:
+        """The ways of what *callee* returns run as one of *classes*, read in it: each return statement's value (one
+        of several on *chosen*), cached per (callee, classes), today's visit key less the field (the rebuild follows
+        no field); a visit read again while it is being read is a stop ``cycle``."""
+        key = (callee, classes)
+        cached = self._returned_by.get(key)
+        if cached is not None:
+            return cached
+        if key in self._reading:
+            return [], [
+                SourceStop(
+                    STOP_CYCLE, self.view.index.records[callee].span, callee.qualname
+                )
+            ]
+        self._reading.add(key)
+        try:
+            ways: list[SourceWay] = []
+            stops: list[SourceStop] = []
+            returns = self.view.returns_of(callee)
+            several = len(returns) > 1
+            for one in returns:
+                chosen = (one.at,) if several else ()
+                if one.value is None:
+                    ways.append(SourceWay(End(END_CONSTANT, None), one.at, chosen))
+                    continue
+                inner_ways, inner_stops = self._value(
+                    one.value, one.at, callee, classes
+                )
+                ways += [_onto(way, chosen, ()) for way in inner_ways]
+                stops += inner_stops
+        finally:
+            self._reading.discard(key)
+        found = (ways, stops)
+        self._returned_by[key] = found
+        return found
+
+    def _argument(
+        self,
+        call: Any,
+        callee: DefKey,
+        via: str,
+        launched: bool,
+        parameter: str,
+        at: StmtKey,
+        scope: Any,
+        classes: _Classes,
+    ) -> _Read:
+        """The ways of what the call site *call* hands *callee*'s *parameter*, read in the caller (a default left, in
+        the callee, where it is a constant)."""
+        try:
+            arg = self.view.arguments_at(call.site, callee, via, launched=launched).get(
+                parameter
+            )
+        except ViewError as error:
+            return [], [SourceStop(STOP_SPREAD, at, f"{parameter}: {error}")]
+        if arg is None or arg.expr is None or arg.how not in (ARG_FILLED, ARG_DEFAULT):
+            return [], [SourceStop(STOP_SPREAD, at, parameter)]
+        if arg.how == ARG_DEFAULT:
+            if self.stand_in.expr_facts(arg.expr).kind == KIND_CONSTANT:
+                return [SourceWay(End(END_CONSTANT, arg.expr), at)], []
+            return [], [
+                SourceStop(STOP_EXPRESSION, at, self.stand_in.expr_facts(arg.expr).text)
+            ]
+        return self._value(arg.expr, at, scope, classes)
+
+    def _ruled_out_in(
+        self, places: Sequence[StmtKey], call: Any, callee: DefKey
+    ) -> bool:
+        """Whether a place of *places* is a statement of *callee*'s own that the constants *call* hands rule out
+        (today's ``_at_call`` over ``_places_in`` / ``_ruled_out_in``, ``pathcond.ruled_out_by``): the map's
+        ``ruled_out`` stand-in, on the constants of the parameters the tests deciding the place read."""
+        for place in places:
+            try:
+                if self._scope_of(place) != callee:
+                    continue
+            except ViewError:
+                continue
+            names = self.stand_in.params_tested(place, callee)
+            constants = self._handed_constants(call, callee, names)
+            if constants and self.stand_in.ruled_out(place, callee, constants):
+                return True
+        return False
+
+    def _handed_constants(
+        self, call: Any, callee: DefKey, names: Sequence[str]
+    ) -> dict[str, object]:
+        """The constants the call *call* alone hands *callee*'s parameters *names* that *callee* never binds again
+        (today's ``_handed_constants``, ``objects.route_constants`` of the call alone): a literal or the default the
+        call leaves, a str, a number, a bool or None; a name handed is not followed out.  Read once per call."""
+        out: dict[str, object] = {}
+        for name in names:
+            key = (call.site, callee, name)
+            if key not in self._handed:
+                value: Any = UNSET
+                if name in self.entry.params(callee) and not self.entry.again(
+                    callee, name
+                ):
+                    value = self.constant(name, callee, (call,))
+                self._handed[key] = value
+            value = self._handed[key]
+            if isinstance(value, (str, int, float, bool, type(None))):
+                out[name] = value
+        return out
+
+    def _call_at(self, expr: Span, scope: Any) -> Any:
+        """The call-kind site of *scope* at exactly *expr*'s span, or None."""
+        by_span = self._calls.get(scope)
+        if by_span is None:
+            by_span = self._calls[scope] = {
+                one.site.span: one
+                for one in self.entry.sites.calls_from(scope)
+                if one.site.kind == SITE_CALL
+            }
+        return by_span.get(expr)
+
+    def _scope_of(self, at: StmtKey) -> Any:
+        holder: Any = self.view.parent(at)
+        while isinstance(holder, Span):
+            holder = self.view.parent(holder)
+        return holder
 
     # --- the records ------------------------------------------------------------------------------------------
 
@@ -340,6 +721,31 @@ class Origin:
     @staticmethod
     def _is_unset(value: Any) -> bool:
         return value is UNSET
+
+
+def _places_in(read: Union[SourceWay, SourceStop]) -> list[StmtKey]:
+    """Each place *read*, read in a callee, passes in it, as far as it says (today's ``_places_in``): the call on its
+    way it came out of, else where it ends there (a parameter's end has none); and each binding or return of
+    several it came through (*chosen*)."""
+    places: list[StmtKey] = []
+    if read.through:
+        places.append(read.through[-1].at)
+    elif isinstance(read, SourceStop) or read.end.kind != END_PARAMETER:
+        places.append(read.at)
+    if isinstance(read, SourceWay):
+        places += read.chosen
+    return places
+
+
+def _onto(
+    way: SourceWay, chosen: tuple[StmtKey, ...], through: tuple[Through, ...]
+) -> SourceWay:
+    """*way* read on outward: *chosen* after its own, *through* after its own (the order the value went)."""
+    return SourceWay(way.end, way.at, way.chosen + chosen, way.through + through)
+
+
+def _stop_onto(stop: SourceStop, through: tuple[Through, ...]) -> SourceStop:
+    return SourceStop(stop.reason, stop.at, stop.what, stop.through + through)
 
 
 def _place(at: str) -> tuple[str, int]:
