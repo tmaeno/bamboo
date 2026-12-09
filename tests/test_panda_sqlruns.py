@@ -447,3 +447,109 @@ def test_run_statements_names_a_calls_statements_only_where_its_run_is_read_whol
     assert run_statements([run], {key: record})(run.site) == [record]
     assert run_statements([partial], {key: record})(run.site) is None
     assert run_statements([run], {})(run.site) is None
+
+
+_PAIR = """\
+def pair(flag):
+    if flag:
+        return ("running", 1)
+    return ("done", 2)
+
+
+def query(cur, flag):
+    status, count = pair(flag)
+    var_map = {":status": status}
+    cur.execute("SELECT 1 FROM t WHERE status=:status", var_map)
+"""
+
+
+def test_a_target_unpacking_a_calls_result_is_the_element_of_each_return():
+    """The auditor's Q324 3: a target unpacking a call's result is, through the callee the CallSite records place
+    the call at, the element its steps name in each return (``return (status, value)`` read at (0,)), joined."""
+    from bamboo.codemap.panda.standin_values import ValueStandIns
+
+    view, _text = _view(_PAIR)
+    run = _run(view)
+    (call,) = _named_calls(view, "pair")
+    placed = {span_of(M, call): [DefKey(M, "pair")]}
+    reader = BindReader(
+        view,
+        _reader(view).settle,
+        lambda def_: [],
+        lambda at: {},
+        element=ValueStandIns(view).display_element,
+        callees=lambda site: placed.get(site.span),
+    )
+    bound = reader.bound(run, _Statement(run.statements[0]), ":status")
+    assert bound is not None and sorted(bound.values) == ["done", "running"]
+    assert reader.counts["unpacked returned"] == 1
+
+
+_GUARDED = """\
+def query(cur, label=None):
+    var_map = {":x": 1}
+    if label is not None:
+        var_map[":label"] = label
+        cur.execute("SELECT 1 FROM t WHERE x=:x AND label=:label", var_map)
+
+
+def caller(cur):
+    query(cur, label="user")
+    query(cur)
+"""
+
+
+def test_a_call_leaving_a_parameter_to_a_default_that_rules_the_read_out_is_passed_over():
+    """``if label is not None:`` under a call leaving ``label=None``: that call never runs the statement, so it hands
+    the bind nothing -- as a call handing the constant itself (today's never_reaching); without the rule, the default
+    is not known."""
+    from bamboo.codemap.panda.standin_values import ValueStandIns
+
+    view, _text = _view(_GUARDED)
+    run = _run(view)
+    sites = [SiteKey(span_of(M, one), "call") for one in _named_calls(view, "query")]
+    plain = _reader(view, lambda def_: sites)
+    reader = BindReader(view, plain.settle, lambda def_: sites, lambda at: {}, ValueStandIns(view).ruled_out)
+    bound = reader.bound(run, _Statement(run.statements[0]), ":label")
+    assert bound is not None and bound.values == ("user",)
+    assert reader.counts["ruled-out default"] == 1
+    assert plain.bound(run, _Statement(run.statements[0]), ":label") is None
+
+
+_FORWARDED = """\
+def query(cur, label=None):
+    var_map = {":x": 1}
+    if label is not None:
+        var_map[":label"] = label
+        cur.execute("SELECT 1 FROM t WHERE x=:x AND label=:label", var_map)
+
+
+def forward(cur, label=None):
+    return query(cur, label)
+
+
+def caller(cur):
+    forward(cur, label="user")
+    forward(cur)
+"""
+
+
+def test_a_guard_read_further_in_rules_out_a_call_into_the_forwarding_function():
+    """TaskBuffer's methods hand their parameters on to the proxy's as they are: a call into the forwarding function
+    leaving ``label=None`` never runs the proxy's guarded statement, so it is passed over (today's handed_constants
+    reads a forwarding method through)."""
+    from bamboo.codemap.panda.standin_values import ValueStandIns
+
+    view, _text = _view(_FORWARDED)
+    run = _run(view)
+    (inner,) = _named_calls(view, "query")
+    outer = _named_calls(view, "forward")
+    sites = {
+        DefKey(M, "query"): [SiteKey(span_of(M, inner), "call")],
+        DefKey(M, "forward"): [SiteKey(span_of(M, one), "call") for one in outer],
+    }
+    reader = BindReader(view, _reader(view).settle, lambda def_: sites.get(def_, []), lambda at: {},
+                        ValueStandIns(view).ruled_out)  # fmt: skip
+    bound = reader.bound(run, _Statement(run.statements[0]), ":label")
+    assert bound is not None and bound.values == ("user",)
+    assert reader.counts["ruled-out default"] == 1

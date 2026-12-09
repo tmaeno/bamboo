@@ -67,6 +67,10 @@ def _arms(view: FlowView, via: Iterable[StmtKey]) -> list[ArmKey]:
     return list(found)
 
 
+#: A read of a parameter: where it is read, its function, and its name -- the ruled_out stand-in's question.
+_Guard = tuple[Span, DefKey, str]
+
+
 class _Handed:
     """The views end here: the expression is the stand-in's to value."""
 
@@ -217,7 +221,9 @@ class BindReader:
             found.extend(one for one in got if one not in found)
         return found
 
-    def _value(self, node: ast.expr, at: Span, seen: frozenset[object]) -> Optional[list[str]]:
+    def _value(
+        self, node: ast.expr, at: Span, seen: frozenset[object], guards: tuple[_Guard, ...] = ()
+    ) -> Optional[list[str]]:
         """What *node* (at *at*) holds, as far as the rebuilt views reach it, the stand-in valuing what they end at
         (Q4; the auditor's Q304 and Q322):
 
@@ -232,7 +238,7 @@ class BindReader:
         A binding and a callee are followed once along one walk, so a function handing its own parameter on to
         itself, or returning its own call, ends."""
         if isinstance(node, ast.Name):
-            followed = self._followed(node, at, seen)
+            followed = self._followed(node, at, seen, guards)
             if not isinstance(followed, _Handed):
                 return followed
         func = self.view._enclosing_scope(self.view._stmt(self._statement(at)))
@@ -247,7 +253,9 @@ class BindReader:
         self._count("unsettled")
         return None
 
-    def _followed(self, node: ast.Name, at: Span, seen: frozenset[object]) -> Union[Optional[list[str]], _Handed]:
+    def _followed(
+        self, node: ast.Name, at: Span, seen: frozenset[object], guards: tuple[_Guard, ...] = ()
+    ) -> Union[Optional[list[str]], _Handed]:
         bindings = self._bindings(node, at)
         if not bindings:
             return _HANDED
@@ -261,13 +269,22 @@ class BindReader:
             if isinstance(value, Span):
                 got = self._value(self.view._expr(value), value, walk)
             elif isinstance(value, ValueStop) and value.kind == "parameter":
-                got = self._parameter(binding, walk, self._statement(at))
+                got = self._parameter(binding, walk, self._statement(at), guards)
             elif isinstance(value, ValueStop) and value.kind == "unpacked" and self.element is not None:
-                element = self.element(value.value, value.steps) if value.value and value.steps is not None else None
-                if element is None:
+                if value.value is None or value.steps is None:
                     return _HANDED
-                self._count("unpacked")
-                got = self._value(self.view._expr(element), element, walk)
+                element = self.element(value.value, value.steps)
+                unpacked = self.view._expr(value.value)
+                if element is not None:
+                    self._count("unpacked")
+                    got = self._value(self.view._expr(element), element, walk)
+                elif isinstance(unpacked, ast.Call):
+                    through = self._returned(unpacked, walk, value.steps)
+                    if isinstance(through, _Handed):
+                        return _HANDED
+                    got = through
+                else:
+                    return _HANDED
             else:
                 return _HANDED
             if got is None:
@@ -275,9 +292,13 @@ class BindReader:
             found.extend(one for one in got if one not in found)
         return found
 
-    def _returned(self, node: ast.Call, seen: frozenset[object]) -> Union[Optional[list[str]], _Handed]:
-        """Each return of each callee the CallSite records place the call at, valued in the callee and joined; not
-        known where a callee may run off its end or returns bare, or one return is not known."""
+    def _returned(
+        self, node: ast.Call, seen: frozenset[object], steps: tuple[object, ...] = ()
+    ) -> Union[Optional[list[str]], _Handed]:
+        """Each return of each callee the CallSite records place the call at, valued in the callee and joined -- or,
+        for a target unpacking the call's result, the element *steps* name in each return (display_element over the
+        returned display, spec v0.27; the auditor's Q324 3).  Not known where a callee may run off its end or returns
+        bare, a return holds no display element at the steps, or one value is not known."""
         callees = self.callees(SiteKey(self.view._span(node), "call")) if self.callees is not None else None
         if not callees:
             return _HANDED
@@ -295,19 +316,29 @@ class BindReader:
                 self._count("unsettled")
                 return None
             for returned in returns:
-                if returned.value is None:
+                value = returned.value
+                if value is not None and steps:
+                    value = self.element(value, steps) if self.element is not None else None
+                if value is None:
                     self._count("unsettled")
                     return None
-                got = self._value(self.view._expr(returned.value), returned.value, seen | {def_})
+                got = self._value(self.view._expr(value), value, seen | {def_})
                 if got is None:
                     return None
                 found.extend(one for one in got if one not in found)
-        self._count("returned")
+        self._count("unpacked returned" if steps else "returned")
         return found
 
     def _held(self, statement: Span) -> dict:
         """values_along with no arm forced at *statement*."""
         return self._values_along([], statement)
+
+    def _rules_out(self, guards: Sequence[_Guard], constant: object) -> bool:
+        """Whether a call handing *constant* -- by its argument or its default -- never runs any read *guards* name:
+        the read itself, and each read further in that the parameter is handed on to as it is."""
+        return self.ruled_out is not None and any(
+            self.ruled_out(read, def_, {name: constant}) for read, def_, name in guards
+        )
 
     def _values_along(self, arms: Sequence[ArmKey], at: StmtKey) -> dict:
         """values_along at *at* along *arms* (with none forced where they cannot all be taken), once per pair."""
@@ -334,14 +365,18 @@ class BindReader:
         found = {one.write for one in held if isinstance(one.write, Binding)}
         return sorted(found, key=lambda one: (one.stmt.line, one.stmt.col))
 
-    def _parameter(self, binding: Binding, seen: frozenset[object], read: Span) -> Optional[list[str]]:
+    def _parameter(
+        self, binding: Binding, seen: frozenset[object], read: Span, guards: tuple[_Guard, ...] = ()
+    ) -> Optional[list[str]]:
         """A parameter's values where *read* reads it: what every call into its function hands it (``arguments_at``),
         valued in the caller -- as today's ``values.handed`` reads a parameter:
 
-        - a call that leaves the parameter to its default hands no value of its own: not known (today's
-          ``calls.handed`` gives nothing for it, and a default is never taken as fixed);
         - a call whose constant rules out the code that reads the parameter is passed over (today's
-          ``never_reaching``, through the ``ruled_out`` stand-in: ``if site:`` under a call handing ``None``);
+          ``never_reaching``, through the ``ruled_out`` stand-in: ``if site:`` under a call handing ``None``), and so
+          is a call leaving it to a default constant that does (``if anti_labels is not None:`` under a call that
+          leaves ``anti_labels=None``);
+        - a call that leaves the parameter to its default otherwise hands no value of its own: not known (a default
+          is never taken as fixed);
         - ``None`` where one call's value is not known -- a call the views cannot read, a spread, a value not
           settled -- as today's ``known`` reads a statement's own fields."""
         def_ = self.view._scope_key(self.view._stmt(binding.stmt))
@@ -355,15 +390,19 @@ class BindReader:
                 argument = self.view.arguments_at(site, def_).get(binding.name)
             except ViewError:
                 argument = None
-            if argument is not None and argument.how == "filled" and argument.expr is not None and self.ruled_out:
-                constant = self.view.constant_value(argument.expr)
-                if constant is not UNSET and self.ruled_out(read, def_, {binding.name: constant}):
-                    self._count("ruled-out call")
+            if argument is not None and argument.how in ("filled", "default") and argument.expr is not None:
+                constant = self.view.constant_value(argument.expr) if self.ruled_out else UNSET
+                if constant is not UNSET and self._rules_out(((read, def_, binding.name), *guards), constant):
+                    self._count("ruled-out call" if argument.how == "filled" else "ruled-out default")
                     continue
             if argument is None or argument.expr is None or argument.how != "filled":
                 self._count("unsettled")
                 return None
-            got = self._value(self.view._expr(argument.expr), argument.expr, seen)
+            expr = self.view._expr(argument.expr)
+            # A bare name the caller hands on is the parameter's value itself: the guards read where it is read go
+            # with it to the caller's callers (today's handed_constants reads a forwarding method through).
+            onward = ((read, def_, binding.name), *guards) if isinstance(expr, ast.Name) else ()
+            got = self._value(expr, argument.expr, seen, onward)
             if got is None:
                 return None
             self._count("parameter")
