@@ -553,3 +553,20 @@ def test_a_guard_read_further_in_rules_out_a_call_into_the_forwarding_function()
     bound = reader.bound(run, _Statement(run.statements[0]), ":label")
     assert bound is not None and bound.values == ("user",)
     assert reader.counts["ruled-out default"] == 1
+
+
+_DISPLAY_IN_CALL = """\
+def query(cur):
+    cur.execute("SELECT 1 FROM t WHERE status IN (:a, :b)", {":a": "done", ":b": "failed"})
+"""
+
+
+def test_a_bind_map_written_into_the_call_names_no_seed():
+    """Today's seeds name no line for a bind a display written into the call fills; its value is read as ever."""
+    view, _text = _view(_DISPLAY_IN_CALL)
+    run = _run(view)
+    reader = _reader(view)
+    statement = _Statement(run.statements[0])
+    assert reader.lines(run, statement, ":a") == []
+    bound = reader.bound(run, statement, ":a")
+    assert bound is not None and bound.values == ("done",)

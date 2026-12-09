@@ -297,8 +297,9 @@ def fold(statements: Sequence["Statement"], bound: BindValues) -> Folded:
     """The call's fields over the *statements* it runs, each with its own binds' values (*bound*) -- today's
     read_side's reading (``reading_of``, ``run_refuses``, ``run_restricts``, ``file_run``), over the rebuilt builds.
 
-    selects, excludes, consults, keys, tables, order_by, limits and unresolved are unions over the statements;
-    refuses and restricts hold over every way a row of every statement comes back."""
+    selects, excludes, consults, keys, tables, order_by, limits and unresolved are unions over the statements --
+    tables the ones read (:func:`sqltext.read_tables`), not a write's target; refuses and restricts hold over every
+    way a row of every statement comes back."""
     selects: set[tuple[Subject, str]] = set()
     excludes: set[tuple[Subject, str]] = set()
     consults: set[tuple[Subject, str]] = set()
@@ -353,7 +354,7 @@ def fold(statements: Sequence["Statement"], bound: BindValues) -> Folded:
         here_refused, here_restricted = _outright(statement, terms, values, by_bind, stated)
         refused = here_refused if refused is None else refused & here_refused
         restricted = here_restricted if restricted is None else _restricted_both(restricted, here_restricted)
-        tables.update(use.table.name for use in statement.tables)
+        tables.update(one.lower() for one in sqltext.read_tables(statement.text))
         orders.update(statement.order_by)
         for limit in statement.limits:
             text = statement.text[limit.value.start : limit.value.end] if limit.value is not None else ""

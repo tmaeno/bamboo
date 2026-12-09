@@ -326,3 +326,16 @@ def test_returning_into_names_the_binds_the_runner_writes():
     insert = "INSERT INTO t (a) VALUES (:a) RETURNING PandaID, row_ID INTO :newPandaID, :newRowID"
     assert sqltext.returning_into(insert) == frozenset({":newPandaID", ":newRowID"})
     assert sqltext.returning_into("SELECT a FROM t WHERE b=:b") == frozenset()
+
+
+def test_the_folds_tables_are_the_tables_read_not_a_writes_target():
+    """Today's read side names the tables a statement reads: an INSERT ... SELECT reads its source, not its target;
+    an interpolated name is ``{}``."""
+    statements = _statements(
+        "INSERT INTO tasks_statuslog (jediTaskID, status) SELECT jediTaskID, status FROM jedi_tasks "
+        "WHERE jediTaskID=:jediTaskID",
+        "UPDATE t_task SET status=:status WHERE taskid=:taskid",
+        "SELECT a FROM {} WHERE b=:b",
+    )
+    folded = sql_view.fold(statements, lambda statement, bind: None)
+    assert sorted(folded.tables) == ["jedi_tasks", "{}"]

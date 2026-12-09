@@ -156,16 +156,14 @@ class BindReader:
 
     def lines(self, run: StatementRun, statement: Statement, bind: str) -> list[int]:
         """The lines of the writes filling *bind* for *statement* (today's ``@<line>`` seeds of a conditions entry):
-        the chain key's reaching writes along the statement's arms, or the call's own line for a bind map written
-        into the call; for an IN-list placeholder no write of the map fills -- the map is the helper's own, or the
-        list is numbered by hand --, the line of the statement making it (today's ``sql.bound_values``).  A call
-        that may change the map (rule 6's stop) is no seed: the seeds name the known fills only, as today's do, so
-        they are not every write that may fill the bind (the auditor's Q322 3)."""
+        the chain key's reaching writes along the statement's arms.  None for a bind map written into the call, as
+        today's seeds name none.  For an IN-list placeholder no write of the map fills -- the map is the helper's own,
+        or the list is numbered by hand --, the line of the statement making it (today's ``sql.bound_values``).  A
+        call that may change the map (rule 6's stop) is no seed: the seeds name the known fills only, as today's do,
+        so they are not every write that may fill the bind (the auditor's Q322 3)."""
         writes = self._writes(run, statement, bind)
         if writes is None:
-            call = self.view._expr(run.site.span)
-            given = isinstance(call, ast.Call) and len(call.args) >= 2 and isinstance(call.args[1], ast.Dict)
-            return [run.site.span.line] if given else []
+            return []
         if not writes:
             listed = self.in_lists(self._statement(run.site.span)).get(bind)
             if listed is not None:

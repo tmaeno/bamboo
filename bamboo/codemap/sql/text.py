@@ -1352,6 +1352,13 @@ def supplied_at(
 _TABLE_REFERENCE = re.compile(r"\b(?:INSERT\s+INTO|UPDATE|FROM)\s+([\w.{}]+)", re.IGNORECASE)
 
 
+def read_tables(sql: str) -> list[str]:
+    """The tables *sql* reads: each ``SELECT``'s leading table (:func:`reads`) and the rest of its ``FROM`` list
+    (:func:`joins`), ``{}`` where a name is interpolated.  A write's target is not among them unless the statement
+    reads it too (``INSERT INTO a SELECT ... FROM b`` reads ``b``) -- today's read side's tables."""
+    return [table for table, _columns in reads(sql)] + joins(sql)
+
+
 def tables_named(sql: str) -> list[str]:
     """Every table *sql* names, whatever it does with it, in the order it names them.
 
