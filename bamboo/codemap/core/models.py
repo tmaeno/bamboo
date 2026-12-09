@@ -7633,6 +7633,10 @@ class MapFragment(BaseModel):
     #: of the dump when empty (a fragment of no build).
     call_sites: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     defs: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The statement records (spec 11.1 Statement, the sql layer's) and each runner call's run record -- what it runs
+    #: and how that was read (the 7.5 increment; bamboo.codemap.panda.sqlruns), as JSON; read through sql.view.
+    statements: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    statement_runs: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     print_calls: dict[str, list[int]] = Field(
         default_factory=dict,
         description=(

@@ -373,6 +373,11 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "(read through core.view)"
     ),
     "defs": "the definitions the CallSite records name, compared with them at step 9",
+    "statements": (
+        "the sql layer's Statement records, keyed by StatementKey: compared across pins once step 9 gives the other "
+        "records keys (read through sql.view)"
+    ),
+    "statement_runs": "the statements each call runs, keyed by spans: compared with the Statement records at step 9",
     "swallowing_managers": "a check of the flow's premise over the corpus -- see SwallowingManager",
     "managers_read": _REPORT,
     "process_starts": (

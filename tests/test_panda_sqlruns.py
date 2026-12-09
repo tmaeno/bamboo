@@ -1,0 +1,449 @@
+"""The statements each call runs (built) and what fills their binds (read): bamboo.codemap.panda.sqlruns, the 7.5
+increment's build side and its bind reader, over fixtures."""
+
+from __future__ import annotations
+
+import ast
+import json
+import textwrap
+
+import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
+from bamboo.codemap.core import values
+from bamboo.codemap.core.corpus import read_modules, span_of
+from bamboo.codemap.core.flowview import FlowView
+from bamboo.codemap.core.keys import DefKey, Module, SiteKey
+from bamboo.codemap.panda.sqlruns import (
+    BindReader,
+    StatementRun,
+    one_literal,
+    placed_callees,
+    run_from_json,
+    run_json,
+    run_statements,
+    statement_records,
+)
+from bamboo.codemap.panda.standin_sql import Build, Listed
+from bamboo.codemap.sql import keys as sql_keys
+from tests.codemap_roots import FIXTURE
+
+M = Module(FIXTURE, "pkg/m.py")
+
+
+def _view(source: str) -> tuple[FlowView, str]:
+    text = textwrap.dedent(source)
+    return FlowView(read_modules([(M, text.encode())])), text
+
+
+def _calls(view: FlowView) -> list[tuple[ast.AST, ast.Call]]:
+    found = []
+    for node in ast.walk(view.index.trees[M]):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for call in ast.walk(node):
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "execute":
+                    found.append((node, call))
+    return sorted(found, key=lambda one: one[1].lineno)
+
+
+_LITERALS = """\
+def run(cur, flag, text):
+    cur.execute("SELECT 1 FROM dual")
+    sql = "SELECT PandaID FROM jobsActive4 WHERE jobStatus=:st"
+    cur.execute(sql, {":st": "running"})
+    other = "SELECT 2 FROM dual"
+    if flag:
+        other = "SELECT 3 FROM dual"
+    cur.execute(other)
+    built = "SELECT a FROM t" + " WHERE b=1"
+    cur.execute(built)
+    cur.execute(text)
+"""
+
+
+def test_one_literal_reads_a_text_that_is_one_string_and_nothing_more():
+    view, _text = _view(_LITERALS)
+    texts = [one_literal(view, SiteKey(span_of(M, call), "call"), call) for _func, call in _calls(view)]
+    assert [None if one is None else sorted(text for text, _at, _via in one) for one in texts] == [
+        ["SELECT 1 FROM dual"],
+        ["SELECT PandaID FROM jobsActive4 WHERE jobStatus=:st"],
+        ["SELECT 2 FROM dual", "SELECT 3 FROM dual"],
+        None,  # assembled: the texts stand-in's
+        None,  # a parameter: the texts stand-in's
+    ]
+
+
+def test_the_records_name_each_text_once_and_say_how_the_call_was_read():
+    view, _text = _view(_LITERALS)
+    runs = [(func, call, M) for func, call in _calls(view)]
+    built = Build("SELECT a FROM t WHERE b=1", ((0, 15, None), (15, 25, None)), ())
+
+    def texts_at(func, call, module):
+        return ([built], True) if call.lineno == 10 else ([], False)
+
+    statements, records, counts = statement_records(view, runs, texts_at, lambda column: None)
+    assert counts == {"literal": 3, "stand-in": 1, "stand-in covering": 1}
+    assert [len(one.statements) for one in records] == [1, 1, 2, 1, 0]
+    assert len(statements) == 5
+    assert [one.source for one in records] == ["literal", "literal", "literal", "stand-in", "stand-in covering"]
+    # Each run reads back from its JSON.
+    for one in records:
+        back = run_from_json(json.loads(json.dumps(run_json(one))))
+        assert (back.site, back.statements, back.via, back.complete, back.source) == (
+            one.site, one.statements, one.via, one.complete, one.source
+        )  # fmt: skip
+
+
+_BINDS = """\
+STATUSES = ("done", "failed")
+
+
+def query(cur, task_id, broken):
+    var_map = {":jediTaskID": task_id}
+    status = "running"
+    if broken:
+        status = "broken"
+    var_map[":status"] = status
+    cur.execute("SELECT 1 FROM t WHERE status=:status AND jediTaskID=:jediTaskID", var_map)
+
+
+def caller(cur):
+    query(cur, 7, False)
+    query(cur, 9, True)
+"""
+
+
+def _reader(view: FlowView, callers=None, in_lists=None) -> BindReader:
+    handed = values.handed(values.resolver(None), None, None)
+    return BindReader(
+        view,
+        lambda node, func: list(handed(node, func, "pkg/m.py") or []),
+        callers or (lambda def_: []),
+        in_lists or (lambda at: {}),
+    )
+
+
+def _run(view: FlowView) -> StatementRun:
+    ((_func, call),) = _calls(view)
+    site = SiteKey(span_of(M, call), "call")
+    key = sql_keys.StatementKey(site, sql_keys.digest("SELECT 1"))
+    return StatementRun(site, [key], {key: ()}, True, "literal")
+
+
+def test_a_bind_is_what_its_reaching_writes_hold_and_a_parameter_what_each_call_hands():
+    view, text = _view(_BINDS)
+    run = _run(view)
+    statement = _Statement(run.statements[0])
+    calls = [
+        one
+        for one in ast.walk(view.index.trees[M])
+        if isinstance(one, ast.Call) and isinstance(one.func, ast.Name) and one.func.id == "query"
+    ]
+    sites = [SiteKey(span_of(M, one), "call") for one in sorted(calls, key=lambda one: one.lineno)]
+    reader = _reader(view, lambda def_: sites if def_ == DefKey(M, "query") else [])
+    assert sorted(reader.bound(run, statement, ":status").values) == ["broken", "running"]
+    assert sorted(reader.bound(run, statement, ":jediTaskID").values) == ["7", "9"]
+    assert reader.counts["parameter"] == 2
+    assert reader.lines(run, statement, ":status") == [9]
+
+
+class _Statement:
+    """The part of a Statement the reader reads: its key."""
+
+    def __init__(self, key: sql_keys.StatementKey) -> None:
+        self.key = key
+
+
+_IN_LIST = """\
+def query(cur, given):
+    names, var_map = get_sql_IN_bind_variables(("done", "failed"), prefix=":stat")
+    cur.execute(f"SELECT 1 FROM t WHERE status NOT IN ({names})", var_map)
+    more_names, more_map = get_sql_IN_bind_variables(given, prefix=":given")
+
+
+def caller(cur):
+    query(cur, ("a", "b"))
+"""
+
+
+def test_an_in_list_placeholder_is_filled_by_its_list_and_a_stated_list_is_marked():
+    view, text = _view(_IN_LIST)
+    run = _run(view)
+    statement = _Statement(run.statements[0])
+    (stated,) = [one for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.Tuple) and len(one.elts) == 2
+                 and getattr(one.elts[0], "value", None) == "done"]  # fmt: skip
+    (given,) = [
+        one for one in ast.walk(view.index.trees[M])
+        if isinstance(one, ast.Name) and one.id == "given" and isinstance(one.ctx, ast.Load)
+    ]  # fmt: skip
+    (call,) = [
+        one for one in ast.walk(view.index.trees[M])
+        if isinstance(one, ast.Call) and isinstance(one.func, ast.Name) and one.func.id == "query"
+    ]  # fmt: skip
+    made = view.statement_of(span_of(M, stated))
+    lists = {":stat__in": Listed(span_of(M, stated), made), ":given__in": Listed(span_of(M, given), made)}
+    reader = _reader(view, lambda def_: [SiteKey(span_of(M, call), "call")], lambda at: lists)
+    bound = reader.bound(run, statement, ":stat__in")
+    assert bound is not None and sorted(bound.values) == ["done", "failed"] and bound.stated
+    # A list a caller hands is no list the function states: its members are values, not passed over all at once.
+    handed = reader.bound(run, statement, ":given__in")
+    assert handed is not None and sorted(handed.values) == ["a", "b"] and not handed.stated
+    assert reader.counts["in-list"] == 2
+    # No write of the map fills the placeholder: its line is the statement making it (today's bound_values).
+    assert reader.lines(run, statement, ":stat__in") == [made.line]
+
+
+_HELPER_MAP = """\
+def query(cur, statuses):
+    var_map = {":status": "running"}
+    names, names_map = get_sql_IN_bind_variables(statuses, prefix=":stat")
+    var_map.update(names_map)
+    cur.execute(f"SELECT 1 FROM t WHERE status=:status AND x IN ({names})", var_map)
+"""
+
+
+def test_the_in_list_hand_in_says_the_helpers_map_holds_its_placeholder(tmp_path):
+    """InLists.maps, FlowView's mapping_keys hook (spec v0.28): the helper's map holds the placeholder today's
+    sql.in_lists reads, filled by the list; any other mapping, nothing said -- the same answer when asked again, and
+    the function's placeholders (InLists.spans) name the same list."""
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.panda import sql
+    from bamboo.codemap.panda.standin_sql import InLists
+    from tests.codemap_roots import fixture_roots
+
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(_HELPER_MAP)
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
+    view = FlowView(calls.index)
+    (update,) = [
+        one for one in ast.walk(view.index.trees[M])
+        if isinstance(one, ast.Call) and isinstance(one.func, ast.Attribute) and one.func.attr == "update"
+    ]  # fmt: skip
+    statement = view.statement_of(span_of(M, update))
+    with sql.across_calls(calls):
+        in_lists = InLists(calls.types, calls.index)
+        said = in_lists.maps(statement, span_of(M, update.args[0]))
+        other = in_lists.maps(statement, span_of(M, update.func.value))
+        again = in_lists.maps(statement, span_of(M, update.args[0]))
+        spans = in_lists.spans(statement)
+    assert said is not None and list(said) == [":stat__in"]
+    assert view._expr(said[":stat__in"]).id == "statuses"
+    assert other is None
+    assert again == said and list(spans) == [":stat__in"] and spans[":stat__in"].values == said[":stat__in"]
+    assert spans[":stat__in"].site.line == 3
+
+
+_SPEC_LISTS = """\
+IN_str, IN_map = get_sql_IN_bind_variables(["input", "pseudo_input"], prefix=":type_", value_as_suffix=True)
+MG_str, MG_map = get_sql_IN_bind_variables(["trn_log", "trn_output"], prefix=":type_", value_as_suffix=True)
+"""
+
+_READS_ONE = """\
+from pkg.spec import IN_map, IN_str, MG_map, MG_str
+
+
+def query(cur, task):
+    var_map = {":task": task}
+    var_map.update(IN_map)
+    cur.execute(f"SELECT 1 FROM t WHERE task=:task AND type IN ({IN_str})", var_map)
+"""
+
+
+def test_the_in_list_hand_in_names_only_the_lists_its_function_reads(tmp_path):
+    """Two imported lists one prefix spells alike keep one spelling (``:type___in``) in a function that reads only one
+    of them (today's _told_apart respells them only where both are read): the hand-in names the list read, not the
+    other one the module also imports."""
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.panda import sql
+    from bamboo.codemap.panda.standin_sql import InLists
+    from tests.codemap_roots import fixture_roots
+
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "spec.py").write_text(_SPEC_LISTS)
+    (root / "m.py").write_text(_READS_ONE)
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
+    view = FlowView(calls.index)
+    (run,) = [
+        one for one in ast.walk(view.index.trees[M])
+        if isinstance(one, ast.Call) and isinstance(one.func, ast.Attribute) and one.func.attr == "execute"
+    ]  # fmt: skip
+    with sql.across_calls(calls):
+        spans = InLists(calls.types, calls.index).spans(view.statement_of(span_of(M, run)))
+    assert list(spans) == [":type___in"]
+    listed = spans[":type___in"]
+    assert [one.value for one in view._expr(listed.values).elts] == ["input", "pseudo_input"]
+
+
+def _named_calls(view: FlowView, name: str) -> list[ast.Call]:
+    found = [
+        one for one in ast.walk(view.index.trees[M])
+        if isinstance(one, ast.Call) and isinstance(one.func, ast.Name) and one.func.id == name
+    ]  # fmt: skip
+    return sorted(found, key=lambda one: one.lineno)
+
+
+_TWO_WRITES = """\
+def query(cur, given, broken):
+    status = given
+    if broken:
+        status = "broken"
+    var_map = {}
+    var_map[":status"] = status
+    cur.execute("SELECT 1 FROM t WHERE status=:status", var_map)
+
+
+def caller(cur):
+    query(cur, "running", False)
+"""
+
+
+def test_a_name_two_writes_reach_is_each_write_followed_and_joined():
+    """Q304's union, read by the rebuilt views (the auditor's Q322): each binding reaching the name is followed --
+    here one through a parameter to its caller -- and the values joined; the stand-in alone could not follow it."""
+    view, _text = _view(_TWO_WRITES)
+    run = _run(view)
+    statement = _Statement(run.statements[0])
+    sites = [SiteKey(span_of(M, one), "call") for one in _named_calls(view, "query")]
+    reader = _reader(view, lambda def_: sites if def_ == DefKey(M, "query") else [])
+    bound = reader.bound(run, statement, ":status")
+    assert bound is not None and sorted(bound.values) == ["broken", "running"]
+
+
+_RETURNS = """\
+def kind(flag):
+    if flag:
+        return "input"
+    return "output"
+
+
+def kinds():
+    return ["input", "pseudo_input"]
+
+
+def query(cur, flag):
+    var_map = {}
+    var_map[":type"] = kind(flag)
+    names, more = get_sql_IN_bind_variables(kinds(), prefix=":t")
+    cur.execute(f"SELECT 1 FROM t WHERE type=:type AND x IN ({names})", var_map)
+"""
+
+
+def test_a_call_the_records_place_is_valued_by_its_callees_returns():
+    """(B) of the auditor's Q322: where the stand-in does not settle a call, each return of the callee the CallSite
+    records place it at is valued in the callee and joined -- two returns, and a list an IN list is filled from."""
+    view, _text = _view(_RETURNS)
+    run = _run(view)
+    statement = _Statement(run.statements[0])
+    (kind_call,) = _named_calls(view, "kind")
+    (kinds_call,) = _named_calls(view, "kinds")
+    placed = {span_of(M, kind_call): [DefKey(M, "kind")], span_of(M, kinds_call): [DefKey(M, "kinds")]}
+    made = view.statement_of(span_of(M, kinds_call))
+    reader = BindReader(
+        view,
+        _reader(view).settle,
+        lambda def_: [],
+        lambda at: {":t__in": Listed(span_of(M, kinds_call), made)},
+        callees=lambda site: placed.get(site.span),
+    )
+    one = reader.bound(run, statement, ":type")
+    listed = reader.bound(run, statement, ":t__in")
+    assert one is not None and sorted(one.values) == ["input", "output"]
+    assert listed is not None and sorted(listed.values) == ["input", "pseudo_input"]
+    assert reader.counts["returned"] == 2
+    # Not placed: the stand-in's unknown stands.
+    plain = _reader(view)
+    assert plain.bound(run, statement, ":type") is None
+
+
+_UNPACKED = """\
+def query(cur, given):
+    status, kind = (given, "input")
+    var_map = {":status": status}
+    cur.execute("SELECT 1 FROM t WHERE status=:status", var_map)
+
+
+def caller(cur):
+    query(cur, "running")
+"""
+
+
+def test_an_unpacked_target_is_the_element_its_steps_name():
+    """Spec v0.27 composed in the reader (the auditor's Q322 5): the unpacked stop's value and steps name the element
+    of the display, which is followed as any other expression -- here to a parameter and its caller."""
+    from bamboo.codemap.panda.standin_values import ValueStandIns
+
+    view, _text = _view(_UNPACKED)
+    run = _run(view)
+    statement = _Statement(run.statements[0])
+    sites = [SiteKey(span_of(M, one), "call") for one in _named_calls(view, "query")]
+    plain = _reader(view, lambda def_: sites)
+    reader = BindReader(
+        view, plain.settle, lambda def_: sites, lambda at: {}, element=ValueStandIns(view).display_element
+    )
+    bound = reader.bound(run, statement, ":status")
+    assert bound is not None and bound.values == ("running",)
+    assert reader.counts["unpacked"] == 1
+
+
+_STOP_LINE = """\
+def query(cur):
+    var_map = {}
+    var_map[":status"] = "running"
+    fill(var_map)
+    cur.execute("SELECT 1 FROM t WHERE status=:status", var_map)
+"""
+
+
+def test_a_call_that_may_change_the_map_is_no_seed():
+    """The auditor's Q322 3: a call rule 6 stops at is no seed of the bind -- today's seeds name the known fills
+    only."""
+    view, _text = _view(_STOP_LINE)
+    run = _run(view)
+    statement = _Statement(run.statements[0])
+    assert _reader(view).lines(run, statement, ":status") == [3]
+
+
+def test_placed_callees_name_a_call_only_where_every_way_is_placed():
+    from bamboo.codemap.core.callsites import CallSite, Closed, Outcome, Target
+    from bamboo.codemap.core.keys import Span
+
+    def site(line: int, *outcomes: Outcome) -> CallSite:
+        return CallSite(SiteKey(Span(M, line, 0, line, 9), "call"), DefKey(M, "f"), tuple(outcomes))
+
+    one, other = Target(DefKey(M, "a")), Target(DefKey(M, "b"))
+    outside = Outcome(closed=Closed("assumption", "outside_returns_outside", "python:outside-value"))
+    sites = [site(1, Outcome(targets=(one,))), site(2, Outcome(targets=(one,)), Outcome(targets=(other, one))),
+             site(3, Outcome(targets=(one,)), outside)]  # fmt: skip
+    callees = placed_callees(sites)
+    assert [callees(one.site) for one in sites] == [[DefKey(M, "a")], [DefKey(M, "a"), DefKey(M, "b")], None]
+
+
+_COMPREHENSION = """\
+def query(cur):
+    var_map = {":status": "running", ":flag": "x"}
+    copy = {key: var_map[key] for key in [":status"]}
+    cur.execute("SELECT 1 FROM t WHERE status=:status", copy)
+"""
+
+
+def test_a_bind_no_write_of_its_map_reaches_is_not_known():
+    """A map made by a comprehension (a copy, a call's result) holds its keys through its own binding, which the views
+    do not read: no write of the key reaches the call, and the bind is not known -- not an empty set of values."""
+    view, _text = _view(_COMPREHENSION)
+    run = _run(view)
+    reader = _reader(view)
+    assert reader.bound(run, _Statement(run.statements[0]), ":status") is None
+    assert reader.counts["no write"] == 1
+
+
+def test_run_statements_names_a_calls_statements_only_where_its_run_is_read_whole():
+    view, _text = _view(_BINDS)
+    run = _run(view)
+    (key,) = run.statements
+    record = _Statement(key)
+    partial = StatementRun(run.site, run.statements, run.via, False, "stand-in covering")
+    assert run_statements([run], {key: record})(run.site) == [record]
+    assert run_statements([partial], {key: record})(run.site) is None
+    assert run_statements([run], {})(run.site) is None

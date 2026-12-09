@@ -37,6 +37,7 @@ from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.base import CodeMapPlugin
 from bamboo.codemap.core.excluded import Excluder
+from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.gitsource import describe as _git_describe
 from bamboo.codemap.core.models import (
@@ -64,6 +65,7 @@ from bamboo.codemap.core.pathcond import (
     functions_with_owner,
     qualified_name,
 )
+from bamboo.codemap.core.values import resolver as value_resolver
 from bamboo.codemap.panda import (
     aftermade,
     callreturns,
@@ -98,6 +100,8 @@ from bamboo.codemap.panda import (
     runs,
     spreads,
     sql,
+    sqlruns,
+    standin_sql,
     streamfiles,
     timing,
     transactions,
@@ -129,6 +133,7 @@ from bamboo.codemap.panda.recognizers import (
     trigger,
 )
 from bamboo.codemap.sql import text as sqltext
+from bamboo.codemap.sql.statement import statement_json
 
 logger = logging.getLogger(__name__)
 
@@ -643,6 +648,18 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             found = view.of(fragment).sites.found
             fragment.call_sites.extend(callsites.site_json(one) for one in found)
             fragment.defs.extend(callsites.def_json(one) for one in callsites.defs_in_order(index))
+            # Each runner call's statements (spec 11.1 Statement) and its run record, on the definitions' index: the
+            # 7.5 increment.  A text that is one literal is read through the core views; an assembled one through
+            # the texts stand-in (today's sql.every_rendering), the attribute of a column through SpecAttributor.
+            stand = standin_sql.SqlStandIns(index, attributor, value_resolver(self._calls), stamped)
+            statements, statement_runs, statement_counts = sqlruns.statement_records(
+                FlowView(index), sqlruns.corpus_runs(self._modules, index, sql.executions), stand.texts_at,
+                stand.attribute_of,
+            )  # fmt: skip
+            fragment.statements.extend(statement_json(one) for one in statements)
+            fragment.statement_runs.extend(sqlruns.run_json(one) for one in statement_runs)
+            logger.info("PandaCodeMapPlugin: %d statement(s) over %d runner call(s); %s", len(statements),
+                        len(statement_runs), statement_counts)  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",
