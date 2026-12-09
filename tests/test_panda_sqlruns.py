@@ -570,3 +570,25 @@ def test_a_bind_map_written_into_the_call_names_no_seed():
     assert reader.lines(run, statement, ":a") == []
     bound = reader.bound(run, statement, ":a")
     assert bound is not None and bound.values == ("done",)
+
+
+_ALIASED_LIST = """\
+def query(cur, flag, statuses, others):
+    names, names_map = get_sql_IN_bind_variables(statuses, prefix=":stat")
+    var_map = {":x": 1}
+    chosen = names_map if flag else others
+    var_map.update(chosen)
+    cur.execute(f"SELECT 1 FROM t WHERE x=:x AND status IN ({names})", var_map)
+"""
+
+
+def test_an_in_list_placeholder_a_call_that_may_change_the_map_reaches_names_no_seed():
+    """The update by an alias of the helper's map has keys the hand-in cannot say, so it is rule 6's stop on the map:
+    the placeholder may be among what it writes, and the list's site is no seed there (the auditor's Q327 4)."""
+    view, _text = _view(_ALIASED_LIST)
+    run = _run(view)
+    (helper,) = _named_calls(view, "get_sql_IN_bind_variables")
+    made = view.statement_of(span_of(M, helper))
+    lists = {":stat__in": Listed(span_of(M, helper.args[0]), made)}
+    reader = _reader(view, in_lists=lambda at: lists)
+    assert reader.lines(run, _Statement(run.statements[0]), ":stat__in") == []

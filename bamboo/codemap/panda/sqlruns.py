@@ -158,15 +158,16 @@ class BindReader:
         """The lines of the writes filling *bind* for *statement* (today's ``@<line>`` seeds of a conditions entry):
         the chain key's reaching writes along the statement's arms.  None for a bind map written into the call, as
         today's seeds name none.  For an IN-list placeholder no write of the map fills -- the map is the helper's own,
-        or the list is numbered by hand --, the line of the statement making it (today's ``sql.bound_values``).  A
-        call that may change the map (rule 6's stop) is no seed: the seeds name the known fills only, as today's do,
-        so they are not every write that may fill the bind (the auditor's Q322 3)."""
+        or the list is numbered by hand --, the line of the statement making it (today's ``sql.bound_values``); not
+        where a call that may change the map reaches, since the views list no key such a call writes and the key may
+        be one (the auditor's Q327 4).  A call that may change the map (rule 6's stop) is no seed: the seeds name the
+        known fills only, as today's do, so they are not every write that may fill the bind (the auditor's Q322 3)."""
         writes = self._writes(run, statement, bind)
         if writes is None:
             return []
         if not writes:
             listed = self.in_lists(self._statement(run.site.span)).get(bind)
-            if listed is not None:
+            if listed is not None and not self._map_may_change(run, statement):
                 return [listed.site.line]
         return sorted(
             {
@@ -174,6 +175,23 @@ class BindReader:
                 for one in writes
                 if one.stop != "call-may-change"
             }
+        )
+
+    def _map_may_change(self, run: StatementRun, statement: Statement) -> bool:
+        """Whether a call that may change the run's bind map (rule 6's stop) reaches the call along *statement*'s
+        arms, on any key the views list for the map.  Two residues, each losing a seed, never giving a wrong one: a
+        map with no listed key shows no such call; and a runner's stop sits on its RETURNING ... INTO keys only
+        (spec v0.29 / v0.30), yet counts here for a placeholder it cannot write (the auditor's Q328 3)."""
+        call = self.view._expr(run.site.span)
+        argument = call.args[1] if isinstance(call, ast.Call) and len(call.args) >= 2 else None
+        if not isinstance(argument, ast.Name):
+            return False
+        held = self._values_along(_arms(self.view, run.via.get(statement.key, ())), self._statement(run.site.span))
+        return any(
+            one.stop == "call-may-change"
+            for key, ones in held.items()
+            if not isinstance(key, str) and key[0].name == argument.id
+            for one in ones
         )
 
     def values(self, run: StatementRun, statement: Statement, bind: str) -> Optional[list[str]]:
