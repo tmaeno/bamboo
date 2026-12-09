@@ -1189,6 +1189,47 @@ def test_an_unpacked_binding_says_what_it_unpacks_and_where_it_sits():
     assert all(stop.kind == "unpacked" for stop in stops.values())
 
 
+_HANDED_ROOT = """\
+def f(cur, log):
+    var_map = {":status": "running", ":newID": 0}
+    log.debug("run " + str(var_map))
+    cur.execute("INSERT INTO t (id, status) VALUES (1, :status) RETURNING id INTO :newID", var_map)
+    point = 1
+    fill(var_map)
+    point = 2
+"""
+
+
+def test_a_root_handed_to_a_call_changes_only_the_keys_the_hand_in_says():
+    """Spec v0.29, under rule 6: a root handed to a call keeps every key the reader's hand-in says the call does not
+    change -- dict's ``str()`` none, a runner the binds its ``RETURNING ... INTO`` writes (the auditor's Q324) --;
+    those keys, and every key handed to any other call, stay the stop."""
+    text = textwrap.dedent(_HANDED_ROOT)
+    index = read_modules([(M, text.encode())])
+
+    def changed(call: Span):
+        node = view._expr(call)
+        assert isinstance(node, ast.Call)
+        if isinstance(node.func, ast.Name) and node.func.id == "str":
+            return frozenset()
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "execute":
+            return frozenset({":newID"})
+        return None
+
+    view = FlowView(index, keys_changed=changed)
+    (reached,) = _chain_at(view, text, 5, "var_map", ":status")
+    assert reached.stop == "" and reached.value == _span_of_expr(view, text, 2, "'running'")
+    assert sorted(one.stop for one in _chain_at(view, text, 5, "var_map", ":newID")) == ["", "call-may-change"]
+    assert sorted(one.stop for one in _chain_at(view, text, 7, "var_map", ":status")) == ["", "call-may-change"]
+    # Without the hand-in each call it is handed to may change it.
+    plain, _ = _view(_HANDED_ROOT)
+    assert sorted(one.stop for one in _chain_at(plain, text, 5, "var_map", ":status")) == [
+        "",
+        "call-may-change",
+        "call-may-change",
+    ]
+
+
 def test_an_update_by_a_mapping_holding_the_key_with_no_value_said_writes_it_unread():
     """The hand-in says the helper's map holds the key read, not what with: the update writes the key -- the earlier
     write is dead -- with no value, stop source-unread (spec 11.3's value stops; the auditor's Q320)."""

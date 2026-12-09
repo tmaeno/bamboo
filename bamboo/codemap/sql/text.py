@@ -486,6 +486,16 @@ def _joined_columns_in_text(sql: str, table: str) -> list[str]:
     return sorted(found.values())
 
 
+_RETURNING_INTO = re.compile(r"\bRETURNING\s+.+?\s+INTO\s+(.+)$", re.IGNORECASE | re.DOTALL)
+
+
+def returning_into(text: str) -> frozenset[str]:
+    """The binds *text*'s ``RETURNING <columns> INTO <binds>`` names: output binds, which the run writes whatever the
+    database (PanDA's WrappedCursor.execute hands them to the driver as out-binds)."""
+    found = _RETURNING_INTO.search(text)
+    return frozenset(re.findall(r":\w+", found.group(1))) if found is not None else frozenset()
+
+
 #: ``INSERT INTO <table>`` with nothing required after it.  ``_INSERT`` wants a
 #: column list and a ``VALUES`` list because it is answering which columns get
 #: which values; this answers only which kind of row is being made, and the

@@ -242,12 +242,18 @@ class FlowView:
         self,
         index: DefIndex,
         mapping_keys: Optional[Callable[[Span, Span], Optional[dict[object, Optional[Span]]]]] = None,
+        keys_changed: Optional[Callable[[Span], Optional[frozenset[object]]]] = None,
     ) -> None:
         self.index = index
         #: The keys (and each key's value, where said) a mapping an update hands holds, beyond a dict display's: the
         #: reader's hand-in, by the update statement's Span and the mapping's (spec v0.28: panda's in-list placeholders,
         #: ``var_map.update(names_map)`` of ``get_sql_IN_bind_variables``); None where it does not say.
         self.mapping_keys = mapping_keys
+        #: The keys of a root handed to it as an argument that the call at a Span may change (spec v0.29, under rule
+        #: 6): the reader's hand-in -- none for a builtin running only its own dunder (dict's ``str()``); for a DB-API
+        #: runner, the binds its statement's ``RETURNING ... INTO`` has the runner write.  None, from the hand-in or
+        #: with no hand-in: the call may change any key.
+        self.keys_changed = keys_changed
         self._module_of: dict[int, Module] = {}
         self._defs: dict[DefKey, ast.AST] = {}
         self._spans: dict[Module, dict[Span, ast.stmt]] = {}
@@ -260,6 +266,22 @@ class FlowView:
                 key = getattr(node, KEY_ATTRIBUTE, None)
                 if isinstance(key, DefKey):
                     self._defs[key] = node
+
+    def _may_change(self, name: ast.Name, steps: tuple[object, ...]) -> bool:
+        """Whether the call *name* is handed to may change the chain key *steps* of it (rule 6): yes, unless *name* is
+        an argument of a call whose changed keys the hand-in says, and the key's first step is not among them (spec
+        v0.29, :attr:`keys_changed`).  A call on it as the receiver (``var_map.copy()``) may change it."""
+        if self.keys_changed is None:
+            return True
+        holder = getattr(name, "parent", None)
+        if isinstance(holder, ast.keyword):
+            holder = getattr(holder, "parent", None)
+        if not isinstance(holder, ast.Call):
+            return True
+        if not any(one is name for one in (*holder.args, *(keyword.value for keyword in holder.keywords))):
+            return True
+        changed = self.keys_changed(self._span(holder))
+        return changed is None or not steps or steps[0] in changed
 
     def _update_keys(self, statement: ast.stmt, call: ast.Call) -> Optional[dict[object, Optional[ast.expr]]]:
         """The keys ``d.update(x)`` writes, each with the value written where said: x's, where x is a dict display
@@ -806,7 +828,7 @@ class FlowView:
             on_root = [
                 _ChainWrite(statement, "call", None, name)
                 for statement, name in calls_on.get(root, ())
-                if not any(one.statement is statement for one in writes)
+                if not any(one.statement is statement for one in writes) and self._may_change(name, steps)
             ]
             # Rule 2: a store under a computed key that may select this key -- added beside the key's own writes,
             # killing none of them (the key may not be the one selected), killed by a later write of the key itself.

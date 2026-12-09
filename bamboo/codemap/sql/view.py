@@ -22,9 +22,11 @@ from typing import (
     Sequence,
 )
 
+from bamboo.codemap.core.callsites import CallSite
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import FlowView, Reached
 from bamboo.codemap.core.keys import ArmKey, Binding, SiteKey, Span
+from bamboo.codemap.core.stdlib_facts import RUNS_A_DUNDER
 from bamboo.codemap.sql import text as sqltext
 from bamboo.codemap.sql.keys import TableKey
 from bamboo.codemap.sql.statement import BindUse as BindUse
@@ -154,6 +156,49 @@ def _fed(view: FlowView, arm: ArmKey, writes: Iterable[Reached]) -> bool:
             for one in ones
         )
     return False
+
+
+def keys_changed(
+    sites: Iterable[CallSite],
+    statements_at: Callable[[SiteKey], Optional[Sequence[Statement]]],
+    runners: Collection[str] = DB_API_RUNNERS,
+) -> Callable[[Span], Optional[frozenset[object]]]:
+    """FlowView's ``keys_changed`` hand-in (spec v0.29, under rule 6): the keys of a root handed to the call at a Span
+    that the call may change.
+
+    - A builtin of ``RUNS_A_DUNDER`` whose every way the CallSite records close as running no corpus dunder
+      (``python:no-corpus-dunder``: dict's ``str()`` / ``repr()``) changes none.  No corpus ``__repr__`` can run
+      there, so v0.29's premise (i) is not needed for it.
+    - A DB-API runner (*runners*, by name) changes the output binds its statements' ``RETURNING ... INTO`` names
+      (:func:`sqltext.returning_into`, over every statement *statements_at* says the call runs), whatever the
+      database.  It must run no corpus code: every way of its CallSite closed, with no target; a corpus class's own
+      ``execute`` is corpus code.  v0.29's premise (ii) -- the runner changes no other key -- is an assumption (the
+      auditor's Q324: PanDA's WrappedCursor.execute writes the INTO binds).
+    - Anything else (``querySQL(S)``, the corpus's other functions, a runner whose statements are not all known):
+      None, any key."""
+    by_span = {one.site.span: one for one in sites}
+
+    def changed(span: Span) -> Optional[frozenset[object]]:
+        site = by_span.get(span)
+        callee = site.callee if site is not None else None
+        if site is None or not callee or not site.outcomes:
+            return None
+        if callee.get("node") == "Attribute" and callee.get("attr") in runners:
+            if any(one.targets or one.closed is None for one in site.outcomes):
+                return None
+            held = statements_at(site.site)
+            if held is None:
+                return None
+            return frozenset(key for statement in held for key in sqltext.returning_into(statement.text))
+        own = all(
+            not one.targets and one.closed is not None and one.closed.rule == "python:no-corpus-dunder"
+            for one in site.outcomes
+        )
+        if callee.get("node") == "Name" and callee.get("id") in RUNS_A_DUNDER and own:
+            return frozenset()
+        return None
+
+    return changed
 
 
 def runs_fed_by(view: FlowView, arm: ArmKey, runners: Collection[str] = DB_API_RUNNERS) -> list[SiteKey]:

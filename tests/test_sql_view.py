@@ -279,3 +279,50 @@ def test_a_runner_called_by_keyword_is_read():
         _run(view, text, "cur.execute(sql=text, parameters=var_map)"),
         _run(view, text, "cur.execute(text, **kw)"),
     ]
+
+
+def test_keys_changed_says_a_dunder_only_builtin_none_and_a_runner_its_returning_into_binds():
+    """Spec v0.29's hand-in (the auditor's Q324): a builtin of RUNS_A_DUNDER whose every way the records close as
+    running no corpus dunder changes no key; a DB-API runner that runs no corpus code changes the binds its
+    statement's RETURNING ... INTO names; a builtin reaching a corpus dunder, a corpus class's own ``execute``, any
+    other call, and a runner whose statements are not known: any key."""
+    from bamboo.codemap.core.callsites import CallSite, Closed, Outcome, Target
+    from bamboo.codemap.core.keys import DefKey
+
+    def site(line: int, callee: dict, *outcomes: Outcome) -> CallSite:
+        return CallSite(SiteKey(Span(M, line, 0, line, 9), "call"), DefKey(M, "f"), tuple(outcomes), callee)
+
+    own = Outcome(closed=Closed("premise", "builtin_runs_no_corpus_code", "python:no-corpus-dunder"))
+    dunder = Outcome(targets=(Target(DefKey(M, "C.__str__")),))
+    driver = Outcome(closed=Closed("premise", "builtin_runs_no_corpus_code", "python:no-corpus-dunder"))
+    corpus = Outcome(targets=(Target(DefKey(M, "Runner.execute")),))
+    sites = [
+        site(1, {"node": "Name", "id": "str"}, own),
+        site(2, {"node": "Name", "id": "str"}, dunder),
+        site(3, {"node": "Attribute", "attr": "execute"}, driver),
+        site(4, {"node": "Attribute", "attr": "execute"}, corpus),
+        site(5, {"node": "Attribute", "attr": "querySQLS"}, driver),
+        site(6, {"node": "Name", "id": "fill"}, own),
+        site(7, {"node": "Attribute", "attr": "executemany"}, driver),
+    ]
+    insert = "INSERT INTO t (PandaID, x) VALUES (1, :x) RETURNING PandaID INTO :newPandaID"
+    held = {sites[2].site: _statements(insert), sites[3].site: _statements(insert)}
+    changed = sql_view.keys_changed(sites, held.get)
+    assert [changed(one.site.span) for one in sites] == [
+        frozenset(),
+        None,
+        frozenset({":newPandaID"}),
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert changed(Span(M, 9, 0, 9, 9)) is None
+
+
+def test_returning_into_names_the_binds_the_runner_writes():
+    from bamboo.codemap.sql import text as sqltext
+
+    insert = "INSERT INTO t (a) VALUES (:a) RETURNING PandaID, row_ID INTO :newPandaID, :newRowID"
+    assert sqltext.returning_into(insert) == frozenset({":newPandaID", ":newRowID"})
+    assert sqltext.returning_into("SELECT a FROM t WHERE b=:b") == frozenset()
