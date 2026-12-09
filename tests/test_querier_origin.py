@@ -37,6 +37,7 @@ M = Module(FIXTURE, FILE)
 
 _SOURCE = """\
 import logging
+import threading
 
 log = logging.getLogger(__name__)
 
@@ -170,6 +171,30 @@ def rec_a(flag):
 def rec_b(flag):
     rtarget(flag)  # @RT
     rec_a(flag)  # @RB
+
+
+def ltarget(flag):
+    if flag:
+        log.info("ltarget flag")  # @SL
+
+
+def starter(flag):
+    worker = threading.Thread(target=ltarget, args=(flag,))  # @LAUNCH
+    worker.start()
+
+
+def starts():
+    starter(True)  # @STARTS
+
+
+def starter2():
+    workers = []
+    workers.append(
+        threading.Thread(  # @LAUNCH2
+            target=ltarget,
+            args=(True,),
+        )
+    )
 """
 
 
@@ -230,8 +255,8 @@ def test_routes_into_a_def_end_at_the_first_caller_not_forwarding(
 
 
 def test_a_def_handed_as_a_value_is_no_call_into_it(origin: Origin) -> None:
-    # keep(target) hands target as a value: Sites places a "handed" site at it, which a route does not take (today's
-    # Calls.callers lists calls only).  arguments_at would raise there: it is no call of target.
+    # keep(target) hands target as a value: Sites places a "handed" site at it, which a route does not take: it is no
+    # launch (today's Calls.callers holds calls and launches only).  arguments_at would raise there.
     def_ = _def("target")
     line = _line("HANDED")
     handed = [
@@ -242,6 +267,42 @@ def test_a_def_handed_as_a_value_is_no_call_into_it(origin: Origin) -> None:
     assert handed and {site.site.kind for site in handed} == {"handed"}
     assert all(
         _at("HANDED") not in chain.spelled for chain in origin.entry.routes(def_)
+    )
+
+
+def test_a_launch_is_a_call_into_its_target(origin: Origin) -> None:
+    # Thread(target=ltarget, args=(flag,)) runs ltarget(flag) on another thread (today's Calls.launched): the handed
+    # site's target has rule python:launched, and a route takes it as a call, on out through starter's own flag.
+    def_ = _def("ltarget")
+    chains = origin.entry.routes(def_)
+    assert {chain.spelled for chain in chains} == {
+        (_at("LAUNCH"), _at("STARTS")),
+        (_at("LAUNCH2"),),
+    }
+    launch = next(c for c in chains if c.spelled[0] == _at("LAUNCH")).calls[0]
+    assert launch.site.kind == "handed"
+    assert {
+        (target.mode, target.rule)
+        for outcome in launch.outcomes
+        for target in outcome.targets
+        if target.def_ == def_
+    } == {("thread", "python:launched")}
+    flag = _by_chain(origin.run_calls(def_, _statement(origin, def_, "SL")))
+    assert flag[(_at("LAUNCH"), _at("STARTS"))] == (
+        (Handed("flag", "True", LITERAL, _at("STARTS")),),
+        False,
+    )
+
+
+def test_a_launch_step_is_spelled_by_its_construction(origin: Origin) -> None:
+    # target= on another line than Thread(, and Thread( inside append(: the step is the innermost call-kind site
+    # holding the handed site, spelled by Thread('s first line, where today's Calls.launched places the call (v0.23)
+    # -- JediMaster 154, not its target= at 155.  The value written at the launch is said there too.
+    def_ = _def("ltarget")
+    flag = _by_chain(origin.run_calls(def_, _statement(origin, def_, "SL")))
+    assert flag[(_at("LAUNCH2"),)] == (
+        (Handed("flag", "True", LITERAL, _at("LAUNCH2")),),
+        False,
     )
 
 
