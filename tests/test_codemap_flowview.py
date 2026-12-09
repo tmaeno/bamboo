@@ -1107,6 +1107,26 @@ def test_an_update_by_a_display_holding_the_key_writes_its_value():
     assert reached.stop == "" and reached.value == _span_of_expr(view, text, 5, "'done'")
 
 
+def test_an_update_writes_a_key_no_store_wrote_before_it():
+    """Spec v0.28: a key an update with known keys writes is a chain key where no store or display wrote it --
+    ``var_map.update(status_var_map)`` alone fills ``:status__in``, and its line is the write today's seed names."""
+    view, text = _view(_UPDATES)
+    (reached,) = _chain_at(view, text, 4, "var_map", ":other")
+    assert reached.stop == "" and reached.value == _span_of_expr(view, text, 3, "b")
+
+
+def test_an_update_by_the_helpers_map_writes_the_placeholder_it_holds():
+    text = textwrap.dedent(_HELPER)
+    index = read_modules([(M, text.encode())])
+
+    def keys(statement: Span, mapping: Span):
+        return {":stat__in": None} if statement.line == 4 else None
+
+    view = FlowView(index, mapping_keys=keys)
+    (reached,) = _chain_at(view, text, 5, "var_map", ":stat__in")
+    assert (reached.stop, reached.value, reached.write.line) == ("source-unread", None, 4)
+
+
 def test_an_update_by_an_unknown_mapping_keeps_rule_6s_stop():
     """Rule 6: the update may change the key, so it reaches as a stop beside the write it does not kill."""
     view, text = _view(_UPDATES)

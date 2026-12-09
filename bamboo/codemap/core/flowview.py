@@ -796,6 +796,11 @@ class FlowView:
             for root_site in root_sites:
                 for key in _display_keys(root_site):
                     chained.setdefault((root, (key,)), [])
+        # spec v0.28: a key an update with known keys writes is a chain key even where no store wrote it.
+        for root in roots:
+            for statement, call in updates.get(root, ()):
+                for key in self._update_keys(statement, call) or ():
+                    chained.setdefault((root, (key,)), [])
         for (root, steps), writes in chained.items():
             sites = by_name.get(root, [])
             on_root = [
