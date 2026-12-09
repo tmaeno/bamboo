@@ -5,7 +5,8 @@ increment (ii)'s design builds it (querier-inc2-design.md draft 3, a32aa575; no 
 of it switches to this module: it is checked by its tests, level 1 against every RunCall record, and the unseen
 question):
 
-- A route starts at a call placed at the def (2.3 ``callers``) and goes on outward while the caller hands the def one
+- A route starts at a call placed at the def (2.3 ``callers``: a call that is no send, or a launch, the handed site
+  whose target has rule ``python:launched``, tmaeno's (A)) and goes on outward while the caller hands the def one
   of its own parameters unchanged -- a forwarder -- so that the route's outermost call is where the values are
   written down, or where the caller's own callers are unknown.  The rule is today's ``Calls.routes`` / ``hands_on``
   (``codemap/core/calls.py``): a parameter the call fills holds a bare name of the caller's own parameters, and the
@@ -41,31 +42,40 @@ KIND_NAME = "name"
 #: value_of's stop for a parameter's own binding
 STOP_PARAMETER = "parameter"
 #: The site kind of a call (spec 2.1): a route is made of calls, not of a def handed as a value, a decorator or an
-#: implicit dunder (today's Calls.callers lists calls only)
+#: implicit dunder -- but for a launch (RULE_LAUNCHED)
 SITE_CALL = "call"
 #: The target mode of a send (spec 2.4): it hands the handler a request, not the call's arguments, and today's routes
 #: follow calls, not sends
 MODE_REQUEST = "request"
+#: The rule of a launch's handed site (spec 2.2, tmaeno's (A)): ``Thread`` / ``Process`` / a class starting its target
+#: called as ``target(*args, **kwargs)``, today's ``Calls.launched``, which ``Calls.callers`` draws in
+RULE_LAUNCHED = "python:launched"
 
 
 @dataclass(frozen=True)
 class Chain:
     """One route of calls into a def (B.8's Chain with no entry): *calls* the call into the def first, then outward;
-    *open* the open outcomes beside the placed ones at those calls."""
+    *spelled* each as ``file:line`` (:meth:`Entry.spell`); *open* the open outcomes beside the placed ones at those
+    calls."""
 
     calls: tuple[Any, ...]
+    spelled: tuple[str, ...]
     open: tuple[Any, ...] = ()
-
-    @property
-    def spelled(self) -> tuple[str, ...]:
-        """Each call as ``file:line`` (RunCall.chain's spelling: the module's path and the call's first line)."""
-        return tuple(spell(site) for site in self.calls)
 
 
 def spell(site: Any) -> str:
-    """A CallSite as ``file:line``."""
+    """A CallSite as ``file:line``: its module's path and its span's first line."""
     span = site.site.span
     return f"{span.module.path}:{span.line}"
+
+
+def _holds(outer: Any, inner: Any) -> bool:
+    """Whether the Span *outer* holds the Span *inner*."""
+    return (
+        outer.module == inner.module
+        and (outer.line, outer.col) <= (inner.line, inner.col)
+        and (inner.end_line, inner.end_col) <= (outer.end_line, outer.end_col)
+    )
 
 
 def stop_kind(value: Any) -> Optional[str]:
@@ -90,42 +100,74 @@ class Entry:
 
     def _routes(self, def_: DefKey, depth: int, hops: int) -> list[Chain]:
         found: list[Chain] = []
-        for site, via, opened in self._callers(def_):
-            if self.forwards(site, def_, via) and depth + 1 < hops:
+        for site, via, launched, opened in self._callers(def_):
+            at = self.spell(site)
+            if self.forwards(site, def_, via, launched) and depth + 1 < hops:
                 outer = self._routes(site.scope, depth + 1, hops)
                 if outer:
                     found.extend(
-                        Chain((site, *one.calls), (*opened, *one.open)) for one in outer
+                        Chain(
+                            (site, *one.calls), (at, *one.spelled), (*opened, *one.open)
+                        )
+                        for one in outer
                     )
                     continue
-            found.append(Chain((site,), opened))
+            found.append(Chain((site,), (at,), opened))
         return found
 
-    def _callers(self, def_: DefKey) -> list[tuple[Any, str, tuple[Any, ...]]]:
+    def spell(self, site: Any) -> str:
+        """A step of a route as ``file:line``, RunCall.chain's spelling: the call's file and first line.  A launch's
+        step (a handed site: _callers keeps no other) is its construction's, where v0.23 places the launch's call
+        ``target(*args, **kwargs)``: the innermost call-kind site of ``calls_from`` its scope whose span holds the
+        handed site's (``Process(`` at JediMaster 154, not its ``target=`` at 155)."""
+        if site.site.kind == SITE_CALL:
+            return spell(site)
+        span = site.site.span
+        holding = [
+            one
+            for one in self.sites.calls_from(site.scope)
+            if one.site.kind == SITE_CALL and _holds(one.site.span, span)
+        ]
+        if not holding:
+            raise LookupError(f"no call holds the launch at {spell(site)}")
+        return spell(
+            max(holding, key=lambda one: (one.site.span.line, one.site.span.col))
+        )
+
+    def _callers(self, def_: DefKey) -> list[tuple[Any, str, bool, tuple[Any, ...]]]:
         """Each call placed at *def_* once, with how it read the callee (the first target's ``via``: one call reads its
-        callee one way) and its open outcomes.  Only calls (kind ``call``) and not sends (mode ``request``): today's
-        ``Calls.callers``, which a route is made of."""
-        seen: dict[Any, tuple[Any, str, tuple[Any, ...]]] = {}
+        callee one way), whether it is a launch (the target's rule, which arguments_at is told: v0.23), and its open
+        outcomes.  Calls (kind ``call``) that are no send (mode ``request``), and launches (a handed site whose target
+        has rule ``python:launched``): today's ``Calls.callers``, which a route is made of.  The step keeps its
+        CallSite, whose target at *def_* holds the launch's mode (today's Placed.thread)."""
+        seen: dict[Any, tuple[Any, str, bool, tuple[Any, ...]]] = {}
         for site, _outcome, target in self.sites.callers(def_):
-            if site.site.kind != SITE_CALL or target.mode == MODE_REQUEST:
+            launched = target.rule == RULE_LAUNCHED
+            called = site.site.kind == SITE_CALL and target.mode != MODE_REQUEST
+            if not (called or launched):
                 continue
             if site.site not in seen:
                 seen[site.site] = (
                     site,
                     target.via,
+                    launched,
                     tuple(one for one in site.outcomes if one.open is not None),
                 )
         return list(seen.values())
 
     # --- the forwarder rule (today's hands_on, whole parameters only) ----------------------------------------
 
-    def forwards(self, site: Any, def_: DefKey, via: str) -> bool:
-        """Whether *site* (read *via* its target's reading) hands *def_* one of its own def's parameters unchanged."""
+    def forwards(
+        self, site: Any, def_: DefKey, via: str, launched: bool = False
+    ) -> bool:
+        """Whether *site* (read *via* its target's reading, as a launch where *launched*) hands *def_* one of its own
+        def's parameters unchanged."""
         caller = site.scope
         if not isinstance(caller, DefKey):
             return False
         own = self.params(caller)
-        for _name, arg in self.view.arguments_at(site.site, def_, via).items():
+        arguments = self.view.arguments_at(site.site, def_, via, launched=launched)
+        for _name, arg in arguments.items():
             if arg.how in (ARG_DEFAULT, ARG_UNKNOWN) or arg.expr is None:
                 continue
             facts = self.stand_in.expr_facts(arg.expr)
@@ -139,13 +181,19 @@ class Entry:
 
     def arguments(self, site: Any, def_: DefKey) -> dict[str, Any]:
         """What the call *site* hands each parameter of *def_* (11.3 ``arguments_at``), read *via* the reading of its
-        target at *def_*."""
-        return self.view.arguments_at(site.site, def_, self._via(site, def_))
+        target at *def_*, and as a launch where that target is one (v0.23)."""
+        via, launched = self._reading(site, def_)
+        return self.view.arguments_at(site.site, def_, via, launched=launched)
 
-    def _via(self, site: Any, def_: DefKey) -> str:
+    def _reading(self, site: Any, def_: DefKey) -> tuple[str, bool]:
+        """*site*'s via and whether it is a launch, as _callers took it for *def_*."""
         return next(
-            (via for one, via, _open in self._callers(def_) if one.site == site.site),
-            "instance",
+            (
+                (via, launched)
+                for one, via, launched, _open in self._callers(def_)
+                if one.site == site.site
+            ),
+            ("instance", False),
         )
 
     def params(self, def_: DefKey) -> set[str]:
