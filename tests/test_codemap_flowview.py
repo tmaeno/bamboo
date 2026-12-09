@@ -905,3 +905,105 @@ def test_arguments_at_a_launch_binds_as_if_the_target_were_called_at_the_constru
             bound(line, "work", "work")
     with pytest.raises(ViewError, match="no call at"):  # not said to be a launch: as before v0.23
         view.arguments_at(SiteKey(_span_of_expr(view, text, 16, "work"), "handed"), _def("work"))
+
+
+def test_values_along_takes_a_computed_key_store_as_a_selection_of_the_constant_keys():
+    """11.3 rule 2: a computed key is a selection (``selected_by``), not a stop and never dropped -- ``d[k] = 2`` may
+    write ``(d, [':a'])``, so it reaches beside the key's own writes, killing none of them, carrying the key's Span; a
+    later write of the key itself kills it; a computed store on another root does nothing (the auditor's Q275)."""
+    view, text = _view(
+        """\
+        def f(k, other, items):
+            d = {}
+            d[':a'] = 1
+            d[k] = 2
+            use(d)
+            e = {}
+            e[k] = 3
+            e[':a'] = 4
+            use(e)
+            g = {}
+            g[':a'] = 5
+            for one in items:
+                g[one] = 6
+            use(g)
+            h = {}
+            h[':a'] = 7
+            other[k] = 8
+            use(h)
+        """
+    )
+
+    def held(line: int, root: str) -> list[tuple[int, object]]:
+        answer = view.values_along([], _at(view, line))
+        (found,) = [writes for key, writes in answer.items() if isinstance(key, tuple) and key[0].name == root]
+        return sorted(
+            (one.write.line, ast.unparse(view._expr(one.selected_by)) if one.selected_by is not None else None)
+            for one in found
+            if not one.stop
+        )
+
+    assert held(5, "d") == [(3, None), (4, "k")]
+    assert held(9, "e") == [(8, None)]
+    assert held(14, "g") == [(11, None), (13, "one")]
+    assert held(18, "h") == [(16, None)]
+
+
+def test_values_along_reads_a_store_above_a_chain_key_as_alias_unread():
+    """11.3 rule 2 (the auditor's Q276): a write of a proper prefix of a chain key replaced the container the key is
+    read through -- a constant one kills the key's earlier writes and reaches with no value, stop alias-unread (a
+    ``del`` of it: deleted); a computed one shorter than the key kills none and reaches the same way, with
+    selected_by; a prefix store before the key's own write is killed by it."""
+    view, text = _view(
+        """\
+        def f(k, make):
+            d = {}
+            d[':a'] = {}
+            d[':a'][':x'] = 1
+            d[':a'] = {}
+            use(d[':a'][':x'])
+            o = make()
+            o.cfg = {}
+            o.cfg[':x'] = 2
+            o.cfg = {}
+            use(o.cfg[':x'])
+            e = {}
+            e[':a'] = {}
+            e[':a'][':x'] = 3
+            e[k] = {}
+            use(e[':a'][':x'])
+            g = {}
+            g[':a'] = {}
+            g[':a'][':x'] = 4
+            del g[':a']
+            use(g)
+            h = {}
+            h[':a'] = {}
+            h[':a'][':x'] = 5
+            use(h[':a'][':x'])
+        """
+    )
+
+    def held(line: int, root: str, depth: int) -> list[tuple[int, str, object, object]]:
+        answer = view.values_along([], _at(view, line))
+        (found,) = [
+            writes
+            for key, writes in answer.items()
+            if isinstance(key, tuple) and key[0].name == root and len(key[1]) == depth
+        ]
+        return sorted(
+            (
+                one.write.line,
+                one.stop,
+                ast.unparse(view._expr(one.value)) if one.value is not None else None,
+                ast.unparse(view._expr(one.selected_by)) if one.selected_by is not None else None,
+            )
+            for one in found
+            if one.stop != "call-may-change"
+        )
+
+    assert held(6, "d", 2) == [(5, "alias-unread", None, None)]
+    assert held(11, "o", 2) == [(10, "alias-unread", None, None)]
+    assert held(16, "e", 2) == [(14, "", "3", None), (15, "alias-unread", None, "k")]
+    assert held(21, "g", 2) == [(20, "deleted", None, None)]
+    assert held(25, "h", 2) == [(24, "", "5", None)]

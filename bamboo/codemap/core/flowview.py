@@ -25,7 +25,7 @@ Nothing here imports the panda layer.
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable, Iterator, Literal, Mapping, Optional, Sequence, Union
 
@@ -159,15 +159,21 @@ class Reached:
     *write*: the Binding for a local's write, the storing statement's Span for a chain key's.  *value*: the expression
     written, where one is (a plain binding's value_of; a store's right-hand side).  *binding*: where that expression is
     a bare local name, the binding of it that reaches the write.  *stop*: why no value is said -- a binding's
-    :class:`ValueStop` kind, or ``call-may-change`` where a call that may change the root reaches (rule 6, until
-    may_change is built).  *needs*: the further arms the write needs to reach -- arms it sits in that neither the arms
-    handed nor the statement asked about are in (rule 1)."""
+    :class:`ValueStop` kind, ``call-may-change`` where a call that may change the root reaches (rule 6, until
+    may_change is built), or ``alias-unread`` where a write of a proper prefix of the key reaches -- it replaced the
+    container the key is read through, so what the key holds comes through what was stored there (rule 2; the
+    key's earlier writes are dead where the prefix is constant).  *needs*: the further arms the write needs to reach -- arms it sits in that neither the arms
+    handed nor the statement asked about are in (rule 1).  *selected_by*: for a store under a computed key that may
+    select the chain key (rule 2, ``R[k] = v`` reaching ``(R, [':a'])``), the computed key's Span -- the chain key holds
+    this value only where the key selects it, and the earlier writes stay as they may still hold; ``None`` for a write
+    of the chain key itself."""
 
     write: Union[Binding, Span]
     value: Optional[Span]
     binding: Optional[Binding]
     stop: str
     needs: tuple[ArmKey, ...]
+    selected_by: Optional[Span] = None
 
 
 class ViewError(ValueError):
@@ -691,7 +697,8 @@ class FlowView:
         """What each local and each chain key holds at *at* when the run takes *arms* (11.3, rules 1-6): for each, the
         writes reaching *at* along them, as :class:`Reached`.  An arm set no way takes raises :class:`ArmsInconsistent`
         (rule 4).  A local is keyed by its name, a chain key (rule 2) by
-        its root's Binding and its constant steps.  A test the arms do not decide stays open: a write it holds comes
+        its root's Binding and its constant steps; a store under a computed key that may select a chain key reaches it
+        as a selection (``Reached.selected_by``), never dropped and killing none of the key's writes.  A test the arms do not decide stays open: a write it holds comes
         back with the arm it needs (rule 1).  A loop's body is one turn's, what comes round the back edge joined
         (rule 3); a ``try`` handler's arm takes every write of the body (rule 5).  A call that may change a chain's
         root is the stop ``call-may-change`` (rule 6, until may_change)."""
@@ -713,7 +720,7 @@ class FlowView:
             if reached:
                 roots[name] = reached
                 found[name] = [one for site in reached for one in self._reached_local(scope, site, name, skip)]
-        chained, calls_on = _chain_writes(scope)
+        chained, calls_on, selected = _chain_writes(scope)
         for root, root_sites in roots.items():
             for root_site in root_sites:
                 for key in _display_keys(root_site):
@@ -725,16 +732,36 @@ class FlowView:
                 for statement, name in calls_on.get(root, ())
                 if not any(one.statement is statement for one in writes)
             ]
+            # Rule 2: a store under a computed key that may select this key -- added beside the key's own writes,
+            # killing none of them (the key may not be the one selected), killed by a later write of the key itself.
+            may = [
+                write if len(pattern) == len(steps) else replace(write, above=True)
+                for pattern, write in selected.get(root, ())
+                if _may_select(pattern, steps) and not any(one.statement is write.statement for one in writes)
+            ]
+            # A write of a proper prefix of the key replaced (or deleted) the container the key is read through: the
+            # key's earlier writes are dead, and what it holds after comes through what was stored there -- rule 2's
+            # alias-unread (the auditor's Q276).  An augmented prefix changes the container in place: a keep.
+            above = [
+                replace(write, above=True)
+                for depth in range(1, len(steps))
+                for write in chained.get((root, steps[:depth]), ())
+                if not any(one.statement is write.statement for one in (*writes, *may))
+            ]
             for root_site in roots.get(root, ()):
-                own = [one for one in (*writes, *on_root) if one.root_site(sites) is root_site]
-                if not any(one.how != "call" for one in own) and one_display(root_site, steps) is None:
+                own = [one for one in (*writes, *on_root, *may, *above) if one.root_site(sites) is root_site]
+                if not any(one.how != "call" and one.selected is None for one in own) and (
+                    one_display(root_site, steps) is None
+                ):
                     continue
                 stores = [one.statement for one in own if one.how != "call"]
                 calls = [one.statement for one in own if one.how == "call"]
-                keeps = [one.statement for one in own if one.how in ("augmented", "call")]
+                keeps = [
+                    one.statement for one in own if one.how in ("augmented", "call") or one.selected is not None
+                ]
                 displayed = [root_site] if one_display(root_site, steps) else []
                 killers = [one for one in sites if one is not root_site] + [
-                    one.statement for one in own if one.how == "deleted"
+                    one.statement for one in own if one.how == "deleted" and one.selected is None
                 ]
                 reached = reaching(target, [*displayed, *stores, *calls], killers, keeps, taken=taken)
                 if not reached:
@@ -827,10 +854,14 @@ class FlowView:
         write = next(one for one in own if one.statement is site)
         if write.how == "call":
             return [Reached(self._span(site), None, None, "call-may-change", needs)]
+        selected_by = self._span(write.selected) if write.selected is not None else None
+        if write.above:
+            stop = "deleted" if write.how == "deleted" else "alias-unread"
+            return [Reached(self._span(site), None, None, stop, needs, selected_by)]
         if write.value is None:
-            return [Reached(self._span(site), None, None, write.how, needs)]
+            return [Reached(self._span(site), None, None, write.how, needs, selected_by)]
         return [
-            Reached(self._span(site), self._span(write.value), one, "", needs)
+            Reached(self._span(site), self._span(write.value), one, "", needs, selected_by)
             for one in self._reads(scope, write.value, site)
         ]
 
@@ -1018,7 +1049,7 @@ def _constant(node: ast.expr) -> object:
 
 def _chain_of(node: ast.expr) -> Optional[tuple[str, tuple[object, ...]]]:
     """``(root name, constant steps)`` of a subscript / attribute chain on a local name; None where a step is no
-    constant (a computed key is a selection, not a chain key) or the root is not a name."""
+    constant (a computed key is a selection, not a chain key: :func:`_selection_of`) or the root is not a name."""
     steps: list[object] = []
     current = node
     while isinstance(current, (ast.Subscript, ast.Attribute)):
@@ -1035,14 +1066,56 @@ def _chain_of(node: ast.expr) -> Optional[tuple[str, tuple[object, ...]]]:
     return current.id, tuple(reversed(steps))
 
 
+#: A computed subscript step in a store's pattern (11.3 rule 2: a selection): it may select any constant subscript step.
+_SELECTED = object()
+
+
+def _selection_of(node: ast.expr) -> Optional[tuple[str, tuple[object, ...], ast.expr]]:
+    """``(root name, steps, the first computed key)`` of a subscript / attribute chain on a local name with at least
+    one computed subscript step (``R[k]``, ``R[k][':x']``), each computed step :data:`_SELECTED`; None for any other
+    target (a chain key's, :func:`_chain_of`)."""
+    steps: list[object] = []
+    first: Optional[ast.expr] = None
+    current = node
+    while isinstance(current, (ast.Subscript, ast.Attribute)):
+        if isinstance(current, ast.Attribute):
+            steps.append(AttrStep(current.attr))
+        elif isinstance(current.slice, ast.Constant):
+            steps.append(current.slice.value)
+        else:
+            steps.append(_SELECTED)
+            first = current.slice
+        current = current.value
+    if not isinstance(current, ast.Name) or first is None:
+        return None
+    return current.id, tuple(reversed(steps)), first
+
+
+def _may_select(pattern: tuple[object, ...], steps: tuple[object, ...]) -> bool:
+    """Whether a store under *pattern* may write the chain key *steps*: no longer than the key, and step by step the
+    same constant, or a computed step against a subscript step (never an attribute)."""
+    if len(pattern) > len(steps):
+        return False
+    return all(
+        (one is _SELECTED and not isinstance(theirs, AttrStep)) or (one is not _SELECTED and one == theirs)
+        for one, theirs in zip(pattern, steps[: len(pattern)], strict=True)
+    )
+
+
 @dataclass
 class _ChainWrite:
-    """A statement writing a chain key: a store, an augmented store, a ``del``, or a call that may change the root."""
+    """A statement writing a chain key: a store, an augmented store, a ``del``, or a call that may change the root.
+    *selected*: a store under a computed key that may select the key, its computed key (rule 2).  *above*: it writes a
+    proper prefix of the key asked."""
 
     statement: ast.stmt
     how: str  # store | augmented | deleted | call
     value: Optional[ast.expr]
     root: ast.Name
+    selected: Optional[ast.expr] = None
+    #: A write of a proper prefix of the key asked (a constant one, or a selection shorter than the key): it reaches
+    #: the key with no value, stop ``alias-unread`` (``deleted`` for a ``del``).
+    above: bool = False
 
     def root_site(self, sites: list[ast.AST]) -> Optional[ast.AST]:
         """The one binding of the root name reaching this write, None where several or none do."""
@@ -1052,12 +1125,18 @@ class _ChainWrite:
 
 def _chain_writes(
     scope: ast.AST,
-) -> tuple[dict[tuple[str, tuple[object, ...]], list[_ChainWrite]], dict[str, list[tuple[ast.stmt, ast.Name]]]]:
-    """Every chain key *scope*'s own statements write, with the writes -- stores, augmented stores, ``del`` --, and
-    by root name each statement calling a method on the root (or a chain under it) or handing the root to a call: it
-    may change the root (11.3 rule 6, a stop until may_change)."""
+) -> tuple[
+    dict[tuple[str, tuple[object, ...]], list[_ChainWrite]],
+    dict[str, list[tuple[ast.stmt, ast.Name]]],
+    dict[str, list[tuple[tuple[object, ...], _ChainWrite]]],
+]:
+    """Every chain key *scope*'s own statements write, with the writes -- stores, augmented stores, ``del`` --; by root
+    name each statement calling a method on the root (or a chain under it) or handing the root to a call: it may change
+    the root (11.3 rule 6, a stop until may_change); and by root name each store under a computed key, with its
+    pattern (rule 2: a selection, :func:`_may_select`)."""
     found: dict[tuple[str, tuple[object, ...]], list[_ChainWrite]] = {}
     calls_on: dict[str, list[tuple[ast.stmt, ast.Name]]] = {}
+    selected: dict[str, list[tuple[tuple[object, ...], _ChainWrite]]] = {}
     for statement in _own_statements(scope):
         targets: list[tuple[ast.expr, str, Optional[ast.expr]]] = []
         if isinstance(statement, ast.Assign):
@@ -1069,13 +1148,18 @@ def _chain_writes(
         elif isinstance(statement, ast.Delete):
             targets = [(one, "deleted", None) for one in statement.targets]
         for target, how, value in targets:
-            chain = _chain_of(target)
-            if chain is None:
-                continue
             root = target
             while isinstance(root, (ast.Subscript, ast.Attribute)):
                 root = root.value
-            found.setdefault(chain, []).append(_ChainWrite(statement, how, value, root))  # type: ignore[arg-type]
+            chain = _chain_of(target)
+            if chain is not None:
+                found.setdefault(chain, []).append(_ChainWrite(statement, how, value, root))  # type: ignore[arg-type]
+                continue
+            selection = _selection_of(target)
+            if selection is not None:
+                root_name, pattern, key = selection
+                write = _ChainWrite(statement, how, value, root, key)  # type: ignore[arg-type]
+                selected.setdefault(root_name, []).append((pattern, write))
         for node in _own_expressions_of(statement):
             if not isinstance(node, ast.Call):
                 continue
@@ -1085,7 +1169,7 @@ def _chain_writes(
             handed = [one for one in (*node.args, *(k.value for k in node.keywords)) if isinstance(one, ast.Name)]
             for name in ([receiver] if isinstance(receiver, ast.Name) else []) + handed:
                 calls_on.setdefault(name.id, []).append((statement, name))
-    return found, calls_on
+    return found, calls_on, selected
 
 
 def _display_keys(root_site: ast.AST) -> list[object]:
