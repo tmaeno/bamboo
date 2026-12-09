@@ -93,6 +93,8 @@ PLACED_NOWHERE = "PlacedNowhere"
 PLACING_CODES = (
     "outside",  # the callee is outside the corpus
     "receiver-undeclared",  # the receiver's class is not declared
+    # an implicit dunder's receiver is declared object: any class's object, its dunder any corpus class's (v0.19)
+    "receiver-object",
     "forwarded-getattr",  # the receiver forwards every call through __getattr__
     "no-method",  # the declared class has no such method
     "getattribute-may-supply",  # the declared class has no such method, and __getattribute__ may supply one

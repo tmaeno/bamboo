@@ -375,8 +375,13 @@ PLACING = {
 #: A handed value's mode until the receiving callee's table is read (step 4, part 4).
 HANDED_MODE = "callback"
 
-if set(PLACING.values()) != set(closing.PLACING_CODES):
-    raise RuntimeError("the placing codes and the resolver's reasons differ")
+#: The placing codes the Builder gives itself, with their meaning: not a resolver's reason.  An implicit dunder's
+#: receiver declared ``object`` (spec v0.19, 2.1-2.2): any class's object, so its dunder may be any corpus class's.
+RECEIVER_OBJECT = "receiver-object"
+BUILDER_PLACING = {RECEIVER_OBJECT: "the receiver is declared object"}
+
+if set(PLACING.values()) | set(BUILDER_PLACING) != set(closing.PLACING_CODES):
+    raise RuntimeError("the placing codes and the resolver's and the Builder's reasons differ")
 
 #: A leaf reading (today's ``reach.Leaves``): for a call already placed, ``("database", assumption)`` or
 #: ``("hole", why)``, else ``None``; and the rule a database leaf met (``panda:sql-runner:<method>``, ``name:cur``).
@@ -1299,7 +1304,12 @@ class Builder:
         (``receiver-undeclared``) it is closed as an ordinary call's site is (:meth:`_close`; spec A27: a value
         outside code returned, a builtin's) and else kept open, since it may land at one (tmaeno 2026-12-08: an
         undeclared receiver's implicit call was dropped, which hid a possible call from calls_from with no reason).
-        A receiver whose class is known and defines no corpus dunder calls no corpus code: no outcome."""
+        A receiver declared ``object`` may be any class's object: kept open too (``receiver-object``, spec v0.19),
+        no corpus dunder made its target.  It does not go through :meth:`_close`, and must not: ``_close`` reads the
+        resolver's reason, here ``outside``, which spec A27 always closes by a named rule where there is no target --
+        read as outside, which v0.19 says it is not.  The Builder's ``receiver-object`` replaces that reason, and no
+        closing rule reads it, so A27's "no rule closed it" holds and the outcome stays open.  A receiver whose class
+        is known and defines no corpus dunder calls no corpus code: no outcome."""
         func = site.placed_in
         if site.key.kind == "setattr":
             name, value = site.arguments
@@ -1322,13 +1332,23 @@ class Builder:
             if outcome.targets:
                 found.append(Outcome(for_classes, outcome.targets))
             elif outcome.placing == "receiver-undeclared":
-                held = Outcome(for_classes, (), outcome.placing, typed=outcome.typed)
                 try:
-                    held = self._close(file, func, implicit, placed, held, list(bound) or self._objects(file, func))
+                    held = self._close(file, func, implicit, placed, outcome, list(bound) or self._objects(file, func))
                 except Exception as error:  # noqa: BLE001 -- as in _call: the site's raised outcome
                     held = Outcome(for_classes, raised=type(error).__name__)
                 found.append(held)
+            elif outcome.placing == "outside" and self._declared_object(file, site.operand):
+                found.append(replace(outcome, placing=RECEIVER_OBJECT, open=RECEIVER_OBJECT))
         return tuple(found)
+
+    def _declared_object(self, file: str, operand: Optional[ast.expr]) -> bool:
+        """Whether mypy says *operand* is declared ``object`` and nothing narrower: an object of any class."""
+        if operand is None:
+            return False
+        answer = self.calls.receiver_types(file, operand)
+        if isinstance(answer, types_mypy.Unknown) or not answer:
+            return False
+        return all(isinstance(one, OutsideType) and one.fqname == "builtins.object" for one in answer)
 
 
 #: What :meth:`Builder._receiver_kind` says of a value json makes, and the methods of a JSON value that read a value in

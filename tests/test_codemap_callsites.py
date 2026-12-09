@@ -2045,6 +2045,39 @@ def test_an_implicit_dunder_on_an_undeclared_receiver_is_kept_open(tmp_path):
     assert _closed(json_value) == ("assumption", "outside_calls_back_only_handed", "python:json-values")
 
 
+def test_an_implicit_dunder_on_a_receiver_declared_object_is_kept_open(tmp_path):
+    """A receiver declared ``object`` may be any class's object, so a store on it may run any corpus class's
+    ``__setattr__``: its site is kept open with its own reason (spec v0.19, ``receiver-object``), and no corpus
+    ``__setattr__`` is made its target -- one that cannot run would enter the must / may calls and the writes.  The
+    FactoryBase forms: ``o.y = ...`` and ``setattr(o, "z", ...)``.  A receiver declared a corpus class still lands at
+    its class's and its subclasses' ``__setattr__``."""
+    _builder, found = _built(
+        tmp_path,
+        m="""\
+        class Base:
+            def __setattr__(self, name, value):
+                object.__setattr__(self, name, value)
+
+        class Sub(Base):
+            def __setattr__(self, name, value):
+                object.__setattr__(self, name, value)
+
+        def stamp(o: object, b: Base):
+            o.y = 2
+            setattr(o, "z", 3)
+            b.y = 2
+        """,
+    )
+    (stored,) = _sites_in(found, "m", 10, "setattr")
+    assert [(o.targets, o.placing) for o in stored.outcomes] == [((), "receiver-object")]
+    assert _closed(stored) == ("open", "receiver-object")
+    (named,) = _sites_in(found, "m", 11, "setattr")
+    assert [(o.targets, o.placing) for o in named.outcomes] == [((), "receiver-object")]
+    assert _closed(named) == ("open", "receiver-object")
+    (based,) = _sites_in(found, "m", 12, "setattr")
+    assert sorted(t.def_.qualname for o in based.outcomes for t in o.targets) == ["Base.__setattr__", "Sub.__setattr__"]
+
+
 def test_a_site_whose_text_names_no_call_says_what_it_calls():
     """``callsites._called`` (``core.view.Hole.called``; tmaeno 2026-12-08, F2): a store's ``__setattr__``, an
     operator's and a ``with``'s dunder, and for class K the names ``Builder._k`` looks up -- a getattr's

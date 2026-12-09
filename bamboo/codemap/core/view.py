@@ -26,7 +26,14 @@ from typing import (
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import reach
-from bamboo.codemap.core.callsites import PLACING, CallSite, Closed, Outcome, Target
+from bamboo.codemap.core.callsites import (
+    BUILDER_PLACING,
+    PLACING,
+    CallSite,
+    Closed,
+    Outcome,
+    Target,
+)
 from bamboo.codemap.core.corpus import DefIndex, DefRecord
 from bamboo.codemap.core.flowview import END as END
 from bamboo.codemap.core.flowview import Arm as Arm
@@ -262,6 +269,7 @@ class Sites:
 #: The open reason -> today's hole text before its ``:`` (``ReachHole.why``); the detail after it is not recorded.
 _WHY = {
     **{code: text for text, code in PLACING.items() if code != "open"},
+    **BUILDER_PLACING,
     "may-land-elsewhere": C.UNPLACED_OPEN,
     "local-called": reach.HOLE_LOCAL_CALLED,
     "queue-may-carry-work": reach.HOLE_QUEUE,

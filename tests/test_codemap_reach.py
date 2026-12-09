@@ -1413,6 +1413,20 @@ def test_an_implicit_hole_is_closed_by_name_as_its_dunder_is(tmp_path):
     assert (guarded.writes, guarded.holes, len(guarded.closed)) == ([], [], 1)
 
 
+def test_a_store_on_a_receiver_declared_object_is_a_hole_named_by_setattr(tmp_path):
+    """FactoryBase's ``_stamp(impl: object, ...)``: a store on an object declared ``object`` is a hole -- why: the
+    receiver is declared object (spec v0.19) -- calling ``__setattr__``, and so not closed by name where a corpus
+    ``__setattr__`` reaches the write."""
+    record = _record(tmp_path, mod=_IMPLICIT + "\n\ndef stamp(impl: object):\n    impl.status = 'made'\n")
+    holes = view.holes_in(record.rows["pkg/mod.py::stamp"])
+
+    assert [(hole.line, hole.callee, hole.why, hole.called) for hole in holes] == [
+        (33, "impl.status", "the receiver is declared object", ("__setattr__",))
+    ]
+    stamped = record.reach(["pkg/mod.py::stamp"], _writing("pkg/mod.py::now"))
+    assert (stamped.writes, stamped.closed) == (None, [])
+
+
 def test_a_hole_of_several_names_is_closed_only_where_every_one_is_a_name_none_can():
     """``reach.by_names``: may where a name can, open where one is no name, closed where all are and none can."""
     can = {"__getattr__"}.__contains__
