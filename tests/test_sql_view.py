@@ -339,3 +339,29 @@ def test_the_folds_tables_are_the_tables_read_not_a_writes_target():
     )
     folded = sql_view.fold(statements, lambda statement, bind: None)
     assert sorted(folded.tables) == ["jedi_tasks", "{}"]
+
+
+def test_the_fold_reads_inside_the_schema_as_the_records_were_read():
+    """A statement on two tables naming a column without its table: inside the schema the column is the first
+    table's, and the record's terms place it; outside, the term is not listed and the fold raises rather than fold
+    misplaced terms (the auditor's Q329)."""
+    import pytest
+
+    from bamboo.codemap.core.flowview import ViewError
+    from bamboo.codemap.sql import text as sqltext
+
+    schema = {"jedi_tasks": frozenset({"vo", "prodsourcelabel", "status"}), "jedi_datasets": frozenset({"type"})}
+    text = (
+        "SELECT t.vo FROM jedi_tasks t, jedi_datasets d WHERE t.vo=:vo AND prodSourceLabel=:psl "
+        "AND t.status IN (:s1, :s2) AND d.type=:type"
+    )
+
+    def bound(_statement, bind):
+        return sql_view.Bound({":s1": ("ready",), ":s2": ("running",), ":type": ("input",)}.get(bind, ()))
+
+    with sqltext.with_schema(schema):
+        (statement,) = _statements(text)
+        folded = sql_view.fold([statement], bound)
+    assert {value for _subject, value in folded.restricts} == {"ready", "running", "input"}
+    with pytest.raises(ViewError, match="with_schema"):
+        sql_view.fold([statement], bound)

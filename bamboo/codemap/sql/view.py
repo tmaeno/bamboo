@@ -24,7 +24,7 @@ from typing import (
 
 from bamboo.codemap.core.callsites import CallSite
 from bamboo.codemap.core.corpus import span_of
-from bamboo.codemap.core.flowview import FlowView, Reached
+from bamboo.codemap.core.flowview import FlowView, Reached, ViewError
 from bamboo.codemap.core.keys import ArmKey, Binding, SiteKey, Span
 from bamboo.codemap.core.stdlib_facts import RUNS_A_DUNDER
 from bamboo.codemap.sql import text as sqltext
@@ -285,8 +285,20 @@ def _terms(statement: "Statement") -> dict[int, list["Pair"]]:
 
 def _ways(statement: "Statement") -> tuple[tuple[int, ...], ...]:
     """Each way a row of *statement* comes back, as the places of the terms every row of it meets
-    (:func:`bamboo.codemap.sql.text.outright` read off the record's text)."""
+    (:func:`bamboo.codemap.sql.text.outright` read off the record's text).
+
+    The record's pairs name their term by its place in this listing, read inside the schema's context
+    (``sqltext.with_schema``), as :func:`~bamboo.codemap.sql.statement.read_statement` is.  Read outside it, an
+    unqualified column of a statement on two tables has no owner and its term is not listed, so the places name other
+    terms: that raises rather than fold misplaced terms (the auditor's Q329)."""
     listed = sqltext.terms(statement.text).terms
+    for pair in statement.pairs:
+        term = listed[pair.term] if pair.term < len(listed) else None
+        if term is None or (term.table.lower(), term.column.lower()) != (pair.column.table.name, pair.column.column):
+            raise ViewError(
+                f"term {pair.term} of a statement at {statement.key.site.span.module.path}:"
+                f"{statement.key.site.span.line} names another column here: read outside sqltext.with_schema?"
+            )
     return tuple(
         tuple(index for term in way for index, one in enumerate(listed) if one == term)
         for way in sqltext.outright(statement.text)
@@ -299,7 +311,8 @@ def fold(statements: Sequence["Statement"], bound: BindValues) -> Folded:
 
     selects, excludes, consults, keys, tables, order_by, limits and unresolved are unions over the statements --
     tables the ones read (:func:`sqltext.read_tables`), not a write's target; refuses and restricts hold over every
-    way a row of every statement comes back."""
+    way a row of every statement comes back.  Run it inside ``sqltext.with_schema``, as the records were read: the
+    ways are read off each statement's text, and outside the schema a term the record holds may not be listed."""
     selects: set[tuple[Subject, str]] = set()
     excludes: set[tuple[Subject, str]] = set()
     consults: set[tuple[Subject, str]] = set()
