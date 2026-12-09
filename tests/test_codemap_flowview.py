@@ -1324,3 +1324,42 @@ def test_an_update_by_a_mapping_holding_the_key_with_no_value_said_writes_it_unr
     view = FlowView(index, mapping_keys=keys)
     (reached,) = _chain_at(view, text, 5, "var_map", ":status")
     assert (reached.stop, reached.value, reached.write.line) == ("source-unread", None, 4)
+
+
+def test_a_name_the_scope_declares_global_or_nonlocal_has_no_binding_here():
+    """``global k`` / ``nonlocal n``: the scope's stores of the name write the outer one, so none is a binding of
+    this scope and a read here reaches none of them -- the outside value is not this scope's to say (bindings_of's
+    own docstring; today's reaching makes the declaration a binder)."""
+    view, text = _view(
+        """\
+        def f(c):
+            global k
+            if c:
+                k = 1
+            got = k
+            return got
+
+
+        def outer():
+            n = 0
+
+            def inner():
+                nonlocal n
+                n = 2
+                return n
+
+            return inner
+        """
+    )
+    assert "k" not in {one.binding.name for one in view.bindings_of(_def("f"))}
+    assert "n" not in {one.binding.name for one in view.bindings_of(_def("outer.<locals>.inner"))}
+    assert "k" not in view.values_along([], _at(view, 5))
+    # At module scope ``global`` does nothing: the module's store is its binding.
+    module, _ = _view(
+        """\
+        global k
+        k = 1
+        got = k
+        """
+    )
+    assert [one.write.stmt.line for one in module.values_along([], _at(module, 3))["k"]] == [2]

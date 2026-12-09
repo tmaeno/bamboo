@@ -1156,12 +1156,26 @@ def _statement_holding(node: ast.AST) -> Optional[ast.AST]:
 
 def _binders(scope: ast.AST) -> Iterator[tuple[ast.AST, str]]:
     """(the write reaching reads -- a statement, an ``except ... as``'s handler, a ``:=``, the parameter list --,
-    the name) for each binding of *scope*'s own code."""
+    the name) for each binding of *scope*'s own code.  A name the scope declares ``global`` or ``nonlocal`` is bound
+    elsewhere: its stores here write the outer name, and none is a binding of this scope (today's reaching makes the
+    declaration the binder; the auditor's Q327 5)."""
     if isinstance(scope, _FUNCTIONS):
         args = scope.args
         for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]:
             if arg is not None:
                 yield args, arg.arg
+    # At module scope ``global`` is legal and does nothing: the module's own stores stay its bindings.
+    declared = (
+        set()
+        if isinstance(scope, ast.Module)
+        else {name for node in _own_nodes(scope) if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
+    )
+    for holder, name in _own_binders(scope):
+        if name not in declared:
+            yield holder, name
+
+
+def _own_binders(scope: ast.AST) -> Iterator[tuple[ast.AST, str]]:
     for node in _own_nodes(scope):
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             holder = getattr(node, "parent", None)
