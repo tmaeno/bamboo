@@ -112,7 +112,6 @@ def _held(answer, chain) -> list:
     return [value.binding for value in answer[chain]]
 
 
-@pytest.mark.xfail(strict=True, raises=AttributeError, reason="carried to increment (ii): values_along (spec 11.3)")
 def test_values_along_gives_what_a_chain_key_holds_along_the_arms_taken():
     view, text = _view(_RETRY)
     run = _at(view, M, _line(text, "self.cur.execute(sql, var_map)"))

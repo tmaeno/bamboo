@@ -1,0 +1,104 @@
+"""Transitional stand-ins for step 9's increment (ii), RunHanded (tmaeno 2026-12-09; the map's design
+x13_cx/p223/inc2/ii_design.md 2.5.1, section 4).  Each reads today's source reading behind the interface its spec
+element keeps, and goes when that element lands, behind the same call:
+
+- :meth:`ValueStandIns.ruled_out` -- today's ``pathcond.ruled_out_by``: the route's constants decide a test against
+  the statement.  Replaced by 7.6's evaluator over a PathCondition (step 9a).
+- :meth:`ValueStandIns.arms_taken` -- the arms of a def's ``if`` statements its tests take under the constants
+  (``pathcond.decided``), handed to ``values_along`` for a parameter bound again.  Replaced as ``ruled_out``.
+- :meth:`ValueStandIns.display_shape` -- today's ``Displayed``: a list, tuple or set display's kind and length, its
+  elements constants or not.  Replaced by 7.2's ``Container``, when ``Expr`` exists (spec v0.20).
+- :meth:`ValueStandIns.expr_facts` -- an expression's unparse text, its kind (constant / name / display / other) and a
+  bare name's id.  Replaced by ``Expr`` (7.2).
+- :meth:`ValueStandIns.params_tested` -- today's ``pathcond.tests_on``: the def's parameters the tests deciding a
+  statement read.  Replaced by ``uses_of`` over path_conditions' tests, when ``Expr`` exists.
+
+And one tuning constant, not a stand-in: :func:`route_hops`, today's ``Calls.ROUTE_HOPS``, kept to match
+``Waker.routes`` until Waker is replaced (step 10; tmaeno's Q-A, B.15's one exception).
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+from typing import Mapping, Optional
+
+from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.flowview import FlowView
+from bamboo.codemap.core.keys import ArmKey, DefKey, Span, StmtKey
+
+
+@dataclass(frozen=True, slots=True)
+class ExprFacts:
+    """What a reader that parses no source needs of an expression until ``Expr``: its text (``ast.unparse``'s form),
+    its kind -- ``constant`` (a literal), ``name`` (a bare name), ``display`` (a list, tuple or set display),
+    ``other`` -- and a bare name's id."""
+
+    text: str
+    kind: str
+    name: Optional[str]
+
+
+def route_hops() -> int:
+    """Today's cap on a route's calls outward (``Calls.ROUTE_HOPS``): a tuning constant kept to match
+    ``Waker.routes``, which today's ``Calls.routes`` builds with the same cap, until Waker is replaced (step 10)."""
+    return C.Calls.ROUTE_HOPS
+
+
+class ValueStandIns:
+    """The stand-ins over one reader's :class:`FlowView`."""
+
+    def __init__(self, view: FlowView) -> None:
+        self.view = view
+
+    def ruled_out(self, statement: StmtKey, def_: DefKey, constants: Mapping[str, object]) -> bool:
+        """Whether *def_* never runs *statement* when its parameters hold *constants* (``pathcond.ruled_out_by``)."""
+        return pathcond.ruled_out_by(self.view._stmt(statement), self.view.node_of(def_), dict(constants))
+
+    def arms_taken(self, def_: DefKey, at: StmtKey, constants: Mapping[str, object]) -> list[ArmKey]:
+        """The arms of *def_*'s own ``if`` statements before *at* whose tests *constants* decide
+        (``pathcond.decided``): the body where the test holds, the else where it does not."""
+        found: list[ArmKey] = []
+        for ref in self.view.stmts_of(def_):
+            if ref.stmt_type != "If" or ref.key.line >= at.line:
+                continue
+            node = self.view._stmt(ref.key)
+            assert isinstance(node, ast.If)
+            result = pathcond.decided(node.test, dict(constants))
+            if result is True:
+                found.append(ArmKey(ref.key, "body"))
+            elif result is False:
+                found.append(ArmKey(ref.key, "orelse"))
+        return found
+
+    def display_shape(self, expr: Span) -> Optional[C.Displayed]:
+        """Today's ``Displayed`` for a star-less list, tuple or set display at *expr*, its elements constants or not;
+        None for any other expression."""
+        return C._displayed(self.view._expr(expr))
+
+    def expr_facts(self, expr: Span) -> ExprFacts:
+        """The expression at *expr*: its unparse text, its kind and a bare name's id."""
+        node = self.view._expr(expr)
+        if isinstance(node, ast.Constant):
+            kind = "constant"
+        elif isinstance(node, ast.Name):
+            kind = "name"
+        elif isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            kind = "display"
+        else:
+            kind = "other"
+        return ExprFacts(ast.unparse(node), kind, node.id if isinstance(node, ast.Name) else None)
+
+    def params_tested(self, statement: StmtKey, def_: DefKey) -> list[str]:
+        """*def_*'s parameters the tests deciding whether *statement* runs read (``pathcond.tests_on``), sorted."""
+        func = self.view.node_of(def_)
+        parameters = set(C.parameter_names(func))
+        return sorted(
+            {
+                name.id
+                for test in pathcond.tests_on(self.view._stmt(statement), func)
+                for name in ast.walk(test)
+                if isinstance(name, ast.Name) and name.id in parameters
+            }
+        )

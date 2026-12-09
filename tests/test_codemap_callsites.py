@@ -2133,3 +2133,35 @@ def test_a_site_whose_text_names_no_call_says_what_it_calls():
     assert called("with k: pass", "enter") == [("__enter__",)]
     assert called("with k: pass", "exit") == [("__exit__",)]
     assert called("f(k)", "call") == [()]
+
+
+def test_a_method_read_off_its_class_is_recorded_via_class(tmp_path):
+    """Spec v0.22's Target.via: ``TaskRefinerBase.extractCommon(self, ...)`` -- an imported base's method read off
+    the class -- is ``class``; ``self.m(...)`` is ``instance``, the default, not written in the dump; the record reads
+    back the same."""
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.callsites import site_json as call_site_json
+
+    _builder, found = _built(
+        tmp_path,
+        base="""\
+        class Base:
+            def extract(self, task_id, params):
+                return task_id
+        """,
+        sub="""\
+        from pkg.base import Base
+
+        class Refiner(Base):
+            def run(self, task_id, params):
+                Base.extract(self, task_id, params)
+                self.extract(task_id, params)
+        """,
+    )
+    (read_off,) = _sites_in(found, "sub", 5)
+    (on_self,) = _sites_in(found, "sub", 6)
+    assert [t.via for o in read_off.outcomes for t in o.targets] == ["class"]
+    assert [t.via for o in on_self.outcomes for t in o.targets] == ["instance"]
+    written = [call_site_json(one) for one in (read_off, on_self)]
+    assert [t.get("via") for one in written for o in one["outcomes"] for t in o["targets"]] == ["class", None]
+    assert [view.call_site_from_json(one) for one in written] == [read_off, on_self]

@@ -36,11 +36,19 @@ from bamboo.codemap.core.callsites import (
 )
 from bamboo.codemap.core.corpus import DefIndex, DefRecord
 from bamboo.codemap.core.flowview import END as END
+from bamboo.codemap.core.flowview import UNSET as UNSET
+from bamboo.codemap.core.flowview import Arg as Arg
 from bamboo.codemap.core.flowview import Arm as Arm
+from bamboo.codemap.core.flowview import ArmsInconsistent as ArmsInconsistent
+from bamboo.codemap.core.flowview import AttrStep as AttrStep
 from bamboo.codemap.core.flowview import BindingRef as BindingRef
+from bamboo.codemap.core.flowview import ChainKey as ChainKey
 from bamboo.codemap.core.flowview import ExitRef as ExitRef
 from bamboo.codemap.core.flowview import FlowView as FlowView
+from bamboo.codemap.core.flowview import Param as Param
+from bamboo.codemap.core.flowview import Reached as Reached
 from bamboo.codemap.core.flowview import StmtRef as StmtRef
+from bamboo.codemap.core.flowview import ValueStop as ValueStop
 from bamboo.codemap.core.flowview import ViewError as ViewError
 from bamboo.codemap.core.flowview import read_pin as read_pin
 from bamboo.codemap.core.keys import (
@@ -93,6 +101,7 @@ def call_site_from_json(value: Mapping[str, Any]) -> CallSite:
                         runs_as=tuple(cast(DefKey, K.from_json(cls, "DefKey")) for cls in target.get("runs_as") or []),
                         mode=target["mode"],
                         rule=target.get("rule"),
+                        via=target.get("via", "instance"),
                     )
                     for target in one.get("targets") or []
                 ),

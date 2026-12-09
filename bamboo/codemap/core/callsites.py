@@ -357,6 +357,8 @@ class _Walk:
 # --- the records (spec 2.2) ---------------------------------------------------------------------------------------
 
 MODES = ("inline", "callback", "thread", "process", "request", "unread")
+#: How a call read its callee (:attr:`Target.via`, spec v0.22).
+VIAS = ("instance", "class")
 
 #: Today's resolver's reasons for placing nothing (or not only what it names), as the record's codes (design 5.3).
 PLACING = {
@@ -394,16 +396,24 @@ DatabaseRule = Callable[[ast.Call, C.Placed, str, tuple[str, ...]], Optional[str
 
 @dataclass(frozen=True, slots=True)
 class Target:
-    """A definition a site's call runs, how, and under which rule where Python's resolution alone does not place it."""
+    """A definition a site's call runs, how, and under which rule where Python's resolution alone does not place it.
+
+    *via* (spec v0.22, 2.2): how the call read its callee -- ``instance`` (``obj.m(x)``: a method gets the object as
+    its first parameter) or ``class`` (``Base.m(self, x)``: read off its class, the first argument goes to the first
+    parameter) --, the resolver's on_class; ``instance`` for a target that is no method, where it means nothing.  An
+    argument binder combines it with the def's own kind (a plain method, a classmethod, a staticmethod)."""
 
     def_: DefKey
     runs_as: tuple[DefKey, ...] = ()
     mode: str = "inline"
     rule: Optional[str] = None
+    via: str = "instance"
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
             raise ValueError(f"not a mode: {self.mode!r}")
+        if self.via not in VIAS:
+            raise ValueError(f"not a via: {self.via!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1069,7 +1079,8 @@ class Builder:
 
     def _placed(self, placed: C.Placed, for_classes: tuple[DefKey, ...], want: Optional[str] = None) -> Outcome:
         mode = "thread" if placed.thread else "inline"
-        targets = self._targets(placed.targets, mode, want, placed.rule or None)
+        via = "class" if placed.on_class else "instance"
+        targets = self._targets(placed.targets, mode, want, placed.rule or None, via)
         placing = None
         if placed.unplaced:
             placing = PLACING.get(placed.unplaced)
@@ -1078,7 +1089,12 @@ class Builder:
         return Outcome(for_classes, targets, placing, typed=placed.typed or None)
 
     def _targets(
-        self, found: tuple[C.Target, ...], mode: str, want: Optional[str] = None, rule: Optional[str] = None
+        self,
+        found: tuple[C.Target, ...],
+        mode: str,
+        want: Optional[str] = None,
+        rule: Optional[str] = None,
+        via: str = "instance",
     ) -> tuple[Target, ...]:
         targets: list[Target] = []
         for one in found:
@@ -1089,7 +1105,7 @@ class Builder:
                 self.report["targets-without-key"] += 1
                 continue
             runs_as = tuple(k for _file, cls in one.bound if isinstance(k := getattr(cls, KEY_ATTRIBUTE, None), DefKey))
-            target = Target(key, runs_as, mode, rule)
+            target = Target(key, runs_as, mode, rule, via)
             if target not in targets:
                 targets.append(target)
         return tuple(targets)
@@ -1522,6 +1538,8 @@ def _outcome_json(outcome: Outcome) -> dict[str, Any]:
                 "runs_as": [keys.to_json(cls) for cls in one.runs_as],
                 "mode": one.mode,
                 "rule": one.rule,
+                # Written only where a method was read off its class (spec v0.22): instance is the default.
+                **({"via": one.via} if one.via != "instance" else {}),
             }
             for one in outcome.targets
         ],

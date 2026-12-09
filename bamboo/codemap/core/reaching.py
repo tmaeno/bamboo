@@ -120,6 +120,7 @@ def reaching(
     once: Sequence[ast.AST] = (),
     raised: Optional[Sequence[ast.ExceptHandler]] = None,
     passing: Sequence[ast.stmt] = (),
+    taken: Sequence[tuple[ast.AST, str, int]] = (),
 ) -> list[ast.AST]:
     """Of *sites*, the writes that can be what *target* reads, in the order given.
 
@@ -162,9 +163,14 @@ def reaching(
     *passing* are a fourth, for a reader asking where a run would have gone had it not left: ``return``,
     ``raise``, ``continue`` and ``break`` statements read as a ``pass`` -- the run goes on to the next statement,
     raising nothing (:func:`bamboo.codemap.panda.flow.kept_from`).
+
+    *taken* are the arms a reader says the run took (spec 11.3's ``values_along``): ``(compound statement, part,
+    index)`` as an ``ArmKey`` names them -- an ``if``'s ``body`` or ``orelse``, a loop's ``body`` (it ran at least once)
+    or ``orelse`` (it ended with no ``break``), a ``try``'s n-th ``handler`` (its body raised into that one) or
+    ``orelse`` (it raised nothing), a ``match``'s n-th ``case``.  The other ways of those statements are not walked.
     """
     return reaching_each(
-        [target], sites, killers, rereads, entered=entered, once=once, raised=raised, passing=passing
+        [target], sites, killers, rereads, entered=entered, once=once, raised=raised, passing=passing, taken=taken
     )[0]
 
 
@@ -178,6 +184,7 @@ def reaching_each(
     once: Sequence[ast.AST] = (),
     raised: Optional[Sequence[ast.ExceptHandler]] = None,
     passing: Sequence[ast.stmt] = (),
+    taken: Sequence[tuple[ast.AST, str, int]] = (),
 ) -> list[list[ast.AST]]:
     """:func:`reaching` for each of *targets*, the writes read once per scope: what a reader asking of many
     statements with the same writes asks."""
@@ -197,7 +204,7 @@ def reaching_each(
             found.append(list(sites))
             continue
         if id(scope) not in read:
-            read[id(scope)] = _writes(scope, sites, killers, rereads, entered, once, raised, passing)
+            read[id(scope)] = _writes(scope, sites, killers, rereads, entered, once, raised, passing, taken)
         held = read[id(scope)]
         if held is None:
             found.append([site for site in sites if _encloses(_scope_of(site), scope)])
@@ -208,6 +215,15 @@ def reaching_each(
             [site for site in sites if state and state & bits.get(id(_placed(site)), 0)]
         )
     return found
+
+
+def walked(
+    scope: ast.AST, statements: Sequence[ast.AST], taken: Sequence[tuple[ast.AST, str, int]] = ()
+) -> list[bool]:
+    """Whether a run of *scope* taking the arms *taken* (:func:`reaching`'s) can come to each of *statements*: what a
+    reader asks to tell an arm set no way takes (spec 11.3's ``values_along``, rule 4, ``arms-inconsistent``)."""
+    flow = _Flow(scope, {}, 0, taken=frozenset((id(node), part, index) for node, part, index in taken))
+    return [id(one) in flow.entry for one in statements]
 
 
 def reaching_from(start: ast.AST, target: ast.AST, sites: Sequence[ast.AST]) -> list[ast.AST]:
@@ -261,6 +277,7 @@ def _writes(
     once: Sequence[ast.AST] = (),
     raised: Optional[Sequence[ast.ExceptHandler]] = None,
     passing: Sequence[ast.stmt] = (),
+    taken: Sequence[tuple[ast.AST, str, int]] = (),
 ) -> Optional[tuple[_Flow, dict[int, int]]]:
     """The flow of *scope* for these writes, and each write's bit; None where none is the scope's own.  Read once
     while kept (:data:`_FLOWS`)."""
@@ -273,11 +290,12 @@ def _writes(
         tuple(once),
         None if raised is None else tuple(raised),
         tuple(passing),
+        tuple((id(node), part, index) for node, part, index in taken),
     )
     if key in _FLOWS:
         _FLOWS.move_to_end(key)
         return _FLOWS[key]
-    held = _writes_read(scope, sites, killers, rereads, entered, once, raised, passing)
+    held = _writes_read(scope, sites, killers, rereads, entered, once, raised, passing, taken)
     _FLOWS[key] = held
     if len(_FLOWS) > _FLOWS_KEPT:
         _FLOWS.popitem(last=False)
@@ -293,6 +311,7 @@ def _writes_read(
     once: Sequence[ast.AST],
     raised: Optional[Sequence[ast.ExceptHandler]],
     passing: Sequence[ast.stmt],
+    taken: Sequence[tuple[ast.AST, str, int]] = (),
 ) -> Optional[tuple[_Flow, dict[int, int]]]:
     own = [_placed(node) for node in (*sites, *killers) if _scope_of(node) is scope]
     if not own:
@@ -321,6 +340,7 @@ def _writes_read(
             frozenset(id(node) for node in once),
             entered_handlers,
             frozenset(id(node) for node in passing),
+            frozenset((id(node), part, index) for node, part, index in taken),
         ),
         bits,
     )
@@ -406,8 +426,9 @@ def _flow(
     once: frozenset[int] = frozenset(),
     raised: Optional[frozenset[int]] = None,
     passing: frozenset[int] = frozenset(),
+    taken: frozenset[tuple[int, str, int]] = frozenset(),
 ) -> _Flow:
-    """The flow for this set of writes, kept on the scope -- by everything that makes it, *passing* too.
+    """The flow for this set of writes, kept on the scope -- by everything that makes it, *passing* and *taken* too.
 
     The walk asks about one name from every statement that reads it, the SQL
     slice about one key from every run, so the same writes come back with a
@@ -419,12 +440,12 @@ def _flow(
     if held is None:
         held = {}
         scope._reaching_flows = held  # type: ignore[attr-defined]
-    key = (tuple(bits), keeps, entered, once, raised, passing)
+    key = (tuple(bits), keeps, entered, once, raised, passing, taken)
     flow = held.get(key)
     if flow is None:
         if len(held) >= _KEPT:
             del held[next(iter(held))]
-        flow = held[key] = _Flow(scope, bits, keeps, entered, once, raised, passing)
+        flow = held[key] = _Flow(scope, bits, keeps, entered, once, raised, passing, taken)
     return flow
 
 
@@ -700,9 +721,12 @@ class _Flow:
         once: frozenset[int] = frozenset(),
         raised: Optional[frozenset[int]] = None,
         passing: frozenset[int] = frozenset(),
+        taken: frozenset[tuple[int, str, int]] = frozenset(),
     ) -> None:
         self.bits = bits
         self.keeps = keeps
+        #: the arms a reader says the run took (:func:`reaching`'s *taken*): ``(id(node), part, index)``
+        self.taken = taken
         #: writes made as their statement is entered (:func:`reaching`'s *entered*)
         self.entered = entered
         #: loops a run went round exactly once
@@ -823,6 +847,10 @@ class _Flow:
     # -- compound statements --------------------------------------------------
     def _If(self, node: ast.If, state: Optional[int]) -> Optional[int]:
         state = self._gen(state, node)
+        if (id(node), "body", 0) in self.taken:
+            return self._block(node.body, state)
+        if (id(node), "orelse", 0) in self.taken:
+            return self._block(node.orelse, state)
         return _join(self._block(node.body, state), self._block(node.orelse, state))
 
     def _With(
@@ -855,8 +883,11 @@ class _Flow:
         once = id(node) in self.once or _runs_exactly_once(node)
         head, breaks, passed = self._loop(node, state, rounds=not once)
         self._raise(head)  # ``next()`` on the iterator, every time round
-        # Over a literal with an element, or range(1), the loop ends after a pass, never before the first.
-        done = passed if once or _runs_once(node) else head
+        # Over a literal with an element, or range(1), the loop ends after a pass, never before the first; so too a
+        # loop whose body a reader says the run took.
+        done = passed if once or _runs_once(node) or (id(node), "body", 0) in self.taken else head
+        if (id(node), "orelse", 0) in self.taken:
+            return self._block(node.orelse, done)
         return _join(self._block(node.orelse, done), breaks)
 
     _AsyncFor = _For
@@ -873,7 +904,10 @@ class _Flow:
             self._raise(tested)
         if isinstance(node.test, ast.Constant) and node.test.value:
             return breaks
-        return _join(self._block(node.orelse, self._gen(passed if once else head, node)), breaks)
+        ended = passed if once or (id(node), "body", 0) in self.taken else head
+        if (id(node), "orelse", 0) in self.taken:
+            return self._block(node.orelse, self._gen(ended, node))
+        return _join(self._block(node.orelse, self._gen(ended, node)), breaks)
 
     def _Try(self, node: ast.Try, state: Optional[int]) -> Optional[int]:
         guard = _Finally() if node.finalbody else None
@@ -892,10 +926,14 @@ class _Flow:
         body = self._block(node.body, state)
         if caught is not None:
             self._catchers.pop()
-        normal = self._block(node.orelse, body)
-        if caught is not None and caught.state is not None:
-            for handler in node.handlers:
+        # A handler a reader says the run took leaves the body by a raise into it: no way past the ``else``.
+        into = {index for index in range(len(node.handlers)) if (id(node), "handler", index) in self.taken}
+        normal = None if into else self._block(node.orelse, body)
+        if caught is not None and caught.state is not None and (id(node), "orelse", 0) not in self.taken:
+            for index, handler in enumerate(node.handlers):
                 if self.raised is not None and id(handler) not in self.raised:
+                    continue
+                if into and index not in into:
                     continue
                 self._record(handler, caught.state)
                 out = self._block(handler.body, self._gen(caught.state, handler))
@@ -923,9 +961,12 @@ class _Flow:
 
     def _Match(self, node: ast.Match, state: Optional[int]) -> Optional[int]:
         entered = self._gen(state, node)
+        chosen = [index for index in range(len(node.cases)) if (id(node), "case", index) in self.taken]
         out: Optional[int] = None
-        for case in node.cases:
+        for index, case in enumerate(node.cases):
+            if chosen and index not in chosen:
+                continue
             out = _join(out, self._block(case.body, entered))
-        if not any(_irrefutable(case) for case in node.cases):
+        if not chosen and not any(_irrefutable(case) for case in node.cases):
             out = _join(out, state)  # no case matched
         return out

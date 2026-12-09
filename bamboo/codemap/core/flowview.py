@@ -8,6 +8,13 @@ Increment (i) of step 9 (tmaeno 2026-12-08; the map's design x13_cx/p223/inc1/ma
 - ``bindings_of(scope)`` (8.3) and ``uses_of(binding)`` (11.3): plain locals by reaching; an alias through a
   container, an attribute or a call is not followed (11.3 rule 2, ``alias-unread``).
 
+Increment (ii) (tmaeno 2026-12-09; the map's design x13_cx/p223/inc2/ii_design.md 2.5.1, spec v0.20-v0.22):
+
+- ``params_of(def)``, ``constant_value(expr)`` and ``value_of(binding)`` (11.3's value views; constant_value's scope
+  and value_of's shape as v0.20 / v0.21 write them);
+- ``values_along(arms, at)`` (11.3, rules 1-5): what each local and each chain key holds at a statement along the arms
+  taken; rule 6 (a call that may change the root) is the stop ``call-may-change`` until may_change is built.
+
 **A named, time-limited narrowing** (spec v0.17, 8.3): until ``Expr`` (7.2) exists, :meth:`FlowView.arms_of` gives an
 arm's test as its :class:`Span`, not as a ``PathCondition``.  No reader re-reads that Span's source text (the querier
 design's B.15, rule 6): the Span is a key only.
@@ -22,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Literal, Mapping, Optional, Sequence, Union
 
+from bamboo.codemap.core import calls as _calls
 from bamboo.codemap.core.calls import is_test_module, left_out
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, span_of
 from bamboo.codemap.core.keys import (
@@ -39,7 +47,7 @@ from bamboo.codemap.core.keys import (
     StmtKey,
 )
 from bamboo.codemap.core.pathcond import attach_parents
-from bamboo.codemap.core.reaching import reaching, reaching_end
+from bamboo.codemap.core.reaching import reaching, reaching_end, walked
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
@@ -89,8 +97,89 @@ class BindingRef:
     reads: tuple[Span, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class Param:
+    """One parameter of a definition (11.3 ``params_of``): its name, its kind and its default's Span, if any.
+
+    *kind*: ``positional-only``, ``positional``, ``var-positional``, ``keyword-only``, ``var-keyword``."""
+
+    name: str
+    kind: str
+    default: Optional[Span]
+
+
+@dataclass(frozen=True, slots=True)
+class Arg:
+    """What a call hands one parameter (11.3 ``arguments_at``).
+
+    *how*: ``filled`` (an argument the call writes, by position or keyword, or a constant a ``**`` display certainly
+    gives), ``default`` (left to the def's default: *expr* is the default), ``spread`` (a ``*X`` / ``**K`` item no
+    expression of the source spells: *expr* None), ``keywords-left`` (a ``**kwargs`` parameter: the call's keywords no
+    named parameter takes), ``unknown`` (a spread may fill it and nothing says what, or nothing fills it)."""
+
+    expr: Optional[Span]
+    how: str
+
+
+@dataclass(frozen=True, slots=True)
+class ValueStop:
+    """Why a binding gives no value (11.3 ``value_of``, spec v0.21): ``parameter`` (read it by ``params_of`` /
+    ``arguments_at``), ``deleted``, ``unpacked``, ``loop-target``, ``with-target``, ``augmented``, ``annotated-only``,
+    ``except-name``, ``imported``, ``defined``, ``match-capture``."""
+
+    kind: str
+
+
+class _Unset:
+    """:func:`FlowView.constant_value`'s answer for an expression that is no constant."""
+
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+UNSET = _Unset()
+
+
+@dataclass(frozen=True, slots=True)
+class AttrStep:
+    """An attribute step of a chain key (``taskSpec.status``: ``AttrStep("status")``); a subscript step is its
+    constant key itself (``var_map[":status"]``: ``":status"``)."""
+
+    name: str
+
+
+#: A chain key (11.3 rule 2): the root's Binding and the constant steps under it.
+ChainKey = tuple[Binding, tuple[object, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class Reached:
+    """One write reaching a statement along the arms taken (11.3 ``values_along``).
+
+    *write*: the Binding for a local's write, the storing statement's Span for a chain key's.  *value*: the expression
+    written, where one is (a plain binding's value_of; a store's right-hand side).  *binding*: where that expression is
+    a bare local name, the binding of it that reaches the write.  *stop*: why no value is said -- a binding's
+    :class:`ValueStop` kind, or ``call-may-change`` where a call that may change the root reaches (rule 6, until
+    may_change is built).  *needs*: the further arms the write needs to reach -- arms it sits in that neither the arms
+    handed nor the statement asked about are in (rule 1)."""
+
+    write: Union[Binding, Span]
+    value: Optional[Span]
+    binding: Optional[Binding]
+    stop: str
+    needs: tuple[ArmKey, ...]
+
+
 class ViewError(ValueError):
     """A key the views cannot place: not of the corpus read, or of another scope than the call says."""
+
+
+class ArmsInconsistent(ViewError):
+    """The stop ``arms-inconsistent`` (11.3 ``values_along``, rule 4; the querier's ``(PATH, arms-inconsistent)``): no
+    way takes the arms handed -- two exclusive arms of one statement, or an arm or the statement asked about that the
+    others leave no way to.  Raised, never an empty answer a reader could take for "nothing holds a value"."""
+
+    stop = "arms-inconsistent"
 
 
 def read_pin(root: Path, distributions: Iterable[Mapping]) -> DefIndex:
@@ -121,6 +210,8 @@ class FlowView:
         self._module_of: dict[int, Module] = {}
         self._defs: dict[DefKey, ast.AST] = {}
         self._spans: dict[Module, dict[Span, ast.stmt]] = {}
+        self._binders_at: dict[Module, dict[Span, ast.AST]] = {}
+        self._exprs: dict[Module, dict[Span, ast.expr]] = {}
         for module, tree in index.trees.items():
             attach_parents(tree)
             self._module_of[id(tree)] = module
@@ -159,6 +250,7 @@ class FlowView:
     def node_of(self, def_: DefKey) -> ast.AST:
         """The ``def`` / ``class`` / ``lambda`` node of *def_* in the trees this view reads."""
         return self._scope_node(def_)
+
 
     def _scope_node(self, scope: Scope) -> ast.AST:
         if isinstance(scope, DefKey):
@@ -452,6 +544,309 @@ class FlowView:
                 return list(one.reads)
         return []
 
+    # --- 11.3: values (increment (ii)) ---------------------------------------------------------------------------
+
+    def params_of(self, def_: DefKey) -> list[Param]:
+        """The function's parameters in order, with their kinds and their defaults' Spans (11.3)."""
+        node = self._scope_node(def_)
+        if not isinstance(node, (*_FUNCTIONS, ast.Lambda)):
+            raise ViewError(f"{def_.qualname!r} is not a function")
+        args = node.args
+        positional = [*args.posonlyargs, *args.args]
+        defaults: list[Optional[ast.expr]] = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
+        found = [
+            Param(one.arg, "positional-only" if index < len(args.posonlyargs) else "positional",
+                  self._span(default) if default is not None else None)
+            for index, (one, default) in enumerate(zip(positional, defaults, strict=True))
+        ]  # fmt: skip
+        if args.vararg is not None:
+            found.append(Param(args.vararg.arg, "var-positional", None))
+        for one, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+            found.append(Param(one.arg, "keyword-only", self._span(default) if default is not None else None))
+        if args.kwarg is not None:
+            found.append(Param(args.kwarg.arg, "var-keyword", None))
+        return found
+
+    def arguments_at(self, site: SiteKey, def_: DefKey, via: str = "instance") -> dict[str, Arg]:
+        """What the call at *site* hands each parameter of *def_*, one of its targets (11.3): as Python binds it,
+        *via* the target's (spec v0.22: ``class`` where the method was read off its class, so the first argument goes
+        to the first parameter) with the def's own kind -- a plain method, a classmethod, a staticmethod.  Read as
+        today's ``calls.bind`` / ``said`` and its spread readings (``spread_constant``, ``spread_items``)."""
+        call = self._expr(site.span)
+        if not isinstance(call, ast.Call):
+            raise ViewError(f"no call at {site.span.module.path}:{site.span.line}:{site.span.col}")
+        func = self._scope_node(def_)
+        record = self.index.records.get(def_)
+        owner = self._scope_node(record.cls) if record is not None and record.cls is not None else None
+        target = _calls.Target(def_.module.path, func, owner if isinstance(owner, ast.ClassDef) else None)
+        on_class = via == "class"
+        bound = _calls.bind(call, target, on_class)
+        caller = self._enclosing_scope(call)
+        spreads = [keyword.value for keyword in call.keywords if keyword.arg is None]
+        if len(spreads) == 1 and isinstance(spreads[0], ast.Name):
+            for name, value in bound.items():
+                constant = _calls.spread_constant(caller, call, spreads[0].id, name) if value is None else None
+                if constant is not None:
+                    bound[name] = constant
+        defaults = {id(one) for one in _calls._defaults_of(func)}
+        said = _calls.said(call, target, on_class)
+        if any(value is None for value in bound.values()):
+            for name, item in _calls.spread_items(caller, call, target, on_class).items():
+                if name in bound and bound[name] is None:
+                    bound[name] = item
+                    if id(item) not in defaults:
+                        said.add(name)
+        held = getattr(func, "args", None)
+        kwarg = held.kwarg.arg if held is not None and held.kwarg is not None else None
+        found: dict[str, Arg] = {}
+        for name, value in bound.items():
+            if value is None:
+                found[name] = Arg(None, "unknown")
+            elif name == kwarg and not self._in_tree(value):
+                found[name] = Arg(None, "keywords-left")
+            elif id(value) in defaults and name not in said:
+                found[name] = Arg(self._span(value), "default")
+            elif not self._in_tree(value):
+                found[name] = Arg(None, "spread")
+            else:
+                found[name] = Arg(self._span(value), "filled")
+        return found
+
+    def _in_tree(self, node: ast.AST) -> bool:
+        """Whether *node* is an expression of the tree this view reads, not one a reading made up (a spread's item,
+        the keywords a ``**kwargs`` parameter is left)."""
+        if getattr(node, "spread_item", False) or not hasattr(node, "lineno"):
+            return False
+        try:
+            return self._expr(span_of(self._module(node), node)) is node
+        except ViewError:
+            return False
+
+    def constant_value(self, expr: Span) -> object:
+        """The value of the expression at *expr* where it is a constant (11.3, spec v0.20): a literal, or a list,
+        tuple or set display with no star whose elements are all constants, as its value; else :data:`UNSET`.  No
+        name is read (module-level names and class constants wait with GuardFrom)."""
+        return _constant(self._expr(expr))
+
+    def value_of(self, binding: Binding) -> Union[Span, ValueStop]:
+        """The expression *binding* binds its name to, as a Span until ``Expr`` (11.3, spec v0.21): a plain
+        single-name binding as Python binds it -- ``name = e``, each target of ``a = b = e``, ``name: T = e``,
+        ``name := e``; in ``x = (y := e)``, ``y`` gives ``e`` and ``x`` the ``:=``.  Every other binding gives a
+        :class:`ValueStop`."""
+        node = self._binder(binding.stmt)
+        name = binding.name
+        # A def's own name (bound in the enclosing scope) and its parameters share the def's span: a parameter of the
+        # def's own name (``def f(f):``) answers ``parameter`` for both -- rare, and named here.
+        if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
+            args = node.args
+            names = [one.arg for one in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+                     if one is not None]  # fmt: skip
+            return ValueStop("parameter" if name in names else "defined")
+        if isinstance(node, ast.ClassDef):
+            return ValueStop("defined")
+        if isinstance(node, ast.NamedExpr):
+            return self._span(node.value)
+        if isinstance(node, ast.Assign):
+            if any(isinstance(one, ast.Name) and one.id == name for one in node.targets):
+                return self._span(node.value)
+            return ValueStop("unpacked")
+        if isinstance(node, ast.AnnAssign):
+            return self._span(node.value) if node.value is not None else ValueStop("annotated-only")
+        kinds: tuple[tuple[tuple[type, ...], str], ...] = (
+            ((ast.AugAssign,), "augmented"),
+            ((ast.For, ast.AsyncFor), "loop-target"),
+            ((ast.With, ast.AsyncWith), "with-target"),
+            ((ast.Delete,), "deleted"),
+            ((ast.ExceptHandler,), "except-name"),
+            ((ast.Import, ast.ImportFrom), "imported"),
+            ((ast.Match,), "match-capture"),
+        )
+        for types, kind in kinds:
+            if isinstance(node, types):
+                return ValueStop(kind)
+        raise ViewError(f"no binding of {name!r} at {binding.stmt.module.path}:{binding.stmt.line}")
+
+    def values_along(self, arms: Sequence[ArmKey], at: StmtKey) -> dict[Union[str, ChainKey], list[Reached]]:
+        """What each local and each chain key holds at *at* when the run takes *arms* (11.3, rules 1-6): for each, the
+        writes reaching *at* along them, as :class:`Reached`.  An arm set no way takes raises :class:`ArmsInconsistent`
+        (rule 4).  A local is keyed by its name, a chain key (rule 2) by
+        its root's Binding and its constant steps.  A test the arms do not decide stays open: a write it holds comes
+        back with the arm it needs (rule 1).  A loop's body is one turn's, what comes round the back edge joined
+        (rule 3); a ``try`` handler's arm takes every write of the body (rule 5).  A call that may change a chain's
+        root is the stop ``call-may-change`` (rule 6, until may_change)."""
+        target = self._stmt(at)
+        scope = self._enclosing_scope(target)
+        taken = [(self._stmt(arm.stmt), arm.part, arm.index) for arm in arms]
+        self._consistent(arms, taken, scope, target)
+        skip = set(arms) | {arm.key for arm in self.arms_of(at)}
+        by_name: dict[str, list[ast.AST]] = {}
+        for site, name in _binders(scope):
+            held = by_name.setdefault(name, [])
+            if not any(site is one for one in held):
+                held.append(site)
+        found: dict[Union[str, ChainKey], list[Reached]] = {}
+        roots: dict[str, list[ast.AST]] = {}
+        for name, sites in by_name.items():
+            rereads = [one for one in sites if isinstance(one, ast.AugAssign)]
+            reached = reaching(target, sites, (), rereads, taken=taken)
+            if reached:
+                roots[name] = reached
+                found[name] = [one for site in reached for one in self._reached_local(scope, site, name, skip)]
+        chained, calls_on = _chain_writes(scope)
+        for root, root_sites in roots.items():
+            for root_site in root_sites:
+                for key in _display_keys(root_site):
+                    chained.setdefault((root, (key,)), [])
+        for (root, steps), writes in chained.items():
+            sites = by_name.get(root, [])
+            on_root = [
+                _ChainWrite(statement, "call", None, name)
+                for statement, name in calls_on.get(root, ())
+                if not any(one.statement is statement for one in writes)
+            ]
+            for root_site in roots.get(root, ()):
+                own = [one for one in (*writes, *on_root) if one.root_site(sites) is root_site]
+                if not any(one.how != "call" for one in own) and one_display(root_site, steps) is None:
+                    continue
+                stores = [one.statement for one in own if one.how != "call"]
+                calls = [one.statement for one in own if one.how == "call"]
+                keeps = [one.statement for one in own if one.how in ("augmented", "call")]
+                displayed = [root_site] if one_display(root_site, steps) else []
+                killers = [one for one in sites if one is not root_site] + [
+                    one.statement for one in own if one.how == "deleted"
+                ]
+                reached = reaching(target, [*displayed, *stores, *calls], killers, keeps, taken=taken)
+                if not reached:
+                    continue
+                key = (Binding(self._binding_span(scope, root_site), root), steps)
+                found[key] = [
+                    one
+                    for site in reached
+                    for one in self._reached_chain(scope, site, root_site, steps, own, by_name, skip)
+                ]
+        return found
+
+    # --- values: helpers ---------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _consistent(
+        arms: Sequence[ArmKey], taken: list[tuple[ast.stmt, str, int]], scope: ast.AST, target: ast.stmt
+    ) -> None:
+        """Rule 4: raise :class:`ArmsInconsistent` where no way takes *arms* to *target* -- two exclusive arms of one
+        statement (an ``if``'s body and else, two handlers or two cases, a handler and a ``try``'s else), or an arm or
+        *target* the others leave no way to (``reaching.walked``)."""
+        held: dict[int, tuple[ast.stmt, set[tuple[str, int]]]] = {}
+        for node, part, index in taken:
+            held.setdefault(id(node), (node, set()))[1].add((part, index))
+        for node, parts in held.values():
+            names = {part for part, _index in parts}
+            exclusive = (
+                (isinstance(node, ast.If) and {"body", "orelse"} <= names)
+                or len({index for part, index in parts if part == "handler"}) > 1
+                or len({index for part, index in parts if part == "case"}) > 1
+                or {"handler", "orelse"} <= names
+            )
+            if exclusive:
+                raise ArmsInconsistent(f"exclusive arms of the statement at line {node.lineno}: {sorted(parts)}")
+        statements = [target, *(node for node, _part, _index in taken)]
+        if not all(walked(scope, statements, taken)):
+            raise ArmsInconsistent(f"no way takes the arms {sorted(set(arms), key=str)} to line {target.lineno}")
+
+    def _binding_span(self, scope: ast.AST, site: ast.AST) -> Span:
+        """The Span a Binding names for the write *site*: a parameter's is its def (bindings_of)."""
+        return self._span(scope if isinstance(site, ast.arguments) else site)
+
+    def _needs(self, site: ast.AST, skip: set[ArmKey]) -> tuple[ArmKey, ...]:
+        if isinstance(site, ast.arguments):
+            return ()
+        statement = site if isinstance(site, (ast.stmt,)) else _statement_holding(site)
+        if not isinstance(statement, ast.stmt):
+            return ()
+        return tuple(arm.key for arm in self.arms_of(self._span(statement)) if arm.key not in skip)
+
+    def _reads(self, scope: ast.AST, value: ast.expr, at: ast.AST) -> list[Optional[Binding]]:
+        """The bindings a bare local name *value* reads at *at*; ``[None]`` for any other expression."""
+        if not isinstance(value, ast.Name):
+            return [None]
+        sites = [site for site, name in _binders(scope) if name == value.id]
+        unique: list[ast.AST] = []
+        for one in sites:
+            if not any(one is held for held in unique):
+                unique.append(one)
+        statement = at if isinstance(at, ast.stmt) else _statement_holding(at)
+        reached = reaching(statement, unique) if statement is not None else []
+        return [Binding(self._binding_span(scope, one), value.id) for one in reached] or [None]
+
+    def _reached_local(self, scope: ast.AST, site: ast.AST, name: str, skip: set[ArmKey]) -> list[Reached]:
+        write = Binding(self._binding_span(scope, site), name)
+        held = self.value_of(write)
+        needs = self._needs(site, skip)
+        if isinstance(held, ValueStop):
+            return [Reached(write, None, None, held.kind, needs)]
+        value = self._expr(held)
+        return [Reached(write, held, one, "", needs) for one in self._reads(scope, value, site)]
+
+    def _reached_chain(
+        self,
+        scope: ast.AST,
+        site: ast.AST,
+        root_site: ast.AST,
+        steps: tuple[object, ...],
+        own: list["_ChainWrite"],
+        by_name: dict[str, list[ast.AST]],
+        skip: set[ArmKey],
+    ) -> list[Reached]:
+        needs = self._needs(site, skip)
+        if site is root_site:
+            value = one_display(root_site, steps)
+            assert value is not None
+            return [
+                Reached(self._span(site), self._span(value), one, "", needs) for one in self._reads(scope, value, site)
+            ]
+        write = next(one for one in own if one.statement is site)
+        if write.how == "call":
+            return [Reached(self._span(site), None, None, "call-may-change", needs)]
+        if write.value is None:
+            return [Reached(self._span(site), None, None, write.how, needs)]
+        return [
+            Reached(self._span(site), self._span(write.value), one, "", needs)
+            for one in self._reads(scope, write.value, site)
+        ]
+
+    def _binder(self, span: Span) -> ast.AST:
+        """The statement, ``:=`` or handler at *span* (a Binding's ``stmt``)."""
+        table = self._binders_at.get(span.module)
+        if table is None:
+            tree = self.index.trees.get(span.module)
+            if tree is None:
+                raise ViewError(f"no module {span.module.path!r} in the corpus read")
+            table = {}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.stmt, ast.NamedExpr, ast.ExceptHandler, ast.Lambda)):
+                    table.setdefault(span_of(span.module, node), node)
+            self._binders_at[span.module] = table
+        found = table.get(span)
+        if found is None:
+            raise ViewError(f"no binding statement at {span.module.path}:{span.line}:{span.col}")
+        return found
+
+    def _expr(self, span: Span) -> ast.expr:
+        """The outermost expression at *span*."""
+        table = self._exprs.get(span.module)
+        if table is None:
+            tree = self.index.trees.get(span.module)
+            if tree is None:
+                raise ViewError(f"no module {span.module.path!r} in the corpus read")
+            table = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.expr):
+                    table.setdefault(span_of(span.module, node), node)
+            self._exprs[span.module] = table
+        found = table.get(span)
+        if found is None:
+            raise ViewError(f"no expression at {span.module.path}:{span.line}:{span.col}")
+        return found
+
 
 # --- helpers ----------------------------------------------------------------------------------------------------
 
@@ -583,3 +978,122 @@ def _in_comprehension_scope(node: ast.AST, scope: ast.AST) -> bool:
                 return True
         current = getattr(current, "parent", None)
     return False
+
+
+# --- values (increment (ii)) --------------------------------------------------------------------------------------
+
+
+def _constant(node: ast.expr) -> object:
+    """spec v0.20's constant_value of *node*: a literal, or a star-less list / tuple / set display of constants."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and not any(isinstance(one, ast.Starred) for one in node.elts):
+        items = [_constant(one) for one in node.elts]
+        if any(one is UNSET for one in items):
+            return UNSET
+        return {ast.List: list, ast.Tuple: tuple, ast.Set: set}[type(node)](items)
+    return UNSET
+
+
+def _chain_of(node: ast.expr) -> Optional[tuple[str, tuple[object, ...]]]:
+    """``(root name, constant steps)`` of a subscript / attribute chain on a local name; None where a step is no
+    constant (a computed key is a selection, not a chain key) or the root is not a name."""
+    steps: list[object] = []
+    current = node
+    while isinstance(current, (ast.Subscript, ast.Attribute)):
+        if isinstance(current, ast.Attribute):
+            steps.append(AttrStep(current.attr))
+        else:
+            index = current.slice
+            if not isinstance(index, ast.Constant):
+                return None
+            steps.append(index.value)
+        current = current.value
+    if not isinstance(current, ast.Name) or not steps:
+        return None
+    return current.id, tuple(reversed(steps))
+
+
+@dataclass
+class _ChainWrite:
+    """A statement writing a chain key: a store, an augmented store, a ``del``, or a call that may change the root."""
+
+    statement: ast.stmt
+    how: str  # store | augmented | deleted | call
+    value: Optional[ast.expr]
+    root: ast.Name
+
+    def root_site(self, sites: list[ast.AST]) -> Optional[ast.AST]:
+        """The one binding of the root name reaching this write, None where several or none do."""
+        reached = reaching(self.statement, sites) if sites else []
+        return reached[0] if len(reached) == 1 else None
+
+
+def _chain_writes(
+    scope: ast.AST,
+) -> tuple[dict[tuple[str, tuple[object, ...]], list[_ChainWrite]], dict[str, list[tuple[ast.stmt, ast.Name]]]]:
+    """Every chain key *scope*'s own statements write, with the writes -- stores, augmented stores, ``del`` --, and
+    by root name each statement calling a method on the root (or a chain under it) or handing the root to a call: it
+    may change the root (11.3 rule 6, a stop until may_change)."""
+    found: dict[tuple[str, tuple[object, ...]], list[_ChainWrite]] = {}
+    calls_on: dict[str, list[tuple[ast.stmt, ast.Name]]] = {}
+    for statement in _own_statements(scope):
+        targets: list[tuple[ast.expr, str, Optional[ast.expr]]] = []
+        if isinstance(statement, ast.Assign):
+            targets = [(one, "store", statement.value) for one in statement.targets]
+        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+            targets = [(statement.target, "store", statement.value)]
+        elif isinstance(statement, ast.AugAssign):
+            targets = [(statement.target, "augmented", None)]
+        elif isinstance(statement, ast.Delete):
+            targets = [(one, "deleted", None) for one in statement.targets]
+        for target, how, value in targets:
+            chain = _chain_of(target)
+            if chain is None:
+                continue
+            root = target
+            while isinstance(root, (ast.Subscript, ast.Attribute)):
+                root = root.value
+            found.setdefault(chain, []).append(_ChainWrite(statement, how, value, root))  # type: ignore[arg-type]
+        for node in _own_expressions_of(statement):
+            if not isinstance(node, ast.Call):
+                continue
+            receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+            while isinstance(receiver, (ast.Subscript, ast.Attribute)):
+                receiver = receiver.value
+            handed = [one for one in (*node.args, *(k.value for k in node.keywords)) if isinstance(one, ast.Name)]
+            for name in ([receiver] if isinstance(receiver, ast.Name) else []) + handed:
+                calls_on.setdefault(name.id, []).append((statement, name))
+    return found, calls_on
+
+
+def _display_keys(root_site: ast.AST) -> list[object]:
+    """The constant keys of the dict display a root's binding writes (``var_map = {":k": v}``)."""
+    value = root_site.value if isinstance(root_site, (ast.Assign, ast.AnnAssign)) else None
+    if not isinstance(value, ast.Dict):
+        return []
+    return [key.value for key in value.keys if isinstance(key, ast.Constant)]
+
+
+def one_display(root_site: ast.AST, steps: tuple[object, ...]) -> Optional[ast.expr]:
+    """The value a root's binding writes under a one-step constant key in its dict display (``var_map = {":k": v}``),
+    else None."""
+    value = root_site.value if isinstance(root_site, (ast.Assign, ast.AnnAssign)) else None
+    if not isinstance(value, ast.Dict) or len(steps) != 1:
+        return None
+    for key, held in zip(value.keys, value.values, strict=True):
+        if isinstance(key, ast.Constant) and key.value == steps[0]:
+            return held
+    return None
+
+
+def _own_expressions_of(statement: ast.stmt) -> Iterator[ast.AST]:
+    """The expression nodes *statement* itself evaluates: not its blocks' statements, not a nested scope."""
+    stack: list[ast.AST] = [
+        child for child in ast.iter_child_nodes(statement) if not isinstance(child, (ast.stmt, ast.ExceptHandler))
+    ]
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.Lambda, ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)):
+            stack.extend(ast.iter_child_nodes(node))

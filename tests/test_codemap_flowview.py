@@ -498,3 +498,331 @@ def test_a_dump_read_refuses_a_malformed_close_and_defs_without_an_index():
     assert type(raised.value) is KeyError  # not the LookupError naming panda.view
     with pytest.raises(ValueError, match="pass the index"):
         view.sites_from_dump([], [])
+
+
+# --- increment (ii): params_of, constant_value, value_of, values_along (spec 11.3, v0.20-v0.21) -------------------
+
+
+def _span_of_expr(view: FlowView, text: str, line: int, source: str) -> Span:
+    """The Span of the expression *source* (its unparse) on *line*."""
+    for node in ast.walk(view.index.trees[M]):
+        if isinstance(node, ast.expr) and node.lineno == line and ast.unparse(node) == source:
+            return Span(M, node.lineno, node.col_offset, node.end_lineno or node.lineno, node.end_col_offset or 0)
+    raise AssertionError(f"no expression {source!r} at {line}")
+
+
+def test_params_of_gives_each_parameter_its_kind_and_its_default():
+    view, text = _view(
+        """\
+        def f(a, /, b, c=1, *args, d, e=(2, 3), **kw):
+            pass
+        """
+    )
+    found = [(one.name, one.kind, one.default is not None) for one in view.params_of(_def("f"))]
+    assert found == [
+        ("a", "positional-only", False),
+        ("b", "positional", False),
+        ("c", "positional", True),
+        ("args", "var-positional", False),
+        ("d", "keyword-only", False),
+        ("e", "keyword-only", True),
+        ("kw", "var-keyword", False),
+    ]
+    (e,) = [one for one in view.params_of(_def("f")) if one.name == "e"]
+    assert view.constant_value(e.default) == (2, 3)
+
+
+def test_constant_value_reads_literals_and_constant_displays_only():
+    """Spec v0.20: a literal, a star-less display of constants as its value; no name, no unary minus, no display
+    holding a name (its shape is display_shape's, a panda stand-in until Expr)."""
+    from bamboo.codemap.core.view import UNSET
+
+    view, text = _view(
+        """\
+        def f(x):
+            g(1, "s", None, [1, 2], (3,), {4}, [x], [*x], -1, x, {"k": 1})
+        """
+    )
+    asked = ("1", "'s'", "None", "[1, 2]", "(3,)", "{4}", "[x]", "[*x]", "-1", "x", "{'k': 1}")
+    values = [view.constant_value(_span_of_expr(view, text, 2, one)) for one in asked]
+    assert values == [1, "s", None, [1, 2], (3,), {4}, UNSET, UNSET, UNSET, UNSET, UNSET]
+
+
+def test_value_of_gives_a_plain_binding_s_value_and_names_why_any_other_has_none():
+    """Spec v0.21: as Python binds -- ``name = e``, each target of ``a = b = e``, ``name: T = e``, ``name := e``; in
+    ``x = (y := e)`` y gives e and x the ``:=`` --; every other binding a named stop (the eleven)."""
+    from bamboo.codemap.core.view import ValueStop
+
+    view, text = _view(
+        """\
+        import os
+        from os import path as p
+        def f(param):
+            plain = 1
+            a = b = 2
+            noted: int = 3
+            bare: int
+            x = (y := 4)
+            t, u = 5, 6
+            for loop in []:
+                pass
+            with open() as held:
+                pass
+            plain += 1
+            del plain
+            try:
+                pass
+            except E as caught:
+                pass
+            match plain:
+                case [captured]:
+                    pass
+            def inner():
+                pass
+            class Inner:
+                pass
+        """
+    )
+    by_name: dict[str, list] = {}
+    for one in view.bindings_of(_def("f")):
+        by_name.setdefault(one.binding.name, []).append(view.value_of(one.binding))
+    for module_one in view.bindings_of(ModuleBody(M)):
+        by_name.setdefault(module_one.binding.name, []).append(view.value_of(module_one.binding))
+
+    def text_of(answer):
+        return ast.unparse(view._expr(answer)) if isinstance(answer, Span) else answer
+
+    assert [text_of(one) for one in by_name["plain"]] == ["1", ValueStop("augmented"), ValueStop("deleted")]
+    assert [text_of(one) for one in by_name["a"]] == ["2"]
+    assert [text_of(one) for one in by_name["b"]] == ["2"]
+    assert [text_of(one) for one in by_name["noted"]] == ["3"]
+    assert by_name["bare"] == [ValueStop("annotated-only")]
+    assert [text_of(one) for one in by_name["x"]] == ["(y := 4)"]
+    assert [text_of(one) for one in by_name["y"]] == ["4"]
+    assert by_name["t"] == by_name["u"] == [ValueStop("unpacked")]
+    assert by_name["param"] == [ValueStop("parameter")]
+    assert by_name["loop"] == [ValueStop("loop-target")]
+    assert by_name["held"] == [ValueStop("with-target")]
+    assert by_name["caught"] == [ValueStop("except-name")]
+    assert by_name["captured"] == [ValueStop("match-capture")]
+    assert by_name["inner"] == by_name["Inner"] == by_name["f"] == [ValueStop("defined")]
+    assert by_name["os"] == by_name["p"] == [ValueStop("imported")]
+
+
+_BOUND = """\
+def get(simTasks=None, is_dry_run=False):
+    if simTasks is not None:
+        target = simTasks
+        is_dry_run = True
+    log(is_dry_run)
+"""
+
+
+def test_values_along_takes_the_binding_the_arm_taken_runs():
+    """getTasksToBeProcessed_JEDI's ``is_dry_run = True`` under ``if simTasks is not None``: along the body the
+    rebinding is all that reaches; along the else, the parameter; along no arm, both, the rebinding needing the body
+    (rule 1)."""
+    from bamboo.codemap.core.keys import ArmKey
+
+    view, text = _view(_BOUND)
+    test, read, rebind = _at(view, 2), _at(view, 5), _at(view, 4)
+    body, orelse = ArmKey(test, "body"), ArmKey(test, "orelse")
+
+    def held(arms):
+        return [(one.write.stmt, one.stop, one.needs,
+                 ast.unparse(view._expr(one.value)) if one.value is not None else None)
+                for one in view.values_along(arms, read)["is_dry_run"]]  # fmt: skip
+
+    assert held([body]) == [(rebind, "", (), "True")]
+    assert held([orelse]) == [(_at(view, 1), "parameter", (), None)]
+    assert held([]) == [(_at(view, 1), "parameter", (), None), (rebind, "", (body,), "True")]
+    target = view.values_along([body], read)["target"]
+    assert [(one.binding.name, one.binding.stmt) for one in target] == [("simTasks", _at(view, 1))]
+
+
+def test_values_along_reads_a_chain_key_from_a_display_and_stops_at_a_call_that_may_change_the_root():
+    """A dict display's constant key is a chain key its binding writes; a call handing the root (``log(var_map)``)
+    may change it (rule 6): the stop ``call-may-change`` until may_change is built."""
+    from bamboo.codemap.core.keys import ArmKey
+
+    view, text = _view(
+        """\
+        def run(task_id, cur):
+            var_map = {":id": task_id}
+            cur.execute("q", var_map)
+            log(var_map)
+            cur.execute("r", var_map)
+        """
+    )
+    root = Binding(_at(view, 2), "var_map")
+    first = view.values_along([], _at(view, 3))[(root, (":id",))]
+    assert [(one.binding, one.stop) for one in first] == [(Binding(_at(view, 1), "task_id"), "")]
+    second = view.values_along([], _at(view, 5))[(root, (":id",))]
+    assert [one.stop for one in second] == ["", "call-may-change", "call-may-change"]
+    del ArmKey
+
+
+def test_values_along_gives_a_handler_s_arm_every_write_of_the_try_body():
+    """Rule 5: the arm of an ``except`` does not say which statement raised, so every write of the body that a raise
+    can follow reaches it (core.reaching reads where a raise can be: a call may raise, a constant's binding not); the
+    else arm takes the body's end."""
+    from bamboo.codemap.core.keys import ArmKey
+
+    view, text = _view(
+        """\
+        def f():
+            state = "start"
+            try:
+                state = one()
+                state = two()
+                done()
+            except E:
+                use(state)
+            else:
+                use(state)
+        """
+    )
+    holder = _at(view, 3)
+    in_handler = view.values_along([ArmKey(holder, "handler", 0)], _at(view, 8))["state"]
+    in_else = view.values_along([ArmKey(holder, "orelse")], _at(view, 10))["state"]
+    assert sorted(ast.unparse(view._expr(one.value)) for one in in_handler) == ["'start'", "one()", "two()"]
+    assert [ast.unparse(view._expr(one.value)) for one in in_else] == ["two()"]
+
+
+def test_values_along_takes_a_loop_s_body_as_run_at_least_once():
+    """A loop's body arm: the run went round at least once, so the value before the loop does not reach past it."""
+    from bamboo.codemap.core.keys import ArmKey
+
+    view, text = _view(
+        """\
+        def f(items):
+            last = None
+            for one in items:
+                last = one
+            use(last)
+        """
+    )
+    loop = _at(view, 3)
+    ran = view.values_along([ArmKey(loop, "body")], _at(view, 5))["last"]
+    either = view.values_along([], _at(view, 5))["last"]
+    assert [one.write.stmt for one in ran] == [_at(view, 4)]
+    assert sorted(one.write.stmt.line for one in either) == [2, 4]
+
+
+def test_arguments_at_binds_as_python_does_by_via_and_the_def_s_kind():
+    """Spec v0.22's table: instance + plain method binds self; class + plain method binds nothing implicitly;
+    classmethod binds cls either way; staticmethod binds nothing.  A default left, a spread nothing spells, the
+    keywords a ``**kwargs`` parameter is left."""
+    from bamboo.codemap.core.keys import SiteKey
+
+    view, text = _view(
+        """\
+        class Base:
+            def m(self, a, b=2):
+                pass
+            @classmethod
+            def c(cls, a):
+                pass
+            @staticmethod
+            def s(a):
+                pass
+        class Sub(Base):
+            def go(self, x, rest):
+                self.m(x)
+                Base.m(self, x, 3)
+                Base.c(x)
+                self.c(x)
+                Base.s(x)
+                self.m(*rest)
+        def f(a, **kw):
+            pass
+        f(1, z=2)
+        """
+    )
+
+    def bound(line: int, call: str, def_: str, via: str = "instance") -> dict:
+        span = _span_of_expr(view, text, line, call)
+        answer = view.arguments_at(SiteKey(span, "call"), _def(def_), via)
+        return {name: (arg.how, ast.unparse(view._expr(arg.expr)) if arg.expr is not None else None)
+                for name, arg in answer.items()}  # fmt: skip
+
+    assert bound(12, "self.m(x)", "Base.m") == {"a": ("filled", "x"), "b": ("default", "2")}
+    assert bound(13, "Base.m(self, x, 3)", "Base.m", "class") == {
+        "self": ("filled", "self"), "a": ("filled", "x"), "b": ("filled", "3")
+    }
+    assert bound(14, "Base.c(x)", "Base.c", "class") == {"a": ("filled", "x")}
+    assert bound(15, "self.c(x)", "Base.c") == {"a": ("filled", "x")}
+    assert bound(16, "Base.s(x)", "Base.s", "class") == {"a": ("filled", "x")}
+    assert bound(17, "self.m(*rest)", "Base.m") == {"a": ("spread", None), "b": ("spread", None)}
+    assert bound(20, "f(1, z=2)", "f") == {"a": ("filled", "1"), "kw": ("keywords-left", None)}
+
+
+def test_the_value_stand_ins_read_today_s_source_readings_behind_their_spec_interfaces():
+    """Increment (ii)'s stand-ins (panda.view, tmaeno 2026-12-09 Q1 / Q-C, spec v0.20): ruled_out and arms_taken as
+    today's pathcond, display_shape as today's Displayed, expr_facts and params_tested; route_hops the tuning
+    constant kept to match Waker.routes."""
+    from bamboo.codemap.core.calls import Displayed
+    from bamboo.codemap.core.keys import ArmKey
+    from bamboo.codemap.panda.view import ValueStandIns, route_hops
+
+    view, text = _view(
+        """\
+        def get(simTasks=None, is_dry_run=False):
+            if simTasks is not None:
+                target = simTasks
+                is_dry_run = True
+            if is_dry_run:
+                log([target, 1])
+        """
+    )
+    stand = ValueStandIns(view)
+    test, read = _at(view, 2), _at(view, 6)
+    given = {"simTasks": Displayed(1, list)}
+
+    assert stand.arms_taken(_def("get"), read, given) == [ArmKey(test, "body")]
+    assert stand.arms_taken(_def("get"), read, {"simTasks": None}) == [ArmKey(test, "orelse")]
+    assert stand.ruled_out(read, _def("get"), {"is_dry_run": False}) is True
+    assert stand.ruled_out(read, _def("get"), {"is_dry_run": True}) is False
+    assert stand.params_tested(read, _def("get")) == ["is_dry_run"]
+    display = _span_of_expr(view, text, 6, "[target, 1]")
+    shape = stand.display_shape(display)
+    assert isinstance(shape, Displayed) and (len(shape), shape.kind, repr(shape)) == (2, list, "[..., ...]")
+    assert stand.display_shape(_span_of_expr(view, text, 6, "target")) is None
+    facts = [stand.expr_facts(_span_of_expr(view, text, 6, one)) for one in ("[target, 1]", "target", "1")]
+    assert [(one.text, one.kind, one.name) for one in facts] == [
+        ("[target, 1]", "display", None), ("target", "name", "target"), ("1", "constant", None)
+    ]
+    assert route_hops() == 4
+
+
+def test_values_along_raises_arms_inconsistent_where_no_way_takes_the_arms():
+    """Rule 4: an arm set no way takes is the stop ``arms-inconsistent`` (the querier's ``(PATH,
+    arms-inconsistent)``), raised, never an empty answer a reader could take for "nothing holds a value": an if's body
+    and its else; an inner arm under the outer if's body with the outer else; the statement asked about inside an arm
+    the others rule out.  One arm alone, or arms one way takes, answers as before."""
+    from bamboo.codemap.core.keys import ArmKey
+    from bamboo.codemap.core.view import ArmsInconsistent
+
+    view, text = _view(
+        """\
+        def f(a, b):
+            x = 0
+            if a:
+                if b:
+                    x = 1
+            else:
+                x = 2
+            use(x)
+        """
+    )
+    outer, inner, read, under = _at(view, 3), _at(view, 4), _at(view, 8), _at(view, 5)
+    for arms, at in (
+        ([ArmKey(outer, "body"), ArmKey(outer, "orelse")], read),
+        ([ArmKey(outer, "orelse"), ArmKey(inner, "body")], read),
+        ([ArmKey(outer, "orelse")], under),
+    ):
+        with pytest.raises(ArmsInconsistent) as raised:
+            view.values_along(arms, at)
+        assert raised.value.stop == "arms-inconsistent"
+    taken = view.values_along([ArmKey(outer, "body"), ArmKey(inner, "body")], read)
+    assert [one.write.stmt for one in taken["x"]] == [_at(view, 5)]
