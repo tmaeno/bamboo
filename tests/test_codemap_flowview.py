@@ -826,3 +826,29 @@ def test_values_along_raises_arms_inconsistent_where_no_way_takes_the_arms():
         assert raised.value.stop == "arms-inconsistent"
     taken = view.values_along([ArmKey(outer, "body"), ArmKey(inner, "body")], read)
     assert [one.write.stmt for one in taken["x"]] == [_at(view, 5)]
+
+
+def test_the_value_stand_ins_take_a_binding_s_key_a_walrus_or_a_handler_too():
+    """The querier's P-W: a Binding's ``stmt`` may be a ``:=`` or an ``except ... as`` handler; ruled_out and
+    params_tested read it as value_of does, the site today's pathcond takes, rather than refusing it."""
+    from bamboo.codemap.panda.view import ValueStandIns
+
+    view, text = _view(
+        """\
+        def f(flag=False, sim=None):
+            if sim is not None:
+                held = (flag := True)
+            try:
+                go()
+            except E as flag:
+                pass
+        """
+    )
+    stand = ValueStandIns(view)
+    bindings = [one.binding for one in view.bindings_of(_def("f")) if one.binding.name == "flag"]
+    walrus = next(one for one in bindings if one.stmt.line == 3)
+    handler = next(one for one in bindings if one.stmt.line == 6)
+    assert stand.params_tested(walrus.stmt, _def("f")) == ["sim"]
+    assert stand.ruled_out(walrus.stmt, _def("f"), {"sim": None}) is True
+    assert stand.params_tested(handler.stmt, _def("f")) == []
+    assert stand.ruled_out(handler.stmt, _def("f"), {"sim": None}) is False

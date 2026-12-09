@@ -53,8 +53,10 @@ class ValueStandIns:
         self.view = view
 
     def ruled_out(self, statement: StmtKey, def_: DefKey, constants: Mapping[str, object]) -> bool:
-        """Whether *def_* never runs *statement* when its parameters hold *constants* (``pathcond.ruled_out_by``)."""
-        return pathcond.ruled_out_by(self.view._stmt(statement), self.view.node_of(def_), dict(constants))
+        """Whether *def_* never runs *statement* when its parameters hold *constants* (``pathcond.ruled_out_by``).
+        *statement* may be a Binding's ``stmt``: a statement, a ``:=`` or an ``except ... as`` handler, the site
+        today's reading takes (the querier's P-W)."""
+        return pathcond.ruled_out_by(self.view._binder(statement), self.view.node_of(def_), dict(constants))
 
     def arms_taken(self, def_: DefKey, at: StmtKey, constants: Mapping[str, object]) -> list[ArmKey]:
         """The arms of *def_*'s own ``if`` statements before *at* whose tests *constants* decide
@@ -91,13 +93,14 @@ class ValueStandIns:
         return ExprFacts(ast.unparse(node), kind, node.id if isinstance(node, ast.Name) else None)
 
     def params_tested(self, statement: StmtKey, def_: DefKey) -> list[str]:
-        """*def_*'s parameters the tests deciding whether *statement* runs read (``pathcond.tests_on``), sorted."""
+        """*def_*'s parameters the tests deciding whether *statement* runs read (``pathcond.tests_on``), sorted.
+        *statement* may be a Binding's ``stmt``, as for :meth:`ruled_out`."""
         func = self.view.node_of(def_)
         parameters = set(C.parameter_names(func))
         return sorted(
             {
                 name.id
-                for test in pathcond.tests_on(self.view._stmt(statement), func)
+                for test in pathcond.tests_on(self.view._binder(statement), func)
                 for name in ast.walk(test)
                 if isinstance(name, ast.Name) and name.id in parameters
             }
