@@ -26,6 +26,7 @@ from bamboo.querier.origin import (
     STOP_EXPRESSION,
     STOP_OPEN,
     STOP_SPREAD,
+    STOP_UNPACKED,
     Origin,
 )
 from tests.codemap_roots import FIXTURE, fixture_roots
@@ -67,6 +68,15 @@ def bare():
 
 def pair():
     return (1, 2)
+
+
+def pair2():
+    t = (3, 4)
+    return t
+
+
+def fwd(w):
+    return ident(w)
 
 
 def r1(n):
@@ -140,6 +150,13 @@ def use(flag, args, obj: Obj, other, sub: Sub1, base: Base):
         const()
     )
     m, n = pair()
+    first, *rest = pair()
+    aa, (xx, yy) = (0, (5, 6))
+    u3, u4 = pair2()
+    g1, g2 = ident((7, 8))
+    h1, h2 = fwd((9, 10))
+    p1, p2 = args
+    k1, k2 = const()
     if a or b or c or d or e or f or g or h or i or j or k or m or q or s or t or v or w or z:
         target(3)
         target(const())
@@ -278,24 +295,91 @@ def test_a_call_not_placed_stops_open(origin):
     assert [stop.reason for stop in stops] == [STOP_OPEN]
 
 
-def test_an_unpacking_stops_unpacked(origin):
-    # Built today: value_of says "unpacked" with no value and no position, so nothing is composed.
-    ways, stops = _ways(origin, "m")
-    assert ways == ()
-    assert [stop.reason for stop in stops] == ["unpacked"]
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="draft 3 section 3: an unpacking composes through display_element at the "
-    "target's position; value_of gives no value and no position (raised with the map)",
-)
 def test_an_unpacking_by_index_composes_through_display_element(origin):
+    # value_of's unpacked stop (spec v0.27) gives pair() and (0,): the callee's returned display's element 0.
     (way,), stops = _ways(origin, "m")
     assert stops == ()
     assert (way.end.kind, way.at.line) == (END_CONSTANT, _line("return (1, 2)"))
     assert origin.stand_in.expr_facts(way.end.expr).text == "1"
     assert _route(origin, way) == [_line("m, n = pair()")]
+    (other,), _stops = _ways(origin, "n")
+    assert origin.stand_in.expr_facts(other.end.expr).text == "2"
+
+
+def test_a_starred_target_stops_unpacked_and_the_one_before_it_composes(origin):
+    (way,), stops = _ways(origin, "first")
+    assert stops == () and origin.stand_in.expr_facts(way.end.expr).text == "1"
+    ways, stops = _ways(origin, "rest")
+    assert ways == ()
+    assert [stop.reason for stop in stops] == [STOP_UNPACKED]
+
+
+def test_a_nested_target_takes_one_element_a_step(origin):
+    (way,), stops = _ways(origin, "xx")
+    assert stops == ()
+    assert (way.end.kind, way.at.line) == (
+        END_CONSTANT,
+        _line("aa, (xx, yy) = (0, (5, 6))"),
+    )
+    assert origin.stand_in.expr_facts(way.end.expr).text == "5"
+    assert _route(origin, way) == []
+
+
+def test_an_element_of_a_display_a_callee_s_local_holds_is_taken_where_it_is_written(
+    origin,
+):
+    (way,), stops = _ways(origin, "u3")
+    assert stops == ()
+    assert (way.at.line, origin.stand_in.expr_facts(way.end.expr).text) == (
+        _line("t = (3, 4)"),
+        "3",
+    )
+    assert _route(origin, way) == [_line("u3, u4 = pair2()")]
+
+
+def test_a_callee_s_parameter_with_an_element_left_is_read_on_in_the_caller_at_it(
+    origin,
+):
+    # The auditor's R92 A1: ident returns v; the way ends at v with steps (0,), and the caller's argument (7, 8)
+    # is read at them, as today's _returned_at hands its step [index] out.
+    (way,), stops = _ways(origin, "g1")
+    assert stops == ()
+    assert (way.end.kind, way.at.line, way.steps) == (
+        END_CONSTANT,
+        _line("g1, g2 = ident((7, 8))"),
+        (),
+    )
+    assert origin.stand_in.expr_facts(way.end.expr).text == "7"
+    assert _route(origin, way) == [_line("g1, g2 = ident((7, 8))")]
+
+
+def test_the_steps_go_through_a_chain_of_forwarders(origin):
+    # fwd hands its w to ident, which returns it: (0,) rides out through both parameters to the caller's (9, 10).
+    (way,), stops = _ways(origin, "h1")
+    assert stops == ()
+    assert origin.stand_in.expr_facts(way.end.expr).text == "9"
+    assert way.at.line == _line("h1, h2 = fwd((9, 10))")
+    assert _route(origin, way) == [
+        _line("return ident(w)"),
+        _line("h1, h2 = fwd((9, 10))"),
+    ]
+
+
+def test_a_parameter_of_the_def_read_ends_the_way_with_the_steps_left_on_it(origin):
+    (way,), stops = _ways(origin, "p1")
+    assert stops == ()
+    assert (way.end.kind, way.end.parameter, way.end.def_, way.steps) == (
+        END_PARAMETER,
+        "args",
+        _def("use"),
+        (0,),
+    )
+
+
+def test_an_end_that_is_no_display_with_an_element_left_stops_unpacked(origin):
+    ways, stops = _ways(origin, "k1")
+    assert ways == ()
+    assert [(stop.reason, stop.what) for stop in stops] == [(STOP_UNPACKED, "3[0]")]
 
 
 def test_a_parameter_s_callers_hand_it_in_last_on_each_way(origin):
