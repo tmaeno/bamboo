@@ -478,3 +478,23 @@ def test_an_unregistered_closing_rule_names_panda_view():
     }
     with pytest.raises(LookupError, match="panda.view"):
         view.sites_from_dump([row])
+
+
+def test_a_dump_read_refuses_a_malformed_close_and_defs_without_an_index():
+    """The auditor's Q200 nits: a closed outcome lacking a field is a malformed row, not reported as an unregistered
+    rule; a dump's defs without an index to check them against are refused, not silently ignored."""
+    from bamboo.codemap.core import view
+
+    row = {
+        "site": {"span": {"module": {"corpus": {"system": "test", "distribution": "fixture"}, "path": "pkg/m.py"},
+                          "line": 1, "col": 0, "end_line": 1, "end_col": 3}, "kind": "call"},
+        "scope": {"module_body": {"corpus": {"system": "test", "distribution": "fixture"}, "path": "pkg/m.py"}},
+        "callee": None,
+        "outcomes": [{"for_classes": [], "targets": [], "placing": None, "open": None, "raised": None,
+                      "closed": {"by": "assumption", "name": "no_such_rule_anywhere"}}],
+    }
+    with pytest.raises(KeyError, match="rule") as raised:
+        view.sites_from_dump([row])
+    assert type(raised.value) is KeyError  # not the LookupError naming panda.view
+    with pytest.raises(ValueError, match="pass the index"):
+        view.sites_from_dump([], [])

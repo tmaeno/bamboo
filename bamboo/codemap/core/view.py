@@ -112,8 +112,10 @@ def call_site_from_json(value: Mapping[str, Any]) -> CallSite:
 
 
 def _closed_from_json(value: Mapping[str, Any]) -> Closed:
+    # The fields first: a row lacking one is a malformed row (KeyError), not an unregistered rule.
+    by, name, rule = value["by"], value["name"], value["rule"]
     try:
-        return Closed(value["by"], value["name"], value["rule"])
+        return Closed(by, name, rule)
     except KeyError as error:
         raise LookupError(
             f"a site is closed by the unregistered rule {value.get('name')!r}: a reader of a PanDA dump imports "
@@ -132,7 +134,10 @@ def sites_from_dump(
     raise proves the dump and the tree differ; a pass does not prove they are one build's (a body edit that changes
     calls but no definition passes it): the pin check (``check_pin``), and later spec 8.5's stamp, do that.  A closing
     rule a site names must be registered first: a reader of a PanDA dump imports :mod:`bamboo.codemap.panda.view`,
-    which registers PanDA's."""
+    which registers PanDA's.  *defs* are read only to check them against *index*: without one they are refused
+    (ValueError), not silently ignored."""
+    if index is None and defs is not None:
+        raise ValueError("a dump's defs are read only to check them against an index: pass the index")
     if index is not None:
         if defs is None:
             raise ValueError("an index is checked against the dump's defs: pass them")
