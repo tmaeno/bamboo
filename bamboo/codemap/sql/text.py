@@ -1705,6 +1705,7 @@ def with_schema(
     refusals.cache_clear()
     outright.cache_clear()
     condition_twins.cache_clear()
+    conjoined_twins.cache_clear()
     condition_spans.cache_clear()
     _readings.cache_clear()
     term_spans.cache_clear()
@@ -1724,6 +1725,7 @@ def with_schema(
         refusals.cache_clear()
         outright.cache_clear()
         condition_twins.cache_clear()
+        conjoined_twins.cache_clear()
         condition_spans.cache_clear()
         _readings.cache_clear()
         term_spans.cache_clear()
@@ -3592,6 +3594,14 @@ def condition_twins(sql: str) -> tuple[Twin, ...]:
     because of its terms, and dropping one would make it look decided.
     """
     return tuple(read[1] for read in _readings(sql, False))
+
+
+@functools.lru_cache(maxsize=None)
+def conjoined_twins(sql: str) -> tuple[Twin, ...]:
+    """Each entry of :func:`conjoined` as a tree, in the same order: the whole ``WHERE`` the rows meet, a column
+    compared with one bind kept (``status=:status``) -- :func:`condition_twins`' reading of every term, not only of
+    those ``selects`` does not say.  The statement record's ``where`` (the map rebuild's 7.5)."""
+    return tuple(read[1] for read in _readings(sql, True))
 
 
 @functools.lru_cache(maxsize=None)
