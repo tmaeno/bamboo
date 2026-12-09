@@ -25,6 +25,7 @@ from typing import Mapping, Optional
 
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core import pathcond
+from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.keys import ArmKey, DefKey, Span, StmtKey
 
@@ -78,6 +79,34 @@ class ValueStandIns:
         """Today's ``Displayed`` for a star-less list, tuple or set display at *expr*, its elements constants or not;
         None for any other expression."""
         return C._displayed(self.view._expr(expr))
+
+    def display_element(self, expr: Span, steps: tuple[object, ...]) -> Optional[Span]:
+        """The element of the display at *expr* that *steps* name, each an index into a list or tuple display with no
+        starred item up to it, or a key of a dict display whose keys are all constants (``return (status, value)``
+        read at ``(1,)``); None where a step meets anything else.  Expr's Container (7.2) gives this when it is built
+        (spec v0.20; the map's 7.5 design, the auditor's Q295 7)."""
+        node: ast.AST = self.view._expr(expr)
+        for step in steps:
+            if isinstance(node, (ast.Tuple, ast.List)) and isinstance(step, int) and not isinstance(step, bool):
+                starred = any(isinstance(one, ast.Starred) for one in node.elts[: step + 1])
+                if step < 0 or step >= len(node.elts) or starred:
+                    return None
+                node = node.elts[step]
+            elif isinstance(node, ast.Dict):
+                # A ``**`` or a computed key may hold the same key at run time and win (the auditor's Q312 4).
+                if any(not isinstance(key, ast.Constant) for key in node.keys):
+                    return None
+                held = [
+                    value
+                    for key, value in zip(node.keys, node.values, strict=True)
+                    if isinstance(key, ast.Constant) and key.value == step
+                ]
+                if len(held) != 1:
+                    return None
+                node = held[0]
+            else:
+                return None
+        return span_of(expr.module, node)
 
     def expr_facts(self, expr: Span) -> ExprFacts:
         """The expression at *expr*: its unparse text, its kind and a bare name's id."""

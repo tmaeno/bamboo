@@ -18,8 +18,8 @@ view may rewrite its helper's call and answer-form line; it may not change the f
 change to either is the auditor's to review and is named in its commit message (the auditor's Q214 3).
 
 Where each is placed: ``values_along`` -- increment (ii) (x13_cx/p223/inc1/map_design.md section 6: its gate reruns
-the unseen check); the other three -- carried, unassigned: placed at tmaeno's order choice after (i) and (ii) (his
-2026-12-08 decision).
+the unseen check); ``runs_fed_by`` -- the 7.5 increment (x13_cx/p224/design.md; its marker came off with sql.view); the
+other two -- carried, unassigned: placed at tmaeno's order choice after (i) and (ii) (his 2026-12-08 decision).
 """
 
 import ast
@@ -172,7 +172,6 @@ def _runs_fed_by(view: FlowView, arm: ArmKey) -> list[SiteKey]:
     return sql_view.runs_fed_by(view, arm)
 
 
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="carried, unassigned: the sql layer's statement runs")
 @pytest.mark.parametrize(
     ("source", "arm_test", "arm_stmt"),
     [

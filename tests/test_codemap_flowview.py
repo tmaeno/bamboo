@@ -1007,3 +1007,63 @@ def test_values_along_reads_a_store_above_a_chain_key_as_alias_unread():
     assert held(16, "e", 2) == [(14, "", "3", None), (15, "alias-unread", None, "k")]
     assert held(21, "g", 2) == [(20, "deleted", None, None)]
     assert held(25, "h", 2) == [(24, "", "5", None)]
+
+
+# --- 11.3 returns_of; the display_shape stand-in's display_element (the 7.5 increment) --------------------------
+
+
+def test_returns_of_gives_each_return_of_the_def_s_own_body_with_what_it_returns():
+    """A bare ``return`` hands back None (value ``None``, as calls.returns reads it); a nested def's and a lambda's
+    returns are their own; a fall-off is no return statement (exits_of has it)."""
+    from bamboo.codemap.core.flowview import Returned
+
+    view, text = _view(
+        """\
+        def f(c):
+            if c:
+                return (0, "done")
+            def inner():
+                return 1
+            if c is None:
+                return
+            key = lambda x: x
+            return status
+        """
+    )
+    assert view.returns_of(_def("f")) == [
+        Returned(_at(view, 3), _span_of_expr(view, text, 3, "(0, 'done')")),
+        Returned(_at(view, 7), None),
+        Returned(_at(view, 9), _span_of_expr(view, text, 9, "status")),
+    ]
+    assert view.returns_of(_def("f.<locals>.inner")) == [Returned(_at(view, 5), _span_of_expr(view, text, 5, "1"))]
+    assert view.returns_of(_def("f.<locals>.<lambda>")) == []
+
+
+def test_display_element_takes_an_element_of_a_display_by_its_steps():
+    """The display_shape stand-in's element (spec v0.20: Expr's Container, until Expr; the auditor's Q295 7): an index
+    of a list or tuple display with no starred item up to it, a key of a dict display whose keys are all constants."""
+    from bamboo.codemap.panda.view import ValueStandIns
+
+    view, text = _view(
+        """\
+        def f(a, b, rest, more, k):
+            x = (0, (a, "done"))
+            y = {":status": a, ":id": b}
+            z = (*rest, a)
+            w = {**more, ":status": b}
+            v = {":status": a, k: b}
+        """
+    )
+    stand = ValueStandIns(view)
+    pair = _span_of_expr(view, text, 2, "(0, (a, 'done'))")
+    assert stand.display_element(pair, (0,)) == _span_of_expr(view, text, 2, "0")
+    assert stand.display_element(pair, (1, 1)) == _span_of_expr(view, text, 2, "'done'")
+    assert stand.display_element(pair, (2,)) is None
+    assert stand.display_element(pair, (0, 0)) is None
+    mapping = _span_of_expr(view, text, 3, "{':status': a, ':id': b}")
+    assert stand.display_element(mapping, (":id",)) == _span_of_expr(view, text, 3, "b")
+    assert stand.display_element(mapping, (":other",)) is None
+    assert stand.display_element(_span_of_expr(view, text, 4, "(*rest, a)"), (1,)) is None
+    assert stand.display_element(_span_of_expr(view, text, 5, "{**more, ':status': b}"), (":status",)) is None
+    # A computed key may be the one asked for at run time, and the later one wins (the auditor's Q312 4).
+    assert stand.display_element(_span_of_expr(view, text, 6, "{':status': a, k: b}"), (":status",)) is None

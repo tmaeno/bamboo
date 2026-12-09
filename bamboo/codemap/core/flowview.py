@@ -176,6 +176,17 @@ class Reached:
     selected_by: Optional[Span] = None
 
 
+@dataclass(frozen=True, slots=True)
+class Returned:
+    """One value a definition hands back (11.3 ``returns_of``): the ``return`` statement and the expression it returns.
+
+    *value* ``None``: a bare ``return``, which hands back the constant None (as ``calls.returns`` reads it).  Falling
+    off the body's end returns None too, but it is no ``return`` statement: :meth:`FlowView.exits_of` has it."""
+
+    at: StmtKey
+    value: Optional[Span]
+
+
 class ViewError(ValueError):
     """A key the views cannot place: not of the corpus read, or of another scope than the call says."""
 
@@ -692,6 +703,20 @@ class FlowView:
             if isinstance(node, types):
                 return ValueStop(kind)
         raise ViewError(f"no binding of {name!r} at {binding.stmt.module.path}:{binding.stmt.line}")
+
+    def returns_of(self, def_: DefKey) -> list[Returned]:
+        """The ``return`` statements of *def_*'s own body, in source order, each with what it returns (11.3; the map's
+        7.5 design: the whole value -- an element of a returned tuple display is the display_shape stand-in's
+        ``display_element``).  A nested definition's returns are its own; a generator's ``yield`` is no return (a gap
+        element).  What a returned name holds is :meth:`value_of`'s, and the walk across calls is the reader's."""
+        func = self.node_of(def_)
+        module = def_.module
+        found = [
+            Returned(span_of(module, node), span_of(module, node.value) if node.value is not None else None)
+            for node in _own_nodes(func)
+            if isinstance(node, ast.Return)
+        ]
+        return sorted(found, key=lambda one: (one.at.line, one.at.col))
 
     def values_along(self, arms: Sequence[ArmKey], at: StmtKey) -> dict[Union[str, ChainKey], list[Reached]]:
         """What each local and each chain key holds at *at* when the run takes *arms* (11.3, rules 1-6): for each, the

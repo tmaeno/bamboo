@@ -47,6 +47,7 @@ from bamboo.codemap.core.flowview import ExitRef as ExitRef
 from bamboo.codemap.core.flowview import FlowView as FlowView
 from bamboo.codemap.core.flowview import Param as Param
 from bamboo.codemap.core.flowview import Reached as Reached
+from bamboo.codemap.core.flowview import Returned as Returned
 from bamboo.codemap.core.flowview import StmtRef as StmtRef
 from bamboo.codemap.core.flowview import ValueStop as ValueStop
 from bamboo.codemap.core.flowview import ViewError as ViewError
