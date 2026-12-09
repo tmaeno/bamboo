@@ -2381,7 +2381,8 @@ class _Reader:
             } | {_method_name(writer) for writer in self.writers}
         found: list[str] = []
         for hole in view.holes_in(row):
-            if hole.callee.rpartition(".")[2] not in self._leading:
+            # A store's, an operation's or a ``with``'s hole is named by its dunders (``Hole.called``).
+            if not any(name in self._leading for name in hole.called or (hole.callee.rpartition(".")[2],)):
                 continue
             site = mustprints._statement_at(func, hole.line)
             if site is None or site is point:

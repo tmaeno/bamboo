@@ -4123,6 +4123,43 @@ def test_a_copy_names_the_writes_of_its_pass_it_copies(tmp_path: Path) -> None:
     ]
 
 
+#: REWRITTEN with an arm followed by an operation and a store on a parameter no one declares, where Gauge's
+#: ``__mul__`` writes nothing and Recorder's ``__setattr__`` runs archiveJob, which writes jobStatus.
+POKED = (
+    REWRITTEN
+    + """
+
+    def poke(self, other):
+        self.job.jobStatus = "poked"  # Q1
+        other * 2  # Q2
+        other.flag = 1  # Q3
+
+
+class Gauge:
+    def __mul__(self, other):
+        return 1
+
+
+class Recorder:
+    def __setattr__(self, name, value):
+        Proxy().archiveJob(JobSpec())
+"""
+)
+
+
+def test_a_store_or_an_operation_on_an_undeclared_object_hides_a_write_by_the_dunder_it_calls(
+    tmp_path: Path,
+) -> None:
+    """A hole after the arm hides a later write where the dunder its site calls names a writer (``Hole.called``;
+    tmaeno 2026-12-08, F2): the store may run ``Recorder.__setattr__``, which writes jobStatus -- open; no ``__mul__``
+    of the corpus writes it -- not open, where its text named nothing and opened every column (rbi2s: +5,038)."""
+    fragment = _build(tmp_path, [("rewritten", "Adder.poke", "Q1", "JobSpec.jobStatus")], spec=REWRITE_SPEC, rewritten=POKED)
+    branch = _branch(fragment, "Q1")
+    assert [(one.column, one.line, one.why) for one in branch.rewrites_open] == [
+        ("jobStatus", _line(POKED, "Q3"), REWRITE_UNPLACED)
+    ]
+
+
 def test_a_column_the_reach_record_keeps_no_assignment_of_is_said_not_read(
     tmp_path: Path,
 ) -> None:

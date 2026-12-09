@@ -466,19 +466,21 @@ class _Reader:
                 return (node, id(call)) in shut
 
             came = record.closure([owner], cut=cut)
-        holes: dict[tuple[str, int, str], view.Hole] = {}
-        held_in: dict[tuple[str, int, str], list[Node]] = {}
+        holes: dict[tuple[str, int, str, tuple[str, ...]], view.Hole] = {}
+        held_in: dict[tuple[str, int, str, tuple[str, ...]], list[Node]] = {}
         reached: dict[str, tuple[ReadSiteNode, list[tuple[str, str]]]] = {}
         # A lambda's hole is held by the row of the function around it and by the lambda's own owner, which the
-        # closure enters through an edge (no row): one hole, counted once, under the first that holds it.
-        first: dict[tuple[str, int, str], tuple[str, int, str]] = {}
+        # closure enters through an edge (no row): one hole, counted once, under the first that holds it.  A store's,
+        # an operation's or a ``with``'s hole and a call's of one text on one line are two (``Hole.called``).
+        first: dict[tuple[str, int, str, tuple[str, ...]], tuple[str, int, str, tuple[str, ...]]] = {}
         for node in came:
             function, cls = node
             row = record.rows.get(function)
             for hole in view.holes_in(row) if row is not None else record.spelled.holes(function):
                 if not hole.for_classes or cls in hole.for_classes:
                     key = first.setdefault(
-                        (hole.held_by or function, hole.line, hole.callee), (function, hole.line, hole.callee)
+                        (hole.held_by or function, hole.line, hole.callee, hole.called),
+                        (function, hole.line, hole.callee, hole.called),
                     )
                     holes.setdefault(key, hole)
                     held_in.setdefault(key, []).append(node)
@@ -540,7 +542,7 @@ class _Reader:
             holes=list(
                 dict.fromkeys(
                     [
-                        *(f"{function}:{line}" for function, line, _callee in holes),
+                        *(f"{function}:{line}" for function, line, _callee, _called in holes),
                         *(f"{function}:{line}" for function, line, _detail in unread),
                     ]
                 )
@@ -1564,13 +1566,21 @@ class _Bounds:
         self._through: dict[str, list[str]] = {}
 
     def of(self, function: str, hole: view.Hole) -> EndpointHole:
+        """*hole* bounded by its names (:func:`reach.names_of`: a store's ``__setattr__``, an operation's or a
+        ``with``'s dunders, else its text's), as :func:`reach.by_names` reads several."""
         at = f"{function}:{hole.line}"
-        name = reach._named_call(f"{at} {hole.callee} -- {hole.why}")
+        names = reach.names_of(hole)
         through: list[str] = []
-        if name is None:
+        may = reach.by_names(names, self.names.can)
+        if may is None:
             bound = HOLE_OPEN
-        elif self.names.can(name):
-            bound, through = HOLE_MAY_CHANGE, self.through(name)
+        elif may:
+            bound = HOLE_MAY_CHANGE
+            through = list(
+                dict.fromkeys(
+                    owner for name in names if name is not None and self.names.can(name) for owner in self.through(name)
+                )
+            )
         else:
             bound = HOLE_CLOSED
         return EndpointHole(
@@ -1585,7 +1595,7 @@ class _Bounds:
             found = self._through[name] = []
             for owner in self.record.functions_named(name):
                 answer = self.record.reach([owner], self.destination, by_name=False)
-                inner = {reach._named_call(hole) for hole in answer.holes}
+                inner = {name for hole in answer.holes for name in self.record.hole_names(hole)}
                 if (
                     answer.writes
                     or None in inner

@@ -308,13 +308,19 @@ class Edge:
 class Hole:
     """Today's ``ReachHole`` meaning: ``why`` is the reason's text before today's ``:``.  *held_by* is the owner of the
     scope whose site it is -- a lambda's, for a hole a row holds of a lambda in its function (:meth:`Spelled.row_holes`)
-    --: a reader collecting holes over a closure counts one once by it (not compared)."""
+    --: a reader collecting holes over a closure counts one once by it (not compared).
+
+    *called* is what the hole's sites call where its text is no call's callee -- a store's ``__setattr__``, an
+    operation's or a ``with``'s dunders, a class-K site's names (``callsites._called``) --, and ``()`` for a call, a
+    value handed or a decorator, whose text says it: a reader taking a hole's name reads *called* where there is one,
+    and one matching a hole to a call written in the source reads only holes with none (tmaeno 2026-12-08, F2)."""
 
     line: int
     callee: str
     why: str
     for_classes: list[str]
     held_by: str = field(default="", compare=False)
+    called: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -332,7 +338,8 @@ class Spelled:
     """:class:`Sites` with today's spellings: *spell* names a scope as today's owner string (``reach._Names``, else
     ``keys.display``), *texts* each site's callee as today's record cut it, *routes* each send's
     ``"<version> <route>"`` by its call's Span and handler (today's sent edge's callee), *database_names* the rules
-    the build read a call as the database by (``ReachNode.database``'s)."""
+    the build read a call as the database by (``ReachNode.database``'s), *called* what each site whose text names no
+    call calls (:attr:`Hole.called`)."""
 
     def __init__(
         self,
@@ -342,10 +349,12 @@ class Spelled:
         rebuild: Optional[Callable[[dict[tuple[str, int], str]], "Spelled"]] = None,
         routes: Optional[Mapping[tuple[Span, DefKey], str]] = None,
         database_names: Iterable[str] = (),
+        called: Optional[Mapping[SiteKey, tuple[str, ...]]] = None,
     ) -> None:
         self.sites = sites
         self.spell = spell
         self.texts = texts
+        self.called = dict(called or {})
         self.routes = dict(routes or {})
         self.database_names = frozenset(database_names)
         self._rebuild = rebuild
@@ -435,8 +444,9 @@ class Spelled:
         return edges
 
     def holes(self, owner: str) -> list[Hole]:
-        """*owner*'s open outcomes, one per ``(line, callee, why, for_classes)`` as today; a raised outcome is today's
-        ``placing it failed`` hole."""
+        """*owner*'s open outcomes, one per ``(line, callee, why, for_classes)`` as today, and apart by whether its
+        text names its call (:attr:`Hole.called`, the union of its sites': a ``with`` item's enter and exit are one
+        hole); a raised outcome is today's ``placing it failed`` hole."""
         if owner in self._holes:
             return self._holes[owner]
         held: dict[tuple, Hole] = {}
@@ -450,9 +460,12 @@ class Spelled:
                 else:
                     continue
                 classes = self._classes(outcome.for_classes)
-                hole = Hole(one.site.span.line, self._text(one.site), why, list(classes), owner)
-                held.setdefault((hole.line, hole.callee, hole.why, classes), hole)
-        holes = sorted(held.values(), key=lambda one: (one.line, one.callee, one.why, one.for_classes))
+                called = self.called.get(one.site, ())
+                hole = Hole(one.site.span.line, self._text(one.site), why, list(classes), owner, called)
+                found = held.setdefault((hole.line, hole.callee, hole.why, classes, bool(called)), hole)
+                if found is not hole:
+                    found.called = tuple(sorted({*found.called, *called}))
+        holes = sorted(held.values(), key=lambda one: (one.line, one.callee, one.why, one.for_classes, one.called))
         self._holes[owner] = holes
         return holes
 
@@ -679,6 +692,7 @@ def built_view(builder: object, found: list[CallSite], index: DefIndex, spell: C
         rebuild,
         builder.routes,  # type: ignore[attr-defined]
         builder.database_names,  # type: ignore[attr-defined]
+        builder.called,  # type: ignore[attr-defined]
     )
 
 

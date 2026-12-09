@@ -1330,7 +1330,8 @@ def test_an_attribute_store_runs_the_object_s_setattr_where_its_class_has_one(tm
     """``job.jobStatus = "closed"`` runs ``JobSpec.__setattr__``, which sets ``stateChangeTime``: an edge, ``setattr``.
 
     A store on a subclass runs the base's, as a call would; one on a class taking ``object``'s runs nothing of the
-    corpus, and one on an object nothing says anything of is no edge and no hole.  ``setattr(x, name, v)`` is the
+    corpus, and one on an object nothing says anything of is no edge but a hole, as a call on it is (tmaeno
+    2026-12-08: it may land at the corpus's ``__setattr__``; it was dropped before).  ``setattr(x, name, v)`` is the
     same call.  Inside ``__setattr__``, its own ``self.changed = ...`` runs it again.
     """
     record = _record(tmp_path, mod=_SPEC)
@@ -1341,12 +1342,87 @@ def test_an_attribute_store_runs_the_object_s_setattr_where_its_class_has_one(tm
         ("pkg/mod.py::Spec.__setattr__", [17, 21], ["pkg/mod.py::Spec", "pkg/mod.py::SubSpec"], "job.status"),
         ("pkg/mod.py::Spec.__setattr__", [18], ["pkg/mod.py::SubSpec"], "sub.status"),
     ]
-    assert view.holes_in(record.rows["pkg/mod.py::close"]) == []
+    assert [(hole.line, hole.callee, hole.why) for hole in view.holes_in(record.rows["pkg/mod.py::close"])] == [
+        (20, "other.status", "the receiver's class is not declared")
+    ]
     # Once for each class ``self`` can be there, as a call on ``self`` is.
     assert _to(record, "pkg/mod.py::Spec.__setattr__", reach.HOW_SETATTR) == ["pkg/mod.py::Spec.__setattr__"] * 2
     assert [one.function for one in record.reach(["pkg/mod.py::close"], _writing("pkg/mod.py::now")).writes] == [
         "pkg/mod.py::now"
     ]
+
+
+_IMPLICIT = (
+    "def now():\n"
+    "    return 1\n\n"
+    "class Spec:\n"
+    "    def __setattr__(self, name, value):\n"
+    "        object.__setattr__(self, name, value)\n"
+    "        if name == 'status':\n"
+    "            self.changed = now()\n\n"
+    "class Share:\n"
+    "    def __mul__(self, other):\n"
+    "        return 1\n\n"
+    "class Held:\n"
+    "    def __enter__(self):\n"
+    "        return self\n\n"
+    "    def __exit__(self, *exc):\n"
+    "        return False\n\n"
+    "def touch(other):\n"
+    "    other.status = 'closed'\n\n"
+    "def scale(other):\n"
+    "    return other * 2\n\n"
+    "def guard(other):\n"
+    "    with other:\n"
+    "        pass\n"
+)
+
+
+def test_an_implicit_hole_is_named_by_the_dunder_its_site_calls(tmp_path):
+    """A store, an operation or a ``with`` on an object no reading says anything of is a hole whose text is the store,
+    the operation or the statement -- no call's callee --, and which calls ``__setattr__``, the operator's dunder,
+    ``__enter__`` and ``__exit__`` (``Hole.called``; tmaeno 2026-12-08, F2): a ``with`` item's two sites one hole."""
+    record = _record(tmp_path, mod=_IMPLICIT)
+
+    def holes(owner: str) -> list[tuple[int, str, tuple[str, ...]]]:
+        return [(hole.line, hole.callee, hole.called) for hole in view.holes_in(record.rows[f"pkg/mod.py::{owner}"])]
+
+    assert holes("touch") == [(22, "other.status", ("__setattr__",))]
+    assert holes("scale") == [(25, "other * 2", ("__mul__",))]
+    assert holes("guard") == [(28, "with other:\n    pass", ("__enter__", "__exit__"))]
+    assert record.holes_spelled("__setattr__") == [("pkg/mod.py::touch", 22, "other.status")]
+    assert record.holes_spelled("status") == []
+
+
+def test_an_implicit_hole_is_closed_by_name_as_its_dunder_is(tmp_path):
+    """Closed by name (``closed_by_name``) by the dunder the site calls, not by its text: the store may run
+    ``Spec.__setattr__``, which reaches the write -- open, not closed by ``status``, which no function has (Setupper's
+    ``job.jobStatus = ...``); no ``__mul__``, ``__enter__`` or ``__exit__`` of the corpus reaches it -- closed, where
+    the text named nothing and kept them open."""
+    record = _record(tmp_path, mod=_IMPLICIT)
+    destination = _writing("pkg/mod.py::now")
+
+    touched = record.reach(["pkg/mod.py::touch"], destination)
+    scaled = record.reach(["pkg/mod.py::scale"], destination)
+    guarded = record.reach(["pkg/mod.py::guard"], destination)
+
+    assert (touched.writes, touched.closed) == (None, [])
+    assert touched.holes == ["pkg/mod.py::touch:22 other.status -- the receiver's class is not declared"]
+    assert (scaled.writes, scaled.holes) == ([], [])
+    assert scaled.closed == ["pkg/mod.py::scale:25 other * 2 -- the receiver's class is not declared"]
+    assert (guarded.writes, guarded.holes, len(guarded.closed)) == ([], [], 1)
+
+
+def test_a_hole_of_several_names_is_closed_only_where_every_one_is_a_name_none_can():
+    """``reach.by_names``: may where a name can, open where one is no name, closed where all are and none can."""
+    can = {"__getattr__"}.__contains__
+
+    assert reach.by_names(["__getattribute__", "__getattr__"], can) is True
+    assert reach.by_names(["__getattribute__", "__get__"], can) is False
+    assert reach.by_names([None], can) is None
+    assert reach.by_names(["__get__", None], can) is None
+    assert reach.by_names([None, "__getattr__"], can) is True
+    assert reach.by_names([], can) is False
 
 
 def test_a_dunder_the_record_has_edges_into_is_asked_as_any_function_is(tmp_path):

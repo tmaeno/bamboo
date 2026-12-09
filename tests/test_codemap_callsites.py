@@ -2003,3 +2003,100 @@ def test_an_operator_s_dunder_is_a_site(tmp_path):
     _builder, found = _built(tmp_path, m=_K_LATER)
     (site,) = _sites_in(found, "m", _line(_K_LATER, "box + box"), "operator:__add__")
     assert [target.def_ for outcome in site.outcomes for target in outcome.targets] == [_key("m", "Box.__add__")]
+
+
+def test_an_implicit_dunder_on_an_undeclared_receiver_is_kept_open(tmp_path):
+    """tmaeno 2026-12-08: a store or an operator on a receiver whose class is not declared may land at a corpus
+    dunder, so its site is closed as an ordinary call's is (spec A27: a value outside code returned, a value json
+    makes) and else kept open (receiver-undeclared); a known receiver whose class defines no corpus dunder calls no
+    corpus code and has no site."""
+    _builder, found = _built(
+        tmp_path,
+        m="""\
+        import json
+        import nosuchlib
+
+        class Job:
+            def __setattr__(self, name, value):
+                object.__setattr__(self, name, value)
+
+        class Plain:
+            pass
+
+        def go(job, plain: Plain, typed: Job, text):
+            job.status = "done"
+            plain.status = "done"
+            typed.status = "done"
+            made = nosuchlib.make()
+            made.status = "done"
+            loaded = json.loads(text)
+            loaded.status = "done"
+        """,
+    )
+    (undeclared,) = _sites_in(found, "m", 12, "setattr")
+    assert [(o.targets, o.placing) for o in undeclared.outcomes] == [((), "receiver-undeclared")]
+    assert _closed(undeclared) == ("open", "receiver-undeclared")
+    assert not _sites_in(found, "m", 13, "setattr")
+    (typed,) = _sites_in(found, "m", 14, "setattr")
+    assert [t.def_ for o in typed.outcomes for t in o.targets] == [_key("m", "Job.__setattr__")]
+    (outside,) = _sites_in(found, "m", 16, "setattr")
+    assert _closed(outside) == ("assumption", "outside_returns_outside", "python:outside-value")
+    (json_value,) = _sites_in(found, "m", 18, "setattr")
+    assert _closed(json_value) == ("assumption", "outside_calls_back_only_handed", "python:json-values")
+
+
+def test_a_site_whose_text_names_no_call_says_what_it_calls():
+    """``callsites._called`` (``core.view.Hole.called``; tmaeno 2026-12-08, F2): a store's ``__setattr__``, an
+    operator's and a ``with``'s dunder, and for class K the names ``Builder._k`` looks up -- a getattr's
+    ``__getattribute__``, ``__getattr__``, ``__get__`` and the attribute's name, a dunder's chain and the reflected
+    one's, every pickling chain --; a call's text names it: nothing."""
+    from bamboo.codemap.core.callsites import _called
+
+    text, found = _read(
+        """\
+        import copy
+
+        class K:
+            def __getattr__(self, name): return 1
+            def __eq__(self, other): return True
+            def __bool__(self): return True
+            def __contains__(self, item): return True
+            def __str__(self): return ""
+            def __post_init__(self): pass
+            def __reduce_ex__(self, protocol): return ()
+            def __setattr__(self, name, value): pass
+            def __mul__(self, other): return 1
+            def __enter__(self): return self
+            def __exit__(self, *exc): return False
+
+        def go(k, other):
+            k.attr
+            k == other
+            other in k
+            if k: pass
+            f"{k}"
+            copy.deepcopy(k)
+            k.x = 1
+            k * 2
+            with k: pass
+            f(k)
+        """
+    )
+
+    def called(line_text: str, kind: str) -> list[tuple[str, ...]]:
+        return [_called(site) for site in _at(found, text, line_text, kind)]
+
+    assert called("k.attr", "getattr") == [("__get__", "__getattr__", "__getattribute__", "attr")]
+    assert called("k == other", "compare:__eq__") == [("__eq__",)]
+    assert called("other in k", "contains") == [("__contains__", "__getitem__", "__iter__")]
+    assert called("if k: pass", "truth") == [("__bool__", "__len__")]
+    assert called('f"{k}"', "format") == [("__format__", "__repr__", "__str__")]
+    assert called("copy.deepcopy(k)", "pickle") == [
+        ("__copy__", "__deepcopy__", "__getstate__", "__reduce__", "__reduce_ex__")
+    ]
+    assert called("f(k)", "post_init") == [("__post_init__",)]
+    assert called("k.x = 1", "setattr") == [("__setattr__",)]
+    assert called("k * 2", "operator:__mul__") == [("__mul__",)]
+    assert called("with k: pass", "enter") == [("__enter__",)]
+    assert called("with k: pass", "exit") == [("__exit__",)]
+    assert called("f(k)", "call") == [()]

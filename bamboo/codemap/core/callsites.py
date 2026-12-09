@@ -488,6 +488,9 @@ class Builder:
         #: Each kept site's callee as today's record cut it (``reach._cut``), for ``core.view.Spelled`` only: interim,
         #: in memory, never dumped (deleted at step 9).
         self.texts: dict[SiteKey, str] = {}
+        #: What each kept site whose text names no call calls (:func:`_called`), for ``core.view.Spelled`` only, as
+        #: *texts*: interim, in memory, never dumped (deleted at step 9).
+        self.called: dict[SiteKey, tuple[str, ...]] = {}
         #: The rules *leaves* named a call the database by (and *late_database*'s): ``ReachNode.database``'s lines.
         self.database_names: set[str] = set()
         #: Each kept call site's file and Site, so :meth:`reclose` can build it again.
@@ -505,6 +508,9 @@ class Builder:
                     found.append(CallSite(site.key, site.scope, outcomes, expr_json(module, _callee(site))))
                     self.report[f"sites:{site.key.kind.partition(':')[0]}"] += 1
                     self.texts[site.key] = reach._cut(_text_node(site))
+                    called = _called(site)
+                    if called:
+                        self.called[site.key] = called
                     if site.key.kind == "call":
                         self._kept[site.key] = (module.path, site)
         return found
@@ -1289,7 +1295,11 @@ class Builder:
 
     def _implicit(self, file: str, site: Site) -> tuple[Outcome, ...]:
         """A store's ``__setattr__``, an operator's or a ``with``'s dunder: placed as the call Python makes, where it
-        lands at a corpus definition of the dunder (today's record keeps no other)."""
+        lands at a corpus definition of the dunder.  Where the receiver's class is not declared
+        (``receiver-undeclared``) it is closed as an ordinary call's site is (:meth:`_close`; spec A27: a value
+        outside code returned, a builtin's) and else kept open, since it may land at one (tmaeno 2026-12-08: an
+        undeclared receiver's implicit call was dropped, which hid a possible call from calls_from with no reason).
+        A receiver whose class is known and defines no corpus dunder calls no corpus code: no outcome."""
         func = site.placed_in
         if site.key.kind == "setattr":
             name, value = site.arguments
@@ -1311,6 +1321,13 @@ class Builder:
             outcome = self._placed(placed, for_classes, want)
             if outcome.targets:
                 found.append(Outcome(for_classes, outcome.targets))
+            elif outcome.placing == "receiver-undeclared":
+                held = Outcome(for_classes, (), outcome.placing, typed=outcome.typed)
+                try:
+                    held = self._close(file, func, implicit, placed, held, list(bound) or self._objects(file, func))
+                except Exception as error:  # noqa: BLE001 -- as in _call: the site's raised outcome
+                    held = Outcome(for_classes, raised=type(error).__name__)
+                found.append(held)
         return tuple(found)
 
 
@@ -1349,6 +1366,32 @@ def _arguments(call: ast.Call) -> Iterator[tuple[Optional[str], ast.expr]]:
             items = [value]
         for item in items:
             yield keyword, item
+
+
+def _called(site: Site) -> tuple[str, ...]:
+    """What *site* calls where its text is no call's callee (``core.view.Hole.called``; tmaeno 2026-12-08, F2: a hole
+    reader reads an implicit hole by it, not by its text): a store's ``__setattr__``, an operator's or a ``with``'s
+    dunder, and for class K the names :meth:`Builder._k` looks up -- each dunder's chain, a getattr's
+    ``__getattr__`` / ``__get__`` and the attribute's name (a property's getter), every pickling chain.  ``()`` for a
+    call, a value handed or a decorator, whose text names what it calls."""
+    kind = site.key.kind
+    if kind in ("call", "handed", "decorate"):
+        return ()
+    if kind == "setattr":
+        return ("__setattr__",)
+    assert site.dunder is not None, f"a {kind} site is built with its dunder"
+    if kind not in _K_KINDS and not kind.startswith("compare:"):
+        return (site.dunder,)
+    if kind == "getattr":
+        named = site.arguments[0] if site.arguments else None
+        found = ["__getattribute__", "__getattr__", "__get__"]
+        found += [str(named.value)] if isinstance(named, ast.Constant) else []
+    elif kind == "pickle":
+        found = [one for chain in callfacts.PICKLES.values() for one in chain]
+    else:
+        dunders = [site.dunder, *(dunder for _operand, dunder in site.also)]
+        found = [one for dunder in dunders for one in callfacts.IMPLICIT_CHAINS.get(dunder, (dunder,))]
+    return tuple(sorted(set(found)))
 
 
 def _text_node(site: Site) -> ast.AST:

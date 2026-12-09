@@ -747,7 +747,9 @@ def _receivers_of(caller: ReachNode, link: _Link) -> list[str]:
 
 
 def _hole_at(row: ReachNode, line: int) -> str:
-    whys = sorted({hole.why for hole in view.holes_in(row) if hole.line == line})
+    """Why the call on *line* is a hole: its line's holes' whys -- a call's, not a store's, an operation's or a
+    ``with``'s on that line (:attr:`~bamboo.codemap.core.view.Hole.called`)."""
+    whys = sorted({hole.why for hole in view.holes_in(row) if hole.line == line and not hole.called})
     return "; ".join(whys) or "a hole"
 
 
@@ -1079,13 +1081,13 @@ def may_change(
             if hole.why.startswith("the statement is not read"):
                 opened[Site(at, hole.line, hole.why)] = None
                 continue
-            name = _called_name(hole.callee)
-            if name is None:
-                opened[Site(at, hole.line, HOLE_UNNAMED)] = None
-            elif names.get(name, set()) & up:
-                opened[
-                    Site(at, hole.line, HOLE_NAMED.format(name=name, column=column))
-                ] = None
+            for name in hole_names(hole):
+                if name is None:
+                    opened[Site(at, hole.line, HOLE_UNNAMED)] = None
+                elif names.get(name, set()) & up:
+                    opened[
+                        Site(at, hole.line, HOLE_NAMED.format(name=name, column=column))
+                    ] = None
     if order.dropped:
         premises.append("changes_in_order")
     verdict: Optional[bool] = True if because else (None if opened else False)
@@ -1172,7 +1174,8 @@ def _callers_of(
             name
             for row in rows.values()
             for hole in view.holes_in(row)
-            if (name := _called_name(hole.callee)) is not None
+            for name in hole_names(hole)
+            if name is not None
         )
         _CALLERS.clear()
         held = _CALLERS[id(rows)] = (rows, calls, names)
@@ -1843,6 +1846,13 @@ def _function_names(rows: dict[str, ReachNode]) -> dict[str, set[str]]:
     return names
 
 
+def hole_names(hole: view.Hole) -> tuple[Optional[str], ...]:
+    """The names *hole*'s call may be made with: what its site calls where its text names no call -- a store's
+    ``__setattr__``, an operation's or a ``with``'s dunders (:attr:`~bamboo.codemap.core.view.Hole.called`; tmaeno
+    2026-12-08, F2) --, else :func:`_called_name` of its text."""
+    return hole.called or (_called_name(hole.callee),)
+
+
 def _called_name(callee: str) -> Optional[str]:
     """The method name a hole calls -- ``debug`` of ``self.logger.debug`` -- or ``None`` where its name says nothing.
 
@@ -1883,8 +1893,9 @@ def _writers_up(
             if row.owner in up:
                 continue
             if any(call.to in up for call in view.edges_of(row)) or any(
-                (name := _called_name(hole.callee)) and names.get(name, set()) & up
+                name is not None and names.get(name, set()) & up
                 for hole in view.holes_in(row)
+                for name in hole_names(hole)
             ):
                 up.add(row.owner)
                 changed = True

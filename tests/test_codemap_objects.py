@@ -370,6 +370,33 @@ def test_a_column_changes_by_the_object_written_back_or_by_a_key_of_its_row(tmp_
     )
 
 
+def test_a_hole_of_a_store_or_an_operation_is_named_by_the_dunder_it_calls(tmp_path):
+    """may_change reads a hole by what its site calls (``Hole.called``; tmaeno 2026-12-08, F2): the store on an object
+    no one declares may run ``Recorder.__setattr__``, which reaches killJob's write of jobMetrics -- open, named
+    ``__setattr__``; the operation's ``__mul__`` writes nothing -- not open, where its text named nothing."""
+    plugin = (
+        "from pkg.proxy import DBProxy\n\n\n"
+        + PLUGIN
+        + "\n\nclass Recorder:\n    def __setattr__(self, name, value):\n        DBProxy().killJob(1)\n"
+        + "\n\nclass Gauge:\n    def __mul__(self, other):\n        return 1\n"
+    )
+    adder = ADDER + (
+        "\n    def close_on(self, other):\n"
+        "        self.job.modificationTime = 2\n"
+        "        other.mark = 1  # H1\n"
+        "        other * 2  # H2\n"
+    )
+    fragment = _build(tmp_path, spec=SPEC, proxy=PROXY, plugin=plugin, adder=adder)
+    rows = {row.owner: row for row in fragment.reach_graph}
+
+    answer = objects.may_change(rows, "pkg/adder.py::Adder.close_on", "self.job", "jobMetrics")
+
+    held = {_line(adder, "H1"), _line(adder, "H2")}
+    assert [(site.line, site.how) for site in answer.open if site.line in held] == [
+        (_line(adder, "H1"), objects.HOLE_NAMED.format(name="__setattr__", column="jobMetrics"))
+    ]
+
+
 def test_a_column_assigned_and_never_written_does_not_change_the_row(tmp_path):
     """No statement of close()'s closure writes PandaID on the job's row: killJob names it in WHERE, insertNewJob's row is new."""
     rows = _adder(tmp_path)

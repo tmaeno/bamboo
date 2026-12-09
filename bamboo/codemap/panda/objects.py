@@ -1013,7 +1013,9 @@ class _Values:
         self.handed: dict[tuple, CallBinding] = {}
         #: Its resets of a spec's changed attributes (:func:`order.reset_columns`): not assignments, so not in assigns.
         self.resets: dict[tuple, order.Reset] = {}
-        self.hole_lines = {(hole.line, hole.callee) for hole in view.holes_in(row)}
+        # The holes of calls written in the source, matched to a call by its text: not a store's, an operation's or
+        # a ``with``'s (``Hole.called``).
+        self.hole_lines = {(hole.line, hole.callee) for hole in view.holes_in(row) if not hole.called}
         self.database = set(row.database)
         self._placed: dict[int, C.Placed] = {}
 

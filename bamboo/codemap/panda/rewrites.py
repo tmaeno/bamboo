@@ -639,7 +639,7 @@ class _Later:
             whys = [
                 (column, why)
                 for column in columns
-                if (why := self._unplaced(hole.callee, hole.why, column, cls))
+                if (why := self._unplaced(hole, column, cls))
             ]
             if not whys or after(hole.line) is None:
                 continue
@@ -933,15 +933,17 @@ class _Later:
             )
         return sorted(set(got)) or None
 
-    def _unplaced(self, callee: str, why: str, column: str, cls: str) -> str:
-        """Why a hole of the reach record may hide a write of *column*, or ``""`` where its name says it does not."""
-        if why.startswith(_NOT_READ):
+    def _unplaced(self, hole: view.Hole, column: str, cls: str) -> str:
+        """Why a hole of the reach record may hide a write of *column*, or ``""`` where its names say it does not
+        (:func:`objects.hole_names`: a store's ``__setattr__``, an operation's or a ``with``'s dunders, else its
+        text's)."""
+        if hole.why.startswith(_NOT_READ):
             return REWRITE_STATEMENT_UNREAD
-        name = objects._called_name(callee)
-        if name is None:
+        names = objects.hole_names(hole)
+        if None in names:
             return REWRITE_UNPLACED
         up = objects.writers_of(self.rows, column, cls, self.tables, self._record)
-        return REWRITE_UNPLACED if self._names.get(name, set()) & up else ""
+        return REWRITE_UNPLACED if any(self._names.get(name, set()) & up for name in names if name is not None) else ""
 
     # -- values ------------------------------------------------------------------------------------------------------
 

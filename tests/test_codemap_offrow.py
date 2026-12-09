@@ -206,13 +206,13 @@ def _line(text: str, marker: str) -> int:
     return found
 
 
-def _build(tmp_path: Path, arms: list[tuple[str, str, str]]) -> MapFragment:
-    """Read SPEC and PROXY as the build does, with one junction per (owner, marker, subject) of *arms*."""
+def _build(tmp_path: Path, arms: list[tuple[str, str, str]], proxy: str = PROXY) -> MapFragment:
+    """Read SPEC and *proxy* (PROXY) as the build does, with one junction per (owner, marker, subject) of *arms*."""
     root = tmp_path / PACKAGE
     root.mkdir(parents=True, exist_ok=True)
     (root / "__init__.py").write_text("")
     modules = []
-    for name, text in {"spec": SPEC, "proxy": PROXY}.items():
+    for name, text in {"spec": SPEC, "proxy": proxy}.items():
         (root / f"{name}.py").write_text(text)
         tree = ast.parse(text)
         pathcond.attach_parents(tree)
@@ -237,9 +237,9 @@ def _build(tmp_path: Path, arms: list[tuple[str, str, str]]) -> MapFragment:
                 anchor=Anchor(
                     package=PACKAGE,
                     file=f"{PACKAGE}/proxy.py",
-                    line_start=_line(PROXY, marker),
+                    line_start=_line(proxy, marker),
                 ),
-                branches=[Branch(outcome=marker, line=_line(PROXY, marker))],
+                branches=[Branch(outcome=marker, line=_line(proxy, marker))],
             )
             for owner, marker, subject in arms
         ]
@@ -342,6 +342,42 @@ def test_a_returned_object_is_read_on_in_every_call_of_its_function(
     ]
     # The caller hands it to a write of its attribute; the method is handed on as a value, to be called anywhere.
     assert _off(fragment, "R2") is None and _off(fragment, "R3") is None
+
+
+#: A ``with`` on a manager no reading says anything of, its statement's text cut at 80 characters, on a line with no
+#: call, where a corpus class defines ``__enter__`` / ``__exit__``.
+HELD_WITH = """
+
+
+class Gate:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def hold(a_manager_whose_name_is_long_enough_to_cut_the_with_statement_text_beyond_80):
+    with a_manager_whose_name_is_long_enough_to_cut_the_with_statement_text_beyond_80:
+        pass
+"""
+
+
+def test_a_with_on_an_undeclared_manager_calls_its_dunders_not_any_name(
+    tmp_path: Path,
+) -> None:
+    """The ``with``'s hole calls ``__enter__`` and ``__exit__`` (``Hole.called``; tmaeno 2026-12-08, F2): not a call of
+    any name, as its cut text was read, which left every function's calls unsaid and R1 unread (rbi2s: 9 off_row,
+    31 wakers)."""
+    fragment = _build(tmp_path, [("DBProxy.listed", "R1", "JobSpec.specialHandling")], proxy=PROXY + HELD_WITH)
+    listed = _off(fragment, "R1")
+    assert listed is not None and listed.why == OFF_ROW_NO_WRITE
+    assert listed.functions == [
+        "pkg/proxy.py::DBProxy.listed",
+        "pkg/proxy.py::DBProxy.wrapped",
+        "pkg/proxy.py::Viewer.show",
+        "pkg/spec.py::JobSpec.__init__",
+    ]
 
 
 def test_a_spec_handed_to_a_call_that_writes_another_object_whole_is_off_its_row(

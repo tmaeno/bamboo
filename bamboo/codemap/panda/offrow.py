@@ -272,7 +272,9 @@ class _Reader:
                     placed[call.to].append((owner, call.line, True))
                 func = self.funcs[owner][1] if owner in self.funcs else None
                 for hole in view.holes_in(row):
-                    for name in _names_called(func, hole.line, hole.callee):
+                    # A store's, an operation's or a ``with``'s hole calls its dunders, not its line's calls.
+                    called = list(hole.called) or _names_called(func, hole.line, hole.callee)
+                    for name in called:
                         opened[name].append((owner, hole.line, False))
             self._calls = _Calls(placed, opened, _met_otherwise(self.trees.values()))
         return self._calls

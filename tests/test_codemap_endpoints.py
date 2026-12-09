@@ -417,6 +417,63 @@ def test_an_endpoint_says_what_it_changes_beside_the_tables_and_which_holes_may_
     assert by_route["ops/clean"].changes == by_route["job/get_status"].changes == []
 
 
+#: An endpoint storing on, multiplying and entering a parameter no one declares, where Store's ``__setattr__`` deletes
+#: rows and Gauge's ``__mul__``, ``__enter__`` and ``__exit__`` change nothing.
+STAMPING = {
+    **CHANGING,
+    "api/v1/ops_api.py": OPS_API
+    + """
+
+def stamp(req, keeper):
+    keeper.status = "done"
+    keeper * 2
+    with keeper:
+        pass
+""",
+    "taskbuffer/store.py": STORE
+    + """
+    def __setattr__(self, name, value):
+        self.tidy()
+
+
+class Gauge:
+    def __mul__(self, other):
+        return 1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+""",
+}
+
+
+def test_an_endpoint_bounds_a_store_an_operation_and_a_with_by_the_dunders_they_call(tmp_path: Path) -> None:
+    """``stamp``'s store, operation and ``with`` on a parameter no one declares are holes bounded by the dunders they
+    call (``Hole.called``; tmaeno 2026-12-08, F2), as a call's is by its name: the store may change rows through
+    ``Store.__setattr__`` -- not closed by ``status``, which no function has (Setupper's ``job.jobStatus = ...``); no
+    ``__mul__``, ``__enter__`` or ``__exit__`` of the corpus changes anything -- closed, not open for a text naming
+    nothing."""
+    by_route = {one.route: one for one in _build(tmp_path, files=STAMPING).endpoints}
+    api, store = f"{PACKAGE}/api/v1/ops_api.py", f"{PACKAGE}/taskbuffer/store.py"
+
+    assert [
+        (one.at, one.callee, one.bound, one.through)
+        for one in by_route["ops/stamp"].hole_bounds
+    ] == [
+        (f"{api}::stamp:15", "keeper.status", HOLE_MAY_CHANGE, [f"{store}::Store.__setattr__"]),
+        (f"{api}::stamp:16", "keeper * 2", HOLE_CLOSED, []),
+        (f"{api}::stamp:17", "with keeper:\n    pass", HOLE_CLOSED, []),
+    ]
+    # ``clean``'s bounds are as without them: no implicit hole makes ``tidy`` or ``peek`` other than they were.
+    assert [(one.callee, one.bound) for one in by_route["ops/clean"].hole_bounds] == [
+        ("keeper.tidy", HOLE_MAY_CHANGE),
+        ("keeper.peek", HOLE_CLOSED),
+        ("keeper", HOLE_OPEN),
+    ]
+
+
 CACHE = """\
 from typing import Any, Callable
 

@@ -57,7 +57,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.core.reaching import reaching
 
 if TYPE_CHECKING:
-    from bamboo.codemap.core.view import Edge, Spelled
+    from bamboo.codemap.core.view import Edge, Hole, Spelled
 
 #: What every answer rests on.  Said once, to every reader, rather than
 #: counted per answer: no answer could be given without them.
@@ -162,9 +162,10 @@ _OPERATORS = callfacts.OPERATOR_DUNDERS
 #: ``__enter__`` / ``__exit__`` (:data:`HOW_WITH`): ``_ResultHeartbeat.__enter__`` starts the thread refreshing an
 #: async result row.  Those edges are the reach record's alone -- :meth:`calls.Calls.callers`,
 #: and the walk and the trace with it, do not see the call, so a junction in a
-#: ``__setattr__`` has no ``called_from`` -- and a store on an object no
-#: reading says anything of has none (167 stores on pin k, 9 of them of
-#: ``jobStatus``).
+#: ``__setattr__`` has no ``called_from``.  A store, an operation or a ``with`` on an object no
+#: reading says anything of has no edge but a hole, named by the dunder it runs
+#: (:attr:`~bamboo.codemap.core.view.Hole.called`; tmaeno 2026-12-08: such a
+#: store was dropped before -- 167 on pin k, 9 of them of ``jobStatus``).
 IMPLICIT_DUNDERS = callfacts.IMPLICIT_DUNDERS
 
 #: How a reach edge says an attribute store runs its object's ``__setattr__`` (:meth:`calls.Calls.stored`).
@@ -2756,6 +2757,23 @@ def _named_call(hole: str) -> Optional[str]:
     return None if found is None else _by_name(found.group("callee"), found.group("why"))
 
 
+def names_of(hole: "Hole") -> tuple[Optional[str], ...]:
+    """The names *hole*'s call is made with, as a name closes one: what its site calls where its text names no call
+    (:attr:`~bamboo.codemap.core.view.Hole.called`: a store's ``__setattr__``, an operation's or a ``with``'s
+    dunders), else :func:`_by_name` of its text (tmaeno 2026-12-08, F2)."""
+    return hole.called or (_by_name(hole.callee, hole.why),)
+
+
+def by_names(names: Iterable[Optional[str]], can: Callable[[str], bool]) -> Optional[bool]:
+    """Whether a hole of *names* may reach what *can* asks: ``True`` where a name can, ``None`` where a name is no
+    name (:func:`_by_name`'s ``None``), ``False`` -- the hole closed by its names -- where every one is a name and
+    none can."""
+    held = list(names)
+    if any(one is not None and can(one) for one in held):
+        return True
+    return None if None in held else False
+
+
 class _ByName:
     """Which call names can reach a write of one destination: the least fixpoint over names (MV 4, O1).
 
@@ -2779,7 +2797,7 @@ class _ByName:
                 self._read[one] = (False, set())
                 continue
             answer = self.graph.reach(owners, self.destination, by_name=False)
-            inner = {_named_call(hole) for hole in answer.holes}
+            inner = {name for hole in answer.holes for name in self.graph.hole_names(hole)}
             self._read[one] = (bool(answer.writes), inner)
             todo.extend(other for other in inner if other is not None and other not in self._read)
         changed = True
@@ -2815,11 +2833,13 @@ class ReachGraph:
             self._functions.setdefault(row.function, []).append(row.owner)
             if row.anchor is not None:
                 self._by_file.setdefault(row.anchor.file, []).append(row)
+        # The names each hole text :meth:`reach` says was made of (:meth:`hole_names`).
+        self._named: dict[str, tuple[Optional[str], ...]] = {}
         for owner in spelled.owners():
             for hole in spelled.holes(owner):
-                name = _by_name(hole.callee, hole.why)
-                if name is not None:
-                    self._spelled.setdefault(name, []).append((owner, hole.line, hole.callee))
+                for name in names_of(hole):
+                    if name is not None:
+                        self._spelled.setdefault(name, []).append((owner, hole.line, hole.callee))
 
     def function_at(self, file: str, line: int) -> Optional[str]:
         """The innermost function of *file* holding *line*."""
@@ -2842,15 +2862,22 @@ class ReachGraph:
         if row is None:
             return None
         callee = _cut(call.func)
-        if any(hole.line == call.lineno and hole.callee == callee for hole in self.spelled.row_holes(row.owner)):
+        held = self.spelled.row_holes(row.owner)
+        if any(hole.line == call.lineno and hole.callee == callee and not hole.called for hole in held):
             return owner, call.lineno, callee  # type: ignore[return-value]
         return None
 
     def holes_spelled(self, name: str) -> list[tuple[str, int, str]]:
-        """``(owner, line, callee)`` of each hole spelled ``x.<name>(...)`` a name can close (:func:`_by_name`, as the
+        """``(owner, line, callee)`` of each hole spelled ``x.<name>(...)`` a name can close (:func:`names_of`, as the
         closure reads one): a call no reading placed that, if it lands in the corpus at all, lands at a definition named
-        *name* -- not a statement not read on a call placed, nor a value handed through a queue."""
+        *name* -- not a statement not read on a call placed, nor a value handed through a queue.  A store, an
+        operation or a ``with`` on an object no reading says anything of is spelled by the dunder it runs."""
         return self._spelled.get(name, [])
+
+    def hole_names(self, hole: str) -> tuple[Optional[str], ...]:
+        """The names of the hole whose text :meth:`reach` gave as *hole*, ``owner:line callee -- why`` (every hole of
+        that text's, where several are): :func:`names_of`; a text it gave of none, :func:`_named_call`'s."""
+        return self._named.get(hole) or (_named_call(hole),)
 
     def is_database(self, file: str, call: ast.Call) -> bool:
         """Whether the record reads the call on *call*'s line as PanDA's database (:attr:`ReachNode.database`)."""
@@ -2922,14 +2949,16 @@ class ReachGraph:
         owners = list(dict.fromkeys(owner for owner, _cls in came))
         # A row holds the holes of the lambdas in its function (``Spelled.row_holes``) and a lambda the closure enters
         # its own: one hole, said once, under the first that holds it.
-        said: dict[tuple[str, int, str, str], str] = {}
+        said: dict[tuple[str, int, str, str, tuple[str, ...]], str] = {}
         for owner, cls in came:
             for hole in self.spelled.row_holes(owner) if owner in self.rows else self.spelled.holes(owner):
                 if not hole.for_classes or cls in hole.for_classes:
-                    said.setdefault(
-                        (hole.held_by or owner, hole.line, hole.callee, hole.why),
+                    text = said.setdefault(
+                        (hole.held_by or owner, hole.line, hole.callee, hole.why, hole.called),
                         f"{owner}:{hole.line} {hole.callee} -- {hole.why}",
                     )
+                    named = self._named.get(text, ())
+                    self._named[text] = (*named, *(one for one in names_of(hole) if one not in named))
         holes = list(dict.fromkeys(said.values()))
         holes.extend(
             f"{owner} -- a write the record has no function for"
@@ -2959,8 +2988,8 @@ class ReachGraph:
             names = held[1]
             kept: list[str] = []
             for named_hole in holes:
-                called = _named_call(named_hole)
-                (closed if called is not None and not names.can(called) else kept).append(named_hole)
+                closes = by_names(self.hole_names(named_hole), names.can) is False
+                (closed if closes else kept).append(named_hole)
             holes = kept
             if closed:
                 assumptions["closed_by_name"] += len(closed)
