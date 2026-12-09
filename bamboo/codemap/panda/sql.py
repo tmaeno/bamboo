@@ -37,7 +37,7 @@ so the statement is required; the bind key alone is not enough.
 the column names -- see ``SpecAttributor.learn_table_classes``.
 
 What the text says -- tables, columns, values, order -- is read by
-:mod:`~bamboo.codemap.panda.sqltext`.
+:mod:`~bamboo.codemap.sql.text`.
 """
 
 from __future__ import annotations
@@ -86,7 +86,8 @@ from bamboo.codemap.core.pathcond import (
     written_value,
 )
 from bamboo.codemap.core.values import RETURN_HOPS, rendered_text
-from bamboo.codemap.panda import sqleval, sqltext
+from bamboo.codemap.panda import sqleval
+from bamboo.codemap.sql import text as sqltext
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -1277,7 +1278,7 @@ def _elements(node: ast.expr) -> Optional[list[str]]:
 
     Rendered rather than required to be constant: the corpus spells a table
     name ``f"{panda_config.schemaPANDA}.jobsActive4"``, and the schema half is
-    exactly the part no reader here needs -- :func:`~bamboo.codemap.panda.sqltext._table_of`
+    exactly the part no reader here needs -- :func:`~bamboo.codemap.sql.text._table_of`
     drops it.  One
     element nobody can read sinks the whole sequence, because half a list of
     tables read as the list is a statement about tables the code never names.

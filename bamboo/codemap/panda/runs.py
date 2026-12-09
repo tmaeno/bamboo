@@ -232,11 +232,11 @@ from bamboo.codemap.panda import (
     mustprints,
     rowcounts,
     sql,
-    sqltext,
     transactions,
 )
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.recognizers import logfile
+from bamboo.codemap.sql import text as sqltext
 
 #: The tables PanDA keeps a subject's past values in, lower-cased, each with
 #: the subject it records: one row per change, stamped when it is written.

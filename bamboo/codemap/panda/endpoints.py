@@ -66,7 +66,8 @@ from bamboo.codemap.core.models import (
     ReadSiteNode,
     SourceModule,
 )
-from bamboo.codemap.panda import objects, sql, sqltext
+from bamboo.codemap.panda import objects, sql
+from bamboo.codemap.sql import text as sqltext
 
 if TYPE_CHECKING:
     from bamboo.codemap.panda.attribution import SpecAttributor

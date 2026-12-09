@@ -61,7 +61,8 @@ from bamboo.codemap.core import callfacts, pathcond
 from bamboo.codemap.core.calls import CallSite, Target, bind
 from bamboo.codemap.core.models import CHANGE_STORE
 from bamboo.codemap.core.reaching import reaching
-from bamboo.codemap.panda import changes, objects, sql, sqltext
+from bamboo.codemap.panda import changes, objects, sql
+from bamboo.codemap.sql import text as sqltext
 
 if TYPE_CHECKING:
     from bamboo.codemap.core.calls import Calls

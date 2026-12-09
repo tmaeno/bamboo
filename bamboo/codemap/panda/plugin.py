@@ -68,6 +68,7 @@ from bamboo.codemap.panda import (
     aftermade,
     callreturns,
     corpora,
+    ddl,
     deploy,
     endpoints,
     entered,
@@ -97,7 +98,6 @@ from bamboo.codemap.panda import (
     runs,
     spreads,
     sql,
-    sqltext,
     streamfiles,
     timing,
     transactions,
@@ -128,6 +128,7 @@ from bamboo.codemap.panda.recognizers import (
     tables,
     trigger,
 )
+from bamboo.codemap.sql import text as sqltext
 
 logger = logging.getLogger(__name__)
 
@@ -302,7 +303,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._dated: Optional[dict[str, frozenset[str]]] = None
         self._partitions: dict[str, tuple[str, tuple[str, ...]]] = {}
         self._declaring: dict[str, tuple[str, ...]] = {}
-        self._references: dict[str, list[sqltext.Reference]] = {}
+        self._references: dict[str, list[ddl.Reference]] = {}
         self._defaults: Optional[dict[str, dict[str, Optional[str]]]] = None
         self._schema_stamp = "none"
         self._recorded: Optional[calls_mod.Recorded] = None
@@ -321,13 +322,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
     ) -> str:
         """Resolve the source snapshot, parse it, and return the version stamp."""
         if schema_root is not None:
-            self._schema = sqltext.read_schema(schema_root)
-            self._keys = sqltext.read_keys(schema_root)
-            self._dated = sqltext.read_dated(schema_root)
-            self._partitions = sqltext.read_partitions(schema_root)
-            self._declaring = sqltext.read_declaring(schema_root)
-            self._references = sqltext.read_references(schema_root)
-            self._defaults = sqltext.read_defaults(schema_root)
+            self._schema = ddl.read_schema(schema_root)
+            self._keys = ddl.read_keys(schema_root)
+            self._dated = ddl.read_dated(schema_root)
+            self._partitions = ddl.read_partitions(schema_root)
+            self._declaring = ddl.read_declaring(schema_root)
+            self._references = ddl.read_references(schema_root)
+            self._defaults = ddl.read_defaults(schema_root)
             self._schema_stamp = _schema_stamp(Path(schema_root), self._schema, self._keys)
         if instance_record is not None:
             self._recorded, self._record_stamp = calls_mod.read_recorded(Path(instance_record))

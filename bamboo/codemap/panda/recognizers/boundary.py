@@ -40,7 +40,8 @@ from typing import Any, Iterable, Optional
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.models import Anchor, BoundaryNode, CoverageStat, SourceModule
 from bamboo.codemap.core.pathcond import functions_with_owner, targets_of, written_value
-from bamboo.codemap.panda import sql, sqltext
+from bamboo.codemap.panda import sql
+from bamboo.codemap.sql import text as sqltext
 
 SLICE_NAME = "boundary"
 CHANNEL_SLICE_NAME = "db-channel"

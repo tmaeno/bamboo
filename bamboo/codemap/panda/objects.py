@@ -133,8 +133,9 @@ from bamboo.codemap.core.objects import (
     follow,
     table_classes,
 )
-from bamboo.codemap.panda import mapentries, order, specwrites, sql, sqleval, sqltext
+from bamboo.codemap.panda import mapentries, order, specwrites, sql, sqleval
 from bamboo.codemap.panda.recognizers import progress
+from bamboo.codemap.sql import text as sqltext
 
 
 def column_classes(tables: dict[str, Optional[str]]) -> frozenset[str]:

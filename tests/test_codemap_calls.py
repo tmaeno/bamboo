@@ -1861,7 +1861,7 @@ def test_a_call_sites_constant_rules_out_what_its_flag_decides_against(tmp_path)
 
 
 def test_order_and_limit_are_read_off_the_statement():
-    from bamboo.codemap.panda import sqltext
+    from bamboo.codemap.sql import text as sqltext
 
     text = (
         "SELECT * FROM (SELECT PandaID FROM jobsActive4 WHERE jobStatus=:s "
@@ -1905,7 +1905,7 @@ def test_a_statement_composed_under_a_name_is_read_where_it_runs(tmp_path):
 
 
 def test_a_format_field_the_call_cannot_fill_is_a_hole_like_any_other(tmp_path):
-    from bamboo.codemap.panda import sqltext
+    from bamboo.codemap.sql import text as sqltext
 
     roots = _tree(
         tmp_path,

@@ -23,10 +23,11 @@ from bamboo.codemap.core.models import (
     MapFragment,
     SourceModule,
 )
-from bamboo.codemap.panda import attribution, fills, heldfrom, sql, sqltext
+from bamboo.codemap.panda import attribution, fills, heldfrom, sql
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from bamboo.codemap.sql import text as sqltext
 from tests.codemap_roots import fixture_roots
 
 RG_REL = "pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py"

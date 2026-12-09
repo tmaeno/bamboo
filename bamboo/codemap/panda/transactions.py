@@ -36,7 +36,8 @@ from bamboo.codemap.core.models import (
     LockedRun,
     SourceModule,
 )
-from bamboo.codemap.panda import flow, sql, sqltext
+from bamboo.codemap.panda import flow, sql
+from bamboo.codemap.sql import text as sqltext
 
 #: The calls that begin, commit and roll back a transaction: ``self.conn.begin()``; ``self._commit()`` or
 #: ``self.conn.commit()``; ``self._rollback()`` or ``self.conn.rollback()``.

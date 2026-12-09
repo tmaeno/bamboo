@@ -852,8 +852,9 @@ def test_pandas_conventions_and_the_databases_words_are_said_once():
     them, and a word no row holds -- a clock, a pseudo-column -- is not read as a selected column, parsed or not."""
     import sqlglot
 
-    from bamboo.codemap.panda import provenance, sqltext
+    from bamboo.codemap.panda import provenance
     from bamboo.codemap.panda.recognizers import tables
+    from bamboo.codemap.sql import text as sqltext
     from bamboo.scripts.panda import census_code_map
 
     assert provenance.INTERFACE_CLASSES is callfacts.INTERFACE_CLASSES

@@ -72,11 +72,11 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import (
     attribution,
+    ddl,
     heldfrom,
     messages,
     promotion,
     sql,
-    sqltext,
 )
 from bamboo.codemap.panda.recognizers import (
     alias,
@@ -92,6 +92,7 @@ from bamboo.codemap.panda.recognizers import (
     tables,
     trigger,
 )
+from bamboo.codemap.sql import text as sqltext
 from bamboo.models.graph_element import NodeType
 from bamboo.scripts import check_map, diff_map
 from tests.codemap_roots import fixture_roots, write_pin_pyproject
@@ -24076,11 +24077,11 @@ def test_the_ddl_says_a_tables_partition_and_the_schema_creating_it(tmp_path):
         '  PARTITION BY LIST ("JEDITASKID", "PANDAID")\n (PARTITION "P1" VALUES (DEFAULT)) ;\n'
     )
     (tmp_path / "ATLAS_PANDA_VIEW.sql").write_text('CREATE OR REPLACE VIEW "ATLAS_PANDA"."V" AS SELECT 1 FROM dual;\n')
-    assert sqltext.read_partitions(tmp_path) == {
+    assert ddl.read_partitions(tmp_path) == {
         "jobsarchived4": ("range", ("modificationtime",)),
         "jobsarchived": ("list", ("jeditaskid", "pandaid")),
     }
-    assert sqltext.read_declaring(tmp_path) == {
+    assert ddl.read_declaring(tmp_path) == {
         "jobsarchived4": ("ATLAS_PANDA",),
         "jobsactive4": ("ATLAS_PANDA",),
         "jobsarchived": ("ATLAS_PANDAARCH",),
@@ -24100,7 +24101,7 @@ def test_the_ddl_says_what_a_column_an_insert_leaves_out_holds(tmp_path):
         'CREATE OR REPLACE TRIGGER "ATLAS_PANDA"."T2"\nBEFORE UPDATE OF PANDAID ON "ATLAS_PANDA"."JOB_OUTPUT_REPORT"\n'
         'FOR EACH ROW\nBEGIN\n    :NEW."LOCKEDBY" := NULL;\nEND;\n/\n'
     )
-    assert sqltext.read_defaults(tmp_path) == {
+    assert ddl.read_defaults(tmp_path) == {
         "job_output_report": {"attemptnr": "\'0\'", "status": "NULL", "created": "sysdate"},
         "jedi_tasks": {"realmodificationtime": None},
     }

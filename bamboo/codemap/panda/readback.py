@@ -47,7 +47,8 @@ from bamboo.codemap.core.models import (
     ReadBack,
 )
 from bamboo.codemap.core.reaching import reaching, reaching_from
-from bamboo.codemap.panda import heldfrom, mustprints, sql, sqltext, transactions
+from bamboo.codemap.panda import heldfrom, mustprints, sql, transactions
+from bamboo.codemap.sql import text as sqltext
 
 _FOR_UPDATE = re.compile(r"\bFOR\s+UPDATE\b", re.I)
 

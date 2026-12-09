@@ -1653,7 +1653,7 @@ class Branch(BaseModel):
         default_factory=list,
         description=(
             "What else the row had to hold for this write to change it: the statement's tests of columns it does "
-            "not write that name no row (:attr:`bamboo.codemap.panda.sqltext.SqlWrite.filters`), settled as "
+            "not write that name no row (:attr:`bamboo.codemap.sql.text.SqlWrite.filters`), settled as "
             "``row_precondition`` is -- ``queryTasksToPreassign_JEDI``'s ``status IN ('ready','running','scouting')`` "
             "beside ``SET site=:site``; ``updateInputFilesStaged_JEDI``'s ``lockedBy IS NULL`` beside ``SET "
             "modificationTime=CURRENT_DATE-1``.  A row failing one is left as it was, silently, as one failing a "
@@ -6177,7 +6177,7 @@ class TableRecord(BaseModel):
     references: list["TableReference"] = Field(
         default_factory=list,
         description=(
-            "The foreign keys the schema declares on it (:func:`bamboo.codemap.panda.sqltext.read_references`), "
+            "The foreign keys the schema declares on it (:func:`bamboo.codemap.panda.ddl.read_references`), "
             "sorted: ``jedi_datasets``' ``jeditaskid`` holds a ``jedi_tasks`` row's ``jeditaskid``.  Not the joins "
             "the corpus writes."
         ),
@@ -6532,10 +6532,10 @@ class Endpoint(BaseModel):
         default_factory=list,
         description=(
             "Every statement writing rows a function of the closure runs -- an ``INSERT``, ``UPDATE`` or ``DELETE`` "
-            "(:func:`bamboo.codemap.panda.sqltext.creates` / ``updates`` / ``deletes``) -- however it is guarded: "
+            "(:func:`bamboo.codemap.sql.text.creates` / ``updates`` / ``deletes``) -- however it is guarded: "
             "the closure is where the calls can go, not where a request makes them go.  A write past one of "
             "*holes* is not here; ``job/kill`` writes, ``job/get_description_incl_archive`` does not.  A ``MERGE`` "
-            "too (:func:`bamboo.codemap.panda.sqltext.merges`), none in the corpus today."
+            "too (:func:`bamboo.codemap.sql.text.merges`), none in the corpus today."
         ),
     )
     changes: list[EndpointChange] = Field(

@@ -32,8 +32,9 @@ import click
 from bamboo.codemap.core import gates, store, view
 from bamboo.codemap.core.factory import available_map_ids, get_code_map_plugin
 from bamboo.codemap.core.models import SCOPE_OF_STOPS, MapFragment
-from bamboo.codemap.panda import sql, sqltext
+from bamboo.codemap.panda import sql
 from bamboo.codemap.panda.attribution import AMBIGUOUS_FORM
+from bamboo.codemap.sql import text as sqltext
 
 logger = logging.getLogger(__name__)
 

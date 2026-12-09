@@ -1126,7 +1126,7 @@ def test_a_name_joined_twice_is_two_in_lists_and_a_row_loop_s_list_holds_the_row
     statement reads ``jeditaskid IN (:jtid__in)``, filled by its own list: the shard at 473, the row's value at the
     others."""
     from bamboo.codemap.panda import sql as sql_mod
-    from bamboo.codemap.panda import sqltext
+    from bamboo.codemap.sql import text as sqltext
 
     tree = ast.parse(_REASSIGN)
     attach_parents(tree)
@@ -2029,8 +2029,8 @@ def _packed_reader(tmp_path, sources=None):
     from bamboo.codemap.core import calls as calls_mod
     from bamboo.codemap.core.gitsource import blob_sha
     from bamboo.codemap.core.models import SourceModule
-    from bamboo.codemap.panda import sqltext
     from bamboo.codemap.panda.plugin import _DatabaseLeaves
+    from bamboo.codemap.sql import text as sqltext
 
     modules = []
     for rel, text in (sources or _PACKED).items():
@@ -6840,7 +6840,7 @@ def _bulk_mark(tmp_path, caller_source: str, proxy_source: str = _BULK_PROXY):
     *caller_source*'s storeJobs builds -- as test_codemap's _handed_built reads it, the modules handed to the births.
     ``(new_row, new_row_by, new_row_at)``."""
     from bamboo.codemap.core.models import KeyFrom
-    from bamboo.codemap.panda import sqltext
+    from bamboo.codemap.sql import text as sqltext
     from tests.test_codemap import _MAPPED_SPECS, _records_held
 
     proxy = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
@@ -7336,7 +7336,7 @@ def test_a_route_s_select_list_every_run_s_reading_joins_away_is_its_own(tmp_pat
     """A route's reading forks less than every run's and may spell a list every run's does not -- lockJobsForReassign
     on pin s: two tables by two lists at copyArchive 785, three lists over every run.  An item taken after the route is
     chosen over the route's own lists, those every run's would not name."""
-    from bamboo.codemap.panda import sqltext
+    from bamboo.codemap.sql import text as sqltext
 
     real = sqlwrite._Filled._routes
     other = (
@@ -7358,7 +7358,7 @@ def test_a_route_spelling_a_list_every_run_s_does_not_leaves_an_item_taken_insid
     """setHS06sec's shape, the item taken in the function: where the route it came back by spells a list every
     run's reading does not, that list's column at the item is not known (the texts are every run's), so the item is
     read as it was -- the texts differ -- not over the route's other list alone."""
-    from bamboo.codemap.panda import sqltext
+    from bamboo.codemap.sql import text as sqltext
 
     real = sqlwrite._Filled._routes
     unseen = (

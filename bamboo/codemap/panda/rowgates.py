@@ -55,9 +55,10 @@ from bamboo.codemap.core.pathcond import (
     site_of,
     targets_of,
 )
-from bamboo.codemap.panda import rowcounts, sql, sqltext
+from bamboo.codemap.panda import rowcounts, sql
 from bamboo.codemap.panda.attribution import SpecAttributor
 from bamboo.codemap.panda.recognizers import sqlwrite
+from bamboo.codemap.sql import text as sqltext
 
 #: What a side of a row-count test says where the statement changed a row.
 _CHANGED = frozenset({ROWS_SOME, ROWS_ONE})

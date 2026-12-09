@@ -85,11 +85,12 @@ from bamboo.codemap.core.pathcond import (
     targets_of,
 )
 from bamboo.codemap.core.reaching import bound_once
-from bamboo.codemap.panda import sql, sqltext
+from bamboo.codemap.panda import sql
 from bamboo.codemap.panda.attribution import SpecAttributor
 from bamboo.codemap.panda.recognizers import logfile, sqlwrite
 from bamboo.codemap.panda.recognizers.emit import row_count_lines
 from bamboo.codemap.panda.recognizers.trigger import sole_definitions
+from bamboo.codemap.sql import text as sqltext
 
 #: The spec classes declare this to build a ``SET`` clause out of whatever was
 #: assigned to them.  Its presence is the method saying it is a flush.

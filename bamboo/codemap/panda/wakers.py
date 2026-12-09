@@ -107,7 +107,7 @@ def attach(
     defaults: Optional[dict[str, dict[str, Optional[str]]]] = None,
 ) -> int:
     """Set every read site's ``wakers``; return how many read sites have one.  *defaults* -- the DDL's
-    (:func:`sqltext.read_defaults`) -- with *calls*, read the ``born`` ones."""
+    (:func:`ddl.read_defaults`) -- with *calls*, read the ``born`` ones."""
     cuts = {subject.name: subject.truncated_to for subject in fragment.subjects}
     writes: dict[str, list[tuple[str, Branch]]] = defaultdict(list)
     for junction in fragment.junctions:

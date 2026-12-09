@@ -15,7 +15,8 @@ import textwrap
 import pytest
 
 from bamboo.codemap.core import pathcond
-from bamboo.codemap.panda import sql, sqleval, sqltext
+from bamboo.codemap.panda import sql, sqleval
+from bamboo.codemap.sql import text as sqltext
 from tests.codemap_roots import fixture_roots
 
 

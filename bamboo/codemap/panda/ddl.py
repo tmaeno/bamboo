@@ -1,0 +1,221 @@
+"""Reading PanDA's schema: the Oracle DDL under panda-database's ``schema/oracle``.
+
+The tables and their columns, keys, dated columns, defaults, partitions, declaring owners and foreign keys, read from
+the ``CREATE TABLE`` and ``ALTER TABLE`` statements one DDL file per schema owner holds.  What is read here is handed to
+the sql layer by :func:`bamboo.codemap.sql.text.with_schema`, which reads statements against it; the sql layer names
+no dialect and no PanDA name, so the DDL's own spelling (``"ATLAS_PANDA"."JEDI_TASKS"``) is read here.
+
+Moved out of the text reading when it went to :mod:`bamboo.codemap.sql.text` (the map rebuild's 7.5 increment, step
+0): the functions are unchanged.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Optional
+
+_CREATE_TABLE =re.compile(r'CREATE\s+(?:GLOBAL\s+TEMPORARY\s+)?TABLE\s+"(\w+)"\."(\w+)"\s*\(', re.IGNORECASE)
+_COLUMN_DEFINITION = re.compile(r'^\s*"(\w+)"\s+[A-Za-z]')
+_COLUMN_TYPE = re.compile(r'^\s*"(\w+)"\s+([A-Za-z]\w*)')
+
+
+def read_schema(directory: Path) -> dict[str, frozenset[str]]:
+    """``{table: columns}``, both lowered, from the ``CREATE TABLE`` statements under *directory*.
+
+    panda-database's ``schema/oracle`` is one DDL file per schema owner.  The
+    body of each table is read by paren depth rather than up to a closing
+    pattern: a column's type has parentheses of its own -- ``NUMBER(11,0)`` --
+    and a pattern looking for the ``)`` that ends the body ran one table into
+    the next, which lost ``JOBSARCHIVED4`` and four others.
+    """
+    found: dict[str, set[str]] = {}
+    for path in sorted(Path(directory).glob("*.sql")):
+        text = path.read_text()
+        for match in _CREATE_TABLE.finditer(text):
+            columns = found.setdefault(match.group(2).lower(), set())
+            for part in _top_level_parts(text, match.end()):
+                column = _COLUMN_DEFINITION.match(part)
+                if column is not None:
+                    columns.add(column.group(1).lower())
+    return {table: frozenset(columns) for table, columns in found.items()}
+
+
+_PRIMARY_KEY = re.compile(
+    r'ALTER\s+TABLE\s+"(\w+)"\."(\w+)"\s+ADD\s+(?:CONSTRAINT\s+"?\w+"?\s+)?PRIMARY\s+KEY\s*\(([^)]*)\)', re.IGNORECASE
+)
+_INLINE_PRIMARY_KEY = re.compile(r'^\s*(?:CONSTRAINT\s+"?\w+"?\s+)?PRIMARY\s+KEY\s*\(([^)]*)\)', re.IGNORECASE)
+_COLUMN_PRIMARY_KEY = re.compile(r"\bPRIMARY\s+KEY\b(?!\s*\()", re.IGNORECASE)
+_FOREIGN_KEY = re.compile(
+    r'ALTER\s+TABLE\s+"(\w+)"\."(\w+)"\s+ADD\s+(?:CONSTRAINT\s+"?\w+"?\s+)?FOREIGN\s+KEY\s*\(([^)]*)\)\s*'
+    r'REFERENCES\s+"(\w+)"\."(\w+)"\s*\(([^)]*)\)',
+    re.IGNORECASE,
+)
+_INLINE_FOREIGN_KEY = re.compile(
+    r'^\s*(?:CONSTRAINT\s+"?\w+"?\s+)?FOREIGN\s+KEY\s*\(([^)]*)\)\s*REFERENCES\s+"(\w+)"\."(\w+)"\s*\(([^)]*)\)',
+    re.IGNORECASE,
+)
+
+
+def read_dated(directory: Path) -> dict[str, frozenset[str]]:
+    """``{table: its DATE / TIMESTAMP columns}``, both lowered, from the DDL :func:`read_schema` reads."""
+    found: dict[str, set[str]] = {}
+    for path in sorted(Path(directory).glob("*.sql")):
+        text = path.read_text()
+        for match in _CREATE_TABLE.finditer(text):
+            dated = found.setdefault(match.group(2).lower(), set())
+            for part in _top_level_parts(text, match.end()):
+                typed = _COLUMN_TYPE.match(part)
+                if typed is not None and typed.group(2).upper().startswith(("DATE", "TIMESTAMP")):
+                    dated.add(typed.group(1).lower())
+    return {table: frozenset(columns) for table, columns in found.items()}
+
+
+_DEFAULT = re.compile(r"\bDEFAULT\s+(.+?)\s*(?:\bNOT\s+NULL\b|\bNULL\b\s*$|\bCONSTRAINT\b|\bENABLE\b|$)", re.IGNORECASE)
+_BEFORE_INSERT = re.compile(
+    # The trigger's head only -- up to FOR EACH ROW, a DECLARE or BEGIN --: a body's own INSERT is not the event.
+    r'CREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+\S+\s+BEFORE\s+(?:(?!\b(?:FOR|DECLARE|BEGIN)\b)[^;])*?\bINSERT\b'
+    r'(?:(?!\b(?:FOR|DECLARE|BEGIN)\b)[^;])*?\bON\s+"?(?:\w+"?\.)?"?(\w+)"?'
+    r"(.*?)\bEND\s*;",
+    re.IGNORECASE | re.DOTALL,
+)
+_NEW_COLUMN = re.compile(r':new\."?(\w+)"?\s*:=', re.IGNORECASE)
+
+
+def read_defaults(directory: Path) -> dict[str, dict[str, Optional[str]]]:
+    """``{table: {column: its DEFAULT as the DDL writes it}}``, names lowered, from the DDL :func:`read_schema` reads:
+    what a column an ``INSERT`` does not name holds in the new row -- ``NULL`` where the DDL gives none, and such a
+    column is absent.  ``None`` for a column a ``BEFORE INSERT`` trigger's body assigns (``:NEW.col := ...``), whose
+    value in the new row the DDL does not say: JEDI_Tasks' ``realModificationTime``, ATLAS_PANDAMETA's
+    ``users.id``."""
+    found: dict[str, dict[str, Optional[str]]] = {}
+    for path in sorted(Path(directory).glob("*.sql")):
+        text = path.read_text()
+        for match in _CREATE_TABLE.finditer(text):
+            defaults = found.setdefault(match.group(2).lower(), {})
+            for part in _top_level_parts(text, match.end()):
+                column = _COLUMN_DEFINITION.match(part)
+                given = _DEFAULT.search(part) if column is not None else None
+                if column is not None and given is not None:
+                    defaults[column.group(1).lower()] = given.group(1).strip().rstrip(",").strip()
+        for match in _BEFORE_INSERT.finditer(text):
+            filled = found.setdefault(match.group(1).lower(), {})
+            for assigned in _NEW_COLUMN.finditer(match.group(2)):
+                filled[assigned.group(1).lower()] = None
+    return found
+
+
+_PARTITION_BY = re.compile(r'PARTITION\s+BY\s+(RANGE|LIST|HASH)\s*\(([^)]*)\)', re.IGNORECASE)
+
+
+def read_partitions(directory: Path) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """``{table: (kind, its partitioning columns)}``, lowered, from the DDL :func:`read_schema` reads: the
+    ``PARTITION BY RANGE ("MODIFICATIONTIME")`` after a table's body, before the next table -- ``jobsArchived4``
+    and ATLAS_PANDAARCH's ``jobsArchived`` by ``modificationtime``, the JEDI tables by ``jeditaskid``.  A table
+    partitioned by nothing is absent."""
+    found: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for path in sorted(Path(directory).glob("*.sql")):
+        text = path.read_text()
+        tables = list(_CREATE_TABLE.finditer(text))
+        for number, match in enumerate(tables):
+            span = text[match.end() : tables[number + 1].start() if number + 1 < len(tables) else len(text)]
+            partitioned = _PARTITION_BY.search(span)
+            if partitioned is not None:
+                columns = tuple(one.strip().strip('"').lower() for one in partitioned.group(2).split(","))
+                found[match.group(2).lower()] = (partitioned.group(1).lower(), columns)
+    return found
+
+
+def read_declaring(directory: Path) -> dict[str, tuple[str, ...]]:
+    """``{table: the schemas whose DDL creates it}``, the table lowered: ``jobsarchived`` is ATLAS_PANDAARCH's,
+    ``jobsarchived4`` ATLAS_PANDA's."""
+    found: dict[str, set[str]] = {}
+    for path in sorted(Path(directory).glob("*.sql")):
+        for match in _CREATE_TABLE.finditer(path.read_text()):
+            found.setdefault(match.group(2).lower(), set()).add(match.group(1))
+    return {table: tuple(sorted(schemas)) for table, schemas in found.items()}
+
+
+def read_keys(directory: Path) -> dict[str, frozenset[str]]:
+    """``{table: its primary key's columns}``, both lowered, from the DDL :func:`read_schema` reads.
+
+    panda-database states a key three ways: ``ALTER TABLE "ATLAS_PANDA"."JEDI_TASKS" ADD CONSTRAINT
+    "JEDI_TASKS_PK" PRIMARY KEY ("JEDITASKID")`` after the table, a ``PRIMARY KEY (...)`` part of its body,
+    or a column's own ``PRIMARY KEY`` (``ERROR_DESCRIPTIONS``' ``"ID" NUMBER GENERATED ... PRIMARY KEY``);
+    the constraint named, quoted or not, or unnamed (``GLOBAL_SHARES``, ``SECRETS``, ``TASK_EVALUATION``).
+    A unique index that is no constraint is not read.
+    """
+    found: dict[str, frozenset[str]] = {}
+
+    def columns(listed: str) -> frozenset[str]:
+        return frozenset(one.strip().strip('"').lower() for one in listed.split(","))
+
+    for path in sorted(Path(directory).glob("*.sql")):
+        text = path.read_text()
+        for match in _CREATE_TABLE.finditer(text):
+            for part in _top_level_parts(text, match.end()):
+                inline = _INLINE_PRIMARY_KEY.match(part)
+                column = _COLUMN_DEFINITION.match(part)
+                if inline is not None:
+                    found[match.group(2).lower()] = columns(inline.group(1))
+                elif column is not None and _COLUMN_PRIMARY_KEY.search(part):
+                    found[match.group(2).lower()] = frozenset({column.group(1).lower()})
+        for match in _PRIMARY_KEY.finditer(text):
+            found[match.group(2).lower()] = columns(match.group(3))
+    return found
+
+
+#: A foreign key: its table's columns, the table it references and that table's columns, each lowered, the columns in
+#: the order declared -- the first of one with the first of the other.
+Reference = tuple[tuple[str, ...], str, tuple[str, ...]]
+
+
+def read_references(directory: Path) -> dict[str, list[Reference]]:
+    """``{table: its foreign keys}``, sorted, from the DDL :func:`read_schema` reads.
+
+    The schema declares one two ways, as it does a key (:func:`read_keys`): ``ALTER TABLE "ATLAS_PANDA"."JEDI_DATASETS"
+    ADD CONSTRAINT "JEDI_DATASETS_JEDITASKID_FK" FOREIGN KEY ("JEDITASKID") REFERENCES "ATLAS_PANDA"."JEDI_TASKS"
+    ("JEDITASKID")`` after the table, or a ``CONSTRAINT ... FOREIGN KEY (...) REFERENCES ...`` part of its body
+    (``ASYNC_RESULTS``).  A composite one is one reference, its columns together.  A join the corpus writes is a use,
+    not a declaration, and is not read here.
+    """
+    found: dict[str, set[Reference]] = {}
+
+    def columns(listed: str) -> tuple[str, ...]:
+        return tuple(one.strip().strip('"').lower() for one in listed.split(","))
+
+    for path in sorted(Path(directory).glob("*.sql")):
+        text = path.read_text()
+        for match in _CREATE_TABLE.finditer(text):
+            for part in _top_level_parts(text, match.end()):
+                inline = _INLINE_FOREIGN_KEY.match(part)
+                if inline is not None:
+                    found.setdefault(match.group(2).lower(), set()).add(
+                        (columns(inline.group(1)), inline.group(3).lower(), columns(inline.group(4)))
+                    )
+        for match in _FOREIGN_KEY.finditer(text):
+            found.setdefault(match.group(2).lower(), set()).add(
+                (columns(match.group(3)), match.group(5).lower(), columns(match.group(6)))
+            )
+    return {table: sorted(references) for table, references in found.items()}
+
+
+def _top_level_parts(text: str, start: int) -> list[str]:
+    """The comma-separated parts of the parenthesised body opening before *start*."""
+    parts: list[str] = []
+    depth, index, begun = 1, start, start
+    while index < len(text) and depth:
+        char = text[index]
+        if char == "'":
+            closing = text.find("'", index + 1)
+            index = len(text) if closing < 0 else closing
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "," and depth == 1:
+            parts.append(text[begun:index])
+            begun = index + 1
+        index += 1
+    parts.append(text[begun : index - 1])
+    return parts

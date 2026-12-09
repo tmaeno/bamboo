@@ -60,7 +60,8 @@ from bamboo.codemap.core.pathcond import (
     functions_with_owner,
     targets_of,
 )
-from bamboo.codemap.panda import sql, sqltext
+from bamboo.codemap.panda import sql
+from bamboo.codemap.sql import text as sqltext
 
 CERTAIN = "certain"
 # One hop through the adder idiom: what the code put into the container.

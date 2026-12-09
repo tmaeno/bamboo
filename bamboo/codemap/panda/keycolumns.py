@@ -94,10 +94,11 @@ from bamboo.codemap.core.models import (
     StringPart,
 )
 from bamboo.codemap.core.reaching import reaching
-from bamboo.codemap.panda import changes, sql, sqltext
+from bamboo.codemap.panda import changes, sql
 from bamboo.codemap.panda import objects as panda_objects
 from bamboo.codemap.panda.objects import is_parameter
 from bamboo.codemap.panda.recognizers import progress
+from bamboo.codemap.sql import text as sqltext
 
 if TYPE_CHECKING:
     from bamboo.codemap.panda import heldfrom

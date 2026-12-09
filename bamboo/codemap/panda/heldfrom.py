@@ -154,9 +154,10 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.core.reaching import reaching, reaching_end
 from bamboo.codemap.core.setters import Setters, setting_none
 from bamboo.codemap.panda import changes as changes_mod
-from bamboo.codemap.panda import exitkeeps, flow, specwrites, sqltext
+from bamboo.codemap.panda import exitkeeps, flow, specwrites
 from bamboo.codemap.panda.constvalues import UNRESOLVED, Constants
 from bamboo.codemap.panda.recognizers import factories
+from bamboo.codemap.sql import text as sqltext
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 #: The classes ``self`` can be in the function a reading is in, where the call entering it says

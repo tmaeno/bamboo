@@ -27,9 +27,10 @@ from bamboo.codemap.core.models import (
     SourceModule,
     writes_its_value,
 )
-from bamboo.codemap.panda import attribution, heldfrom, readback, sql, sqltext
+from bamboo.codemap.panda import attribution, heldfrom, readback, sql
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from bamboo.codemap.sql import text as sqltext
 from tests.codemap_roots import fixture_roots
 from tests.test_codemap_rg import RG_REL, RG_SPEC, RG_SPEC_REL, _rg_line, _rg_modules
 from tests.test_codemap_rn import RN_CHECK_OWNER, RN_SKIP_TEST, RN_TASKS

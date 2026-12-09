@@ -13,8 +13,10 @@ import pytest
 
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import SourceModule
-from bamboo.codemap.panda import attribution, sql, sqltext
+from bamboo.codemap.panda import attribution, sql
+from bamboo.codemap.panda import ddl as panda_ddl
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from bamboo.codemap.sql import text as sqltext
 
 _SCHEMA = {
     "jedi_tasks": frozenset({"jeditaskid", "status", "vo", "prodsourcelabel"}),
@@ -229,7 +231,7 @@ def test_the_schema_is_read_by_paren_depth(tmp_path):
         '"STATUS" VARCHAR2(64), CONSTRAINT "JEDI_TASKS_PK" PRIMARY KEY ("JEDITASKID"));\n'
     )
 
-    assert sqltext.read_schema(tmp_path) == {
+    assert panda_ddl.read_schema(tmp_path) == {
         "jobsarchived4": frozenset({"pandaid", "creationtime", "prodsourcelabel"}),
         "jedi_tasks": frozenset({"jeditaskid", "status"}),
     }
@@ -269,7 +271,7 @@ def test_a_grouped_statement_returns_a_tables_rows_where_its_key_is_grouped_or_f
         '  ALTER TABLE "ATLAS_PANDA"."JEDI_DATASETS" ADD CONSTRAINT "JEDI_DATASETS_PK" PRIMARY KEY '
         '("JEDITASKID", "DATASETID")\n'
     )
-    keys = sqltext.read_keys(tmp_path)
+    keys = panda_ddl.read_keys(tmp_path)
     assert keys == {"jedi_tasks": frozenset({"jeditaskid"}), "jedi_datasets": frozenset({"jeditaskid", "datasetid"})}
     texts = [
         "SELECT tabT.jediTaskID, AVG(tabD.nFiles) FROM ATLAS_PANDA.JEDI_Tasks tabT, ATLAS_PANDA.JEDI_Datasets tabD "
@@ -310,7 +312,7 @@ def test_a_primary_key_is_read_in_each_form_the_schema_states_it(tmp_path, ddl, 
     """The forms panda-database's ``schema/oracle`` uses (``ERROR_DESCRIPTIONS``, ``GLOBAL_SHARES``, ``SECRETS``,
     ``TASK_EVALUATION``, ``WORKER_NODE_QUEUE`` among them)."""
     (tmp_path / "ATLAS_PANDA.sql").write_text(ddl + "\n")
-    assert sqltext.read_keys(tmp_path) == {"t": frozenset(key)}
+    assert panda_ddl.read_keys(tmp_path) == {"t": frozenset(key)}
 
 _SPECS = """
 class JediTaskSpec(object):
@@ -1644,7 +1646,7 @@ def test_a_foreign_key_is_read_in_each_form_the_schema_states_it(tmp_path):
         'ALTER TABLE "ATLAS_PANDA"."JEDI_DATASETS" ADD CONSTRAINT "JEDI_DATASETS_JEDITASKID_FK" FOREIGN KEY ("JEDITASKID")\n'
         '\t  REFERENCES "ATLAS_PANDA"."JEDI_TASKS" ("JEDITASKID") ENABLE;\n'
     )
-    assert sqltext.read_references(tmp_path) == {
+    assert panda_ddl.read_references(tmp_path) == {
         "jedi_datasets": [(("jeditaskid",), "jedi_tasks", ("jeditaskid",))],
         "jedi_dataset_contents": [(("jeditaskid", "datasetid"), "jedi_datasets", ("jeditaskid", "datasetid"))],
     }

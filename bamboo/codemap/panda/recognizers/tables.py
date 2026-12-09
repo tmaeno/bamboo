@@ -30,9 +30,10 @@ from bamboo.codemap.core.models import (
     TableReference,
 )
 from bamboo.codemap.core.pathcond import functions_with_owner
-from bamboo.codemap.panda import sql, sqltext
+from bamboo.codemap.panda import ddl, sql
 from bamboo.codemap.panda.attribution import SpecAttributor
 from bamboo.codemap.panda.runs import HISTORY_TABLES
+from bamboo.codemap.sql import text as sqltext
 
 if TYPE_CHECKING:
     from bamboo.codemap.core.excluded import Excluder
@@ -52,12 +53,12 @@ def records(
     keys: dict[str, frozenset[str]],
     partitions: dict[str, tuple[str, tuple[str, ...]]],
     declaring: dict[str, tuple[str, ...]],
-    references: Optional[dict[str, list[sqltext.Reference]]] = None,
+    references: Optional[dict[str, list[ddl.Reference]]] = None,
 ) -> list[TableRecord]:
     """One :class:`TableRecord` per table an entity, a read site, a write record or a family names, by its name
     lowered.  Read inside :func:`sql.across_calls` and :func:`sqltext.with_schema`, as the read sites were: a
     family is read off the texts each read site's run has.  *references* are the schema's foreign keys
-    (:func:`sqltext.read_references`)."""
+    (:func:`ddl.read_references`)."""
     modules, read_sites, key_froms = list(modules), list(read_sites), list(key_froms)
     spellings: dict[str, set[str]] = {}
 

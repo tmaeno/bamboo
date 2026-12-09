@@ -79,7 +79,7 @@ from bamboo.codemap.core.pathcond import (
     targets_of,
     written_value,
 )
-from bamboo.codemap.panda import sql, sqltext
+from bamboo.codemap.panda import sql
 from bamboo.codemap.panda.attribution import (
     annotated_class,
     annotated_generic,
@@ -89,6 +89,7 @@ from bamboo.codemap.panda.attribution import (
 )
 from bamboo.codemap.panda.provenance import borrowed_proxies
 from bamboo.codemap.panda.recognizers.boundary import endpoint_decorator
+from bamboo.codemap.sql import text as sqltext
 
 # The trigger vocabulary is imported rather than declared here.  It lives with
 # the field that carries it because both halves of the map read it: this one to

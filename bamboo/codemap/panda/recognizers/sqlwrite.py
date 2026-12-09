@@ -219,7 +219,7 @@ from bamboo.codemap.core.pathcond import (
     targets_of,
 )
 from bamboo.codemap.core.reaching import reaching
-from bamboo.codemap.panda import corpora, flow, mapentries, sql, sqleval, sqltext
+from bamboo.codemap.panda import corpora, flow, mapentries, sql, sqleval
 from bamboo.codemap.panda.attribution import SpecAttributor, loop_only_names
 
 # The block a decision records about itself reads the same way whichever slice
@@ -229,6 +229,7 @@ from bamboo.codemap.panda.attribution import SpecAttributor, loop_only_names
 from bamboo.codemap.panda.recognizers import progress
 from bamboo.codemap.panda.recognizers import tables as table_records
 from bamboo.codemap.panda.runs import HISTORY_KEYS, HISTORY_TABLES, ROW_KEYS
+from bamboo.codemap.sql import text as sqltext
 
 if TYPE_CHECKING:
     from bamboo.codemap.core.reach import ReachGraph
