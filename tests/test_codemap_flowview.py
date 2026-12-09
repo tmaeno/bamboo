@@ -599,7 +599,9 @@ def test_value_of_gives_a_plain_binding_s_value_and_names_why_any_other_has_none
     assert by_name["bare"] == [ValueStop("annotated-only")]
     assert [text_of(one) for one in by_name["x"]] == ["(y := 4)"]
     assert [text_of(one) for one in by_name["y"]] == ["4"]
-    assert by_name["t"] == by_name["u"] == [ValueStop("unpacked")]
+    # Spec v0.27: the unpacked stop carries the expression unpacked and the target's place in it.
+    assert [(one.kind, text_of(one.value), one.steps) for one in by_name["t"]] == [("unpacked", "(5, 6)", (0,))]
+    assert [(one.kind, text_of(one.value), one.steps) for one in by_name["u"]] == [("unpacked", "(5, 6)", (1,))]
     assert by_name["param"] == [ValueStop("parameter")]
     assert by_name["loop"] == [ValueStop("loop-target")]
     assert by_name["held"] == [ValueStop("with-target")]
@@ -1067,3 +1069,115 @@ def test_display_element_takes_an_element_of_a_display_by_its_steps():
     assert stand.display_element(_span_of_expr(view, text, 5, "{**more, ':status': b}"), (":status",)) is None
     # A computed key may be the one asked for at run time, and the later one wins (the auditor's Q312 4).
     assert stand.display_element(_span_of_expr(view, text, 6, "{':status': a, k: b}"), (":status",)) is None
+
+
+# --- values_along rule 6 and spec v0.28: d.update(x) whose keys are known (may_change's update slice) ----------
+
+
+def _chain_at(view: FlowView, text: str, run_line: int, name: str, key: str):
+    """What the chain key (*name*, *key*) holds at the statement on *run_line*, along no arm forced."""
+    held = view.values_along([], _at(view, run_line))
+    found = [ones for chain, ones in held.items() if not isinstance(chain, str) and chain[0].name == name
+             and chain[1] == (key,)]  # fmt: skip
+    assert len(found) == 1, found
+    return found[0]
+
+
+_UPDATES = """\
+def f(a, b, extra, names_map):
+    var_map = {":status": a}
+    var_map.update({":other": b})
+    point = 1
+    var_map.update({":status": "done"})
+    point = 2
+    var_map.update(extra)
+    point = 3
+"""
+
+
+def test_an_update_by_a_display_without_the_key_passes_it():
+    view, text = _view(_UPDATES)
+    (reached,) = _chain_at(view, text, 4, "var_map", ":status")
+    assert reached.stop == "" and reached.value == _span_of_expr(view, text, 2, "a")
+
+
+def test_an_update_by_a_display_holding_the_key_writes_its_value():
+    view, text = _view(_UPDATES)
+    (reached,) = _chain_at(view, text, 6, "var_map", ":status")
+    assert reached.stop == "" and reached.value == _span_of_expr(view, text, 5, "'done'")
+
+
+def test_an_update_by_an_unknown_mapping_keeps_rule_6s_stop():
+    """Rule 6: the update may change the key, so it reaches as a stop beside the write it does not kill."""
+    view, text = _view(_UPDATES)
+    found = _chain_at(view, text, 8, "var_map", ":status")
+    assert sorted(one.stop for one in found) == ["", "call-may-change"]
+
+
+_HELPER = """\
+def f(a, statuses):
+    var_map = {":status": a}
+    names, names_map = get_sql_IN_bind_variables(statuses, prefix=":stat")
+    var_map.update(names_map)
+    point = 1
+"""
+
+
+def test_an_update_by_the_helpers_map_passes_the_keys_the_hand_in_says_it_lacks():
+    """The reader's hand-in (panda's in-list placeholders) says which keys the helper's map holds."""
+    text = textwrap.dedent(_HELPER)
+    index = read_modules([(M, text.encode())])
+
+    def keys(statement: Span, mapping: Span):
+        return {":stat__in": None} if statement.line == 4 else None
+
+    view = FlowView(index, mapping_keys=keys)
+    (reached,) = _chain_at(view, text, 5, "var_map", ":status")
+    assert reached.stop == "" and reached.value == _span_of_expr(view, text, 2, "a")
+    # Without the hand-in the same update may change any key.
+    plain, _ = _view(_HELPER)
+    assert sorted(one.stop for one in _chain_at(plain, text, 5, "var_map", ":status")) == ["", "call-may-change"]
+
+
+def test_an_unpacked_binding_says_what_it_unpacks_and_where_it_sits():
+    """Spec v0.27 (tmaeno 2026-12-09): the unpacked stop's value and steps, nested; None where a starred item sits at
+    or before the target's place, so no index names it."""
+    view, text = _view(
+        """\
+        def f(pair, items):
+            a, (x, y) = pair()
+            first, *rest = items
+            p, *q, r = items
+            [m, n] = pair()
+        """
+    )
+    stops = {one.binding.name: view.value_of(one.binding) for one in view.bindings_of(_def("f"))
+             if one.binding.name not in ("pair", "items")}  # fmt: skip
+    placed = {name: (ast.unparse(view._expr(stop.value)), stop.steps) for name, stop in stops.items()}
+    assert placed == {
+        "a": ("pair()", (0,)),
+        "x": ("pair()", (1, 0)),
+        "y": ("pair()", (1, 1)),
+        "first": ("items", (0,)),
+        "rest": ("items", None),
+        "p": ("items", (0,)),
+        "q": ("items", None),
+        "r": ("items", None),
+        "m": ("pair()", (0,)),
+        "n": ("pair()", (1,)),
+    }
+    assert all(stop.kind == "unpacked" for stop in stops.values())
+
+
+def test_an_update_by_a_mapping_holding_the_key_with_no_value_said_writes_it_unread():
+    """The hand-in says the helper's map holds the key read, not what with: the update writes the key -- the earlier
+    write is dead -- with no value, stop source-unread (spec 11.3's value stops; the auditor's Q320)."""
+    text = textwrap.dedent(_HELPER)
+    index = read_modules([(M, text.encode())])
+
+    def keys(statement: Span, mapping: Span):
+        return {":status": None} if statement.line == 4 else None
+
+    view = FlowView(index, mapping_keys=keys)
+    (reached,) = _chain_at(view, text, 5, "var_map", ":status")
+    assert (reached.stop, reached.value, reached.write.line) == ("source-unread", None, 4)

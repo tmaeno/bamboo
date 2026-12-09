@@ -27,7 +27,16 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Iterable, Iterator, Literal, Mapping, Optional, Sequence, Union
+from typing import (
+    Callable,
+    Iterable,
+    Iterator,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Union,
+)
 
 from bamboo.codemap.core import calls as _calls
 from bamboo.codemap.core.calls import is_test_module, left_out
@@ -125,9 +134,16 @@ class Arg:
 class ValueStop:
     """Why a binding gives no value (11.3 ``value_of``, spec v0.21): ``parameter`` (read it by ``params_of`` /
     ``arguments_at``), ``deleted``, ``unpacked``, ``loop-target``, ``with-target``, ``augmented``, ``annotated-only``,
-    ``except-name``, ``imported``, ``defined``, ``match-capture``."""
+    ``except-name``, ``imported``, ``defined``, ``match-capture``.
+
+    ``unpacked`` (spec v0.27, tmaeno 2026-12-09): *value* is the expression unpacked -- ``pair()`` for ``m, n =
+    pair()`` -- and *steps* the target's place in it, ``(0,)`` for ``m``, ``(1, 0)`` for ``x`` of ``a, (x, y) = e``;
+    *steps* None where a starred target sits at or before the target's place, so no index names it.  A reader takes
+    the element through the display_shape stand-in's ``display_element``; the value stays a Span, not evaluated."""
 
     kind: str
+    value: Optional[Span] = None
+    steps: Optional[tuple[int, ...]] = None
 
 
 class _Unset:
@@ -222,8 +238,16 @@ def read_pin(root: Path, distributions: Iterable[Mapping]) -> DefIndex:
 class FlowView:
     """The 8.3 views and 11.3's must_pass / cannot_pass over one :class:`DefIndex`'s trees."""
 
-    def __init__(self, index: DefIndex) -> None:
+    def __init__(
+        self,
+        index: DefIndex,
+        mapping_keys: Optional[Callable[[Span, Span], Optional[dict[object, Optional[Span]]]]] = None,
+    ) -> None:
         self.index = index
+        #: The keys (and each key's value, where said) a mapping an update hands holds, beyond a dict display's: the
+        #: reader's hand-in, by the update statement's Span and the mapping's (spec v0.28: panda's in-list placeholders,
+        #: ``var_map.update(names_map)`` of ``get_sql_IN_bind_variables``); None where it does not say.
+        self.mapping_keys = mapping_keys
         self._module_of: dict[int, Module] = {}
         self._defs: dict[DefKey, ast.AST] = {}
         self._spans: dict[Module, dict[Span, ast.stmt]] = {}
@@ -236,6 +260,24 @@ class FlowView:
                 key = getattr(node, KEY_ATTRIBUTE, None)
                 if isinstance(key, DefKey):
                     self._defs[key] = node
+
+    def _update_keys(self, statement: ast.stmt, call: ast.Call) -> Optional[dict[object, Optional[ast.expr]]]:
+        """The keys ``d.update(x)`` writes, each with the value written where said: x's, where x is a dict display
+        of constant keys and no ``**``, or where the reader's hand-in says (:attr:`mapping_keys`); None where they are
+        not known, and the update may change any key (rule 6's stop, spec v0.28)."""
+        mapping = call.args[0]
+        if isinstance(mapping, ast.Dict):
+            if not all(isinstance(key, ast.Constant) for key in mapping.keys):
+                return None
+            pairs = zip(mapping.keys, mapping.values, strict=True)
+            return {key.value: value for key, value in pairs if isinstance(key, ast.Constant)}
+        if self.mapping_keys is None:
+            return None
+        module = self._module(statement)
+        said = self.mapping_keys(span_of(module, statement), span_of(module, mapping))
+        if said is None:
+            return None
+        return {key: (self._expr(value) if value is not None else None) for key, value in said.items()}
 
     # --- keys and nodes ---------------------------------------------------------------------------------------
 
@@ -687,6 +729,10 @@ class FlowView:
         if isinstance(node, ast.Assign):
             if any(isinstance(one, ast.Name) and one.id == name for one in node.targets):
                 return self._span(node.value)
+            for target in node.targets:
+                placed = _unpacked_at(target, name)
+                if placed is not None:
+                    return ValueStop("unpacked", self._span(node.value), placed[0])
             return ValueStop("unpacked")
         if isinstance(node, ast.AnnAssign):
             return self._span(node.value) if node.value is not None else ValueStop("annotated-only")
@@ -745,7 +791,7 @@ class FlowView:
             if reached:
                 roots[name] = reached
                 found[name] = [one for site in reached for one in self._reached_local(scope, site, name, skip)]
-        chained, calls_on, selected = _chain_writes(scope)
+        chained, calls_on, selected, updates = _chain_writes(scope)
         for root, root_sites in roots.items():
             for root_site in root_sites:
                 for key in _display_keys(root_site):
@@ -773,8 +819,23 @@ class FlowView:
                 for write in chained.get((root, steps[:depth]), ())
                 if not any(one.statement is write.statement for one in (*writes, *may))
             ]
+            # spec v0.28: ``d.update(x)`` with x's keys known writes the key where x holds it (a store of x's value;
+            # of a proper prefix, the container replaced) and passes it where x lacks it; with x's keys not known it
+            # is a call that may change the root (rule 6's stop).
+            updated: list[_ChainWrite] = []
+            for statement, call in updates.get(root, ()):
+                keys = self._update_keys(statement, call)
+                if keys is None:
+                    assert isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
+                    updated.append(_ChainWrite(statement, "call", None, call.func.value))
+                elif steps and steps[0] in keys:
+                    assert isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
+                    value = keys[steps[0]] if len(steps) == 1 else None
+                    updated.append(_ChainWrite(statement, "store", value, call.func.value, above=len(steps) > 1))
             for root_site in roots.get(root, ()):
-                own = [one for one in (*writes, *on_root, *may, *above) if one.root_site(sites) is root_site]
+                own = [
+                    one for one in (*writes, *on_root, *may, *above, *updated) if one.root_site(sites) is root_site
+                ]
                 if not any(one.how != "call" and one.selected is None for one in own) and (
                     one_display(root_site, steps) is None
                 ):
@@ -884,7 +945,10 @@ class FlowView:
             stop = "deleted" if write.how == "deleted" else "alias-unread"
             return [Reached(self._span(site), None, None, stop, needs, selected_by)]
         if write.value is None:
-            return [Reached(self._span(site), None, None, write.how, needs, selected_by)]
+            # A store with no value said is an update whose mapping holds the key but not what it holds (spec v0.28,
+            # the reader's hand-in): written, value unread -- the value views' stop source-unread (the auditor's Q320).
+            stop = "source-unread" if write.how == "store" else write.how
+            return [Reached(self._span(site), None, None, stop, needs, selected_by)]
         return [
             Reached(self._span(site), self._span(write.value), one, "", needs, selected_by)
             for one in self._reads(scope, write.value, site)
@@ -926,6 +990,25 @@ class FlowView:
 
 
 # --- helpers ----------------------------------------------------------------------------------------------------
+
+
+def _unpacked_at(target: ast.expr, name: str) -> Optional[tuple[Optional[tuple[int, ...]]]]:
+    """Where *name* sits in the unpacking *target*: ``((index, ...),)``, or ``(None,)`` where a starred item sits at or
+    before it on its way down; None where *target* does not bind *name* (spec v0.27)."""
+    if isinstance(target, ast.Name):
+        return ((),) if target.id == name else None
+    if isinstance(target, ast.Starred):
+        return (None,) if _unpacked_at(target.value, name) is not None else None
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for index, element in enumerate(target.elts):
+            inner = _unpacked_at(element, name)
+            if inner is None:
+                continue
+            starred = any(isinstance(one, ast.Starred) for one in target.elts[: index + 1])
+            if starred or inner[0] is None:
+                return (None,)
+            return ((index, *inner[0]),)
+    return None
 
 
 def _span_is(node: ast.AST, span: Span) -> bool:
@@ -1154,14 +1237,18 @@ def _chain_writes(
     dict[tuple[str, tuple[object, ...]], list[_ChainWrite]],
     dict[str, list[tuple[ast.stmt, ast.Name]]],
     dict[str, list[tuple[tuple[object, ...], _ChainWrite]]],
+    dict[str, list[tuple[ast.stmt, ast.Call]]],
 ]:
     """Every chain key *scope*'s own statements write, with the writes -- stores, augmented stores, ``del`` --; by root
     name each statement calling a method on the root (or a chain under it) or handing the root to a call: it may change
     the root (11.3 rule 6, a stop until may_change); and by root name each store under a computed key, with its
-    pattern (rule 2: a selection, :func:`_may_select`)."""
+    pattern (rule 2: a selection, :func:`_may_select`); and by root name each ``d.update(x)`` on it, kept apart from
+    the other calls (spec v0.28: rule 6's stop does not hold where x's keys are known,
+    :meth:`FlowView._update_keys`)."""
     found: dict[tuple[str, tuple[object, ...]], list[_ChainWrite]] = {}
     calls_on: dict[str, list[tuple[ast.stmt, ast.Name]]] = {}
     selected: dict[str, list[tuple[tuple[object, ...], _ChainWrite]]] = {}
+    updates: dict[str, list[tuple[ast.stmt, ast.Call]]] = {}
     for statement in _own_statements(scope):
         targets: list[tuple[ast.expr, str, Optional[ast.expr]]] = []
         if isinstance(statement, ast.Assign):
@@ -1188,13 +1275,32 @@ def _chain_writes(
         for node in _own_expressions_of(statement):
             if not isinstance(node, ast.Call):
                 continue
+            if _updates_root(node):
+                assert isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                updates.setdefault(node.func.value.id, []).append((statement, node))
+                handed = [one for one in node.args if isinstance(one, ast.Name)]
+                for name in handed:
+                    calls_on.setdefault(name.id, []).append((statement, name))
+                continue
             receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
             while isinstance(receiver, (ast.Subscript, ast.Attribute)):
                 receiver = receiver.value
             handed = [one for one in (*node.args, *(k.value for k in node.keywords)) if isinstance(one, ast.Name)]
             for name in ([receiver] if isinstance(receiver, ast.Name) else []) + handed:
                 calls_on.setdefault(name.id, []).append((statement, name))
-    return found, calls_on, selected
+    return found, calls_on, selected, updates
+
+
+def _updates_root(call: ast.Call) -> bool:
+    """Whether *call* is ``d.update(x)`` on a bare name: one positional mapping, no keyword (spec v0.28)."""
+    return (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == "update"
+        and isinstance(call.func.value, ast.Name)
+        and len(call.args) == 1
+        and not isinstance(call.args[0], ast.Starred)
+        and not call.keywords
+    )
 
 
 def _display_keys(root_site: ast.AST) -> list[object]:
