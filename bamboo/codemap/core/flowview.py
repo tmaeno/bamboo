@@ -139,7 +139,12 @@ class ValueStop:
     ``unpacked`` (spec v0.27, tmaeno 2026-12-09): *value* is the expression unpacked -- ``pair()`` for ``m, n =
     pair()`` -- and *steps* the target's place in it, ``(0,)`` for ``m``, ``(1, 0)`` for ``x`` of ``a, (x, y) = e``;
     *steps* None where a starred target sits at or before the target's place, so no index names it.  A reader takes
-    the element through the display_shape stand-in's ``display_element``; the value stays a Span, not evaluated."""
+    the element through the display_shape stand-in's ``display_element``; the value stays a Span, not evaluated.
+
+    ``loop-target`` (spec v0.31, tmaeno 2026-12-10): the same two fields for a ``for`` / ``async for`` target --
+    *value* the iterable (``arg_list`` for ``for args, kwargs in arg_list``), *steps* the target's place in one of
+    its elements, ``()`` for a bare name.  A reader reads that the target is a part of the iterable (the querier's
+    B.8 routes with parts); the element's value is not read (a container's contents as values are E1)."""
 
     kind: str
     value: Optional[Span] = None
@@ -799,9 +804,13 @@ class FlowView:
             return ValueStop("unpacked")
         if isinstance(node, ast.AnnAssign):
             return self._span(node.value) if node.value is not None else ValueStop("annotated-only")
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            # Spec v0.31: the iterable and the target's place in one of its elements, as v0.27's unpacked; the
+            # element's value is not read (a container's contents are E1).
+            placed = _unpacked_at(node.target, name)
+            return ValueStop("loop-target", self._span(node.iter), placed[0] if placed is not None else None)
         kinds: tuple[tuple[tuple[type, ...], str], ...] = (
             ((ast.AugAssign,), "augmented"),
-            ((ast.For, ast.AsyncFor), "loop-target"),
             ((ast.With, ast.AsyncWith), "with-target"),
             ((ast.Delete,), "deleted"),
             ((ast.ExceptHandler,), "except-name"),

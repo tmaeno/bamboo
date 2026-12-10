@@ -603,7 +603,8 @@ def test_value_of_gives_a_plain_binding_s_value_and_names_why_any_other_has_none
     assert [(one.kind, text_of(one.value), one.steps) for one in by_name["t"]] == [("unpacked", "(5, 6)", (0,))]
     assert [(one.kind, text_of(one.value), one.steps) for one in by_name["u"]] == [("unpacked", "(5, 6)", (1,))]
     assert by_name["param"] == [ValueStop("parameter")]
-    assert by_name["loop"] == [ValueStop("loop-target")]
+    # Spec v0.31: the loop-target stop carries the iterable and the target's place (here the bare name's ``()``).
+    assert [(one.kind, text_of(one.value), one.steps) for one in by_name["loop"]] == [("loop-target", "[]", ())]
     assert by_name["held"] == [ValueStop("with-target")]
     assert by_name["caught"] == [ValueStop("except-name")]
     assert by_name["captured"] == [ValueStop("match-capture")]
@@ -1187,6 +1188,53 @@ def test_an_unpacked_binding_says_what_it_unpacks_and_where_it_sits():
         "n": ("pair()", (1,)),
     }
     assert all(stop.kind == "unpacked" for stop in stops.values())
+
+
+def test_a_loop_target_says_what_it_iterates_and_where_it_sits_in_an_element():
+    """Spec v0.31 (tmaeno 2026-12-10): the loop-target stop carries the iterable and the target's place in
+    one of its elements, as v0.27's unpacked -- ``()`` for a bare name, None where a starred item sits at or before
+    it; ``async for`` alike; a call as the iterable (``d.items()``); a target that is no name binds none."""
+    view, text = _view(
+        """\
+        async def f(xs, d, arg_list, ys):
+            for one in xs:
+                pass
+            for a, b in xs:
+                pass
+            for g, (h, c) in xs:
+                pass
+            for first, *rest in xs:
+                pass
+            for k, v in d.items():
+                pass
+            for args, kwargs, extra_params in arg_list:
+                pass
+            async for z in ys:
+                pass
+            for self.x in xs:
+                pass
+        """
+    )
+    stops = {one.binding.name: view.value_of(one.binding) for one in view.bindings_of(_def("f"))
+             if one.binding.name not in ("xs", "d", "arg_list", "ys")}  # fmt: skip
+    placed = {name: (ast.unparse(view._expr(stop.value)), stop.steps) for name, stop in stops.items()}
+    assert placed == {
+        "one": ("xs", ()),
+        "a": ("xs", (0,)),
+        "b": ("xs", (1,)),
+        "g": ("xs", (0,)),
+        "h": ("xs", (1, 0)),
+        "c": ("xs", (1, 1)),
+        "first": ("xs", (0,)),
+        "rest": ("xs", None),
+        "k": ("d.items()", (0,)),
+        "v": ("d.items()", (1,)),
+        "args": ("arg_list", (0,)),
+        "kwargs": ("arg_list", (1,)),
+        "extra_params": ("arg_list", (2,)),
+        "z": ("ys", ()),
+    }
+    assert all(stop.kind == "loop-target" for stop in stops.values())
 
 
 _HANDED_ROOT = """\
