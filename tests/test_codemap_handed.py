@@ -88,31 +88,17 @@ def test_a_route_hands_its_own_constants_and_rules_out_per_chain(tmp_path):
     assert not handed.rules_out(place, target, route_b[:1])
 
 
-def test_names_narrow_the_parameters_a_rule_out_asks_with(tmp_path):
-    """The bind reader's r1 asks with the read's own parameter only (``names``, the auditor's Q380): the test at the
-    place reads ``mode``, so asking with ``flag`` alone hands no constant that decides it, though the route hands
-    ``flag`` one."""
-    flow, sites, handed = _setup(tmp_path)
-    target, place = _key("target"), _at(flow, _key("target"), 3)
-    route_b = _route(flow, sites, target, (7, 13))
-    assert handed.rules_out(place, target, route_b, names=["mode"])
-    assert handed.handed_constants(target, ["flag"], route_b, at=place) == {"flag": 2}
-    assert not handed.rules_out(place, target, route_b, names=["flag"])
-    assert not handed.rules_out(place, target, route_b, names=["absent"])
-
-
 def test_rules_out_is_ruled_out_by_over_the_gathered_constants(tmp_path):
     """The auditor's Q385: rules_out is handed_constants read by ruled_out_by, so a reader that gathered a route's
-    constants for its values asks ruled_out_by with them and gets rules_out's answer, route by route and mask by
-    mask; no constants decide nothing."""
+    constants for its values asks ruled_out_by with them and gets rules_out's answer, route by route; no constants
+    decide nothing."""
     flow, sites, handed = _setup(tmp_path)
     target, place = _key("target"), _at(flow, _key("target"), 3)
     route_a, route_b = _route(flow, sites, target, (7, 10)), _route(flow, sites, target, (7, 13))
     names = ValueStandIns(flow).params_tested(place, target)
     for route in (route_a, route_b, route_b[:1]):
-        for mask in (handed_mod.FULL, handed_mod.R1_PARITY, handed_mod.R3_PARITY):
-            gathered = handed.handed_constants(target, names, route, at=place, mask=mask)
-            assert handed.rules_out(place, target, route, mask=mask) == handed.ruled_out_by(place, target, gathered)
+        gathered = handed.handed_constants(target, names, route, at=place)
+        assert handed.rules_out(place, target, route) == handed.ruled_out_by(place, target, gathered)
     assert handed.ruled_out_by(place, target, {"mode": "b"}) and not handed.ruled_out_by(place, target, {"mode": "a"})
     assert not handed.ruled_out_by(place, target, {})
 
@@ -177,28 +163,20 @@ def test_again_reads_value_of_on_the_asked_names_bindings_only(tmp_path):
             handed.again(_key("target2"), "read")
 
 
-def test_a_binding_again_and_a_display_under_each_mask(tmp_path):
-    """The full gathering reads a parameter bound again through the one binding the route leaves (bound_on_route) and
-    a display as its shape; the TEMPORARY parity masks keep each reader's set of today: r3 skips the binding again
-    and keeps scalars only, r1 has no bound_on_route and reads a display by constant_value."""
+def test_a_binding_again_and_a_display(tmp_path):
+    """The gathering reads a parameter bound again through the one binding the route leaves (bound_on_route): target2
+    hands "a" but binds ``mode = "c"`` before its test, so the place reads "c" and is not ruled out; and a display as
+    its shape (a list of one item, decided by nothing since it may change in place)."""
     flow, sites, handed = _setup(tmp_path)
     target2, place2 = _key("target2"), _at(flow, _key("target2"), 18)
     route2 = _route(flow, sites, target2, (22,))
     assert handed.handed_constants(target2, ["mode"], route2, at=place2) == {"mode": "c"}
     assert not handed.rules_out(place2, target2, route2)
-    assert handed.handed_constants(target2, ["mode"], route2, at=place2, mask=handed_mod.R3_PARITY) == {}
-    # R1's mechanics only: target2's place is not reached by the parameter's own binding (``mode = "c"`` binds it
-    # first), so the bind reader never asks there; R1_PARITY is sound only where the parameter's binding reaches.
-    assert handed.handed_constants(target2, ["mode"], route2, at=place2, mask=handed_mod.R1_PARITY) == {"mode": "a"}
     target, place = _key("target"), _at(flow, _key("target"), 3)
-    # A place the parameter's binding reaches: R1 rules it out on the chain handing "b", as the full gathering does.
-    route_b = _route(flow, sites, target, (7, 13))
-    assert handed.rules_out(place, target, route_b, mask=handed_mod.R1_PARITY)
     shaped = _route(flow, sites, target, (25,))
     full = handed.handed_constants(target, ["mode"], shaped, at=place)
     assert isinstance(full["mode"], calls_mod.Displayed) and len(full["mode"]) == 1
-    assert handed.handed_constants(target, ["mode"], shaped, at=place, mask=handed_mod.R3_PARITY) == {}
-    assert handed.handed_constants(target, ["mode"], shaped, at=place, mask=handed_mod.R1_PARITY) == {"mode": ["x"]}
+    assert not handed.rules_out(place, target, shaped)
 
 
 _ARGUMENT_SOURCE = """\
@@ -330,19 +308,17 @@ def _one_route(flow, sites, name):
 
 def test_a_value_that_may_change_in_place_decides_nothing(tmp_path):
     """The auditor's Q397 (the map's A397): ``opts.append(1)`` before ``if opts:`` -- the ``[]`` the call hands is not
-    the value at the test, so it rules nothing out, under every mask, though the gathered constants keep it; a tuple of
-    scalars still decides (``("x", "y")`` against ``("a", "b")``, read as the value under R1_PARITY); a list deciding a
-    rebinding's test (``mode = "x"`` under ``if flag:``, ``flag=[1]``) does not choose the binding again's value."""
+    the value at the test, so it rules nothing out, though the gathered constants keep it; a tuple of scalars still
+    decides (``("x", "y")`` against ``("a", "b")``); a list deciding a rebinding's test (``mode = "x"`` under ``if
+    flag:``, ``flag=[1]``) does not choose the binding again's value."""
     flow, sites, handed = _setup(tmp_path, _MUTABLE_SOURCE)
     target, place = _key("target"), _at(flow, _key("target"), 4)
     route = _one_route(flow, sites, "target")
-    for mask in (handed_mod.FULL, handed_mod.R1_PARITY, handed_mod.R3_PARITY):
-        assert not handed.rules_out(place, target, route, mask=mask)
+    assert not handed.rules_out(place, target, route)
     kept = handed.handed_constants(target, ["opts"], route, at=place)["opts"]
     assert isinstance(kept, calls_mod.Displayed) and kept.kind is list and len(kept) == 0
     assert not handed.ruled_out_by(place, target, {"opts": []})
     tup, tup_place = _key("tup"), _at(flow, _key("tup"), 12)
-    assert handed.rules_out(tup_place, tup, _one_route(flow, sites, "tup"), mask=handed_mod.R1_PARITY)
     assert handed.ruled_out_by(tup_place, tup, {"mode": ("x", "y")})
     rebound, rebound_place = _key("rebound"), _at(flow, _key("rebound"), 22)
     rebound_route = _one_route(flow, sites, "rebound")

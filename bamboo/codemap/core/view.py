@@ -384,6 +384,7 @@ _WHY = {
     "handed-mode-unread": "a callable handed to a corpus function that uses the parameter in no way the map reads",
 }
 
+
 @dataclass(frozen=True, slots=True)
 class Route:
     """A route of calls into a definition (the shared parts' 2.3): its calls innermost first -- a caller of the
@@ -394,31 +395,29 @@ class Route:
 
 
 def routes(
-    view: FlowView, sites: Sites, key: DefKey, *, hops: Optional[int] = C.Calls.ROUTE_HOPS
+    view: FlowView, sites: Sites, key: DefKey, *, hops: int = C.Calls.ROUTE_HOPS
 ) -> list[Route]:
     """Every route of calls into *key* (the shared parts' 2.3; today's ``Calls.routes`` without parts, the querier's
     ENTRY ``routes``): from each of :meth:`Sites.callers_of`'s calls, outward through the callers of its function
     while that call hands *key* one of the function's own parameters unchanged (:func:`forwards`), up to *hops* calls
     (today's ``Calls.ROUTE_HOPS``).  A forwarder no caller reaches ends its routes: its call is the outermost.  Under
     the cap a route may pass a function again, as today's routes keep such chains (B.8: 65 of lps's 1,164 RunCall
-    chains); *hops* None -- no cap, the bind reader's walk at the parity step only (the auditor's Q376 / Q377) --
-    ends a route where its function would repeat, as the bind reader's ``seen`` does today.  The stops of each step's
-    callers are :meth:`Sites.callers_of`'s, read where a reader needs them."""
-    return _routes(view, sites, key, 0, hops, frozenset({key}))
+    chains).  The stops of each step's callers are :meth:`Sites.callers_of`'s, read where a reader needs them."""
+    return _routes(view, sites, key, 0, hops)
 
 
 def _routes(
-    view: FlowView, sites: Sites, key: DefKey, depth: int, hops: Optional[int], on_route: frozenset[DefKey]
+    view: FlowView, sites: Sites, key: DefKey, depth: int, hops: int
 ) -> list[Route]:
     found: list[Route] = []
     for caller in sites.callers_of(key).calls:
         scope = caller.site.scope
         if (
             isinstance(scope, DefKey)
-            and (depth + 1 < hops if hops is not None else scope not in on_route)
+            and depth + 1 < hops
             and forwards(view, caller, key)
         ):
-            outer = _routes(view, sites, scope, depth + 1, hops, on_route | {scope})
+            outer = _routes(view, sites, scope, depth + 1, hops)
             if outer:
                 found.extend(Route((caller, *one.calls)) for one in outer)
                 continue

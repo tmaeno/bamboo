@@ -21,12 +21,10 @@ tests read (``params_tested``), decide a test against it (``ruled_out``).
 ``params_tested`` -- today's readings over pathcond and ``calls._displayed``, which panda's ``ValueStandIns``
 already gives both readers.  They leave with Expr and the evaluator (7.2 / 7.6), as planned; core does not import panda.
 
-**TEMPORARY: the parity masks** (:class:`Mask`; the auditor's Q376 / Q377, under tmaeno's answer to the design's
-Q2: move at today's range, measure, then remove the narrower reading; the switch changes no output).  Each reader
-passes the routes it reads today and its mask: ORIGIN's r3 the one-call route with :data:`R3_PARITY`, the bind
-reader's r1 2.3's routes with no hop cap with :data:`R1_PARITY`, ``run_calls`` 2.3's routes with no mask.  At the
-measure step the masks and r3's one-call route are lifted together, every moved row read and attributed to its
-cause; then this module keeps the full gathering only.
+**One gathering for every reader.**  At the switch each reader kept today's range behind a parity mask (ORIGIN's
+r3, the bind reader's r1); the measure step lifted both, every moved row read and attributed to its cause (the
+auditor's Q376 / Q377, Q407 / Q408, under tmaeno's answer to the design's Q2), and the masks went with it: each
+reader reads the full gathering, for the parameters a place tests, along the route it hands in.
 """
 
 from __future__ import annotations
@@ -61,34 +59,6 @@ class StandIns(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class Mask:
-    """TEMPORARY, the parity step's scaffold, removed at the measure step: what a reader's gathering leaves out today.
-
-    *skip_rebound*: a parameter the definition binds again gives nothing (ORIGIN's r3 today).  *scalars_only*: only
-    str / int / float / bool / None constants are kept (r3).  *bound_on_route*: a binding again is read through
-    :meth:`Handed.bound` (False: the bind reader's r1, which has no bound_on_route).  *constant_value_only*: a handed
-    expression that is no bare name is read by ``constant_value`` alone -- a literal, or a display of constants as a
-    list or tuple -- not as a display shape (r1)."""
-
-    skip_rebound: bool = False
-    scalars_only: bool = False
-    bound_on_route: bool = True
-    constant_value_only: bool = False
-
-
-#: The full gathering: ``run_calls`` today, and every reader after the measure step.
-FULL = Mask()
-#: TEMPORARY: ORIGIN's r3 at the parity step (its ``_handed_constants``: the call alone, a parameter bound again
-#: skipped, scalars only).  Removed at the measure step.
-R3_PARITY = Mask(skip_rebound=True, scalars_only=True)
-#: TEMPORARY: the bind reader's r1 at the parity step (``constant_value`` of a handed argument, bare names followed
-#: outward, no bound_on_route).  Sound only at a place the parameter's own binding reaches -- the bind reader's use,
-#: which asks at a read ``_parameter`` reached --; not for other places: with no bound_on_route, a parameter bound
-#: again before the place is still read as handed (the auditor's Q379).  Removed at the measure step.
-R1_PARITY = Mask(bound_on_route=False, constant_value_only=True)
-
-
-@dataclass(frozen=True, slots=True)
 class HandedAt:
     """What a call hands one parameter of its callee, as a reader reads it at the call (the shared parts' 2.5;
     ORIGIN's ``_argument``): *how* ``filled`` -- *expr* the argument, read in the caller at *at*, the call's
@@ -103,8 +73,6 @@ class HandedAt:
     why: str = ""
     steps: tuple[object, ...] = ()
 
-
-_SCALARS = (str, int, float, bool, type(None))
 
 #: The values a constant may be to decide a test, a rebinding or an arm (the auditor's Q397 / Q399, on the map's A397
 #: and the querier's R149 / R150): ones that cannot change between the call handing them and the place they decide --
@@ -150,22 +118,11 @@ class Handed:
 
     # --- the rule -----------------------------------------------------------------------------------------------
 
-    def rules_out(
-        self,
-        place: StmtKey,
-        def_: DefKey,
-        route: Sequence[Caller],
-        *,
-        names: Optional[Sequence[str]] = None,
-        mask: Mask = FULL,
-    ) -> bool:
-        """Whether the constants *route* hands *def_*, for the parameters *place*'s tests read (or *names*), rule
-        *place* out: :meth:`handed_constants` read by :meth:`ruled_out_by`.  *names*: the bind reader's r1 asks with
-        the read's own parameter only, as today's values.handed does (the auditor's Q380); every reader asks with the
-        tested parameters after the measure step."""
-        if names is None:
-            names = self.stand_ins.params_tested(place, def_)
-        return self.ruled_out_by(place, def_, self.handed_constants(def_, names, route, at=place, mask=mask))
+    def rules_out(self, place: StmtKey, def_: DefKey, route: Sequence[Caller]) -> bool:
+        """Whether the constants *route* hands *def_*, for the parameters *place*'s tests read, rule *place* out:
+        :meth:`handed_constants` read by :meth:`ruled_out_by`."""
+        names = self.stand_ins.params_tested(place, def_)
+        return self.ruled_out_by(place, def_, self.handed_constants(def_, names, route, at=place))
 
     def ruled_out_by(self, place: StmtKey, def_: DefKey, constants: Mapping[str, object]) -> bool:
         """Whether *constants* -- a route's, as :meth:`handed_constants` gathers them -- rule *place* out: the rule's
@@ -176,7 +133,7 @@ class Handed:
         return bool(constants) and bool(self.stand_ins.ruled_out(place, def_, constants))
 
     def handed_constants(
-        self, def_: DefKey, names: Sequence[str], route: Sequence[Caller], *, at: StmtKey, mask: Mask = FULL
+        self, def_: DefKey, names: Sequence[str], route: Sequence[Caller], *, at: StmtKey
     ) -> dict[str, object]:
         """The constants *route* hands *def_*'s parameters *names* where *at* reads them (``run_calls``' gathering)."""
         own = self.params(def_)
@@ -184,20 +141,18 @@ class Handed:
         for name in names:
             if name not in own:
                 continue
-            if mask.skip_rebound and self.again(def_, name):
-                continue
-            if mask.bound_on_route and self.bound_again(name, def_, route):
-                value = self.bound(name, def_, route, at, mask=mask)
+            if self.bound_again(name, def_, route):
+                value = self.bound(name, def_, route, at)
             else:
-                value = self.constant(name, def_, route, mask=mask)
-            if value is UNSET or (mask.scalars_only and not isinstance(value, _SCALARS)):
+                value = self.constant(name, def_, route)
+            if value is UNSET:
                 continue
             out[name] = value
         return out
 
     # --- the gathering (the querier's run_calls steps; today's route_constant / bound_on_route) -------------
 
-    def constant(self, name: str, def_: DefKey, route: Sequence[Caller], *, mask: Mask = FULL) -> object:
+    def constant(self, name: str, def_: DefKey, route: Sequence[Caller]) -> object:
         """The constant *route* hands *def_*'s *name* (today's route_constant), or UNSET."""
         if not route:
             return UNSET
@@ -210,17 +165,15 @@ class Handed:
             return UNSET
         node = self.view._expr(expr)
         if not isinstance(node, ast.Name):
-            if mask.constant_value_only:
-                return self.view.constant_value(expr)
             if isinstance(node, ast.Constant):
                 return self.view.constant_value(expr)
             shape = self.stand_ins.display_shape(expr)
             return shape if shape is not None else UNSET
         outer = caller.site.scope
         if arg.how != "default" and len(route) > 1 and isinstance(outer, DefKey) and node.id in self.params(outer):
-            if mask.bound_on_route and self.bound_again(node.id, outer, route[1:]):
-                return self.bound(node.id, outer, route[1:], self.statement_of(caller), mask=mask)
-            return self.constant(node.id, outer, route[1:], mask=mask)
+            if self.bound_again(node.id, outer, route[1:]):
+                return self.bound(node.id, outer, route[1:], self.statement_of(caller))
+            return self.constant(node.id, outer, route[1:])
         return UNSET
 
     def bound_again(self, name: str, def_: DefKey, route: Sequence[Caller]) -> bool:
@@ -234,7 +187,7 @@ class Handed:
         constants = self._constants(def_, route, again)
         return any(not self.stand_ins.ruled_out(binding.stmt, def_, constants) for binding in again)
 
-    def bound(self, name: str, def_: DefKey, route: Sequence[Caller], at: StmtKey, *, mask: Mask = FULL) -> object:
+    def bound(self, name: str, def_: DefKey, route: Sequence[Caller], at: StmtKey) -> object:
         """What *name* holds at *at* when *route* binds it again (today's bound_on_route): the one binding the route's
         constants leave, with a value, above *at*, held by ifs alone and reached along the arms the constants take --
         a constant, a display shape, or a parameter never bound again read outward -- or UNSET."""
@@ -263,7 +216,7 @@ class Handed:
         if shape is not None:
             return shape
         if isinstance(node, ast.Name) and node.id in self.params(def_) and not self.again(def_, node.id):
-            return self.constant(node.id, def_, route, mask=mask)
+            return self.constant(node.id, def_, route)
         return UNSET
 
     # --- a parameter end read at a call (2.5) --------------------------------------------------------------------

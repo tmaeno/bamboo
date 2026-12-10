@@ -69,10 +69,10 @@ def _arms(view: FlowView, via: Iterable[StmtKey]) -> list[ArmKey]:
     return list(found)
 
 
-#: A read of a parameter: where it is read, its function, its name, and the walk's own chain of calls from that
-#: function outward so far, innermost first (the route the shared parts' 2.2 rules it out along; the auditor's Q372 /
-#: Q380: r1 passes its own walk's chain, not 2.3's routes).
-_Guard = tuple[Span, DefKey, str, tuple[Caller, ...]]
+#: A read of a parameter: where it is read, its function, and the walk's own chain of calls from that function
+#: outward so far, innermost first (the route the shared parts' 2.2 rules it out along, for the parameters the read's
+#: place tests; the auditor's Q372 / Q380: r1 passes its own walk's chain, not 2.3's routes).
+_Guard = tuple[Span, DefKey, tuple[Caller, ...]]
 
 
 class _Handed:
@@ -438,14 +438,14 @@ class BindReader:
         if handed.how not in ("filled", "default") or handed.expr is None:
             self._count("unsettled")
             return None
-        mine: _Guard = (read, call.callee, binding.name, ())
+        mine: _Guard = (read, call.callee, ())
         if self._rules_out((mine, *guards), caller):
             self._count("ruled-out at the call")
             return []
         self._count("at the call")
         expr: Span = handed.expr
         onward = (
-            tuple((r, d, n, (*chain, caller)) for r, d, n, chain in (mine, *guards))
+            tuple((r, d, (*chain, caller)) for r, d, chain in (mine, *guards))
             if handed.how == "filled" and not handed.steps and isinstance(self.view._expr(expr), ast.Name)
             else ()
         )
@@ -475,10 +475,10 @@ class BindReader:
         """Whether *caller* never runs any read *guards* name -- the read itself, and each read further in that the
         parameter is handed on to as it is --: each read's constants along its chain out to *caller*, for the
         parameters its place tests, decide a test against it (the shared parts' 2.2, whole: the measure step lifted
-        R1_PARITY and the read's own name alone -- the auditor's Q407; on the pins it rules out more calls, never a
-        call that reaches the read)."""
+        parity scaffold and the read's own name alone -- the auditor's Q407; on the pins it rules out more calls,
+        never a call that reaches the read)."""
         return self.handed is not None and any(
-            self.handed.rules_out(read, def_, (*chain, caller)) for read, def_, _name, chain in guards
+            self.handed.rules_out(read, def_, (*chain, caller)) for read, def_, chain in guards
         )
 
     def _values_along(self, arms: Sequence[ArmKey], at: StmtKey) -> dict:
@@ -553,7 +553,7 @@ class BindReader:
             self._count("incomplete")
             self._count("unsettled")
             return None
-        mine: _Guard = (read, def_, binding.name, ())
+        mine: _Guard = (read, def_, ())
         for caller in callers.calls:
             try:
                 argument = self.view.arguments_at(
@@ -573,7 +573,7 @@ class BindReader:
             # with it to the caller's callers, each chain one call longer (today's handed_constants reads a
             # forwarding method through).
             onward = (
-                tuple((r, d, n, (*chain, caller)) for r, d, n, chain in (mine, *guards))
+                tuple((r, d, (*chain, caller)) for r, d, chain in (mine, *guards))
                 if isinstance(expr, ast.Name)
                 else ()
             )

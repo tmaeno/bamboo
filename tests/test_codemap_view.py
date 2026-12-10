@@ -361,7 +361,6 @@ def test_step9b_a_decorated_function_reaches_its_wrapper_s_calls_or_says_it_cann
     assert f"{PACKAGE}/m.py::check" in reached or any("validated" in callee for callee in holes)
 
 
-
 _CALLERS_SOURCE = """\
 import threading
 
@@ -490,10 +489,7 @@ def test_routes_go_outward_while_a_caller_hands_on_its_own_parameter(tmp_path):
     assert lines(view.routes(flow, sites, _key("inner"))) == [(5, 8), (5, 11), (15,), (18, 21, 24)]
     assert lines(view.routes(flow, sites, _key("inner"), hops=2)) == [(5, 8), (5, 11), (15,), (18, 21)]
     assert lines(view.routes(flow, sites, _key("inner"), hops=1)) == [(5,), (15,), (18,)]
-    # No cap (the bind reader's walk at the parity step only): the same here; a cycle ends where a function would
-    # repeat.  Under the cap a route passes a function again, as today's routes keep such chains.
-    assert lines(view.routes(flow, sites, _key("inner"), hops=None)) == [(5, 8), (5, 11), (15,), (18, 21, 24)]
-    assert lines(view.routes(flow, sites, _key("ping"), hops=None)) == [(30, 27)]
+    # Under the cap a route passes a function again, as today's routes keep such chains.
     assert lines(view.routes(flow, sites, _key("ping"))) == [(30, 27, 30, 27)]
     by_line = {one.site.site.span.line: one for one in sites.callers_of(_key("inner")).calls}
     assert view.forwards(flow, by_line[5], _key("inner")) and not view.forwards(flow, by_line[15], _key("inner"))
