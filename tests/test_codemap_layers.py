@@ -30,12 +30,14 @@ BREACHES = {
     ("bamboo.codemap.core.trace", "panda"),  # a reader of the map: with the readers
 }
 
-#: The modules a reader may import.
+#: The modules a reader may import.  ``core.handed`` holds the shared parts both readers call (R94's 2.2 / 2.5, the
+#: shared parts' design draft 3); it cannot come through ``core.view``, which it imports.
 PUBLIC = frozenset(
     {
         "bamboo.codemap.core.keys",
         "bamboo.codemap.core.dump",
         "bamboo.codemap.core.view",
+        "bamboo.codemap.core.handed",
         "bamboo.codemap.sql.keys",
         "bamboo.codemap.sql.view",
         "bamboo.codemap.panda.view",
