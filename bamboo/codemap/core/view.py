@@ -164,6 +164,35 @@ def sites_from_dump(
     return Sites([call_site_from_json(row) for row in call_sites], index)
 
 
+#: A Target's mode for a send: an HTTP request whose handler runs in another process (spec 2.2); a send is no caller.
+MODE_REQUEST = "request"
+
+
+@dataclass(frozen=True, slots=True)
+class Caller:
+    """One call into a definition (the shared parts' 2.1, x13_cx/p225/design.md): its site, how it read the callee (the
+    first target's *via*: one call reads its callee one way), whether it is a launch (a handed site whose target's
+    rule is ``python:launched``), and its open outcomes."""
+
+    site: CallSite
+    via: str
+    launched: bool
+    open: tuple[Outcome, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Callers:
+    """The calls into a definition and whether they are every one (the shared parts' 2.1, R94 r2).  *stops* names each
+    cause that may leave a caller out, empty where the list is whole: ``missed:<name>`` (a call spelled with the
+    definition's name placed nowhere, or open beside other targets: today's ``Calls.missed``), ``no-caller`` (no call
+    at all: reached from outside the corpus, or not read), ``site:<kind>`` (a site reaching it otherwise than a call
+    or a launch), ``request`` (a send reaches it: its values come over HTTP from another process)."""
+
+    calls: tuple[Caller, ...]
+    complete: bool
+    stops: tuple[str, ...]
+
+
 class Sites:
     """The CallSite records with the definitions' index: spec 2.3's views."""
 
@@ -172,6 +201,7 @@ class Sites:
         self.index = index
         self._by_scope: dict[Scope, list[CallSite]] = {}
         self._callers: dict[DefKey, list[tuple[CallSite, Outcome, Target]]] = {}
+        self._by_name: Optional[dict[str, list[CallSite]]] = None
         for one in self.found:
             self._by_scope.setdefault(one.scope, []).append(one)
             for outcome in one.outcomes:
@@ -223,6 +253,66 @@ class Sites:
     def callers(self, key: DefKey) -> list[tuple[CallSite, Outcome, Target]]:
         """Each site, outcome and target naming *key*."""
         return list(self._callers.get(key, ()))
+
+    def callers_of(self, key: DefKey) -> Callers:
+        """The calls into *key* and whether they are every one (the shared parts' 2.1; today's ``Calls.callers`` and
+        ``Calls.missed``, read off the records).  A caller is a call-kind site with a target at *key* whose mode is not
+        ``request``, or a handed site whose target's rule is ``python:launched``: each site once, with the first
+        target's *via*.  Every other site naming *key* -- a send, a handed definition that is no launch -- is no
+        caller and stops the list (:class:`Callers`), as does a call by *key*'s name that may reach it unplaced; a
+        stop can only call a whole list incomplete, never the other way round."""
+        found: dict[SiteKey, Caller] = {}
+        stops: list[str] = []
+        for site, _outcome, target in self._callers.get(key, ()):
+            launched = target.rule == C.RULE_LAUNCHED
+            if site.site.kind == "call" and target.mode == MODE_REQUEST:
+                stop = "request"
+            elif site.site.kind != "call" and not launched:
+                stop = f"site:{site.site.kind}"
+            else:
+                if site.site not in found:
+                    found[site.site] = Caller(
+                        site, target.via, launched, tuple(one for one in site.outcomes if one.open is not None)
+                    )
+                continue
+            if stop not in stops:
+                stops.append(stop)
+        missed = self._missed_name(key)
+        if missed is not None:
+            stops.append(f"missed:{missed}")
+        if not found:
+            stops.append("no-caller")
+        return Callers(tuple(found.values()), not stops, tuple(stops))
+
+    def _missed_name(self, key: DefKey) -> Optional[str]:
+        """The name a call spelled with *key*'s name (a constructor's: its class's) may reach it by unplaced, as today's
+        ``Calls.missed`` reads it, else None: such a call placed nowhere, or placed at other definitions with a way open
+        beside them.  A call placed outside the corpus is none (``tmp_list.append``), and so is a way a rule closes with
+        no corpus target (a dict's ``get``, a builtin run on its own dunder); a call inside *key* itself is left out.
+
+        A residue: a call spelled ``__init__`` (``Base.__init__(self, ...)``), which today matches in a subclass, is not
+        matched here; were one unplaced, its values would be missed (the auditor's Q332 2)."""
+        if self._by_name is None:
+            by_name: dict[str, list[CallSite]] = {}
+            for one in self.found:
+                callee = one.callee or {}
+                name = callee.get("attr") if callee.get("node") == "Attribute" else callee.get("id")
+                if isinstance(name, str):
+                    by_name.setdefault(name, []).append(one)
+            self._by_name = by_name
+        parts = key.qualname.split(".")
+        name = parts[-2] if parts[-1] == "__init__" and len(parts) >= 2 else parts[-1]
+        for one in self._by_name.get(name, ()):
+            if one.scope == key:
+                continue
+            if any(target.def_ == key for outcome in one.outcomes for target in outcome.targets):
+                continue
+            if any(
+                not outcome.targets and outcome.closed is None and outcome.placing != "outside"
+                for outcome in one.outcomes
+            ):
+                return name
+        return None
 
     def named(self, module: Module, name: str) -> list[DefKey]:
         """The definitions *name* may be bound to at *module*'s top (binding ``bound`` or ``alternative``)."""

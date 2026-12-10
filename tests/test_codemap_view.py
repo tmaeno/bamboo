@@ -360,3 +360,84 @@ def test_step9b_a_decorated_function_reaches_its_wrapper_s_calls_or_says_it_cann
     holes = [hole.callee for hole in view.holes_in(record.rows[endpoint])]
     assert f"{PACKAGE}/m.py::check" in reached or any("validated" in callee for callee in holes)
 
+
+
+_CALLERS_SOURCE = """\
+import threading
+
+def helper(x):
+    return x
+
+def worker():
+    pass
+
+def fed(fn):
+    return fn
+
+def start(unknown):
+    helper(1)
+    helper(2)
+    threading.Thread(target=worker).start()
+    fed(helper)
+    unknown.handle()
+
+def lonely():
+    pass
+
+class Svc:
+    def handle(self):
+        pass
+"""
+
+
+def _sites_of(tmp_path: Path, source: str) -> view.Sites:
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(textwrap.dedent(source))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    return view.Sites(Builder(calls, calls.index).build(), calls.index)
+
+
+def test_callers_of_says_the_calls_into_a_def_and_whether_they_are_every_one(tmp_path):
+    """The shared parts' 2.1 (x13_cx/p225/design.md): a call-kind site and a launch are callers, each site once; a
+    handed definition that is no launch, a send and a call by the name placed nowhere stop the list; no call at all
+    stops it too."""
+    import dataclasses
+
+    sites = _sites_of(tmp_path, _CALLERS_SOURCE)
+    helper = sites.callers_of(_key("helper"))
+    assert sorted(one.site.site.span.line for one in helper.calls) == [13, 14]
+    assert {one.via for one in helper.calls} == {"instance"} and not any(one.launched for one in helper.calls)
+    # fed(helper) hands helper as a value: a site that is no call and no launch.
+    assert helper.stops == ("site:handed",) and not helper.complete
+    worker = sites.callers_of(_key("worker"))
+    assert [(one.site.site.span.line, one.launched) for one in worker.calls] == [(15, True)]
+    assert worker.complete and worker.stops == ()
+    # unknown.handle() is spelled with Svc.handle's name and placed nowhere (no rule closes it: a corpus method bears
+    # the name): it may reach Svc.handle.  A call a rule closes is none (today's missed).
+    handle = sites.callers_of(_key("Svc.handle"))
+    assert handle.calls == () and handle.stops == ("missed:handle", "no-caller")
+    fed = sites.callers_of(_key("fed"))
+    assert [one.site.site.span.line for one in fed.calls] == [16] and fed.complete and fed.stops == ()
+    lonely = sites.callers_of(_key("lonely"))
+    assert lonely.calls == () and lonely.stops == ("no-caller",) and not lonely.complete
+    # A send: the same call with its target's mode request is no caller, and stops the list.
+    sent = [
+        dataclasses.replace(
+            one,
+            outcomes=tuple(
+                dataclasses.replace(
+                    outcome,
+                    targets=tuple(
+                        dataclasses.replace(target, mode="request") if target.def_ == _key("fed") else target
+                        for target in outcome.targets
+                    ),
+                )
+                for outcome in one.outcomes
+            ),
+        )
+        for one in sites.found
+    ]
+    by_send = view.Sites(sent, sites.index).callers_of(_key("fed"))
+    assert by_send.calls == () and by_send.stops == ("request", "no-caller")

@@ -38,6 +38,7 @@ from bamboo.codemap.core.keys import (
     Span,
     StmtKey,
 )
+from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda.standin_sql import Listed
 from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql.statement import Piece, Statement, TextSpan, read_statement
@@ -462,40 +463,11 @@ class BindReader:
 
 
 def missed_callers(sites: Iterable[CallSite]) -> Callable[[DefKey], bool]:
-    """BindReader's ``missed`` from the CallSite records, as today's ``Calls.missed`` reads it: a call spelled with the
-    definition's name (a constructor's: its class's) that is placed nowhere, or placed at other definitions with a
-    way open beside them, may be a call to it.  A call placed outside the corpus is none (``tmp_list.append``), and
-    so is a way a rule closes with no corpus target (a dict's ``get``, a builtin run on its own dunder); a call
-    inside the definition itself is left out.  It can only call a complete list incomplete.
-
-    A residue: a call spelled ``__init__`` (``Base.__init__(self, ...)``), which today matches in a subclass, is not
-    matched here; were one unplaced, its values would be missed (the auditor's Q332 2)."""
-    by_name: dict[str, list[CallSite]] = {}
-    for one in sites:
-        callee = one.callee or {}
-        name = callee.get("attr") if callee.get("node") == "Attribute" else callee.get("id")
-        if isinstance(name, str):
-            by_name.setdefault(name, []).append(one)
-
-    def missed(def_: DefKey) -> bool:
-        parts = def_.qualname.split(".")
-        name = parts[-2] if parts[-1] == "__init__" and len(parts) >= 2 else parts[-1]
-        for one in by_name.get(name, ()):
-            if one.scope == def_:
-                continue
-            placed = [target.def_ for outcome in one.outcomes for target in outcome.targets]
-            if def_ in placed:
-                continue
-            open_ways = [
-                outcome
-                for outcome in one.outcomes
-                if not outcome.targets and outcome.closed is None and outcome.placing != "outside"
-            ]
-            if open_ways:
-                return True
-        return False
-
-    return missed
+    """BindReader's ``missed`` from the CallSite records: whether a call by the definition's name may reach it unplaced
+    -- core's rule now (``Sites.callers_of``'s ``missed:<name>`` stop, the shared parts' 2.1), read through until the
+    bind reader switches to ``callers_of`` whole."""
+    held = Sites(sites)
+    return lambda def_: held._missed_name(def_) is not None
 
 
 def target_of_sites(sites: Iterable[CallSite]) -> Callable[[SiteKey, DefKey], Optional[Target]]:
