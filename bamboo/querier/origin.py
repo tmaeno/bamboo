@@ -53,7 +53,12 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
 - every other expression stops, with its text: an attribute (a ``self`` field waits for Write / FieldFrom), an
   operator, a subscript, a call outside the corpus (Expr, 7.2);
 - a callee already being read as the same classes and steps on the way is a stop ``cycle`` (today's visit key,
-  callee, classes and index, less the field: no field is followed; no cap, B.15);
+  callee, classes and index, less the field: no field is followed; no cap, B.15); so is a name read again at the
+  same statement as the same classes while it is being read (today's ``_active`` mark, (func, expr), steps not
+  in it): a name carried round a loop and handed to a call that returns it reads its own statement again
+  (``id_map = get_node_id_map(node.sub_nodes, id_map)``; the auditor's R108 2, a P1 on 7.5's cycle line).  A
+  callee's answer is stored only where no cycle stopped a read in it: where a cycle cuts depends on where the
+  read came in, so a stored one would make a later read depend on the order of reads (R111);
 - ``through`` runs in the order the value went: the innermost return first, the call handing a value in last.  The
   route a record spells is :meth:`Origin.route`: each call by its own first line (ENTRY's spelling), not *at*'s.
 
@@ -110,11 +115,12 @@ END_PARAMETER = "parameter"
 END_OBJECT = "object"
 #: Through.kind (B.9)
 CORPUS_CALL = "corpus-call"
-#: SourceStop.reason: a callee already being read on the way; a call placed nowhere (each open reason beside); a
-#: call closed by a rule with no target (the rule beside: the map's reason, 7.5 draft 3 section 3); a call the map
-#: raised on (B.8's "map raised", a map defect: the error's name beside); a parameter a spread fills or nothing
-#: fills (today's handed_spread); an expression 7.5 does not follow (its text in *what*); a name no write reaches;
-#: a binding value_of gives no value for (its ValueStop kind, ``unpacked`` among them)
+#: SourceStop.reason: a callee, or a name at a statement, already being read on the way; a call placed nowhere
+#: (each open reason beside); a call closed by a rule with no target (the rule beside: the map's reason, 7.5 draft
+#: 3 section 3); a call the map raised on (B.8's "map raised", a map defect: the error's name beside); a
+#: parameter a spread fills or nothing fills (today's handed_spread); an expression 7.5 does not follow (its text
+#: in *what*); a name no write reaches; a binding value_of gives no value for (its ValueStop kind, ``unpacked``
+#: among them)
 STOP_CYCLE = "cycle"
 STOP_OPEN = "open"
 STOP_CLOSED = "closed"
@@ -222,6 +228,11 @@ class Origin:
         self._types: dict[DefKey, dict[Any, str]] = {}
         self._returned_by: dict[tuple[DefKey, _Classes, _Steps], _Read] = {}
         self._reading: set[tuple[DefKey, _Classes, _Steps]] = set()
+        #: (name, statement, classes) of each name being read on the way (today's ``_active`` mark).
+        self._names_reading: set[tuple[str, StmtKey, _Classes]] = set()
+        #: Whether a cycle stopped a read since the innermost ``_returned`` began (:meth:`_returned` stores no
+        #: answer it is true for).
+        self._cycled = False
         self._along: dict[StmtKey, dict[Any, Any]] = {}
         self._calls: dict[Any, dict[Span, Any]] = {}
         self._handed: dict[tuple[Any, DefKey, str], Any] = {}
@@ -301,6 +312,22 @@ class Origin:
         return [], [SourceStop(STOP_EXPRESSION, at, facts.text)]
 
     def _name(
+        self, name: str, at: StmtKey, scope: Any, classes: _Classes, steps: _Steps = ()
+    ) -> _Read:
+        """:meth:`_name_read`, but a name read at *at* as the same *classes* while it is being read stops ``cycle``
+        (today's ``_active`` mark, (func, expr)); *steps* stay out of the key, as today's mark leaves them out, so
+        the keys are finite."""
+        key = (name, at, classes)
+        if key in self._names_reading:
+            self._cycled = True
+            return [], [SourceStop(STOP_CYCLE, at, name)]
+        self._names_reading.add(key)
+        try:
+            return self._name_read(name, at, scope, classes, steps)
+        finally:
+            self._names_reading.discard(key)
+
+    def _name_read(
         self, name: str, at: StmtKey, scope: Any, classes: _Classes, steps: _Steps = ()
     ) -> _Read:
         """Each write of *name* reaching *at* (values_along with no arm), read on at *steps*.  A target of an
@@ -420,18 +447,26 @@ class Origin:
         """The ways of what *callee* returns run as one of *classes*, read in it: each return statement's value (one
         of several on *chosen*), its element at *steps* where some are given (today's ``_returned_at``), cached per
         (callee, classes, steps), today's visit key less the field (the rebuild follows no field); a visit read
-        again while it is being read is a stop ``cycle``."""
+        again while it is being read is a stop ``cycle``.
+
+        An answer in which a cycle stopped a read (of a callee or of a name) is returned but not stored.  Where a
+        cycle cuts depends on where the read came in: ``ping`` returning ``pong(n - 1)`` and ``pong`` returning
+        ``ping(n - 1)`` cut at ``ping`` read from ``ping`` and at ``pong`` read from ``pong``.  A stored one would
+        hand a later read the cut of an earlier one, so an answer would depend on the order of reads (R111).  An
+        answer with no cycle in it is the same from wherever it is read, and is stored."""
         key = (callee, classes, steps)
         cached = self._returned_by.get(key)
         if cached is not None:
             return cached
         if key in self._reading:
+            self._cycled = True
             return [], [
                 SourceStop(
                     STOP_CYCLE, self.view.index.records[callee].span, callee.qualname
                 )
             ]
         self._reading.add(key)
+        outer_cycled, self._cycled = self._cycled, False
         try:
             ways: list[SourceWay] = []
             stops: list[SourceStop] = []
@@ -454,8 +489,11 @@ class Origin:
                 stops += inner_stops
         finally:
             self._reading.discard(key)
+            cycled = self._cycled
+            self._cycled = outer_cycled or cycled
         found = (ways, stops)
-        self._returned_by[key] = found
+        if not cycled:
+            self._returned_by[key] = found
         return found
 
     def _argument(

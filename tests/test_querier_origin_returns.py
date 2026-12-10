@@ -169,6 +169,45 @@ def use(flag, args, obj: Obj, other, sub: Sub1, base: Base):
         target(3)
         target(const())
         target(*args)
+
+
+def keep(m, x):
+    return m
+
+
+def loop(xs):
+    m = {}
+    for x in xs:
+        m = keep(m, x)
+    if m:
+        pass
+
+
+def grow(items, acc=None):
+    if acc is None:
+        acc = {}
+    for one in items:
+        acc = grow(one, acc)
+    return acc
+
+
+def ping(n):
+    if n:
+        return pong(n - 1)
+    return 301
+
+
+def pong(n):
+    if n:
+        return ping(n - 1)
+    return 302
+
+
+def both():
+    a2 = ping(1)
+    b2 = pong(1)
+    if a2 or b2:
+        pass
 """
 
 
@@ -333,6 +372,73 @@ def test_a_call_the_map_raised_on_stops_map_raised_with_the_error(
     assert [(stop.reason, stop.what) for stop in found.stops] == [
         (STOP_RAISED, "KeyError")
     ]
+
+
+def test_a_name_carried_round_a_loop_into_a_call_returning_it_stops_cycle(origin):
+    # m = keep(m, x) in a loop: the hand-in reads its own statement again.  It raised
+    # RecursionError before the name key (the auditor's R108 2; today's _active mark).
+    line = _line("    if m:")
+    at = next(
+        ref.key for ref in origin.view.stmts_of(_def("loop")) if ref.key.line == line
+    )
+    found = origin.sources_of_name("m", at)
+    assert found.ways == ()
+    assert sorted((stop.reason, stop.what) for stop in found.stops) == [
+        (STOP_CYCLE, "m"),
+        (STOP_EXPRESSION, "{}"),
+        (STOP_EXPRESSION, "{}"),
+    ]
+
+
+def test_a_parameter_carried_round_a_loop_into_its_own_def_stops_cycle(origin):
+    # acc = grow(one, acc) in grow's loop: handed_sources reads the hand-in's own
+    # statement again (the auditor's R108 2).
+    found = [s for _site, s in origin.handed_sources(_def("grow"), "acc")]
+    assert [[way.end.kind for way in one.ways] for one in found] == [[END_PARAMETER]]
+    assert sorted((stop.reason, stop.what) for one in found for stop in one.stops) == [
+        (STOP_CYCLE, "acc"),
+        (STOP_CYCLE, "grow"),
+        (STOP_EXPRESSION, "{}"),
+        (STOP_EXPRESSION, "{}"),
+    ]
+
+
+def test_a_read_does_not_hang_on_the_reads_before_it(origin):
+    # ping returns pong(n - 1) and pong returns ping(n - 1): a cycle cuts where the read
+    # came in, so an answer with a cycle in it is not stored (the auditor's R111).  On
+    # 5ea771bf, b2 read after a2 got ping's stored cut: no way, a cycle at ping.
+    line = _line("    if a2 or b2:")
+    at = next(
+        ref.key for ref in origin.view.stmts_of(_def("both")) if ref.key.line == line
+    )
+
+    def shape(one: Origin, name: str):
+        found = one.sources_of_name(name, at)
+        ways = [
+            (
+                way.end.kind,
+                way.at.line,
+                [int(x.rpartition(":")[2]) for x in one.route(way)],
+            )
+            for way in found.ways
+        ]
+        return sorted(ways), sorted((stop.reason, stop.what) for stop in found.stops)
+
+    first = Origin(origin.entry)
+    a_first, b_after = shape(first, "a2"), shape(first, "b2")
+    second = Origin(origin.entry)
+    b_first, a_after = shape(second, "b2"), shape(second, "a2")
+    assert (a_first, b_first) == (a_after, b_after)
+    assert b_first == (
+        [
+            (
+                END_CONSTANT,
+                _line("return 301"),
+                [_line("return ping(n - 1)"), _line("b2 = pong(1)")],
+            )
+        ],
+        [(STOP_CYCLE, "pong")],
+    )
 
 
 def test_a_self_field_returned_stops_as_an_expression_not_followed(origin):
