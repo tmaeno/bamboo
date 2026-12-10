@@ -54,8 +54,9 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
   route a record spells is :meth:`Origin.route`: each call by its own first line (ENTRY's spelling), not *at*'s.
 
 Not built (absent, not empty, so no reader takes an empty list for "none"): B.9's attribute steps (``steps`` holds
-item steps only), ``needs``, ``keyed``, ``changes`` and ``row_key``; a generator's yields, and a class's fields.  No
-reader of today's querier switches to these (beta).
+item steps only), ``needs``, ``keyed``, ``changes`` and ``row_key``; a generator's yields, and a class's fields;
+handed_sources' stop where its callers are not known (R94 r2, locked by a strict xfail test).  No reader of today's
+querier switches to these (beta).
 
 Callees: :class:`~bamboo.querier.entry.Entry` (B.8's routes), 8.3's ``bindings_of`` / ``stmts_of`` / ``parent``,
 11.3's ``params_of`` / ``arguments_at`` / ``constant_value`` / ``value_of`` / ``values_along`` / ``returns_of``,
@@ -228,7 +229,11 @@ class Origin:
         self, def_: DefKey, parameter: str
     ) -> list[tuple[SiteKey, Sources]]:
         """For each call placed at *def_* (ENTRY's callers: calls that are no send, and launches), the ways of what it
-        hands *parameter*, read in the caller, the call last on each way's *through* (a ParameterFrom's)."""
+        hands *parameter*, read in the caller, the call last on each way's *through* (a ParameterFrom's).
+
+        Until the callers-complete stop is built (the auditor's R94, r2: carried, locked by a strict xfail test):
+        ``[]`` means no call is placed at *def_*, not that no value comes in; and the list is not said to hold every
+        caller (a call missed by name, a site reaching *def_* otherwise than by a call or a launch)."""
         found: list[tuple[SiteKey, Sources]] = []
         for site, via, launched, _open in self.entry._callers(def_):
             at = self.view.statement_of(site.site.span)
