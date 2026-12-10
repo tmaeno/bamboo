@@ -382,7 +382,6 @@ class FlowView:
         """The ``def`` / ``class`` / ``lambda`` node of *def_* in the trees this view reads."""
         return self._scope_node(def_)
 
-
     def _scope_node(self, scope: Scope) -> ast.AST:
         if isinstance(scope, DefKey):
             found = self._defs.get(scope)
@@ -518,13 +517,17 @@ class FlowView:
         return self.arms_of(self.statement_of(site.span))
 
     def statement_of(self, span: Span) -> StmtKey:
-        """The innermost statement holding *span*."""
+        """The innermost statement holding *span*.  A span in a ``def``'s or ``class``'s decorator list is held by
+        that statement: a decorator runs when the statement it decorates runs (the auditor's Q385).  The lookup reads
+        it so; the statement's own span stays from its ``def`` / ``class`` line, so StmtKeys and the dumps' keys do
+        not change.  The rest a ``def`` evaluates when it runs -- defaults, annotations -- is inside its span already,
+        so decorators are the one case."""
         tree = self.index.trees.get(span.module)
         if tree is None:
             raise ViewError(f"no module {span.module.path!r} in the corpus read")
         best: Optional[ast.stmt] = None
         for node in ast.walk(tree):
-            if isinstance(node, ast.stmt) and _holds(node, span):
+            if isinstance(node, ast.stmt) and (_holds(node, span) or _decorates(node, span)):
                 if best is None or _holds(best, span_of(span.module, node)):
                     best = node
         if best is None:
@@ -1112,6 +1115,11 @@ def _below(node: ast.AST, holder: ast.AST) -> bool:
             return True
         current = getattr(current, "parent", None)
     return False
+
+
+def _decorates(node: ast.stmt, span: Span) -> bool:
+    """Whether *span* lies in one of *node*'s decorators (a ``def`` or ``class`` statement's)."""
+    return isinstance(node, (*_FUNCTIONS, ast.ClassDef)) and any(_holds(one, span) for one in node.decorator_list)
 
 
 def _holds(node: ast.AST, span: Span) -> bool:

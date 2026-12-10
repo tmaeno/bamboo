@@ -317,18 +317,11 @@ class Handed:
         return True
 
     def statement_of(self, caller: Caller) -> StmtKey:
-        """The innermost statement of *caller*'s scope holding its site."""
-        span = caller.site.site.span
-        best: Optional[StmtKey] = None
-        for ref in self.view.stmts_of(caller.site.scope):
-            key = ref.key
-            if (key.line, key.col) <= (span.line, span.col) and (key.end_line, key.end_col) >= (
-                span.end_line,
-                span.end_col,
-            ):
-                if best is None or (key.line, key.col) >= (best.line, best.col):
-                    best = key
-        return best if best is not None else span
+        """The statement holding *caller*'s site: 8.3's ``statement_of``, one reading of it for every reader (the
+        auditor's Q385) -- a call in a lambda is held by the statement holding the lambda, a decorator's by the
+        statement it decorates.  It raises only where 8.3's does (ViewError: no statement holds the site), which no
+        call site meets now that decorators are covered."""
+        return self.view.statement_of(caller.site.site.span)
 
     def _constants(self, def_: DefKey, route: Sequence[Caller], bindings: Sequence[Binding]) -> dict[str, object]:
         """The route's constants for the parameters the bindings' tests read, gathered by :meth:`constant` alone

@@ -53,11 +53,11 @@ def _key(qualname: str) -> DefKey:
     return DefKey(Module(FIXTURE, f"{PACKAGE}/m.py"), qualname, 0)
 
 
-def _setup(tmp_path: Path) -> tuple[view.FlowView, view.Sites, handed_mod.Handed]:
+def _setup(tmp_path: Path, source: str = _SOURCE) -> tuple[view.FlowView, view.Sites, handed_mod.Handed]:
     root = tmp_path / PACKAGE
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("")
-    (root / "m.py").write_text(textwrap.dedent(_SOURCE))
+    (root / "m.py").write_text(textwrap.dedent(source))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
     flow = view.FlowView(calls.index)
@@ -248,3 +248,23 @@ def test_a_parameter_end_is_read_at_each_call(tmp_path):
     assert (expression.how, expression.expr, expression.why) == ("expression", None, "len('ab')")
     spread = handed.argument_for(caller_at(via_local, 16), via_local, "v")
     assert (spread.how, spread.expr) == ("spread", None)
+
+
+_IN_A_LAMBDA = """\
+def target(mode):
+    return mode
+
+def outer():
+    pick = lambda v: target(v)
+    return pick("a")
+"""
+
+
+def test_the_statement_holding_a_call_is_8_3s_in_a_lambda_too(tmp_path):
+    """The auditor's Q385: Handed reads "the statement holding a call" as 8.3 statement_of does -- a call in a lambda
+    is held by the statement holding the lambda (``pick = lambda v: target(v)``), not left as the call's span."""
+    flow, sites, handed = _setup(tmp_path, _IN_A_LAMBDA)
+    (caller,) = sites.callers_of(_key("target")).calls
+    held = handed.statement_of(caller)
+    assert held == flow.statement_of(caller.site.site.span) and held.line == 5 and held.col == 4
+    assert held != caller.site.site.span

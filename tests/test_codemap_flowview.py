@@ -5,7 +5,7 @@ import textwrap
 
 import pytest
 
-from bamboo.codemap.core.corpus import read_modules
+from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.flowview import END, FlowView, ViewError
 from bamboo.codemap.core.keys import Binding, DefKey, Module, ModuleBody, SiteKey, Span
 from bamboo.codemap.core.reaching import reaching
@@ -1521,3 +1521,32 @@ def test_a_name_the_scope_declares_global_or_nonlocal_has_no_binding_here():
         """
     )
     assert [one.write.stmt.line for one in module.values_along([], _at(module, 3))["k"]] == [2]
+
+
+_DECORATED = """\
+@dec(1)
+def top():
+    @wraps(top)
+    def inner():
+        pass
+    return inner
+
+
+class C:
+    @dec(2)
+    def m(self):
+        pass
+"""
+
+
+def test_a_decorators_call_is_held_by_the_statement_it_decorates():
+    """The auditor's Q385 (spec v0.34): a decorator runs when the statement it decorates runs, so 8.3 statement_of
+    gives that def's statement for a call in its decorator list -- at module level (no statement held it before),
+    in a def body (the outer def held it) and in a class body (the class held it); the def's own StmtKey still starts
+    at its ``def`` line."""
+    view, _text = _view(_DECORATED)
+    calls = {one.lineno: one for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.Call)}
+    defs = {one.name: one for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.FunctionDef)}
+    for line, name in ((1, "top"), (3, "inner"), (10, "m")):
+        held = view.statement_of(span_of(M, calls[line]))
+        assert held == span_of(M, defs[name]) and held.line == defs[name].lineno == line + 1
