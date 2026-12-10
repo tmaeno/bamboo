@@ -404,6 +404,22 @@ def test_a_parameter_s_callers_hand_it_in_last_on_each_way(origin):
     assert spread.ways == () and [stop.reason for stop in spread.stops] == [STOP_SPREAD]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "R94 r2, carried: the callers-complete part, designed after the 7.5 checks, builds the stop and tests "
+        "all three causes (a call missed by name, no placed call, a non-call site)"
+    ),
+)
+def test_a_def_no_placed_call_reaches_stops_callers_not_known(origin):
+    # ``use`` is called nowhere: whoever calls it is not known, and so is what it is handed -- not "nothing" (the
+    # bind reader's "no caller").  Today handed_sources gives [] here.
+    found = origin.handed_sources(_def("use"), "flag")
+    stops = [stop.reason for _site, sources in found for stop in sources.stops]
+    assert stops == ["callers-not-known"]
+
+
 def test_a_parameter_of_the_def_read_ends_at_the_parameter(origin):
     (way,), _stops = origin.sources_of_name("flag", _test(origin)).ways, ()
     assert (way.end.kind, way.end.parameter, way.end.def_) == (
