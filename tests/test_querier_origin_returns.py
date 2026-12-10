@@ -22,9 +22,11 @@ from bamboo.querier.origin import (
     END_DISPLAY,
     END_OBJECT,
     END_PARAMETER,
+    STOP_CLOSED,
     STOP_CYCLE,
     STOP_EXPRESSION,
     STOP_OPEN,
+    STOP_RAISED,
     STOP_SPREAD,
     STOP_UNPACKED,
     Origin,
@@ -100,6 +102,10 @@ class Obj:
         return self.x
 
 
+def make():
+    return Obj()
+
+
 class Base:
     def val(self):
         return self.kind()
@@ -140,6 +146,8 @@ def use(flag, args, obj: Obj, other, sub: Sub1, base: Base):
     h = r1(1)
     i = local()
     j = Obj()
+    ob = make()
+    bl = len(args)
     k = obj.getx()
     q = other.getx()
     s = sub.val()
@@ -279,6 +287,52 @@ def test_a_local_bound_to_a_call_in_the_callee_is_followed(origin):
 def test_a_class_built_ends_as_the_object(origin):
     (way,), _stops = _ways(origin, "j")
     assert (way.end.kind, way.at.line) == (END_OBJECT, _line("j = Obj()"))
+    # The construction is the end, not a call between the end and the read (B.9's through; the auditor's R106 2).
+    assert _route(origin, way) == []
+
+
+def test_a_class_built_in_a_callee_ends_there_the_route_from_the_call_after_it(origin):
+    # Today's route lists the calls whose return the value is: make()'s, not Obj()'s.
+    (way,), _stops = _ways(origin, "ob")
+    assert (way.end.kind, way.at.line) == (END_OBJECT, _line("return Obj()"))
+    assert _route(origin, way) == [_line("ob = make()")]
+
+
+def test_a_call_closed_by_a_rule_with_no_target_stops_closed_with_the_rule(origin):
+    # The map's reason (7.5 draft 3 section 3), not a bare "open" (the auditor's R106 2).
+    ways, stops = _ways(origin, "bl")
+    assert ways == ()
+    assert [(stop.reason, stop.what) for stop in stops] == [
+        (STOP_CLOSED, "python:no-corpus-dunder")
+    ]
+
+
+def test_a_call_the_map_raised_on_stops_map_raised_with_the_error(
+    tmp_path, monkeypatch
+):
+    # B.8's "map raised" (a map defect), not a bare "open" (the auditor's R108 6).
+    source = (
+        "def g():\n    return 1\n\n\ndef f():\n    x = g()\n    if x:\n        pass\n"
+    )
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "r.py").write_text(source)
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: FsPath(root)}), {}))
+
+    def broken(*args, **kwargs):
+        raise KeyError("x")
+
+    monkeypatch.setattr(calls, "callees", broken)
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    flow = FlowView(calls.index)
+    origin = Origin(Entry(flow, sites, ValueStandIns(flow)))
+    at = next(ref.key for ref in flow.stmts_of(_def("f")) if ref.key.line == 7)
+    found = origin.sources_of_name("x", at)
+    assert found.ways == ()
+    assert [(stop.reason, stop.what) for stop in found.stops] == [
+        (STOP_RAISED, "KeyError")
+    ]
 
 
 def test_a_self_field_returned_stops_as_an_expression_not_followed(origin):
