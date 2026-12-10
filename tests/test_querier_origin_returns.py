@@ -22,6 +22,7 @@ from bamboo.querier.origin import (
     END_DISPLAY,
     END_OBJECT,
     END_PARAMETER,
+    STOP_CALLERS,
     STOP_CLOSED,
     STOP_CYCLE,
     STOP_EXPRESSION,
@@ -254,6 +255,40 @@ def wal8(xs):
     for _ in xs:
         if (t := const()) is not None and t == 0:
             pass
+
+
+def seen(level):
+    return level
+
+
+def hand(fn):
+    return fn
+
+
+def handing():
+    seen(1)
+    hand(seen)
+
+
+def missing(unknown):
+    unknown.reached(2)
+
+
+class Far:
+    def reached(self, level):
+        return level
+
+
+def deco(level):
+    def wrapping(fn):
+        return fn
+
+    return wrapping
+
+
+@deco(4)
+def decorated():
+    pass
 """
 
 
@@ -711,20 +746,56 @@ def test_a_parameter_s_callers_hand_it_in_last_on_each_way(origin):
     assert spread.ways == () and [stop.reason for stop in spread.stops] == [STOP_SPREAD]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "R94 r2, carried: the callers-complete part, designed after the 7.5 checks, builds the stop and tests "
-        "all three causes (a call missed by name, no placed call, a non-call site)"
-    ),
-)
+def _entries(found) -> list:
+    """handed_sources' entries as (the caller's line or None, its stops as (reason, what), its ways' end kinds)."""
+    return [
+        (
+            None if site is None else site.span.line,
+            [(stop.reason, stop.what) for stop in sources.stops],
+            [way.end.kind for way in sources.ways],
+        )
+        for site, sources in found
+    ]
+
+
 def test_a_def_no_placed_call_reaches_stops_callers_not_known(origin):
     # ``use`` is called nowhere: whoever calls it is not known, and so is what it is handed -- not "nothing" (the
-    # bind reader's "no caller").  Today handed_sources gives [] here.
+    # bind reader's "no caller").  2.1 says "no-caller"; the entry has no caller (R94 r2, the lock's own case).
     found = origin.handed_sources(_def("use"), "flag")
-    stops = [stop.reason for _site, sources in found for stop in sources.stops]
-    assert stops == ["callers-not-known"]
+    assert _entries(found) == [(None, [(STOP_CALLERS, "no-caller")], [])]
+
+
+def test_a_call_by_the_def_s_name_placed_nowhere_stops_callers_not_known(origin):
+    # unknown.reached(2) is spelled with Far.reached's name and placed nowhere: it may reach Far.reached, so its
+    # callers are not known (2.1's "missed:<name>"), and none is placed.
+    found = origin.handed_sources(_def("Far.reached"), "level")
+    assert _entries(found) == [
+        (None, [(STOP_CALLERS, "missed:reached; no-caller")], [])
+    ]
+
+
+def test_a_def_handed_as_a_value_keeps_its_caller_and_stops_callers_not_known(origin):
+    # hand(seen) hands seen as a value, a site that is no call and no launch: seen(1)'s hand-in is read, and the
+    # callers are not said to be every one (2.1's "site:handed").
+    found = origin.handed_sources(_def("seen"), "level")
+    assert _entries(found) == [
+        (_line("    seen(1)"), [], [END_CONSTANT]),
+        (None, [(STOP_CALLERS, "site:handed")], []),
+    ]
+
+
+def test_a_decorator_s_call_no_statement_holds_stops_map_raised(origin):
+    # @deco(4) at the module's top runs when the def statement it decorates runs, but 8.3 statement_of finds no
+    # statement holding it (the def's span starts at ``def``): a map defect, stopped at that caller, not raised
+    # (the switch design's problem 1; handed_sources raised here before the switch).
+    found = origin.handed_sources(_def("deco"), "level")
+    ((line, stops, ways),) = _entries(found)
+    assert (line, [reason for reason, _what in stops], ways) == (
+        _line("@deco(4)"),
+        [STOP_RAISED],
+        [],
+    )
+    assert stops[0][1].startswith("ViewError: no statement holds")
 
 
 def test_a_parameter_of_the_def_read_ends_at_the_parameter(origin):

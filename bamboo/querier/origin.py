@@ -4,23 +4,21 @@ RunCall / RunHanded composed from the map's views alone.
 The querier's design draft 3.10, B.9 ORIGIN ("params_of, arguments_at, returns_of and ENTRY's Chain: a parameter's
 sources in its callers"), as increment (ii)'s design builds it (querier-inc2-design.md draft 3, a32aa575, section 4).
 The rules are today's (``codemap/panda/runs.py`` ``_routes_handing`` / ``_written``, ``codemap/core/calls.py``
-``route_constant`` / ``bound_again`` / ``bound_on_route``), each step on a view:
+``route_constant`` / ``bound_again`` / ``bound_on_route``).  Since the switch onto the map's shared parts
+(querier-shared-parts-switch.draft2.md; the map's design draft 3, x13_cx/p225/design.md), the gathering is the
+map's 2.2, :class:`bamboo.codemap.core.handed.Handed` (ORIGIN's own steps, moved there), read here, not written:
 
-- ``constant`` (today's route_constant): a constant handed at the route's first call (``constant_value``); else a
-  display, as today's Displayed (``display_shape``) -- a display of constants too, as today; else a parameter the
-  caller forwards, read on outward (what the outer def binds it again to where it does).  A parameter left to its
-  default holds the default (today's ``bind``).
-- ``bound_again``: a binding of the parameter but its own that the route's constants do not rule out
-  (``ruled_out``), or a ``del``.
-- ``bound`` (today's bound_on_route): the one binding the constants leave, with a value (``value_of``, as Python
-  binds it: tmaeno's Q-D), above the statement, held by ``if``s alone (``parent``), and reached along the arms the
-  constants take (``arms_taken``, ``values_along``).  value_of reads ``name: T = e`` and each target of
-  ``a = b = e`` as binding ``e``; today's builder says UNSET there: a level-1 (a).  A ``:=`` binding is not held by
-  ifs alone (its key is no statement of the def), so it is UNSET, as today (draft 3.2).
-- ``written`` (today's _written): walked out along the route through each forwarded parameter; the default's text
-  where the call leaves it (or a spread leaves it unsaid, as today's ``filled`` reads it), else the handed
-  expression's text, ``literal`` where it is a constant.
-- ``ruled_out``: the map's stand-in, on the constants the handed values give.
+- what a route hands a parameter (``handed_constants``: today's route_constant, bound_again and bound_on_route --
+  a constant at the route's first call, a display shape, a parameter read on outward, the one binding the route's
+  constants leave where the def binds it again), gathered once per route, and whether those constants rule the
+  statement out (``ruled_out_by``, on the names asked: the statement's tested parameters, or a print's holes'
+  parameters);
+- a parameter the def binds again on the route is RunHanded ``bound again`` with the value 2.2 gives, or
+  ``unknown`` where it gives none (a ``:=`` binding, a binding off the arms the constants take: today's UNSET);
+- ``written`` stays ORIGIN's: RunHanded's spelling (today's _written), which no other reader has.  It walks out
+  along the route through each forwarded parameter, reading each call's arguments by 2.2's ``arguments`` (the
+  Caller's via); the default's text where the call leaves it (or a spread leaves it unsaid, as today's ``filled``
+  reads it), else the handed expression's text, ``literal`` where it is a constant.
 
 Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds the return half of B.9's
 ``sources``: :meth:`Origin.sources_of_name` (a name a statement reads: a GuardFrom's start) and
@@ -46,16 +44,18 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
   its returns (11.3 ``returns_of``; a bare ``return`` the constant None, as today's ``calls.returns``), read in the
   callee; the call goes on ``through`` (B.9's ``{at, kind, callee}``, ``at`` the call's statement), and a return that
   is one of several on ``chosen``.  A way ending at the callee's own parameter is read on in the caller: what the
-  call hands it (``arguments_at``); a spread or nothing said stops (today's ``handed_spread``); a default left is
-  read in the callee where it is a constant.  A class built (a target ``__init__``) ends as the object, the
-  construction not on ``through``: it is the end, not a call between the end and the read.  A call not placed, or
-  open, stops ``open`` with the map's reason; one closed by a rule with no target stops ``closed`` with the rule;
-  one the map raised on stops ``map-raised`` with the error (B.8's "map raised", a map defect).
+  call hands it (the map's 2.5 ``argument_for``); a spread or nothing said stops (today's ``handed_spread``); a
+  default left is read in the callee where it is a constant.  A class built (a target ``__init__``) ends as the
+  object, the construction not on ``through``: it is the end, not a call between the end and the read.  A call not
+  placed, or open, stops ``open`` with the map's reason; one closed by a rule with no target stops ``closed`` with the
+  rule; one the map raised on stops ``map-raised`` with the error (B.8's "map raised", a map defect).
   In the callee only the call outcomes for the classes the target runs as (its ``runs_as``) are read, today's
   narrowing of a call on ``self`` to the object's classes; a read that starts in a def reads every class ``self``
   can be there.
   A way read in the callee is left out where a place of it there is a statement the constants the call alone hands
-  rule out (today's ``_handed_constants`` / ``_places_in`` / ``_ruled_out_in``, the map's ``ruled_out``);
+  rule out (today's ``_handed_constants`` / ``_places_in`` / ``_ruled_out_in``): the map's 2.2 ``rules_out`` over
+  the call's one-call route with its TEMPORARY mask R3_PARITY (a parameter bound again skipped, scalars only; the
+  map's Q2 answer: lifted at the measure step);
 - a target of an unpacking (``value_of``'s ``unpacked`` stop, spec v0.27): its value read at its steps, as today's
   ``_returned_at`` reads a return's element.  A display takes its element (``display_element``) one step at a time;
   a name and a call carry the steps on; a parameter ends the way with the steps left on it (B.9's ``steps``), and a
@@ -74,15 +74,22 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
 - ``through`` runs in the order the value went: the innermost return first, the call handing a value in last.  The
   route a record spells is :meth:`Origin.route`: each call by its own first line (ENTRY's spelling), not *at*'s.
 
-Not built (absent, not empty, so no reader takes an empty list for "none"): B.9's attribute steps (``steps`` holds
-item steps only), ``needs``, ``keyed``, ``changes`` and ``row_key``; a generator's yields, and a class's fields;
-handed_sources' stop where its callers are not known (R94 r2, locked by a strict xfail test).  No reader of today's
-querier switches to these (beta).
+:meth:`Origin.handed_sources` reads the map's 2.1 ``callers_of``: each caller's hand-in, and where the callers are
+not every one (``complete`` false, read as such: never by its stops' names), one more entry with no caller and the
+stop ``callers-not-known``, the stops in *what* (R94 r2).  A caller no statement holds -- a decorator's call at a
+module's top, which 8.3 ``statement_of`` cannot place -- stops ``map-raised`` with the error (a map defect: a
+decorator runs when the def statement it decorates runs; the auditor's R136 B).
 
-Callees: :class:`~bamboo.querier.entry.Entry` (B.8's routes), 8.3's ``bindings_of`` / ``stmts_of`` / ``parent``,
-11.3's ``params_of`` / ``arguments_at`` / ``constant_value`` / ``value_of`` / ``values_along`` / ``returns_of``,
-2.3's ``calls_from`` / ``callers``, and the map's stand-ins ``expr_facts``, ``display_shape``, ``display_element``,
-``params_tested``, ``ruled_out`` and ``arms_taken``.  No source is read here (B.15 rule 6).
+Not built (absent, not empty, so no reader takes an empty list for "none"): B.9's attribute steps (``steps`` holds
+item steps only), ``needs``, ``keyed``, ``changes`` and ``row_key``; a generator's yields, and a class's fields.
+No reader of today's querier switches to these (beta).
+
+Callees: :class:`~bamboo.querier.entry.Entry` (B.8's routes), the map's shared parts 2.1 ``callers_of``, 2.2
+``Handed.handed_constants`` / ``ruled_out_by`` / ``rules_out`` / ``bound_again`` / ``arguments`` / ``params`` /
+``default`` and 2.5
+``Handed.argument_for``, 8.3's ``bindings_of`` / ``statement_of`` / ``parent``, 11.3's ``value_of`` /
+``values_along`` / ``returns_of``, 2.3's ``calls_from``, and the map's stand-ins ``expr_facts``,
+``display_element``, ``params_tested`` and ``ruled_out`` (through 2.2).  No source is read here (B.15 rule 6).
 """
 
 from __future__ import annotations
@@ -90,8 +97,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence, Union
 
+import bamboo.codemap.core.handed as shared
 from bamboo.codemap.core.keys import Binding, DefKey, SiteKey, Span, StmtKey
-from bamboo.codemap.core.view import UNSET, ArmsInconsistent, ValueStop, ViewError
+from bamboo.codemap.core.view import Caller, ValueStop, ViewError
 from bamboo.querier.entry import (
     ARG_DEFAULT,
     ARG_UNKNOWN,
@@ -111,14 +119,13 @@ UNKNOWN = "unknown"
 BOUND = "bound again"
 #: what a print statement's routes are kept for (today's attach_print_handed)
 KEPT_FOR_PRINTS = (LITERAL, DEFAULT, BOUND)
-#: value_of's stop for a deleted name
-STOP_DELETED = "deleted"
-#: stmts_of's type of an ``if``
-IF = "If"
 #: expr_facts' kind of a list, tuple or set display
 KIND_DISPLAY = "display"
-#: arguments_at's how of an argument the call writes
-ARG_FILLED = "filled"
+#: 2.5 HandedAt.how: an argument the call fills, read in the caller; a constant default, read as a value; a default
+#: that is no constant (*why* its text); else a spread or an unknown hand-in (*why* says which)
+AT_FILLED = "filled"
+AT_DEFAULT = "default"
+AT_EXPRESSION = "expression"
 
 #: End.kind of the ways 7.5 composes (B.9's ends: a constant read; a display, whole; a parameter of the def the read is
 #: in; an object a class's construction makes)
@@ -141,6 +148,9 @@ STOP_RAISED = "map-raised"
 STOP_SPREAD = "handed_spread"
 STOP_EXPRESSION = "expression"
 STOP_UNREACHED = "name-unreached"
+#: SourceStop.reason of handed_sources' entry with no caller: 2.1 says the callers are not every one (R94 r2; the
+#: stops in *what*)
+STOP_CALLERS = "callers-not-known"
 #: value_of's stop for a target of an unpacking (spec v0.27: its value and its steps), and the stop of a way that
 #: ends with an element still to take -- a starred target (no steps), or an end that is no display
 STOP_UNPACKED = "unpacked"
@@ -238,7 +248,8 @@ class Origin:
         self.entry = entry
         self.view = entry.view
         self.stand_in = entry.stand_in
-        self._types: dict[DefKey, dict[Any, str]] = {}
+        #: The map's 2.2 / 2.5 over the same view and stand-ins.
+        self.handed = shared.Handed(self.view, self.stand_in)
         self._returned_by: dict[tuple[DefKey, _Classes, _Steps], _Read] = {}
         self._reading: set[tuple[DefKey, _Classes, _Steps]] = set()
         #: (name, statement, classes) of each name being read on the way (today's ``_active`` mark).
@@ -248,7 +259,9 @@ class Origin:
         self._cycled = False
         self._along: dict[StmtKey, dict[Any, Any]] = {}
         self._calls: dict[Any, dict[Span, Any]] = {}
-        self._handed: dict[tuple[Any, DefKey, str], Any] = {}
+        #: 2.2 rules_out's answer per (place, callee, the Caller's site / via / launched, mask): today's memo of the
+        #: call alone's constants, one level up (the auditor's R136 D).
+        self._rules_out: dict[tuple[Any, ...], bool] = {}
         #: 8.3 bindings_of by scope, and the statement each binding's place is in (8.3 statement_of).
         self._bindings: dict[Any, list[Any]] = {}
         self._statement: dict[Span, StmtKey] = {}
@@ -262,20 +275,26 @@ class Origin:
 
     def handed_sources(
         self, def_: DefKey, parameter: str
-    ) -> list[tuple[SiteKey, Sources]]:
-        """For each call placed at *def_* (ENTRY's callers: calls that are no send, and launches), the ways of what it
+    ) -> list[tuple[Optional[SiteKey], Sources]]:
+        """For each call into *def_* (2.1 ``callers_of``: calls that are no send, and launches), the ways of what it
         hands *parameter*, read in the caller, the call last on each way's *through* (a ParameterFrom's).
 
-        Until the callers-complete stop is built (the auditor's R94, r2: carried, locked by a strict xfail test):
-        ``[]`` means no call is placed at *def_*, not that no value comes in; and the list is not said to hold every
-        caller (a call missed by name, a site reaching *def_* otherwise than by a call or a launch)."""
-        found: list[tuple[SiteKey, Sources]] = []
-        for site, via, launched, _open in self.entry._callers(def_):
-            at = self.view.statement_of(site.site.span)
+        Where the callers are not every one (2.1's ``complete`` false: a call missed by name, no call at all, a site
+        reaching *def_* otherwise than by a call or a launch, a send), one more entry, last, with no caller: the stop
+        ``callers-not-known`` at *def_*, 2.1's stops in *what* (R94 r2).  A caller no statement holds (8.3
+        ``statement_of`` raises: a decorator's call at a module's top) stops ``map-raised`` with the error."""
+        callers = self.entry.sites.callers_of(def_)
+        found: list[tuple[Optional[SiteKey], Sources]] = []
+        for caller in callers.calls:
+            site = caller.site
+            try:
+                at = self.view.statement_of(site.site.span)
+            except ViewError as error:
+                raised = SourceStop(STOP_RAISED, site.site.span, f"ViewError: {error}")
+                found.append((site.site, Sources((), (raised,))))
+                continue
             last = Through(at, def_, site=site)
-            ways, stops = self._argument(
-                site, def_, via, launched, parameter, at, site.scope, ()
-            )
+            ways, stops = self._argument(caller, def_, parameter, at, site.scope, ())
             found.append(
                 (
                     site.site,
@@ -285,6 +304,13 @@ class Origin:
                     ),
                 )
             )
+        if not callers.complete:
+            unknown = SourceStop(
+                STOP_CALLERS,
+                self.view.index.records[def_].span,
+                "; ".join(callers.stops),
+            )
+            found.append((None, Sources((), (unknown,))))
         return found
 
     def route(self, way: Any) -> tuple[str, ...]:
@@ -492,9 +518,12 @@ class Origin:
                 stops.append(
                     SourceStop(STOP_OPEN, at, outcome.open or outcome.placing or "")
                 )
+        opened = tuple(one for one in call.outcomes if one.open is not None)
         for target in targets:
             callee = target.def_
             here = Through(at, callee, site=call)
+            # The call as 2.1 / 2.2 / 2.5 read a caller: its site, its target's via, no launch (a call-kind site).
+            caller = Caller(call, target.via, False, opened)
             if callee.qualname.rsplit(".", 1)[-1] == "__init__":
                 if steps:
                     text = self.stand_in.expr_facts(call.site.span).text
@@ -507,21 +536,19 @@ class Origin:
             inner_ways = [
                 way
                 for way in inner_ways
-                if not self._ruled_out_in(_places_in(way), call, callee)
+                if not self._ruled_out_in(_places_in(way), caller, callee)
             ]
             inner_stops = [
                 stop
                 for stop in inner_stops
-                if not self._ruled_out_in(_places_in(stop), call, callee)
+                if not self._ruled_out_in(_places_in(stop), caller, callee)
             ]
             stops += [_stop_onto(stop, (here,)) for stop in inner_stops]
             for way in inner_ways:
                 if way.end.kind == END_PARAMETER and way.end.def_ == callee:
                     handed_ways, handed_stops = self._argument(
-                        call,
+                        caller,
                         callee,
-                        target.via,
-                        False,
                         way.end.parameter,
                         at,
                         scope,
@@ -594,72 +621,47 @@ class Origin:
 
     def _argument(
         self,
-        call: Any,
+        caller: Caller,
         callee: DefKey,
-        via: str,
-        launched: bool,
         parameter: str,
         at: StmtKey,
         scope: Any,
         classes: _Classes,
         steps: _Steps = (),
     ) -> _Read:
-        """The ways of what the call site *call* hands *callee*'s *parameter*, at *steps*, read in the caller (a
-        default left, in the callee, where it is a constant)."""
-        try:
-            arg = self.view.arguments_at(call.site, callee, via, launched=launched).get(
-                parameter
-            )
-        except ViewError as error:
-            return [], [SourceStop(STOP_SPREAD, at, f"{parameter}: {error}")]
-        if arg is None or arg.expr is None or arg.how not in (ARG_FILLED, ARG_DEFAULT):
-            return [], [SourceStop(STOP_SPREAD, at, parameter)]
-        if arg.how == ARG_DEFAULT:
-            if self.stand_in.expr_facts(arg.expr).kind == KIND_CONSTANT:
-                return self._value(arg.expr, at, scope, classes, steps)
-            return [], [
-                SourceStop(STOP_EXPRESSION, at, self.stand_in.expr_facts(arg.expr).text)
-            ]
-        return self._value(arg.expr, at, scope, classes, steps)
+        """The ways of what *caller* hands *callee*'s *parameter*, at *steps*: the map's 2.5 ``argument_for``, its
+        expression read here in the caller at *at* (a default left, in the callee, where it is a constant).  *at* is
+        ORIGIN's own statement of the call, not 2.5's ``at`` (the switch design's problem 2: 2.5 reads the statement
+        another way, and the switch changes no output)."""
+        handed = self.handed.argument_for(caller, callee, parameter, steps)
+        if handed.how in (AT_FILLED, AT_DEFAULT) and handed.expr is not None:
+            return self._value(handed.expr, at, scope, classes, steps)
+        reason = STOP_EXPRESSION if handed.how == AT_EXPRESSION else STOP_SPREAD
+        return [], [SourceStop(reason, at, handed.why)]
 
     def _ruled_out_in(
-        self, places: Sequence[StmtKey], call: Any, callee: DefKey
+        self, places: Sequence[StmtKey], caller: Caller, callee: DefKey
     ) -> bool:
-        """Whether a place of *places* is a statement of *callee*'s own that the constants *call* hands rule out
-        (today's ``_at_call`` over ``_places_in`` / ``_ruled_out_in``, ``pathcond.ruled_out_by``): the map's
-        ``ruled_out`` stand-in, on the constants of the parameters the tests deciding the place read."""
+        """Whether a place of *places* is a statement of *callee*'s own that the constants *caller* alone hands rule
+        out (today's ``_at_call`` over ``_places_in`` / ``_ruled_out_in``, ``pathcond.ruled_out_by``): the map's 2.2
+        ``rules_out`` over the one-call route, with the TEMPORARY mask R3_PARITY (today's ``_handed_constants``: a
+        parameter bound again skipped, scalars only), both lifted at the measure step."""
+        mask = shared.R3_PARITY
         for place in places:
             try:
                 if self._scope_of(place) != callee:
                     continue
             except ViewError:
                 continue
-            names = self.stand_in.params_tested(place, callee)
-            constants = self._handed_constants(call, callee, names)
-            if constants and self.stand_in.ruled_out(place, callee, constants):
+            site = caller.site.site
+            key = (place, callee, site, caller.via, caller.launched, mask)
+            if key not in self._rules_out:
+                self._rules_out[key] = self.handed.rules_out(
+                    place, callee, (caller,), mask=mask
+                )
+            if self._rules_out[key]:
                 return True
         return False
-
-    def _handed_constants(
-        self, call: Any, callee: DefKey, names: Sequence[str]
-    ) -> dict[str, object]:
-        """The constants the call *call* alone hands *callee*'s parameters *names* that *callee* never binds again
-        (today's ``_handed_constants``, ``objects.route_constants`` of the call alone): a literal or the default the
-        call leaves, a str, a number, a bool or None; a name handed is not followed out.  Read once per call."""
-        out: dict[str, object] = {}
-        for name in names:
-            key = (call.site, callee, name)
-            if key not in self._handed:
-                value: Any = UNSET
-                if name in self.entry.params(callee) and not self.entry.again(
-                    callee, name
-                ):
-                    value = self.constant(name, callee, (call,))
-                self._handed[key] = value
-            value = self._handed[key]
-            if isinstance(value, (str, int, float, bool, type(None))):
-                out[name] = value
-        return out
 
     def _call_at(self, expr: Span, scope: Any) -> Any:
         """The call-kind site of *scope* at exactly *expr*'s span, or None."""
@@ -692,29 +694,27 @@ class Origin:
         found: list[RunCall] = []
         for chain in self.entry.routes(def_):
             sites = chain.calls
+            # 2.2's gathering, the full one (no mask), on this route.
+            constants = self.handed.handed_constants(def_, names, sites, at=statement)
             given: list[Handed] = []
-            constants: dict[str, Any] = {}
             for name in names:
-                if self.bound_again(name, def_, sites):
-                    value = self.bound(name, def_, sites, statement)
-                    if self._is_unset(value):
+                if self.handed.bound_again(name, def_, sites):
+                    if name in constants:
+                        value = repr(constants[name])
+                        given.append(Handed(parameter=name, value=value, how=BOUND))
+                    else:
                         given.append(Handed(parameter=name, how=UNKNOWN))
-                        continue
-                    constants[name] = value
-                    given.append(Handed(parameter=name, value=repr(value), how=BOUND))
                     continue
                 given.append(self.written(name, def_, sites))
-                value = self.constant(name, def_, sites)
-                if not self._is_unset(value):
-                    constants[name] = value
             spelled = chain.spelled
             found.append(
                 RunCall(
                     at=spelled[0],
                     chain=spelled,
                     handed=tuple(given),
-                    ruled_out=bool(constants)
-                    and bool(self.stand_in.ruled_out(statement, def_, constants)),
+                    # 2.2's rule on the constants gathered once above for *names*: a print's holes' parameters
+                    # are not the statement's tested ones (the auditor's R136; the map's Handed.ruled_out_by).
+                    ruled_out=self.handed.ruled_out_by(statement, def_, constants),
                 )
             )
         return sorted(found, key=lambda one: [_place(at) for at in one.chain])
@@ -730,111 +730,16 @@ class Origin:
             if any(h.how in KEPT_FOR_PRINTS for h in one.handed)
         ]
 
-    # --- the steps --------------------------------------------------------------------------------------------
+    # --- RunHanded's spelling ---------------------------------------------------------------------------
 
-    def constant(self, name: str, def_: DefKey, sites: Sequence[Any]) -> Any:
-        """The constant the route *sites* hands *def_*'s *name* (today's route_constant), or UNSET."""
-        site = sites[0]
-        arg = self.entry.arguments(site, def_).get(name)
-        if arg is None or arg.how == ARG_UNKNOWN:
-            return UNSET
-        expr = (
-            arg.expr
-            if arg.how != ARG_DEFAULT or arg.expr is not None
-            else self._default(def_, name)
-        )
-        if expr is None:
-            return UNSET
-        facts = self.stand_in.expr_facts(expr)
-        if facts.kind == KIND_CONSTANT:
-            return self.view.constant_value(expr)
-        shape = self.stand_in.display_shape(expr)
-        if shape is not None:
-            return shape
-        outer = site.scope
-        if (
-            facts.kind == KIND_NAME
-            and arg.how != ARG_DEFAULT
-            and len(sites) > 1
-            and isinstance(outer, DefKey)
-            and facts.name in self.entry.params(outer)
-        ):
-            if self.bound_again(facts.name, outer, sites[1:]):
-                return self.bound(
-                    facts.name, outer, sites[1:], self._statement_of(site)
-                )
-            return self.constant(facts.name, outer, sites[1:])
-        return UNSET
-
-    def bound_again(self, name: str, def_: DefKey, sites: Sequence[Any]) -> bool:
-        """Whether *def_* may bind *name* again on the route *sites* (today's bound_again)."""
-        again = self.entry.again(def_, name)
-        if not again:
-            return False
-        if any(self._deleted(binding) for binding in again):
-            return True
-        constants = self._constants(def_, sites, again)
-        return any(
-            not self.stand_in.ruled_out(binding.stmt, def_, constants)
-            for binding in again
-        )
-
-    def bound(self, name: str, def_: DefKey, sites: Sequence[Any], at: Any) -> Any:
-        """What *name* holds at *at* when the route binds it again: the one binding the constants leave, with a
-        value, above *at*, held by ifs alone and reached along the arms the constants take (today's
-        bound_on_route), or UNSET."""
-        again = self.entry.again(def_, name)
-        if not again or any(self._deleted(binding) for binding in again):
-            return UNSET
-        constants = self._constants(def_, sites, again)
-        running = [
-            binding
-            for binding in again
-            if not self.stand_in.ruled_out(binding.stmt, def_, constants)
-        ]
-        if len(running) != 1:
-            return UNSET
-        binding = running[0]
-        value = self.view.value_of(binding)
-        if (
-            isinstance(value, ValueStop)
-            or not binding.stmt.line < at.line
-            or not self._held_by_ifs(binding.stmt, def_)
-        ):
-            return UNSET
-        arms = list(self.stand_in.arms_taken(def_, binding.stmt, constants) or [])
-        try:
-            reached_all = self.view.values_along(arms, at)
-        except ArmsInconsistent:
-            # 11.3 rule 4: no way takes the arms handed, so the binding is not shown to run before *at* -- as today's
-            # runs_by deciding against it.  UNSET: the record's how "unknown" (design draft 3.1, section 4).
-            return UNSET
-        if not any(
-            reached.write == binding and set(reached.needs) <= set(arms)
-            for reached in reached_all.get(name, ())
-        ):
-            return UNSET
-        facts = self.stand_in.expr_facts(value)
-        if facts.kind == KIND_CONSTANT:
-            return self.view.constant_value(value)
-        shape = self.stand_in.display_shape(value)
-        if shape is not None:
-            return shape
-        if (
-            facts.kind == KIND_NAME
-            and facts.name in self.entry.params(def_)
-            and not self.entry.rebinds(def_, facts.name)
-        ):
-            return self.constant(facts.name, def_, sites)
-        return UNSET
-
-    def written(self, name: str, def_: DefKey, sites: Sequence[Any]) -> Handed:
-        """What the route *sites* hands *def_*'s *name*, read where it is written (today's _written)."""
-        for index, site in enumerate(sites):
-            at = self.entry.spell(site)
-            arg = self.entry.arguments(site, def_).get(name)
+    def written(self, name: str, def_: DefKey, sites: Sequence[Caller]) -> Handed:
+        """What the route *sites* hands *def_*'s *name*, read where it is written (today's _written): RunHanded's
+        spelling, ORIGIN's own; each call's arguments by 2.2's ``arguments`` (the Caller's via)."""
+        for index, caller in enumerate(sites):
+            at = self.entry.spell(caller.site)
+            arg = self.handed.arguments(caller, def_).get(name)
             if arg is None or arg.how in (ARG_DEFAULT, ARG_UNKNOWN):
-                default = self._default(def_, name)
+                default = self.handed.default(def_, name)
                 if default is None:
                     return Handed(parameter=name, how=UNKNOWN, at=at)
                 return Handed(
@@ -846,91 +751,18 @@ class Origin:
             if arg.expr is None:
                 return Handed(parameter=name, how=UNKNOWN, at=at)
             facts = self.stand_in.expr_facts(arg.expr)
-            outer = site.scope
+            outer = caller.site.scope
             if (
                 facts.kind == KIND_NAME
                 and index + 1 < len(sites)
                 and isinstance(outer, DefKey)
-                and facts.name in self.entry.params(outer)
+                and facts.name in self.handed.params(outer)
             ):
                 name, def_ = facts.name, outer
                 continue
             how = LITERAL if facts.kind == KIND_CONSTANT else EXPRESSION
             return Handed(parameter=name, value=facts.text, how=how, at=at)
         return Handed(parameter=name, how=UNKNOWN)
-
-    # --- helpers ----------------------------------------------------------------------------------------------
-
-    def _constants(
-        self, def_: DefKey, sites: Sequence[Any], bindings: Sequence[Any]
-    ) -> dict[str, Any]:
-        """The route's constants for the parameters the bindings' tests read (today's ``tested``)."""
-        tested = sorted(
-            {
-                one
-                for binding in bindings
-                for one in self.stand_in.params_tested(binding.stmt, def_)
-            }
-        )
-        out: dict[str, Any] = {}
-        for one in tested:
-            value = self.constant(one, def_, sites)
-            if not self._is_unset(value):
-                out[one] = value
-        return out
-
-    def _default(self, def_: DefKey, name: str) -> Any:
-        return next(
-            (
-                param.default
-                for param in self.view.params_of(def_)
-                if param.name == name
-            ),
-            None,
-        )
-
-    def _deleted(self, binding: Any) -> bool:
-        value = self.view.value_of(binding)
-        return isinstance(value, ValueStop) and value.kind == STOP_DELETED
-
-    def _held_by_ifs(self, stmt: Any, def_: DefKey) -> bool:
-        """Every statement holding *stmt* up to its def is an ``if`` (today's _held_by_ifs): each container's kind is
-        stmts_of's stmt_type at ``parent``, indexed once per scope.
-
-        A binding's key that is none of the def's statements -- a ``:=`` -- is not held by ifs alone: it may sit in a
-        comprehension, an ``or`` or an IfExp arm, where Python may bind nothing, and the views do not say.  So the
-        answer is UNSET, as today's (tmaeno 2026-12-09: "unknown"; design draft 3.2, section 4)."""
-        types = self._types.get(def_)
-        if types is None:
-            types = self._types[def_] = {
-                ref.key: ref.stmt_type for ref in self.view.stmts_of(def_)
-            }
-        if stmt not in types:
-            return False
-        here = self.view.parent(stmt)
-        while isinstance(here, Span) and here in types:
-            if types[here] != IF:
-                return False
-            here = self.view.parent(here)
-        return True
-
-    def _statement_of(self, site: Any) -> Any:
-        """The statement holding a call site (the innermost of its scope's statements around the call)."""
-        span = site.site.span
-        best = None
-        for ref in self.view.stmts_of(site.scope):
-            key = ref.key
-            if (key.line, key.col) <= (span.line, span.col) and (
-                key.end_line,
-                key.end_col,
-            ) >= (span.end_line, span.end_col):
-                if best is None or (key.line, key.col) >= (best.line, best.col):
-                    best = key
-        return best if best is not None else span
-
-    @staticmethod
-    def _is_unset(value: Any) -> bool:
-        return value is UNSET
 
 
 def _at_steps(text: str, steps: _Steps) -> str:
