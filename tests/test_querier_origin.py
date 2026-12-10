@@ -279,7 +279,9 @@ def test_a_launch_is_a_call_into_its_target(origin: Origin) -> None:
         (_at("LAUNCH"), _at("STARTS")),
         (_at("LAUNCH2"),),
     }
-    launch = next(c for c in chains if c.spelled[0] == _at("LAUNCH")).calls[0]
+    caller = next(c for c in chains if c.spelled[0] == _at("LAUNCH")).calls[0]
+    assert caller.launched
+    launch = caller.site
     assert launch.site.kind == "handed"
     assert {
         (target.mode, target.rule)
@@ -306,24 +308,24 @@ def test_a_launch_step_is_spelled_by_its_construction(origin: Origin) -> None:
     )
 
 
-class _WithSend:
-    """Sites with one more target at *to*: a call into another def, read as a send (mode request) to *to*."""
-
-    def __init__(self, sites, to: DefKey, send) -> None:
-        self.sites, self.to, self.send = sites, to, send
-
-    def callers(self, def_):
-        found = list(self.sites.callers(def_))
-        if def_ == self.to:
-            site, outcome, target = self.send
-            found.append(
-                (
-                    site,
-                    outcome,
-                    replace(target, def_=def_, mode="request", rule="test:sent"),
-                )
-            )
-        return found
+def _with_send(sites, to: DefKey, send) -> view.Sites:
+    """Sites with one more target at *to* on *send*'s site, a call into another def: the same call read as a send
+    (mode request) to *to*.  Built as real Sites, since 2.1's callers_of reads the records whole."""
+    site, outcome, target = send
+    sent = replace(target, def_=to, mode="request", rule="test:sent")
+    found = [
+        replace(
+            one,
+            outcomes=tuple(
+                replace(o, targets=(*o.targets, sent)) if o is outcome else o
+                for o in one.outcomes
+            ),
+        )
+        if one is site
+        else one
+        for one in sites.found
+    ]
+    return view.Sites(found, sites.index)
 
 
 def test_a_send_is_no_call_into_its_handler(origin: Origin) -> None:
@@ -335,9 +337,9 @@ def test_a_send_is_no_call_into_its_handler(origin: Origin) -> None:
         for one in origin.entry.sites.callers(_def("target2"))
         if one[0].site.span.line == _line("C2_SIM")
     )
-    entry = Entry(
-        origin.view, _WithSend(origin.entry.sites, def_, send), origin.stand_in
-    )
+    sites = _with_send(origin.entry.sites, def_, send)
+    assert "request" in sites.callers_of(def_).stops
+    entry = Entry(origin.view, sites, origin.stand_in)
     assert {c.spelled for c in entry.routes(def_)} == {
         c.spelled for c in origin.entry.routes(def_)
     }
@@ -444,8 +446,9 @@ def test_a_walrus_binding_is_not_held_by_ifs_alone(origin: Origin) -> None:
     def_ = _def("target5")
     statement = _statement(origin, def_, "S5")
     (chain,) = [one for one in origin.entry.routes(def_) if one.spelled == (_at("C5"),)]
-    assert origin.bound_again("flag", def_, chain.calls)
-    assert origin.bound("flag", def_, chain.calls, statement) is UNSET
+    # The gathering is the map's 2.2 since the shared-parts switch, read through ORIGIN.
+    assert origin.handed.bound_again("flag", def_, chain.calls)
+    assert origin.handed.bound("flag", def_, chain.calls, statement) is UNSET
     found = _by_chain(origin.run_calls(def_, statement))
     assert found[(_at("C5"),)] == ((Handed("flag", how=UNKNOWN),), False)
 
@@ -475,7 +478,7 @@ def test_a_binding_on_another_arm_than_the_statement_is_unset(
     def_ = _def("target7")
     statement = _statement(origin, def_, "S7")
     (chain,) = [one for one in origin.entry.routes(def_) if one.spelled == (_at("C7"),)]
-    assert origin.bound("flag", def_, chain.calls, statement) is UNSET
+    assert origin.handed.bound("flag", def_, chain.calls, statement) is UNSET
     found = _by_chain(origin.run_calls(def_, statement, ["flag"]))
     assert found[(_at("C7"),)] == ((Handed("flag", how=UNKNOWN),), False)
 
