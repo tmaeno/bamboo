@@ -103,6 +103,7 @@ def target2(flag, sim=None):
 
 def calls2():
     target2(False, sim=[1])  # @C2_SIM
+    target2(False, sim=(1,))  # @C2_TUPLE
     target2(False)  # @C2_NONE
 
 
@@ -151,8 +152,8 @@ def target8(flag, sim=None):
 
 
 def calls3():
-    target3(False, sim=[1])  # @C3
-    target4(False, sim=[1])  # @C4
+    target3(False, sim=(1,))  # @C3
+    target4(False, sim=(1,))  # @C4
     target5(False, sim=[1])  # @C5
     target6(False, sim=[1])  # @C6
     target7(False, sim=[1])  # @C7
@@ -413,8 +414,13 @@ def test_a_binding_the_route_constants_leave_running_gives_its_value(
 ) -> None:
     def_ = _def("target2")
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "S2")))
-    # sim=[1]: the display is not None, so `flag = True` runs: bound again, and the run is not ruled out
-    assert found[(_at("C2_SIM"),)] == ((Handed("flag", "True", BOUND),), False)
+    # sim=(1,): a tuple display is settled and not None, so `flag = True` runs: bound again, and the run is not
+    # ruled out
+    assert found[(_at("C2_TUPLE"),)] == ((Handed("flag", "True", BOUND),), False)
+    # sim=[1]: a list display may change in place, so it decides nothing (the map's 2.2 rule, the auditor's
+    # Q397-Q401): `if sim is not None:` is undecided and flag unknown.  A correct reading given up to the sound rule
+    # (the auditor's R152, label (b)): a list is never None, whatever is done to it.
+    assert found[(_at("C2_SIM"),)] == ((Handed("flag", how=UNKNOWN),), False)
     # sim left to None: the binding is ruled out, flag holds the literal handed, which rules the run out
     assert found[(_at("C2_NONE"),)] == (
         (Handed("flag", "False", LITERAL, _at("C2_NONE")),),
@@ -432,7 +438,8 @@ def test_a_binding_the_route_constants_leave_running_gives_its_value(
 def test_value_of_reads_the_binding_as_python_binds_it(
     origin: Origin, name, mark, statement
 ) -> None:
-    # tmaeno's Q-D: value_of gives e; today's bound_on_route says UNSET here (a level-1 (a), design section 4)
+    # tmaeno's Q-D: value_of gives e; today's bound_on_route says UNSET here (a level-1 (a), design section 4).
+    # sim=(1,), a settled display, decides `if sim is not None:` (a list display would not: the map's 2.2 rule).
     def_ = _def(name)
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, statement)))
     assert found[(_at(mark),)] == ((Handed("flag", "True", BOUND),), False)
