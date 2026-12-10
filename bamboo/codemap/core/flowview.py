@@ -144,7 +144,11 @@ class ValueStop:
     ``loop-target`` (spec v0.31, tmaeno 2026-12-10): the same two fields for a ``for`` / ``async for`` target --
     *value* the iterable (``arg_list`` for ``for args, kwargs in arg_list``), *steps* the target's place in one of
     its elements, ``()`` for a bare name.  A reader reads that the target is a part of the iterable (the querier's
-    B.8 routes with parts); the element's value is not read (a container's contents as values are E1)."""
+    B.8 routes with parts); the element's value is not read (a container's contents as values are E1).
+
+    ``augmented`` (spec v0.31, tmaeno 2026-12-10): *value* is the operand added -- ``x`` for ``n += x`` --, *steps*
+    None.  What the name held before is values_along's rereads; the operator is the binding statement's own.  A grown
+    list or set is a container's contents, E1."""
 
     kind: str
     value: Optional[Span] = None
@@ -809,8 +813,11 @@ class FlowView:
             # element's value is not read (a container's contents are E1).
             placed = _unpacked_at(node.target, name)
             return ValueStop("loop-target", self._span(node.iter), placed[0] if placed is not None else None)
+        if isinstance(node, ast.AugAssign):
+            # Spec v0.31: the operand added (``x`` of ``n += x``); the earlier value is values_along's rereads, the
+            # operator the binding statement's own.
+            return ValueStop("augmented", self._span(node.value))
         kinds: tuple[tuple[tuple[type, ...], str], ...] = (
-            ((ast.AugAssign,), "augmented"),
             ((ast.With, ast.AsyncWith), "with-target"),
             ((ast.Delete,), "deleted"),
             ((ast.ExceptHandler,), "except-name"),

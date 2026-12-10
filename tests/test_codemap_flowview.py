@@ -592,7 +592,9 @@ def test_value_of_gives_a_plain_binding_s_value_and_names_why_any_other_has_none
     def text_of(answer):
         return ast.unparse(view._expr(answer)) if isinstance(answer, Span) else answer
 
-    assert [text_of(one) for one in by_name["plain"]] == ["1", ValueStop("augmented"), ValueStop("deleted")]
+    # Spec v0.31: the augmented stop carries the operand added.
+    assert [text_of(one) if isinstance(one, Span) else (one.kind, text_of(one.value), one.steps)
+            for one in by_name["plain"]] == ["1", ("augmented", "1", None), ("deleted", None, None)]  # fmt: skip
     assert [text_of(one) for one in by_name["a"]] == ["2"]
     assert [text_of(one) for one in by_name["b"]] == ["2"]
     assert [text_of(one) for one in by_name["noted"]] == ["3"]
@@ -1235,6 +1237,27 @@ def test_a_loop_target_says_what_it_iterates_and_where_it_sits_in_an_element():
         "z": ("ys", ()),
     }
     assert all(stop.kind == "loop-target" for stop in stops.values())
+
+
+def test_an_augmented_binding_carries_the_operand_it_adds():
+    """Spec v0.31 (tmaeno 2026-12-10): the augmented stop carries the operand added -- ``x`` for ``n += x``, ``[y]``
+    for ``acc += [y]`` --, steps None.  Whether a grown container is E1 is the reader's, from the binding statement
+    and the value's kind, not the view's."""
+    view, text = _view(
+        """\
+        def f(x, y):
+            n = 0
+            n += x
+            acc = []
+            acc += [y]
+        """
+    )
+    stops = [view.value_of(one.binding) for one in view.bindings_of(_def("f"))
+             if one.binding.name in ("n", "acc") and one.binding.stmt.line in (3, 5)]  # fmt: skip
+    assert [(stop.kind, ast.unparse(view._expr(stop.value)), stop.steps) for stop in stops] == [
+        ("augmented", "x", None),
+        ("augmented", "[y]", None),
+    ]
 
 
 _HANDED_ROOT = """\
