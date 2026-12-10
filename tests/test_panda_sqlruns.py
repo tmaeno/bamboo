@@ -761,3 +761,173 @@ def test_a_call_read_off_its_class_binds_by_the_targets_via():
     by_instance = reader_via("instance").bound(run, statement, ":status")
     assert by_class is not None and by_class.values == ("A",)
     assert by_instance is not None and by_instance.values == ("X",)
+
+
+_RETURNED_PARAMETER = """\
+def pick(v):
+    w = v
+    return w
+
+
+def pair(v):
+    return v
+
+
+def chosen(v="d"):
+    return v
+
+
+def spread(v):
+    return v
+
+
+def query(cur, many):
+    first, other = pair(("done", 1))
+    var_map = {":a": pick("x"), ":s": first, ":d": chosen(), ":p": spread(*many)}
+    var_map[":b"] = pick("y")
+    second, other = pair(("failed", 2))
+    cur.execute("SELECT 1 FROM t WHERE a=:a AND b=:b AND s=:s AND d=:d AND p=:p", var_map)
+"""
+
+
+def _placed_reader(view: FlowView, names, shared: bool, target_of=None) -> BindReader:
+    """A reader whose callees and callers are the calls by each of *names*, each placed at the definition of that
+    name (by the target *target_of* names), with the shared parts (*shared*) or without them (today's reader)."""
+    from bamboo.codemap.panda.standin_values import ValueStandIns
+
+    placed: dict[Span, list[DefKey]] = {}
+    listed: dict[DefKey, list[SiteKey]] = {}
+    for name in names:
+        for one in _named_calls(view, name):
+            site = SiteKey(span_of(M, one), "call")
+            placed[site.span] = [DefKey(M, name)]
+            listed.setdefault(DefKey(M, name), []).append(site)
+    stand_ins = ValueStandIns(view)
+    callers = _into(view, lambda def_: listed.get(def_, []), target_of)
+    handed = Handed(view, stand_ins) if shared else None
+    return BindReader(view, _reader(view).settle, callers, lambda at: {}, handed,
+                      element=stand_ins.display_element, callees=lambda site: placed.get(site.span))  # fmt: skip
+
+
+def _values(reader: BindReader, run: StatementRun, name: str):
+    bound = reader.bound(run, _Statement(run.statements[0]), name)
+    return None if bound is None else sorted(bound.values)
+
+
+def test_a_callees_parameter_end_is_read_at_the_call():
+    """The shared parts' 2.5 in the reader (R94's r4): where valuing a callee's return reaches one of its parameters
+    -- directly or not (``w = v; return w``), or through the steps a target unpacking the call names --, that
+    parameter is what this call hands it, not what every caller does: "x" at one call and "y" at the other, "done"
+    of the first pair; a default that is a constant; a spread not known.  Without the shared parts the reader reads
+    every caller's (today's), and takes no steps through a returned parameter."""
+    view, _text = _view(_RETURNED_PARAMETER)
+    run = _run(view)
+    names = ("pick", "pair", "chosen", "spread")
+    at_call = _placed_reader(view, names, shared=True)
+    assert _values(at_call, run, ":a") == ["x"] and _values(at_call, run, ":b") == ["y"]
+    assert _values(at_call, run, ":s") == ["done"]
+    assert _values(at_call, run, ":d") == ["d"]
+    assert _values(at_call, run, ":p") is None
+    assert at_call.counts["at the call"] == 4
+    union = _placed_reader(view, names, shared=False)
+    assert _values(union, run, ":a") == ["x", "y"] and _values(union, run, ":b") == ["x", "y"]
+    assert _values(union, run, ":s") is None
+
+
+_GUARDED_RETURN = """\
+def guarded(v):
+    if v is None:
+        return "none"
+    return v
+
+
+def query(cur):
+    var_map = {":a": guarded(None), ":b": guarded("v")}
+    cur.execute("SELECT 1 FROM t WHERE a=:a AND b=:b", var_map)
+"""
+
+
+def test_a_call_whose_constant_rules_the_read_out_hands_nothing_at_the_call():
+    """The auditor's Q383: r1's rule at the read holds at the call -- ``guarded(None)`` never reaches ``return v``,
+    so that return adds nothing and the call gets "none" only, not None; ``guarded("v")`` gets both returns.  The
+    reader without the shared parts reads every caller's at each, with no rule either (no handed): None among them."""
+    view, _text = _view(_GUARDED_RETURN)
+    run = _run(view)
+    at_call = _placed_reader(view, ["guarded"], shared=True)
+    assert _values(at_call, run, ":a") == ["none"]
+    assert _values(at_call, run, ":b") == ["none", "v"]
+    assert at_call.counts["ruled-out at the call"] == 1 and at_call.counts["at the call"] == 1
+    union = _placed_reader(view, ["guarded"], shared=False)
+    assert _values(union, run, ":a") == _values(union, run, ":b") == ["None", "none", "v"]
+
+
+_NESTED_RETURN = """\
+def pick(v):
+    return v
+
+
+def outer(v):
+    return pick(v)
+
+
+def query(cur, own):
+    var_map = {":a": outer("x"), ":b": outer("y"), ":c": pick(own)}
+    cur.execute("SELECT 1 FROM t WHERE a=:a AND b=:b AND c=:c", var_map)
+
+
+def caller(cur):
+    query(cur, "z")
+"""
+
+
+def test_a_parameter_end_handed_on_is_read_at_each_call_out():
+    """The auditor's Q383 1: ``outer(v)`` returns ``pick(v)`` -- a bind reads pick's parameter at the call in outer,
+    then outer's at its own call (``call.outer``): "x" and "y", two reads at the call each; ``pick(own)`` reads the
+    reader's own function's parameter after one read at the call, by r1 over its caller: "z"."""
+    view, _text = _view(_NESTED_RETURN)
+    run = _run(view)
+    reader = _placed_reader(view, ["pick", "outer", "query"], shared=True)
+    assert _values(reader, run, ":a") == ["x"] and _values(reader, run, ":b") == ["y"]
+    assert reader.counts["at the call"] == 4
+    assert _values(reader, run, ":c") == ["z"]
+    assert reader.counts["at the call"] == 5 and reader.counts["parameter"] == 1
+
+
+def test_a_call_that_is_none_of_the_callees_callers_reads_no_parameter_end():
+    """The auditor's Q383 2: the call is placed at the callee, but its target's mode is request (a send), so
+    Sites.callers_of holds no Caller for it: the parameter end is not known, counted "no caller at the call"."""
+    view, _text = _view(_RETURNED_PARAMETER)
+    run = _run(view)
+    sent = _placed_reader(view, ["pick"], shared=True, target_of=lambda site, def_: Target(def_, mode="request"))
+    assert _values(sent, run, ":a") is None
+    assert sent.counts["no caller at the call"] == 1
+
+
+_NESTED_GUARDED = """\
+def pick(v):
+    if v is None:
+        return "none"
+    return v
+
+
+def outer(v):
+    return pick(v)
+
+
+def query(cur):
+    var_map = {":a": outer(None), ":b": outer("v")}
+    cur.execute("SELECT 1 FROM t WHERE a=:a AND b=:b", var_map)
+"""
+
+
+def test_a_guard_read_further_in_rules_out_the_outer_call_at_the_call():
+    """The guards go on with a bare name at the call, as in _parameter: pick's ``return v`` is read at the call in
+    outer, which hands outer's own ``v`` on -- no constant there --, and outer's call ``outer(None)`` then rules that
+    read out along the chain (pick's call, outer's call): that return adds nothing, so the bind is "none" only, not
+    None; ``outer("v")`` keeps both returns."""
+    view, _text = _view(_NESTED_GUARDED)
+    run = _run(view)
+    reader = _placed_reader(view, ["pick", "outer"], shared=True)
+    assert _values(reader, run, ":a") == ["none"]
+    assert _values(reader, run, ":b") == ["none", "v"]
+    assert reader.counts["ruled-out at the call"] == 1

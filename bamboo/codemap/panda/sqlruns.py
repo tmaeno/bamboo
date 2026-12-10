@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import re
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core.callsites import CallSite
@@ -79,6 +80,19 @@ class _Handed:
 
 
 _HANDED = _Handed()
+
+
+@dataclass(frozen=True)
+class _AtCall:
+    """The call a walk valuing its callee's returns came in by (the shared parts' 2.5): a parameter end of *callee*
+    is read at *site* -- what that call hands it --, not over every caller.  *steps*: the reader's steps still to take,
+    where the return held no display to take them in (a parameter returned as it is); *outer*: the walk's own call one
+    level out, the one the argument is read under."""
+
+    site: SiteKey
+    callee: DefKey
+    steps: tuple[object, ...]
+    outer: Optional["_AtCall"]
 
 
 class BindReader:
@@ -244,7 +258,12 @@ class BindReader:
         return found
 
     def _value(
-        self, node: ast.expr, at: Span, seen: frozenset[object], guards: tuple[_Guard, ...] = ()
+        self,
+        node: ast.expr,
+        at: Span,
+        seen: frozenset[object],
+        guards: tuple[_Guard, ...] = (),
+        call: Optional[_AtCall] = None,
     ) -> Optional[list[str]]:
         """What *node* (at *at*) holds, as far as the rebuilt views reach it, the stand-in valuing what they end at
         (Q4; the auditor's Q304 and Q322):
@@ -253,30 +272,46 @@ class BindReader:
           a binding's value followed on, a parameter to its callers' arguments (:meth:`_parameter`), an unpacked
           target to the element its steps name (spec v0.27, the display_shape stand-in's ``display_element``); a
           binding the views end at otherwise (a loop target, a handler's name) hands the name to the stand-in;
+        - inside a callee whose returns are valued for one call (*call*), a parameter of that callee: what that call
+          hands it (:meth:`_at_call`, the shared parts' 2.5), not what every caller does; steps still to take (a
+          parameter returned as it is to a target unpacking the call) go with the walk to that end and to nothing
+          else;
         - a call: the stand-in's where it settles it (a constant, a mapping, the clock); else, where the CallSite
           records place it, each return of each callee (``returns_of``) valued in the callee and joined;
         - anything else: the stand-in's, where it stands.
 
         A binding and a callee are followed once along one walk, so a function handing its own parameter on to
         itself, or returning its own call, ends."""
+        if call is not None and call.steps and not isinstance(node, ast.Name):
+            # Steps still to take end at a parameter or nowhere: any other end would value the whole, not the element.
+            self._count("unsettled")
+            return None
         if isinstance(node, ast.Name):
-            followed = self._followed(node, at, seen, guards)
+            followed = self._followed(node, at, seen, guards, call)
             if not isinstance(followed, _Handed):
                 return followed
+            if call is not None and call.steps:
+                self._count("unsettled")
+                return None
         func = self.view._enclosing_scope(self.view._stmt(self._statement(at)))
         handed = self.settle(node, func)
         if handed and not any(one.unknown for one in handed):
             self._count("constant" if isinstance(node, ast.Constant) else "evaluated")
             return [one.value for one in handed]
         if isinstance(node, ast.Call):
-            returned = self._returned(node, seen)
+            returned = self._returned(node, seen, outer=call)
             if not isinstance(returned, _Handed):
                 return returned
         self._count("unsettled")
         return None
 
     def _followed(
-        self, node: ast.Name, at: Span, seen: frozenset[object], guards: tuple[_Guard, ...] = ()
+        self,
+        node: ast.Name,
+        at: Span,
+        seen: frozenset[object],
+        guards: tuple[_Guard, ...] = (),
+        call: Optional[_AtCall] = None,
     ) -> Union[Optional[list[str]], _Handed]:
         bindings = self._bindings(node, at)
         if not bindings:
@@ -289,9 +324,18 @@ class BindReader:
             walk = seen | {binding}
             value = self.view.value_of(binding)
             if isinstance(value, Span):
-                got = self._value(self.view._expr(value), value, walk)
+                got = self._value(self.view._expr(value), value, walk, call=call)
             elif isinstance(value, ValueStop) and value.kind == "parameter":
-                got = self._parameter(binding, walk, self._statement(at), guards)
+                if call is not None and self.view._scope_key(self.view._stmt(binding.stmt)) == call.callee:
+                    got = self._at_call(binding, call, walk, self._statement(at), guards)
+                elif call is not None and call.steps:
+                    self._count("unsettled")
+                    return None
+                else:
+                    got = self._parameter(binding, walk, self._statement(at), guards)
+            elif call is not None and call.steps:
+                self._count("unsettled")
+                return None
             elif isinstance(value, ValueStop) and value.kind == "unpacked" and self.element is not None:
                 if value.value is None or value.steps is None:
                     return _HANDED
@@ -299,9 +343,9 @@ class BindReader:
                 unpacked = self.view._expr(value.value)
                 if element is not None:
                     self._count("unpacked")
-                    got = self._value(self.view._expr(element), element, walk)
+                    got = self._value(self.view._expr(element), element, walk, call=call)
                 elif isinstance(unpacked, ast.Call):
-                    through = self._returned(unpacked, walk, value.steps)
+                    through = self._returned(unpacked, walk, value.steps, call)
                     if isinstance(through, _Handed):
                         return _HANDED
                     got = through
@@ -315,13 +359,21 @@ class BindReader:
         return found
 
     def _returned(
-        self, node: ast.Call, seen: frozenset[object], steps: tuple[object, ...] = ()
+        self,
+        node: ast.Call,
+        seen: frozenset[object],
+        steps: tuple[object, ...] = (),
+        outer: Optional[_AtCall] = None,
     ) -> Union[Optional[list[str]], _Handed]:
         """Each return of each callee the CallSite records place the call at, valued in the callee and joined -- or,
         for a target unpacking the call's result, the element *steps* name in each return (display_element over the
-        returned display, spec v0.27; the auditor's Q324 3).  Not known where a callee may run off its end or returns
-        bare, a return holds no display element at the steps, or one value is not known."""
-        callees = self.callees(SiteKey(self.view._span(node), "call")) if self.callees is not None else None
+        returned display, spec v0.27; the auditor's Q324 3).  Where the walk from a return reaches a parameter of the
+        callee, it is read at this call (:meth:`_at_call`, the shared parts' 2.5), the steps with it where the return
+        held no display to take them in; *outer* is the call the walk at *node* came in by.  Not known where a callee
+        may run off its end or returns bare, a return holds no display element at the steps and reaches no parameter
+        as it is, or one value is not known."""
+        site = SiteKey(self.view._span(node), "call")
+        callees = self.callees(site) if self.callees is not None else None
         if not callees:
             return _HANDED
         found: list[str] = []
@@ -339,17 +391,81 @@ class BindReader:
                 return None
             for returned in returns:
                 value = returned.value
+                pending: tuple[object, ...] = ()
                 if value is not None and steps:
-                    value = self.element(value, steps) if self.element is not None else None
+                    element = self.element(value, steps) if self.element is not None else None
+                    if element is None and self.handed is not None:
+                        pending = steps
+                    else:
+                        value = element
                 if value is None:
                     self._count("unsettled")
                     return None
-                got = self._value(self.view._expr(value), value, seen | {def_})
+                # The callee's parameter ends are read at this call (2.5) where the reader has the shared parts.
+                at_call = _AtCall(site, def_, pending, outer) if self.handed is not None else None
+                got = self._value(self.view._expr(value), value, seen | {def_}, call=at_call)
                 if got is None:
                     return None
                 found.extend(one for one in got if one not in found)
         self._count("unpacked returned" if steps else "returned")
         return found
+
+    def _at_call(
+        self,
+        binding: Binding,
+        call: _AtCall,
+        seen: frozenset[object],
+        read: Span,
+        guards: tuple[_Guard, ...] = (),
+    ) -> Optional[list[str]]:
+        """A parameter end of the callee *call* came in by, where *read* reads it, read at that call (the shared parts'
+        2.5, ``Handed.argument_for``; ORIGIN's ``_argument``): a filled argument valued in the caller, a default that
+        is a constant, or the element the steps still to take name of either (a display, or a call's returns).  Not
+        known where 2.5 stops (a spread, a default that is no constant), the call is none of the callee's callers
+        (``Sites.callers_of``: a send, a site of another kind), or the steps name no element.
+
+        r1's rule at the read is kept (the auditor's Q383): a call whose constant -- its argument or the default it
+        leaves -- rules out *read*, or a read further in that *guards* name, hands nothing (``[]``: under this call
+        the read is not reached), as :meth:`_parameter` passes such a call over; and a bare name the call hands on
+        takes the guards with it, each chain one call longer, as there."""
+        assert self.handed is not None
+        caller = next((one for one in self.callers(call.callee).calls if one.site.site == call.site), None)
+        if caller is None:
+            self._count("no caller at the call")
+            self._count("unsettled")
+            return None
+        handed = self.handed.argument_for(caller, call.callee, binding.name, call.steps)
+        if handed.how not in ("filled", "default") or handed.expr is None:
+            self._count("unsettled")
+            return None
+        mine: _Guard = (read, call.callee, binding.name, ())
+        if self._rules_out((mine, *guards), caller):
+            self._count("ruled-out at the call")
+            return []
+        self._count("at the call")
+        expr: Span = handed.expr
+        onward = (
+            tuple((r, d, n, (*chain, caller)) for r, d, n, chain in (mine, *guards))
+            if handed.how == "filled" and not handed.steps and isinstance(self.view._expr(expr), ast.Name)
+            else ()
+        )
+        if handed.steps:
+            element = self.element(expr, handed.steps) if self.element is not None else None
+            node = self.view._expr(expr)
+            if element is None and handed.how == "filled" and isinstance(node, ast.Call):
+                through = self._returned(node, seen, handed.steps, call.outer)
+                if isinstance(through, _Handed):
+                    self._count("unsettled")
+                    return None
+                return through
+            if element is None:
+                self._count("unsettled")
+                return None
+            expr = element
+        # A filled argument is read in the caller, under the call the caller's own walk came in by.
+        return self._value(
+            self.view._expr(expr), expr, seen, onward, call=call.outer if handed.how == "filled" else None
+        )
 
     def _held(self, statement: Span) -> dict:
         """values_along with no arm forced at *statement*."""
