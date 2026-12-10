@@ -35,6 +35,7 @@ import ast
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Protocol, Sequence
 
+from bamboo.codemap.core.calls import Displayed
 from bamboo.codemap.core.flowview import (
     UNSET,
     Arg,
@@ -104,6 +105,27 @@ class HandedAt:
 
 
 _SCALARS = (str, int, float, bool, type(None))
+
+#: The values a constant may be to decide a test, a rebinding or an arm (the auditor's Q397 / Q399, on the map's A397
+#: and the querier's R149 / R150): ones that cannot change between the call handing them and the place they decide --
+#: str, bytes, a number, bool, None, Ellipsis, and a tuple or frozenset of them, recursively; and a tuple display's
+#: shape, which claims only its length.  A list, dict or set -- a value, a display, a display's shape -- or any other
+#: object may be changed in place before the place with no binding of its name (``opts.append(1)`` before
+#: ``if opts:``), so it decides nothing.  The values gathered keep it, as what the route writes.
+_IMMUTABLE = (str, bytes, int, float, complex, bool, type(None), type(Ellipsis))
+
+
+def _settled(value: object) -> bool:
+    """Whether *value* cannot change in place (:data:`_IMMUTABLE`)."""
+    if isinstance(value, Displayed):
+        return value.kind is tuple
+    if isinstance(value, _IMMUTABLE):
+        return True
+    if isinstance(value, (tuple, frozenset)):
+        return all(_settled(one) for one in value)
+    return False
+
+
 _IF = "If"
 
 
@@ -144,7 +166,8 @@ class Handed:
         """Whether *constants* -- a route's, as :meth:`handed_constants` gathers them -- rule *place* out: the rule's
         one line, for a reader that has gathered them already for its values (ORIGIN's run_calls), so a route is
         gathered once (the auditor's Q385: a split, not a kwarg, so no call carries a route and constants that
-        disagree).  None decide nothing."""
+        disagree).  None decide nothing, and only the ones that cannot change in place decide (:func:`_settled`)."""
+        constants = {name: value for name, value in constants.items() if _settled(value)}
         return bool(constants) and bool(self.stand_ins.ruled_out(place, def_, constants))
 
     def handed_constants(
@@ -325,11 +348,13 @@ class Handed:
 
     def _constants(self, def_: DefKey, route: Sequence[Caller], bindings: Sequence[Binding]) -> dict[str, object]:
         """The route's constants for the parameters the bindings' tests read, gathered by :meth:`constant` alone
-        (today's ``tested``)."""
+        (today's ``tested``) -- the ones that decide: they feed bound_again's and bound's ``ruled_out`` and
+        ``arms_taken``, so only a value that cannot change in place is kept (:func:`_settled`; a list there could rule
+        a binding again out and let a handed constant stand where the binding runs -- the querier's R149b)."""
         tested = sorted({one for binding in bindings for one in self.stand_ins.params_tested(binding.stmt, def_)})
         out: dict[str, object] = {}
         for one in tested:
             value = self.constant(one, def_, route)
-            if value is not UNSET:
+            if value is not UNSET and _settled(value):
                 out[one] = value
         return out

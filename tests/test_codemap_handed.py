@@ -268,3 +268,103 @@ def test_the_statement_holding_a_call_is_8_3s_in_a_lambda_too(tmp_path):
     held = handed.statement_of(caller)
     assert held == flow.statement_of(caller.site.site.span) and held.line == 5 and held.col == 4
     assert held != caller.site.site.span
+
+
+_MUTABLE_SOURCE = """\
+def target(opts):
+    opts.append(1)
+    if opts:
+        read = 1
+    return 0
+
+def call_target():
+    return target([])
+
+def tup(mode):
+    if mode == ("a", "b"):
+        read = 1
+    return 0
+
+def call_tup():
+    return tup(("x", "y"))
+
+def rebound(flag, mode):
+    if flag:
+        mode = "x"
+    if mode == "x":
+        read = 1
+    return 0
+
+def call_rebound():
+    return rebound([1], "y")
+
+def tnot(x):
+    if not x:
+        read = 1
+    return 0
+
+def call_tnot():
+    return tnot((1, 2))
+
+def inner(level):
+    if level == 3:
+        return 0
+    read = 1
+    return read
+
+def outer(opts, level):
+    opts.append(1)
+    if opts:
+        level = 5
+    return inner(level)
+
+def call_outer():
+    return outer([], 3)
+"""
+
+
+def _one_route(flow, sites, name):
+    (route,) = view.routes(flow, sites, _key(name))
+    return route.calls
+
+
+def test_a_value_that_may_change_in_place_decides_nothing(tmp_path):
+    """The auditor's Q397 (the map's A397): ``opts.append(1)`` before ``if opts:`` -- the ``[]`` the call hands is not
+    the value at the test, so it rules nothing out, under every mask, though the gathered constants keep it; a tuple of
+    scalars still decides (``("x", "y")`` against ``("a", "b")``, read as the value under R1_PARITY); a list deciding a
+    rebinding's test (``mode = "x"`` under ``if flag:``, ``flag=[1]``) does not choose the binding again's value."""
+    flow, sites, handed = _setup(tmp_path, _MUTABLE_SOURCE)
+    target, place = _key("target"), _at(flow, _key("target"), 4)
+    route = _one_route(flow, sites, "target")
+    for mask in (handed_mod.FULL, handed_mod.R1_PARITY, handed_mod.R3_PARITY):
+        assert not handed.rules_out(place, target, route, mask=mask)
+    kept = handed.handed_constants(target, ["opts"], route, at=place)["opts"]
+    assert isinstance(kept, calls_mod.Displayed) and kept.kind is list and len(kept) == 0
+    assert not handed.ruled_out_by(place, target, {"opts": []})
+    tup, tup_place = _key("tup"), _at(flow, _key("tup"), 12)
+    assert handed.rules_out(tup_place, tup, _one_route(flow, sites, "tup"), mask=handed_mod.R1_PARITY)
+    assert handed.ruled_out_by(tup_place, tup, {"mode": ("x", "y")})
+    rebound, rebound_place = _key("rebound"), _at(flow, _key("rebound"), 22)
+    rebound_route = _one_route(flow, sites, "rebound")
+    assert handed.bound_again("mode", rebound, rebound_route)
+    assert handed.handed_constants(rebound, ["mode"], rebound_route, at=rebound_place) == {}
+
+
+def test_a_tuple_displays_shape_still_decides_and_a_list_read_for_a_rebinding_is_not(tmp_path):
+    """The auditor's Q399: a tuple display's shape claims only its length, which nothing changes in place, so
+    ``tnot((1, 2))`` still rules out ``if not x:``'s body; and the querier's R149b fixture -- ``opts.append(1);
+    if opts: level = 5`` before ``inner(level)`` under ``outer([], 3)`` -- is not ruled out along (inner's call,
+    outer's): the ``[]`` read through _constants would rule ``level = 5`` out and let the handed 3 decide ``if level ==
+    3: return 0``, where level is 5 at run time.  A filter at ruled_out_by alone would not catch it."""
+    flow, sites, handed = _setup(tmp_path, _MUTABLE_SOURCE)
+    tnot, tnot_place = _key("tnot"), _at(flow, _key("tnot"), 30)
+    tnot_route = _one_route(flow, sites, "tnot")
+    shape = handed.handed_constants(tnot, ["x"], tnot_route, at=tnot_place)["x"]
+    assert isinstance(shape, calls_mod.Displayed) and shape.kind is tuple
+    assert handed.rules_out(tnot_place, tnot, tnot_route)
+    inner, inner_place = _key("inner"), _at(flow, _key("inner"), 37)
+    (inner_call,) = sites.callers_of(inner).calls
+    (outer_call,) = sites.callers_of(_key("outer")).calls
+    path = (inner_call, outer_call)
+    assert handed.handed_constants(inner, ["level"], path, at=inner_place) == {}
+    assert not handed.rules_out(inner_place, inner, path)
