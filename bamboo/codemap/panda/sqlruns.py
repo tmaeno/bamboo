@@ -18,7 +18,8 @@ import ast
 import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence, Union
 
-from bamboo.codemap.core.callsites import CallSite
+from bamboo.codemap.core.calls import RULE_LAUNCHED
+from bamboo.codemap.core.callsites import CallSite, Target
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import (
     UNSET,
@@ -95,6 +96,8 @@ class BindReader:
         ruled_out: Optional[Callable[[Span, DefKey, dict[str, object]], bool]] = None,
         element: Optional[Callable[[Span, tuple[object, ...]], Optional[Span]]] = None,
         callees: Optional[Callable[[SiteKey], Optional[Sequence[DefKey]]]] = None,
+        target_of: Optional[Callable[[SiteKey, DefKey], Optional[Target]]] = None,
+        missed: Optional[Callable[[DefKey], bool]] = None,
     ) -> None:
         self.view = view
         self.settle = settle
@@ -111,6 +114,12 @@ class BindReader:
         #: The definitions a call runs where the CallSite records place every way it goes; None or empty where they
         #: do not (a call into the outside, one not placed).
         self.callees = callees
+        #: The target a caller's site reaches a definition by (its via and its rule), from the CallSite records:
+        #: arguments_at binds by its via, and a handed site whose rule is ``python:launched`` is a launch.
+        self.target_of = target_of
+        #: Whether a call spelled with a definition's name may reach it unplaced (today's ``Calls.missed``): its
+        #: placed callers are then not every caller.
+        self.missed = missed
         self._through_parameter = False
         #: values_along at a statement along given arms, and the statement holding a span: each read once (a run's
         #: binds and conditions entries, and every walk through a parameter, ask them again).
@@ -394,21 +403,41 @@ class BindReader:
         - a call that leaves the parameter to its default otherwise hands no value of its own: not known (a default
           is never taken as fixed);
         - ``None`` where one call's value is not known -- a call the views cannot read, a spread, a value not
-          settled -- as today's ``known`` reads a statement's own fields."""
+          settled -- as today's ``known`` reads a statement's own fields;
+        - ``None`` where the placed calls may not be every caller (today's ``Calls.missed``), or a site reaches the
+          function otherwise than by a call or a launch (a handed callback, a decorator): what it hands is not read.
+
+        Each site is bound by its target's via; a launch (``Process(target=f, args=...)``) as arguments_at reads one
+        (``launched``, spec v0.23)."""
         def_ = self.view._scope_key(self.view._stmt(binding.stmt))
         if not isinstance(def_, DefKey):
             return None
         found: list[str] = []
-        sites = [site for site in self.callers(def_) if site.kind == "call"]
+        if self.missed is not None and self.missed(def_):
+            self._count("missed")
+            self._count("unsettled")
+            return None
+        sites: list[tuple[SiteKey, str, bool]] = []
+        for site in self.callers(def_):
+            target = self.target_of(site, def_) if self.target_of is not None else None
+            via = target.via if target is not None else "instance"
+            if site.kind == "call":
+                sites.append((site, via, False))
+            elif site.kind == "handed" and target is not None and target.rule == RULE_LAUNCHED:
+                sites.append((site, via, True))
+            else:
+                self._count("not a call")
+                self._count("unsettled")
+                return None
         if not sites:
             # No call the records place reaches the function: whoever calls it is not known, and neither is what
             # they hand -- not "nothing" (TaskBuffer.commandToHarvester, called through an untyped self.tbuf).
             self._count("no caller")
             self._count("unsettled")
             return None
-        for site in sites:
+        for site, via, launched in sites:
             try:
-                argument = self.view.arguments_at(site, def_).get(binding.name)
+                argument = self.view.arguments_at(site, def_, via, launched=launched).get(binding.name)
             except ViewError:
                 argument = None
             if argument is not None and argument.how in ("filled", "default") and argument.expr is not None:
@@ -430,6 +459,53 @@ class BindReader:
             self._through_parameter = True
             found.extend(one for one in got if one not in found)
         return found
+
+
+def missed_callers(sites: Iterable[CallSite]) -> Callable[[DefKey], bool]:
+    """BindReader's ``missed`` from the CallSite records, as today's ``Calls.missed`` reads it: a call spelled with the
+    definition's name (a constructor's: its class's) that is placed nowhere, or placed at other definitions with a
+    way open beside them, may be a call to it.  A call placed outside the corpus is none (``tmp_list.append``), and
+    so is a way a rule closes with no corpus target (a dict's ``get``, a builtin run on its own dunder); a call
+    inside the definition itself is left out.  It can only call a complete list incomplete.
+
+    A residue: a call spelled ``__init__`` (``Base.__init__(self, ...)``), which today matches in a subclass, is not
+    matched here; were one unplaced, its values would be missed (the auditor's Q332 2)."""
+    by_name: dict[str, list[CallSite]] = {}
+    for one in sites:
+        callee = one.callee or {}
+        name = callee.get("attr") if callee.get("node") == "Attribute" else callee.get("id")
+        if isinstance(name, str):
+            by_name.setdefault(name, []).append(one)
+
+    def missed(def_: DefKey) -> bool:
+        parts = def_.qualname.split(".")
+        name = parts[-2] if parts[-1] == "__init__" and len(parts) >= 2 else parts[-1]
+        for one in by_name.get(name, ()):
+            if one.scope == def_:
+                continue
+            placed = [target.def_ for outcome in one.outcomes for target in outcome.targets]
+            if def_ in placed:
+                continue
+            open_ways = [
+                outcome
+                for outcome in one.outcomes
+                if not outcome.targets and outcome.closed is None and outcome.placing != "outside"
+            ]
+            if open_ways:
+                return True
+        return False
+
+    return missed
+
+
+def target_of_sites(sites: Iterable[CallSite]) -> Callable[[SiteKey, DefKey], Optional[Target]]:
+    """BindReader's ``target_of`` from the CallSite records: the target each site reaches a definition by."""
+    found: dict[tuple[SiteKey, DefKey], Target] = {}
+    for one in sites:
+        for outcome in one.outcomes:
+            for target in outcome.targets:
+                found.setdefault((one.site, target.def_), target)
+    return lambda site, def_: found.get((site, def_))
 
 
 def run_statements(

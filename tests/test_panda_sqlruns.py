@@ -11,10 +11,11 @@ import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build
 from bamboo.codemap.core import values
 from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.flowview import FlowView
-from bamboo.codemap.core.keys import DefKey, Module, SiteKey
+from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span
 from bamboo.codemap.panda.sqlruns import (
     BindReader,
     StatementRun,
+    missed_callers,
     one_literal,
     placed_callees,
     run_from_json,
@@ -609,3 +610,104 @@ def test_a_parameter_of_a_function_no_placed_call_reaches_is_not_known():
     reader = _reader(view, lambda def_: [])
     assert reader.bound(run, _Statement(run.statements[0]), ":command") is None
     assert reader.counts["no caller"] == 1
+
+
+_LAUNCHED = """\
+def work(cur, status):
+    var_map = {":status": status}
+    cur.execute("SELECT 1 FROM t WHERE status=:status", var_map)
+
+
+def start(cur):
+    work(cur, "A")
+    Process(target=work, args=(cur, "B")).start()
+"""
+
+
+def test_a_launch_is_a_caller_and_another_handed_site_makes_the_parameter_not_known():
+    """The auditor's Q331 4: a function reached by a call handing "A" and by ``Process(target=f, args=(cur, "B"))``
+    holds both -- the launch bound as arguments_at reads one (spec v0.23); a handed site of another rule (a callback
+    the receiver calls with what it likes) leaves the parameter not known."""
+    from bamboo.codemap.core.callsites import Target
+
+    view, _text = _view(_LAUNCHED)
+    run = _run(view)
+    (call,) = _named_calls(view, "work")
+    (handed,) = [one for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.keyword) and one.arg == "target"]
+    sites = [SiteKey(span_of(M, call), "call"), SiteKey(span_of(M, handed.value), "handed")]
+    statement = _Statement(run.statements[0])
+
+    def reader_with(rule):
+        targets = {sites[1]: Target(DefKey(M, "work"), rule=rule)}
+        return BindReader(view, _reader(view).settle, lambda def_: sites, lambda at: {},
+                          target_of=lambda site, def_: targets.get(site))  # fmt: skip
+
+    launched = reader_with("python:launched").bound(run, statement, ":status")
+    assert launched is not None and sorted(launched.values) == ["A", "B"]
+    callback = reader_with("assume:outside-handed-callback")
+    assert callback.bound(run, statement, ":status") is None and callback.counts["not a call"] == 1
+
+
+def test_a_call_by_the_name_placed_nowhere_may_reach_the_function():
+    """The auditor's Q331 3, today's Calls.missed: one placed call hands "A", and ``other.work(...)`` on a receiver
+    of no known type is placed nowhere -- it may be a call to ``work``, so the parameter is not known.  A call placed
+    outside the corpus is none."""
+    from bamboo.codemap.core.callsites import CallSite, Closed, Outcome, Target
+
+    view, _text = _view(_LAUNCHED)
+    run = _run(view)
+    (call,) = _named_calls(view, "work")
+    placed = CallSite(SiteKey(span_of(M, call), "call"), DefKey(M, "start"),
+                      (Outcome(targets=(Target(DefKey(M, "work")),)),), {"node": "Name", "id": "work"})  # fmt: skip
+
+    def site(placing: str) -> CallSite:
+        return CallSite(SiteKey(Span(M, 9, 4, 9, 20), "call"), DefKey(M, "start"), (Outcome(placing=placing),),
+                        {"node": "Attribute", "attr": "work"})  # fmt: skip
+
+    assert not missed_callers([placed])(DefKey(M, "work"))
+    assert not missed_callers([placed, site("outside")])(DefKey(M, "work"))
+    closed = CallSite(SiteKey(Span(M, 9, 4, 9, 20), "call"), DefKey(M, "start"),
+                      (Outcome(closed=Closed("premise", "builtin_runs_no_corpus_code", "python:no-corpus-dunder")),),
+                      {"node": "Attribute", "attr": "work"})  # fmt: skip
+    assert not missed_callers([placed, closed])(DefKey(M, "work"))  # a way a rule closes is no open way
+    missed = missed_callers([placed, site("receiver-undeclared")])
+    assert missed(DefKey(M, "work"))
+    reader = BindReader(view, _reader(view).settle, lambda def_: [placed.site], lambda at: {}, missed=missed)
+    assert reader.bound(run, _Statement(run.statements[0]), ":status") is None and reader.counts["missed"] == 1
+
+
+_VIA_CLASS = """\
+class Base:
+    def m(self, label, status="d"):
+        var_map = {":status": status}
+        self.cur.execute("SELECT 1 FROM t WHERE status=:status", var_map)
+
+
+class Child(Base):
+    def go(self):
+        Base.m(self, "X", "A")
+"""
+
+
+def test_a_call_read_off_its_class_binds_by_the_targets_via():
+    """``Base.m(self, "X", "A")``: the target is read off its class (via ``class``), so the call's first argument goes
+    to ``self``, "X" to ``label`` and "A" to ``status``.  Bound as an instance call it is one off -- ``label`` takes
+    ``self`` and ``status`` takes "X" -- a wrong value, which the via closes (the auditor's Q332 2, Q333 1)."""
+    from bamboo.codemap.core.callsites import Target
+
+    view, _text = _view(_VIA_CLASS)
+    run = _run(view)
+    (call,) = [one for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.Call)
+               and isinstance(one.func, ast.Attribute) and one.func.attr == "m"]  # fmt: skip
+    sites = [SiteKey(span_of(M, call), "call")]
+    statement = _Statement(run.statements[0])
+
+    def reader_via(via):
+        target = Target(DefKey(M, "Base.m"), via=via)
+        return BindReader(view, _reader(view).settle, lambda def_: sites, lambda at: {},
+                          target_of=lambda site, def_: target)  # fmt: skip
+
+    by_class = reader_via("class").bound(run, statement, ":status")
+    by_instance = reader_via("instance").bound(run, statement, ":status")
+    assert by_class is not None and by_class.values == ("A",)
+    assert by_instance is not None and by_instance.values == ("X",)
