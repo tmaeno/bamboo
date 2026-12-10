@@ -268,6 +268,11 @@ class FlowView:
         self._spans: dict[Module, dict[Span, ast.stmt]] = {}
         self._binders_at: dict[Module, dict[Span, ast.AST]] = {}
         self._exprs: dict[Module, dict[Span, ast.expr]] = {}
+        #: statement_of's reading, per module: every statement once, with the spans that are held by it -- its own,
+        #: and a def's / class's decorators' (built on the module's first ask); and its answers per span.  The trees do
+        #: not change under a view, so neither do these; a StmtKey is immutable, so an answer is shared safely.
+        self._holders: dict[Module, list[tuple[Span, ...]]] = {}
+        self._statement_at: dict[Span, StmtKey] = {}
         for module, tree in index.trees.items():
             attach_parents(tree)
             self._module_of[id(tree)] = module
@@ -522,17 +527,39 @@ class FlowView:
         it so; the statement's own span stays from its ``def`` / ``class`` line, so StmtKeys and the dumps' keys do
         not change.  The rest a ``def`` evaluates when it runs -- defaults, annotations -- is inside its span already,
         so decorators are the one case."""
-        tree = self.index.trees.get(span.module)
-        if tree is None:
-            raise ViewError(f"no module {span.module.path!r} in the corpus read")
-        best: Optional[ast.stmt] = None
-        for node in ast.walk(tree):
-            if isinstance(node, ast.stmt) and (_holds(node, span) or _decorates(node, span)):
-                if best is None or _holds(best, span_of(span.module, node)):
-                    best = node
+        found = self._statement_at.get(span)
+        if found is not None:
+            return found
+        best: Optional[StmtKey] = None
+        for held in self._holders_of(span.module):
+            if any(_within(span, one) for one in held) and (best is None or _within(held[0], best)):
+                best = held[0]
         if best is None:
             raise ViewError(f"no statement holds {span.module.path}:{span.line}:{span.col}")
-        return span_of(span.module, best)
+        self._statement_at[span] = best
+        return best
+
+    def _holders_of(self, module: Module) -> list[tuple[Span, ...]]:
+        """Every statement of *module*, as the spans it holds: its own first, then its decorators'."""
+        found = self._holders.get(module)
+        if found is None:
+            tree = self.index.trees.get(module)
+            if tree is None:
+                raise ViewError(f"no module {module.path!r} in the corpus read")
+            found = [
+                (
+                    span_of(module, node),
+                    *(
+                        span_of(module, one)
+                        for one in getattr(node, "decorator_list", ())
+                        if isinstance(node, (*_FUNCTIONS, ast.ClassDef))
+                    ),
+                )
+                for node in ast.walk(tree)
+                if isinstance(node, ast.stmt)
+            ]
+            self._holders[module] = found
+        return found
 
     # --- 11.3: must_pass / cannot_pass ---------------------------------------------------------------------------
 
@@ -1117,15 +1144,12 @@ def _below(node: ast.AST, holder: ast.AST) -> bool:
     return False
 
 
-def _decorates(node: ast.stmt, span: Span) -> bool:
-    """Whether *span* lies in one of *node*'s decorators (a ``def`` or ``class`` statement's)."""
-    return isinstance(node, (*_FUNCTIONS, ast.ClassDef)) and any(_holds(one, span) for one in node.decorator_list)
-
-
-def _holds(node: ast.AST, span: Span) -> bool:
-    start = (node.lineno, node.col_offset)  # type: ignore[attr-defined]
-    end = (node.end_lineno or node.lineno, node.end_col_offset or 0)  # type: ignore[attr-defined]
-    return start <= (span.line, span.col) and (span.end_line, span.end_col) <= end
+def _within(inner: Span, outer: Span) -> bool:
+    """Whether *inner* lies within *outer*: from its start to its end, by line and column."""
+    return (outer.line, outer.col) <= (inner.line, inner.col) and (inner.end_line, inner.end_col) <= (
+        outer.end_line,
+        outer.end_col,
+    )
 
 
 def _blocks(node: ast.AST) -> Iterator[list[ast.stmt]]:

@@ -1550,3 +1550,29 @@ def test_a_decorators_call_is_held_by_the_statement_it_decorates():
     for line, name in ((1, "top"), (3, "inner"), (10, "m")):
         held = view.statement_of(span_of(M, calls[line]))
         assert held == span_of(M, defs[name]) and held.line == defs[name].lineno == line + 1
+
+
+_ONE_LINE = """\
+def run():
+    a = f(); b = g()
+    return [h(x) for x in (
+        a, b)]
+"""
+
+
+def test_each_call_is_held_by_its_own_statement_on_a_shared_line_and_asked_again():
+    """The auditor's Q396: statement_of through its per-module index -- two statements on one line (``a = f(); b =
+    g()``) each hold their own call, a comprehension spanning lines is held by its return, and asking again gives the
+    same statement."""
+    view, _text = _view(_ONE_LINE)
+    calls = {one.func.id: one for one in ast.walk(view.index.trees[M])
+             if isinstance(one, ast.Call) and isinstance(one.func, ast.Name)}  # fmt: skip
+    statements = {type(one).__name__ + str(one.col_offset): one for one in ast.walk(view.index.trees[M])
+                  if isinstance(one, (ast.Assign, ast.Return))}  # fmt: skip
+    assigns = [one for one in statements.values() if isinstance(one, ast.Assign)]
+    first, second = sorted(assigns, key=lambda one: one.col_offset)
+    assert view.statement_of(span_of(M, calls["f"])) == span_of(M, first)
+    assert view.statement_of(span_of(M, calls["g"])) == span_of(M, second)
+    (returned,) = [one for one in statements.values() if isinstance(one, ast.Return)]
+    assert view.statement_of(span_of(M, calls["h"])) == span_of(M, returned)
+    assert view.statement_of(span_of(M, calls["g"])) == span_of(M, second)
