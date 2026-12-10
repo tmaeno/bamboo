@@ -52,10 +52,11 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
   In the callee only the call outcomes for the classes the target runs as (its ``runs_as``) are read, today's
   narrowing of a call on ``self`` to the object's classes; a read that starts in a def reads every class ``self``
   can be there.
-  A way read in the callee is left out where a place of it there is a statement the constants the call alone hands
-  rule out (today's ``_handed_constants`` / ``_places_in`` / ``_ruled_out_in``): the map's 2.2 ``rules_out`` over
-  the call's one-call route with its TEMPORARY mask R3_PARITY (a parameter bound again skipped, scalars only; the
-  map's Q2 answer: lifted at the measure step);
+  A way read in the callee is left out where no run reaches a place of it in a callee (the measure step, design
+  draft 2): the map's 2.2 ``rules_out`` over the calls the way came through from that callee out to the call, and
+  on outward over each of 2.3's routes from the call, cut where a forwarder's callers are not every one.  It is read
+  again at each call outward.  A call that is no caller (a send) rules nothing out, and a parameter end at it stops
+  ``callers-not-known``;
 - a target of an unpacking (``value_of``'s ``unpacked`` stop, spec v0.27): its value read at its steps, as today's
   ``_returned_at`` reads a return's element.  A display takes its element (``display_element``) one step at a time;
   a name and a call carry the steps on; a parameter ends the way with the steps left on it (B.9's ``steps``), and a
@@ -99,7 +100,16 @@ from typing import Any, Optional, Sequence, Union
 
 import bamboo.codemap.core.handed as shared
 from bamboo.codemap.core.keys import Binding, DefKey, SiteKey, Span, StmtKey
-from bamboo.codemap.core.view import Caller, ValueStop, ViewError
+from bamboo.codemap.core.view import (
+    Caller,
+    Callers,
+    Route,
+    ValueStop,
+    ViewError,
+    forwards,
+    routes,
+)
+from bamboo.codemap.panda.view import route_hops
 from bamboo.querier.entry import (
     ARG_DEFAULT,
     ARG_UNKNOWN,
@@ -201,6 +211,9 @@ class Through:
     #: The call's own site (a CallSite), which :meth:`Origin.route` spells by its first line, as ENTRY spells a
     #: route's call (the auditor's R89): a call inside a statement of several lines is not spelled by *at*'s line.
     site: Any = field(default=None, compare=False)
+    #: The call as 2.1 reads a caller of *callee* (its site, its target's via), the step r3 reads the way's path by;
+    #: None where the call is no caller of *callee* (a send, 2.1), which hands it nothing.
+    caller: Optional[Caller] = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -259,9 +272,13 @@ class Origin:
         self._cycled = False
         self._along: dict[StmtKey, dict[Any, Any]] = {}
         self._calls: dict[Any, dict[Span, Any]] = {}
-        #: 2.2 rules_out's answer per (place, callee, the Caller's site / via / launched, mask): today's memo of the
-        #: call alone's constants, one level up (the auditor's R136 D).
+        #: 2.2 rules_out's answer per (place, the def holding it, each route step's site / via / launched), mask
+        #: FULL alone (the measure step's design draft 2, section 5).  The answer reads the views only.
         self._rules_out: dict[tuple[Any, ...], bool] = {}
+        #: 2.1 callers_of and 2.3 routes per def, and each call's continuations outward (:meth:`_continuations`).
+        self._callers: dict[DefKey, Callers] = {}
+        self._routes: dict[DefKey, list[Route]] = {}
+        self._continued: dict[tuple[Any, ...], list[tuple[Caller, ...]]] = {}
         #: 8.3 bindings_of by scope, and the statement each binding's place is in (8.3 statement_of).
         self._bindings: dict[Any, list[Any]] = {}
         self._statement: dict[Span, StmtKey] = {}
@@ -283,7 +300,7 @@ class Origin:
         reaching *def_* otherwise than by a call or a launch, a send), one more entry, last, with no caller: the stop
         ``callers-not-known`` at *def_*, 2.1's stops in *what* (R94 r2).  A caller no statement holds (8.3
         ``statement_of`` raises) stops ``map-raised`` with the error; the other callers are read."""
-        callers = self.entry.sites.callers_of(def_)
+        callers = self._callers_of(def_)
         found: list[tuple[Optional[SiteKey], Sources]] = []
         for caller in callers.calls:
             site = caller.site
@@ -293,7 +310,7 @@ class Origin:
                 raised = SourceStop(STOP_RAISED, site.site.span, f"ViewError: {error}")
                 found.append((site.site, Sources((), (raised,))))
                 continue
-            last = Through(at, def_, site=site)
+            last = Through(at, def_, site=site, caller=caller)
             ways, stops = self._argument(caller, def_, parameter, at, site.scope, ())
             found.append(
                 (
@@ -521,9 +538,14 @@ class Origin:
         opened = tuple(one for one in call.outcomes if one.open is not None)
         for target in targets:
             callee = target.def_
-            here = Through(at, callee, site=call)
-            # The call as 2.1 / 2.2 / 2.5 read a caller: its site, its target's via, no launch (a call-kind site).
-            caller = Caller(call, target.via, False, opened)
+            # The call as 2.1 / 2.2 / 2.5 read a caller: its site, its target's via, no launch (a call-kind site).  A
+            # call that is no caller of its target (2.1: a send) has none: it hands the callee nothing.
+            caller = (
+                Caller(call, target.via, False, opened)
+                if self._is_caller(call, callee)
+                else None
+            )
+            here = Through(at, callee, site=call, caller=caller)
             if callee.qualname.rsplit(".", 1)[-1] == "__init__":
                 if steps:
                     text = self.stand_in.expr_facts(call.site.span).text
@@ -533,19 +555,20 @@ class Origin:
                 ways.append(SourceWay(End(END_OBJECT, call.site.span), at))
                 continue
             inner_ways, inner_stops = self._returned(callee, target.runs_as, steps)
-            inner_ways = [
-                way
-                for way in inner_ways
-                if not self._ruled_out_in(_places_in(way), caller, callee)
-            ]
+            inner_ways = [way for way in inner_ways if not self._ruled_out(way, here)]
             inner_stops = [
-                stop
-                for stop in inner_stops
-                if not self._ruled_out_in(_places_in(stop), caller, callee)
+                stop for stop in inner_stops if not self._ruled_out(stop, here)
             ]
             stops += [_stop_onto(stop, (here,)) for stop in inner_stops]
             for way in inner_ways:
                 if way.end.kind == END_PARAMETER and way.end.def_ == callee:
+                    if caller is None:
+                        # No caller hands the parameter its value (2.1's stops, as the bind reader stops there).
+                        what = "; ".join(self._callers_of(callee).stops)
+                        stops.append(
+                            SourceStop(STOP_CALLERS, at, what, way.through + (here,))
+                        )
+                        continue
                     handed_ways, handed_stops = self._argument(
                         caller,
                         callee,
@@ -639,29 +662,106 @@ class Origin:
         reason = STOP_EXPRESSION if handed.how == AT_EXPRESSION else STOP_SPREAD
         return [], [SourceStop(reason, at, handed.why)]
 
-    def _ruled_out_in(
-        self, places: Sequence[StmtKey], caller: Caller, callee: DefKey
-    ) -> bool:
-        """Whether a place of *places* is a statement of *callee*'s own that the constants *caller* alone hands rule
-        out (today's ``_at_call`` over ``_places_in`` / ``_ruled_out_in``, ``pathcond.ruled_out_by``): the map's 2.2
-        ``rules_out`` over the one-call route, with the TEMPORARY mask R3_PARITY (today's ``_handed_constants``: a
-        parameter bound again skipped, scalars only), both lifted at the measure step."""
-        mask = shared.R3_PARITY
-        for place in places:
+    def _ruled_out(self, read: Union[SourceWay, SourceStop], here: Through) -> bool:
+        """Whether no run reaches a place *read* passes in a callee, over the calls it came through from that callee out
+        to *here*'s call and on outward (the measure step, design draft 2 section 1, with the auditor's R146 / R150).
+
+        A place in def g is read by the map's 2.2 ``rules_out(place, g, route)``, mask FULL, over each route: the
+        chain from a step into g out to *here*'s call (:func:`_chain`), continued by each of :meth:`_continuations`.
+        It is ruled out where every route of every step into g rules it out: the place is in one of those runs, and
+        a def met twice on a way is not told apart (the auditor's R154).  At a call that is no caller (a send),
+        nothing is ruled out: it hands the callee nothing (draft 2 section 4)."""
+        if here.caller is None:
+            return False
+        steps = read.through + (here,)
+        continuations = self._continuations(here)
+        for place in _places_on_path(read):
             try:
-                if self._scope_of(place) != callee:
-                    continue
+                scope = self._scope_of(place)
             except ViewError:
                 continue
-            site = caller.site.site
-            key = (place, callee, site, caller.via, caller.launched, mask)
-            if key not in self._rules_out:
-                self._rules_out[key] = self.handed.rules_out(
-                    place, callee, (caller,), mask=mask
+            chains = [
+                _chain(steps, index)
+                for index, step in enumerate(steps)
+                if step.callee == scope
+            ]
+            if chains and all(
+                chain is not None
+                and all(
+                    self._rules_out_over(place, scope, chain + more)
+                    for more in continuations
                 )
-            if self._rules_out[key]:
+                for chain in chains
+            ):
                 return True
         return False
+
+    def _rules_out_over(
+        self, place: StmtKey, scope: DefKey, route: tuple[Caller, ...]
+    ) -> bool:
+        """2.2 ``rules_out`` of *place* in *scope* over *route*, mask FULL, read once per (place, scope, each step's
+        site / via / launched) (draft 2 section 5)."""
+        key = (
+            place,
+            scope,
+            tuple((one.site.site, one.via, one.launched) for one in route),
+        )
+        found = self._rules_out.get(key)
+        if found is None:
+            found = self._rules_out[key] = self.handed.rules_out(place, scope, route)
+        return found
+
+    def _continuations(self, here: Through) -> list[tuple[Caller, ...]]:
+        """What continues a path out of *here*'s call (draft 2 sections 1 and 2): each of 2.3's routes into its callee
+        that starts at the call, its calls after the first, cut after the first step (the call itself included) that
+        forwards (2.3 ``forwards``) where the def holding it has callers not every one (2.1 ``complete`` false).  A
+        call no route starts at has one empty continuation."""
+        caller = here.caller
+        assert caller is not None
+        key = (caller.site.site, here.callee)
+        found = self._continued.get(key)
+        if found is None:
+            unique: dict[tuple[Any, ...], tuple[Caller, ...]] = {}
+            for route in self._routes_into(here.callee):
+                if route.calls[0].site.site != caller.site.site:
+                    continue
+                inner: Any = here.callee
+                calls = route.calls
+                for index, step in enumerate(route.calls):
+                    scope = step.site.scope
+                    if (
+                        isinstance(scope, DefKey)
+                        and forwards(self.view, step, inner)
+                        and not self._callers_of(scope).complete
+                    ):
+                        calls = route.calls[: index + 1]
+                        break
+                    inner = scope
+                more = calls[1:]
+                spelled = tuple((one.site.site, one.via, one.launched) for one in more)
+                unique.setdefault(spelled, more)
+            found = self._continued[key] = list(unique.values()) or [()]
+        return found
+
+    def _routes_into(self, def_: DefKey) -> list[Route]:
+        """2.3 ``routes`` into *def_*, capped as ENTRY's (``route_hops``), read once."""
+        found = self._routes.get(def_)
+        if found is None:
+            found = self._routes[def_] = routes(
+                self.view, self.entry.sites, def_, hops=route_hops()
+            )
+        return found
+
+    def _callers_of(self, def_: DefKey) -> Callers:
+        """2.1 ``callers_of`` *def_*, read once."""
+        found = self._callers.get(def_)
+        if found is None:
+            found = self._callers[def_] = self.entry.sites.callers_of(def_)
+        return found
+
+    def _is_caller(self, call: Any, callee: DefKey) -> bool:
+        """Whether 2.1 reads the call site *call* as a caller of *callee*: a call into it, not a send."""
+        return any(one.site.site == call.site for one in self._callers_of(callee).calls)
 
     def _call_at(self, expr: Span, scope: Any) -> Any:
         """The call-kind site of *scope* at exactly *expr*'s span, or None."""
@@ -770,18 +870,40 @@ def _at_steps(text: str, steps: _Steps) -> str:
     return text + "".join(f"[{one}]" for one in steps)
 
 
-def _places_in(read: Union[SourceWay, SourceStop]) -> list[StmtKey]:
-    """Each place *read*, read in a callee, passes in it, as far as it says (today's ``_places_in``): the call on its
-    way it came out of, else where it ends there (a parameter's end has none); and each binding or return of
-    several it came through (*chosen*)."""
-    places: list[StmtKey] = []
-    if read.through:
-        places.append(read.through[-1].at)
-    elif isinstance(read, SourceStop) or read.end.kind != END_PARAMETER:
+def _places_on_path(read: Union[SourceWay, SourceStop]) -> list[StmtKey]:
+    """Each place *read*, read in a callee, passes there (draft 2 section 1, today's ``_places_in`` read along the
+    whole path): each call on its way out (each Through's *at*), where it ends (a parameter's end has none: it is
+    read on at the call), and each binding or return of several it came through (*chosen*)."""
+    places = [one.at for one in read.through]
+    if isinstance(read, SourceStop) or read.end.kind != END_PARAMETER:
         places.append(read.at)
     if isinstance(read, SourceWay):
         places += read.chosen
     return places
+
+
+def _chain(steps: tuple[Through, ...], index: int) -> Optional[tuple[Caller, ...]]:
+    """The calls from *steps*' step *index* out to its last, as 2.2 reads a route (innermost first), or None where
+    there is none to read.  *steps* is the order the value went, not a chain of calls: where the value went into a
+    call's argument and came out again, the calls on that detour are not calls into the def before them.  So from
+    each step the next is the later one whose callee is the def holding the step's call (the auditor's R154).
+    None where that is not one step (a def met again further out), where the chain does not reach the last step,
+    or where a step on it is no caller (a send: draft 2 section 4, a path is not read past it)."""
+    chain = [steps[index]]
+    rest = list(steps[index + 1 :])
+    while rest:
+        holder = chain[-1].site.scope
+        into = [number for number, one in enumerate(rest) if one.callee == holder]
+        if len(into) != 1:
+            break
+        chain.append(rest[into[0]])
+        rest = rest[into[0] + 1 :]
+    if chain[-1] is not steps[-1]:
+        return None
+    callers = tuple(one.caller for one in chain)
+    if any(one is None for one in callers):
+        return None
+    return callers  # type: ignore[return-value]
 
 
 def _onto(
