@@ -441,3 +441,60 @@ def test_callers_of_says_the_calls_into_a_def_and_whether_they_are_every_one(tmp
     ]
     by_send = view.Sites(sent, sites.index).callers_of(_key("fed"))
     assert by_send.calls == () and by_send.stops == ("request", "no-caller")
+
+
+_ROUTES_SOURCE = """\
+def inner(x):
+    return x
+
+def middle(y):
+    return inner(y)
+
+def outer():
+    return middle(3)
+
+def other():
+    return middle(4)
+
+def rebinder(y):
+    y = 2
+    return inner(y)
+
+def l1(v):
+    return inner(v)
+
+def l2(v):
+    return l1(v)
+
+def l3():
+    return l2(5)
+
+def ping(n):
+    return pong(n)
+
+def pong(n):
+    return ping(n)
+"""
+
+
+def test_routes_go_outward_while_a_caller_hands_on_its_own_parameter(tmp_path):
+    """The shared parts' 2.3 (x13_cx/p225/design.md): from each call into a def, outward through the callers of its
+    function while that call hands the def one of the function's own parameters unchanged, up to the hop cap; a
+    parameter bound again is no forward, and a forwarder no caller reaches ends its routes."""
+    sites = _sites_of(tmp_path, _ROUTES_SOURCE)
+    flow = view.FlowView(sites.index)
+
+    def lines(found):
+        return sorted(tuple(one.site.site.span.line for one in route.calls) for route in found)
+
+    assert lines(view.routes(flow, sites, _key("inner"))) == [(5, 8), (5, 11), (15,), (18, 21, 24)]
+    assert lines(view.routes(flow, sites, _key("inner"), hops=2)) == [(5, 8), (5, 11), (15,), (18, 21)]
+    assert lines(view.routes(flow, sites, _key("inner"), hops=1)) == [(5,), (15,), (18,)]
+    # No cap (the bind reader's walk at the parity step only): the same here; a cycle ends where a function would
+    # repeat.  Under the cap a route passes a function again, as today's routes keep such chains.
+    assert lines(view.routes(flow, sites, _key("inner"), hops=None)) == [(5, 8), (5, 11), (15,), (18, 21, 24)]
+    assert lines(view.routes(flow, sites, _key("ping"), hops=None)) == [(30, 27)]
+    assert lines(view.routes(flow, sites, _key("ping"))) == [(30, 27, 30, 27)]
+    by_line = {one.site.site.span.line: one for one in sites.callers_of(_key("inner")).calls}
+    assert view.forwards(flow, by_line[5], _key("inner")) and not view.forwards(flow, by_line[15], _key("inner"))
+    assert view.rebinds(flow, _key("rebinder"), "y") and not view.rebinds(flow, _key("middle"), "y")

@@ -10,6 +10,7 @@ keys.  It is deleted at step 9 (a strict xfail test holds that).
 
 from __future__ import annotations
 
+import ast
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import (
@@ -382,6 +383,79 @@ _WHY = {
     "statement-not-read": reach.HOLE_STATEMENT_NOT_READ,
     "handed-mode-unread": "a callable handed to a corpus function that uses the parameter in no way the map reads",
 }
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    """A route of calls into a definition (the shared parts' 2.3): its calls innermost first -- a caller of the
+    definition, then a caller of that caller's function while the function hands the definition one of its own
+    parameters unchanged, and so on -- as today's ``Calls.routes`` builds it with whole parameters."""
+
+    calls: tuple[Caller, ...]
+
+
+def routes(
+    view: FlowView, sites: Sites, key: DefKey, *, hops: Optional[int] = C.Calls.ROUTE_HOPS
+) -> list[Route]:
+    """Every route of calls into *key* (the shared parts' 2.3; today's ``Calls.routes`` without parts, the querier's
+    ENTRY ``routes``): from each of :meth:`Sites.callers_of`'s calls, outward through the callers of its function
+    while that call hands *key* one of the function's own parameters unchanged (:func:`forwards`), up to *hops* calls
+    (today's ``Calls.ROUTE_HOPS``).  A forwarder no caller reaches ends its routes: its call is the outermost.  Under
+    the cap a route may pass a function again, as today's routes keep such chains (B.8: 65 of lps's 1,164 RunCall
+    chains); *hops* None -- no cap, the bind reader's walk at the parity step only (the auditor's Q376 / Q377) --
+    ends a route where its function would repeat, as the bind reader's ``seen`` does today.  The stops of each step's
+    callers are :meth:`Sites.callers_of`'s, read where a reader needs them."""
+    return _routes(view, sites, key, 0, hops, frozenset({key}))
+
+
+def _routes(
+    view: FlowView, sites: Sites, key: DefKey, depth: int, hops: Optional[int], on_route: frozenset[DefKey]
+) -> list[Route]:
+    found: list[Route] = []
+    for caller in sites.callers_of(key).calls:
+        scope = caller.site.scope
+        if (
+            isinstance(scope, DefKey)
+            and (depth + 1 < hops if hops is not None else scope not in on_route)
+            and forwards(view, caller, key)
+        ):
+            outer = _routes(view, sites, scope, depth + 1, hops, on_route | {scope})
+            if outer:
+                found.extend(Route((caller, *one.calls)) for one in outer)
+                continue
+        found.append(Route((caller,)))
+    return found
+
+
+def forwards(view: FlowView, caller: Caller, key: DefKey) -> bool:
+    """Whether *caller* hands *key* one of its own function's parameters unchanged: an argument that is a bare name of
+    a parameter the function never binds again (today's ``hands_on`` with whole parameters, ENTRY's ``forwards``)."""
+    scope = caller.site.scope
+    if not isinstance(scope, DefKey):
+        return False
+    try:
+        own = {param.name for param in view.params_of(scope)}
+        handed = view.arguments_at(caller.site.site, key, caller.via, launched=caller.launched)
+    except ViewError:
+        return False
+    for arg in handed.values():
+        if arg.how in ("default", "unknown") or arg.expr is None:
+            continue
+        node = view._expr(arg.expr)
+        if isinstance(node, ast.Name) and node.id in own and not rebinds(view, scope, node.id):
+            return True
+    return False
+
+
+def rebinds(view: FlowView, key: DefKey, name: str) -> bool:
+    """Whether *key*'s own scope binds *name* other than as its parameter, or deletes it (today's ``_rebinds``)."""
+    for ref in view.bindings_of(key):
+        if ref.binding.name != name:
+            continue
+        value = view.value_of(ref.binding)
+        if not (isinstance(value, ValueStop) and value.kind == "parameter"):
+            return True
+    return False
+
 
 #: A site's kind -> today's ``ReachCall.how``.
 _HOW = {"call": "call", "handed": "handed", "setattr": reach.HOW_SETATTR, "enter": reach.HOW_WITH,
