@@ -208,6 +208,52 @@ def both():
     b2 = pong(1)
     if a2 or b2:
         pass
+
+
+def wal():
+    if t := const():
+        pass
+
+
+def wal2():
+    t = 1
+    if (t := const()) and t > 1:
+        pass
+
+
+def wal3():
+    uu = 5
+    if t := ident(uu):
+        pass
+
+
+def wal4():
+    t = 4
+    if t := ident(t):
+        pass
+
+
+def wal5():
+    t = 6
+    if t > 0 and (t := const()):
+        pass
+
+
+def wal6(h):
+    t = 0
+    if (h or (t := const())) and t:
+        pass
+
+
+def wal7(t):
+    if (t := const()) and t > 2:
+        pass
+
+
+def wal8(xs):
+    for _ in xs:
+        if (t := const()) is not None and t == 0:
+            pass
 """
 
 
@@ -438,6 +484,107 @@ def test_a_read_does_not_hang_on_the_reads_before_it(origin):
             )
         ],
         [(STOP_CYCLE, "pong")],
+    )
+
+
+def _walrus_ways(origin: Origin, def_name: str, marker: str):
+    line = _line(marker)
+    at = next(
+        ref.key for ref in origin.view.stmts_of(_def(def_name)) if ref.key.line == line
+    )
+    found = origin.sources_of_name("t", at)
+    ways = [
+        (
+            way.end.kind,
+            way.at.line,
+            [int(x.rpartition(":")[2]) for x in origin.route(way)],
+        )
+        for way in found.ways
+    ]
+    return ways, [(stop.reason, stop.what) for stop in found.stops]
+
+
+def test_a_name_its_test_binds_by_walrus_is_read_at_the_walrus(origin):
+    # if t := const(): values_along at the if holds no t; the := is the binding the
+    # test reads (B.9's In; the auditor's R119 2, a (c1); today's _walrus_before).
+    assert _walrus_ways(origin, "wal", "    if t := const():") == (
+        [(END_CONSTANT, _line("return 3"), [_line("    if t := const():")])],
+        [],
+    )
+
+
+def test_a_walrus_in_the_test_is_read_not_the_binding_before_the_statement(origin):
+    # t = 1 reaches the if's start; the test reads the := (and t > 1 after it).
+    marker = "    if (t := const()) and t > 1:"
+    assert _walrus_ways(origin, "wal2", marker) == (
+        [(END_CONSTANT, _line("return 3"), [_line(marker)])],
+        [],
+    )
+
+
+def test_a_walrus_value_reads_its_names_at_its_statement(origin):
+    # The value is read in the if, not at the := itself (no statement there): the
+    # argument uu reads what reaches the if, the 5.
+    marker = "    if t := ident(uu):"
+    assert _walrus_ways(origin, "wal3", marker) == (
+        [(END_CONSTANT, _line("    uu = 5"), [_line(marker)])],
+        [],
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="R124 3 residue: a load in the :='s own value keeps the earlier binding"
+    " beside the :=, which reads it again (cycle); 0 on the pins s / d / j",
+)
+def test_a_load_in_the_walrus_value_reads_the_binding_before_it(origin):
+    marker = "    if t := ident(t):"
+    assert _walrus_ways(origin, "wal4", marker) == (
+        [(END_CONSTANT, _line("    t = 4"), [_line(marker)])],
+        [],
+    )
+
+
+def test_a_load_before_the_walrus_in_its_statement_keeps_both_ways(origin):
+    # t > 0 reads t = 6 (bindings_of keeps its read in the if); the record cannot say
+    # which load it means, so both ways: a superset (the auditor's R126).
+    marker = "    if t > 0 and (t := const()):"
+    assert _walrus_ways(origin, "wal5", marker) == (
+        [
+            (END_CONSTANT, _line("return 3"), [_line(marker)]),
+            (END_CONSTANT, _line("    t = 6"), []),
+        ],
+        [],
+    )
+
+
+def test_a_walrus_that_may_not_run_first_keeps_the_binding_before(origin):
+    # With h true the := does not run, so the later t may be the 0 (R126).
+    marker = "    if (h or (t := const())) and t:"
+    assert _walrus_ways(origin, "wal6", marker) == (
+        [
+            (END_CONSTANT, _line("return 3"), [_line(marker)]),
+            (END_CONSTANT, _line("    t = 0"), []),
+        ],
+        [],
+    )
+
+
+def test_a_walrus_in_a_loop_is_read_once(origin):
+    # The last turn's := reaches the if's start too; it is the same binding, read once.
+    marker = "        if (t := const()) is not None and t == 0:"
+    assert _walrus_ways(origin, "wal8", marker) == (
+        [(END_CONSTANT, _line("return 3"), [_line(marker)])],
+        [],
+    )
+
+
+def test_a_walrus_certain_to_run_first_replaces_the_parameter(origin):
+    # The := runs before the later t, so the parameter t reaches no read in the if.
+    marker = "    if (t := const()) and t > 2:"
+    assert _walrus_ways(origin, "wal7", marker) == (
+        [(END_CONSTANT, _line("return 3"), [_line(marker)])],
+        [],
     )
 
 

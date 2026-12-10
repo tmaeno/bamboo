@@ -28,7 +28,19 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
 :class:`Sources` of :class:`SourceWay` and :class:`SourceStop`, followed as today's ``panda/heldfrom.py`` ``_call`` /
 ``_at_call`` / ``_returned`` follow a call's return:
 
-- a name: each write reaching the read (``values_along`` with no arm), several of them each on ``chosen``;
+- a name: each write reaching the read (``values_along`` with no arm), several of them each on ``chosen``.  A
+  name the statement itself binds by ``:=`` in its own expressions (``if t := f():``, ``(n := f()) and n > 1``) is
+  read at that binding too (8.3 ``bindings_of``, its value by ``value_of``, read in the statement):
+  ``values_along`` at the statement holds what holds when it starts (spec 7.2), and the ``:=`` is a binding
+  reaching a test's read (B.9's In, "a name a test reads"; today's ``_walrus_before``; the auditor's R119 2, a
+  (c1) against B.9).  A write reaching the statement stays beside the ``:=`` only where ``bindings_of`` still has
+  it read inside the statement: a ``:=`` certain to run before each later load there leaves it no read, one that
+  may not run first (``(h or (n := g())) and n``) keeps it (the auditor's R126; the map's 1ba38ff3).  The
+  statement's reads are not placed here (a record carries its test's line, not its read's place), so the name is
+  read for every load of it in the statement: a load before the ``:=`` (``n > 0 and (n := g())``) keeps the
+  earlier write beside the ``:=``, a superset; a load in the ``:=``'s own value that the reading reaches
+  (``n := f(n)``) keeps it too, beside a ``cycle`` stop; 0 of either on the pins s / d / j (the auditor's R124 3:
+  every load of a ``:=``'s name in its own statement, by evaluation order);
 - a constant (``expr_facts``): an end; a display: an end, the display whole; a parameter of the def: an end;
 - a call placed at corpus targets (2.3 ``calls_from``, the site at the expression's span): for each target, each of
   its returns (11.3 ``returns_of``; a bare ``return`` the constant None, as today's ``calls.returns``), read in the
@@ -88,6 +100,7 @@ from bamboo.querier.entry import (
     SITE_CALL,
     STOP_PARAMETER,
     Entry,
+    _holds,
 )
 
 #: RunHanded.how, the record's spelling (codemap models' HANDED_*)
@@ -236,6 +249,9 @@ class Origin:
         self._along: dict[StmtKey, dict[Any, Any]] = {}
         self._calls: dict[Any, dict[Span, Any]] = {}
         self._handed: dict[tuple[Any, DefKey, str], Any] = {}
+        #: 8.3 bindings_of by scope, and the statement each binding's place is in (8.3 statement_of).
+        self._bindings: dict[Any, list[Any]] = {}
+        self._statement: dict[Span, StmtKey] = {}
 
     # --- 7.5: the return half of sources ----------------------------------------------------------------------
 
@@ -333,19 +349,34 @@ class Origin:
         """Each write of *name* reaching *at* (values_along with no arm), read on at *steps*.  A target of an
         unpacking is read as its element: value_of's value at value_of's steps, then *steps* (spec v0.27); a starred
         one (no steps) stops ``unpacked``.  A parameter ends a way with the steps left on it, read on in the caller
-        by what the call hands it (B.9's steps)."""
+        by what the call hands it (B.9's steps).  A name *at* binds by ``:=`` in its own expressions is read there
+        too (:meth:`_walrus`), and a write reaching *at* is kept beside it only where it is still read inside *at*
+        (:meth:`_read_in`) and is not one of those ``:=`` itself (in a loop, the last turn's binding reaches the
+        statement's start); all of them, where several, each on ``chosen``."""
+        walrus = self._walrus(name, at, scope)
         try:
             along = self._along.get(at)
             if along is None:
                 along = self._along[at] = self.view.values_along([], at)
         except ViewError as error:
-            return [], [SourceStop(STOP_UNREACHED, at, f"{name}: {error}")]
+            if not walrus:
+                return [], [SourceStop(STOP_UNREACHED, at, f"{name}: {error}")]
+            along = {}
         reached = along.get(name) or []
-        if not reached:
+        if walrus:
+            own = [binding for binding, _said in walrus]
+            reached = [
+                one
+                for one in reached
+                if one.write not in own and self._read_in(one.write, at, scope)
+            ]
+        elif not reached:
             return [], [SourceStop(STOP_UNREACHED, at, name)]
-        several = len(reached) > 1
+        several = len(reached) + len(walrus) > 1
         ways: list[SourceWay] = []
         stops: list[SourceStop] = []
+        if walrus:
+            ways, stops = self._walrus_read(walrus, at, scope, classes, steps, several)
         for one in reached:
             write = one.write.stmt if hasattr(one.write, "stmt") else one.write
             chosen = (write,) if several else ()
@@ -369,6 +400,71 @@ class Origin:
                 ways += [_onto(way, chosen, ()) for way in inner_ways]
                 stops += inner_stops
         return ways, stops
+
+    def _walrus_read(
+        self,
+        walrus: list[tuple[Binding, Span]],
+        at: StmtKey,
+        scope: Any,
+        classes: _Classes,
+        steps: _Steps,
+        several: bool,
+    ) -> _Read:
+        """The ways of the ``:=`` bindings *walrus* (:meth:`_walrus`) in the statement *at*: each value read in *at*,
+        at *steps* -- a name it loads read as any name read at *at*, not at the ``:=``'s own place, which is no
+        statement --, each on ``chosen`` where there are *several* ways in."""
+        ways: list[SourceWay] = []
+        stops: list[SourceStop] = []
+        for binding, said in walrus:
+            inner_ways, inner_stops = self._value(said, at, scope, classes, steps)
+            chosen = (binding.stmt,) if several else ()
+            ways += [_onto(way, chosen, ()) for way in inner_ways]
+            stops += inner_stops
+        return ways, stops
+
+    def _walrus(self, name: str, at: StmtKey, scope: Any) -> list[tuple[Binding, Span]]:
+        """The ``:=`` bindings of *name* in the statement *at*'s own expressions, each with its value: a binding of
+        *scope* (8.3 ``bindings_of``) placed inside *at* whose innermost statement is *at* itself (8.3
+        ``statement_of``; not a statement of *at*'s body), and whose ``value_of`` is an expression -- a ``for`` or
+        ``with`` target's is a stop, and a target bound by *at* as a whole has *at*'s own place."""
+        found: list[tuple[Binding, Span]] = []
+        for ref in self._held(scope):
+            binding = ref.binding
+            place = binding.stmt
+            if binding.name != name or place == at or not _holds(at, place):
+                continue
+            if self._statement_at(place) != at:
+                continue
+            value = self.view.value_of(binding)
+            if isinstance(value, ValueStop):
+                continue
+            found.append((binding, value))
+        return found
+
+    def _read_in(self, write: Any, at: StmtKey, scope: Any) -> bool:
+        """Whether *write*, reaching the statement *at*, is still read inside *at*'s own expressions beside a ``:=``
+        there (8.3 ``bindings_of``'s reads, whose innermost statement is *at*): a ``:=`` certain to run before each
+        later load leaves it none.  A write that is no binding of *scope* is kept."""
+        if not isinstance(write, Binding):
+            return True
+        for ref in self._held(scope):
+            if ref.binding == write:
+                return any(self._statement_at(read) == at for read in ref.reads)
+        return True
+
+    def _held(self, scope: Any) -> list[Any]:
+        """8.3 ``bindings_of`` of *scope*, read once."""
+        held = self._bindings.get(scope)
+        if held is None:
+            held = self._bindings[scope] = self.view.bindings_of(scope)
+        return held
+
+    def _statement_at(self, place: Span) -> StmtKey:
+        """8.3 ``statement_of`` of *place*, read once."""
+        statement = self._statement.get(place)
+        if statement is None:
+            statement = self._statement[place] = self.view.statement_of(place)
+        return statement
 
     def _called(
         self, call: Any, at: StmtKey, scope: Any, classes: _Classes, steps: _Steps = ()
