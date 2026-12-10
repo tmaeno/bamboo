@@ -127,11 +127,18 @@ class Handed:
         mask: Mask = FULL,
     ) -> bool:
         """Whether the constants *route* hands *def_*, for the parameters *place*'s tests read (or *names*), rule
-        *place* out.  *names*: the bind reader's r1 asks with the read's own parameter only, as today's values.handed
-        does (the auditor's Q380); every reader asks with the tested parameters after the measure step."""
+        *place* out: :meth:`handed_constants` read by :meth:`ruled_out_by`.  *names*: the bind reader's r1 asks with
+        the read's own parameter only, as today's values.handed does (the auditor's Q380); every reader asks with the
+        tested parameters after the measure step."""
         if names is None:
             names = self.stand_ins.params_tested(place, def_)
-        constants = self.handed_constants(def_, names, route, at=place, mask=mask)
+        return self.ruled_out_by(place, def_, self.handed_constants(def_, names, route, at=place, mask=mask))
+
+    def ruled_out_by(self, place: StmtKey, def_: DefKey, constants: Mapping[str, object]) -> bool:
+        """Whether *constants* -- a route's, as :meth:`handed_constants` gathers them -- rule *place* out: the rule's
+        one line, for a reader that has gathered them already for its values (ORIGIN's run_calls), so a route is
+        gathered once (the auditor's Q385: a split, not a kwarg, so no call carries a route and constants that
+        disagree).  None decide nothing."""
         return bool(constants) and bool(self.stand_ins.ruled_out(place, def_, constants))
 
     def handed_constants(

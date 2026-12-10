@@ -97,6 +97,22 @@ def test_names_narrow_the_parameters_a_rule_out_asks_with(tmp_path):
     assert not handed.rules_out(place, target, route_b, names=["absent"])
 
 
+def test_rules_out_is_ruled_out_by_over_the_gathered_constants(tmp_path):
+    """The auditor's Q385: rules_out is handed_constants read by ruled_out_by, so a reader that gathered a route's
+    constants for its values asks ruled_out_by with them and gets rules_out's answer, route by route and mask by
+    mask; no constants decide nothing."""
+    flow, sites, handed = _setup(tmp_path)
+    target, place = _key("target"), _at(flow, _key("target"), 3)
+    route_a, route_b = _route(flow, sites, target, (7, 10)), _route(flow, sites, target, (7, 13))
+    names = ValueStandIns(flow).params_tested(place, target)
+    for route in (route_a, route_b, route_b[:1]):
+        for mask in (handed_mod.FULL, handed_mod.R1_PARITY, handed_mod.R3_PARITY):
+            gathered = handed.handed_constants(target, names, route, at=place, mask=mask)
+            assert handed.rules_out(place, target, route, mask=mask) == handed.ruled_out_by(place, target, gathered)
+    assert handed.ruled_out_by(place, target, {"mode": "b"}) and not handed.ruled_out_by(place, target, {"mode": "a"})
+    assert not handed.ruled_out_by(place, target, {})
+
+
 def test_a_binding_again_and_a_display_under_each_mask(tmp_path):
     """The full gathering reads a parameter bound again through the one binding the route leaves (bound_on_route) and
     a display as its shape; the TEMPORARY parity masks keep each reader's set of today: r3 skips the binding again
