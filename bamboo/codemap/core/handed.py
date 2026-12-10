@@ -129,6 +129,11 @@ def _settled(value: object) -> bool:
 _IF = "If"
 
 
+def _reaches(caller: Caller, def_: DefKey) -> bool:
+    """Whether *caller*'s site has a target at *def_* (in any of its outcomes): the call runs *def_*."""
+    return any(target.def_ == def_ for outcome in caller.site.outcomes for target in outcome.targets)
+
+
 class Handed:
     """The gathering and the rule over one :class:`FlowView`, with the reader's stand-ins."""
 
@@ -270,6 +275,8 @@ class Handed:
         argument, read in the caller at the call's statement; a default only where it is a constant; else a stop.
         Each reader finds its parameter ends its own way and reads the expression its own way: this is the one step
         they share, where a callee's return reaches one of its parameters, directly or not."""
+        if not _reaches(caller, callee):
+            return HandedAt("spread", why=f"{parameter}: the call does not reach {callee.qualname}", steps=steps)
         try:
             arg = self.view.arguments_at(caller.site.site, callee, caller.via, launched=caller.launched).get(parameter)
         except ViewError as error:
@@ -286,7 +293,12 @@ class Handed:
 
     def arguments(self, caller: Caller, def_: DefKey) -> dict[str, Arg]:
         """What *caller* hands *def_*'s parameters (11.3 ``arguments_at``, by the caller's *via*, as a launch where it
-        is one); none where the views cannot bind the call."""
+        is one); none where the views cannot bind the call, or where the call does not reach *def_*: arguments_at
+        binds any call against the def it is given, so a route step that is no call into the def before it would read
+        another call's arguments (the querier's detour, R154; the auditor's Q403) -- fail closed, so constant reads
+        UNSET there."""
+        if not _reaches(caller, def_):
+            return {}
         try:
             return self.view.arguments_at(caller.site.site, def_, caller.via, launched=caller.launched)
         except ViewError:

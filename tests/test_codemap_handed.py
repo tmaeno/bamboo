@@ -368,3 +368,46 @@ def test_a_tuple_displays_shape_still_decides_and_a_list_read_for_a_rebinding_is
     path = (inner_call, outer_call)
     assert handed.handed_constants(inner, ["level"], path, at=inner_place) == {}
     assert not handed.rules_out(inner_place, inner, path)
+
+
+_DETOUR_SOURCE = """\
+def hdet(flag):
+    if flag:
+        return 31
+    return 32
+
+def kdet(on, v):
+    return v
+
+def gdet(v):
+    return kdet(True, v)
+
+def cdet(flag):
+    return gdet(hdet(flag))
+
+def outer_c():
+    return cdet(True)
+"""
+
+
+def test_a_route_step_that_is_no_call_into_the_def_before_it_hands_nothing(tmp_path):
+    """The auditor's Q403 (the querier's detour, R154): in ``gdet(hdet(flag))``, the value comes back out of hdet's
+    call into gdet's argument; a route that takes hdet's call as the step into gdet is no call chain.  Bound against
+    gdet anyway, hdet's call would hand gdet's ``v`` the name ``flag``, and outer_c's ``True`` would stand for kdet's
+    ``v`` -- which is hdet's 31 or 32.  The step does not reach gdet, so nothing is read there: UNSET; and argument_for
+    stops.  The real chain (kdet's call, gdet's call, cdet's call) reads ``hdet(flag)``, no constant, as before."""
+    flow, sites, handed = _setup(tmp_path, _DETOUR_SOURCE)
+
+    def call_in(callee: str, scope: str):
+        (one,) = [c for c in sites.callers_of(_key(callee)).calls if c.site.scope == _key(scope)]
+        return one
+
+    kdet_call, gdet_call = call_in("kdet", "gdet"), call_in("gdet", "cdet")
+    hdet_call, cdet_call = call_in("hdet", "cdet"), call_in("cdet", "outer_c")
+    detour = (kdet_call, hdet_call, cdet_call)
+    assert handed.constant("v", _key("kdet"), detour) is handed_mod.UNSET
+    assert handed.arguments(hdet_call, _key("gdet")) == {}
+    assert handed.argument_for(hdet_call, _key("gdet"), "v").how == "spread"
+    chain = (kdet_call, gdet_call, cdet_call)
+    assert handed.constant("v", _key("kdet"), chain) is handed_mod.UNSET
+    assert handed.constant("on", _key("kdet"), chain) is True
