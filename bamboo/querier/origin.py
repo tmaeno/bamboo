@@ -35,9 +35,13 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
   callee; the call goes on ``through`` (B.9's ``{at, kind, callee}``, ``at`` the call's statement), and a return that
   is one of several on ``chosen``.  A way ending at the callee's own parameter is read on in the caller: what the
   call hands it (``arguments_at``); a spread or nothing said stops (today's ``handed_spread``); a default left is
-  read in the callee where it is a constant.  A class built (a target ``__init__``) ends as the object.  In the
-  callee only the call outcomes for the classes the target runs as (its ``runs_as``) are read, today's narrowing of
-  a call on ``self`` to the object's classes; a read that starts in a def reads every class ``self`` can be there.
+  read in the callee where it is a constant.  A class built (a target ``__init__``) ends as the object, the
+  construction not on ``through``: it is the end, not a call between the end and the read.  A call not placed, or
+  open, stops ``open`` with the map's reason; one closed by a rule with no target stops ``closed`` with the rule;
+  one the map raised on stops ``map-raised`` with the error (B.8's "map raised", a map defect).
+  In the callee only the call outcomes for the classes the target runs as (its ``runs_as``) are read, today's
+  narrowing of a call on ``self`` to the object's classes; a read that starts in a def reads every class ``self``
+  can be there.
   A way read in the callee is left out where a place of it there is a statement the constants the call alone hands
   rule out (today's ``_handed_constants`` / ``_places_in`` / ``_ruled_out_in``, the map's ``ruled_out``);
 - a target of an unpacking (``value_of``'s ``unpacked`` stop, spec v0.27): its value read at its steps, as today's
@@ -106,11 +110,15 @@ END_PARAMETER = "parameter"
 END_OBJECT = "object"
 #: Through.kind (B.9)
 CORPUS_CALL = "corpus-call"
-#: SourceStop.reason: a callee already being read on the way; a call placed nowhere (each open reason beside);
-#: a parameter a spread fills or nothing fills (today's handed_spread); an expression 7.5 does not follow (its text in
-#: *what*); a name no write reaches; a binding value_of gives no value for (its ValueStop kind, ``unpacked`` among them)
+#: SourceStop.reason: a callee already being read on the way; a call placed nowhere (each open reason beside); a
+#: call closed by a rule with no target (the rule beside: the map's reason, 7.5 draft 3 section 3); a call the map
+#: raised on (B.8's "map raised", a map defect: the error's name beside); a parameter a spread fills or nothing
+#: fills (today's handed_spread); an expression 7.5 does not follow (its text in *what*); a name no write reaches;
+#: a binding value_of gives no value for (its ValueStop kind, ``unpacked`` among them)
 STOP_CYCLE = "cycle"
 STOP_OPEN = "open"
+STOP_CLOSED = "closed"
+STOP_RAISED = "map-raised"
 STOP_SPREAD = "handed_spread"
 STOP_EXPRESSION = "expression"
 STOP_UNREACHED = "name-unreached"
@@ -183,7 +191,7 @@ class SourceWay:
 @dataclass(frozen=True)
 class SourceStop:
     """A way not followed to its end: *reason*, *at* where it stopped, *what* (an expression's text, a name, an open
-    reason), and the calls it came through so far."""
+    reason, a closed rule, the error the map raised), and the calls it came through so far."""
 
     reason: str
     at: Span
@@ -353,7 +361,11 @@ class Origin:
         ]
         targets = [target for outcome in outcomes for target in outcome.targets]
         for outcome in outcomes:
-            if outcome.open is not None or not outcome.targets:
+            if outcome.raised is not None:
+                stops.append(SourceStop(STOP_RAISED, at, outcome.raised))
+            elif outcome.closed is not None and not outcome.targets:
+                stops.append(SourceStop(STOP_CLOSED, at, outcome.closed.rule))
+            elif outcome.open is not None or not outcome.targets:
                 stops.append(
                     SourceStop(STOP_OPEN, at, outcome.open or outcome.placing or "")
                 )
@@ -363,11 +375,10 @@ class Origin:
             if callee.qualname.rsplit(".", 1)[-1] == "__init__":
                 if steps:
                     text = self.stand_in.expr_facts(call.site.span).text
-                    stops.append(
-                        SourceStop(STOP_UNPACKED, at, _at_steps(text, steps), (here,))
-                    )
+                    stops.append(SourceStop(STOP_UNPACKED, at, _at_steps(text, steps)))
                     continue
-                ways.append(SourceWay(End(END_OBJECT, call.site.span), at, (), (here,)))
+                # The construction is the way's end, not a call between the end and the read (B.9's through).
+                ways.append(SourceWay(End(END_OBJECT, call.site.span), at))
                 continue
             inner_ways, inner_stops = self._returned(callee, target.runs_as, steps)
             inner_ways = [
