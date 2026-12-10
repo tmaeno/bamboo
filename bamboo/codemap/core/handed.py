@@ -114,6 +114,12 @@ class Handed:
         self.view = view
         self.stand_ins = stand_ins
         self._types: dict[DefKey, dict[Span, str]] = {}
+        #: Each def's bindings by name, bindings_of read once per def (the auditor's Q388): a FlowView does not
+        #: change under its readers, so the answer depends on the view alone.
+        self._by_name: dict[DefKey, dict[str, list[Binding]]] = {}
+        #: again's answer per (def, name), filled on the name's first ask (the auditor's Q389: value_of may raise, so
+        #: the parameter test runs only on the asked name's bindings, as before).
+        self._again: dict[tuple[DefKey, str], list[Binding]] = {}
 
     # --- the rule -----------------------------------------------------------------------------------------------
 
@@ -267,15 +273,26 @@ class Handed:
         return {param.name for param in self.view.params_of(def_)}
 
     def again(self, def_: DefKey, name: str) -> list[Binding]:
-        """The bindings of *name* in *def_*'s own scope but the parameter's own (a ``del`` among them)."""
-        found = []
-        for ref in self.view.bindings_of(def_):
-            if ref.binding.name != name:
-                continue
-            value = self.view.value_of(ref.binding)
-            if not (isinstance(value, ValueStop) and value.kind == "parameter"):
-                found.append(ref.binding)
-        return found
+        """The bindings of *name* in *def_*'s own scope but the parameter's own (a ``del`` among them), in
+        bindings_of's order; a fresh list each time.  bindings_of is read once per def and the answer kept per name
+        (the auditor's Q388); the parameter test reads value_of on the asked name's bindings only, on its first ask,
+        so a binding of another name that value_of cannot read raises nothing here, and one of this name raises on
+        every ask, as before (Q389)."""
+        found = self._again.get((def_, name))
+        if found is None:
+            by_name = self._by_name.get(def_)
+            if by_name is None:
+                by_name = {}
+                for ref in self.view.bindings_of(def_):
+                    by_name.setdefault(ref.binding.name, []).append(ref.binding)
+                self._by_name[def_] = by_name
+            found = []
+            for binding in by_name.get(name, ()):
+                value = self.view.value_of(binding)
+                if not (isinstance(value, ValueStop) and value.kind == "parameter"):
+                    found.append(binding)
+            self._again[(def_, name)] = found
+        return list(found)
 
     def default(self, def_: DefKey, name: str) -> Optional[Span]:
         return next((param.default for param in self.view.params_of(def_) if param.name == name), None)

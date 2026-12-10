@@ -3,13 +3,17 @@ out -- the shared parts' 2.2 (x13_cx/p225/design.md draft 3), with the temporary
 
 from __future__ import annotations
 
+import collections
 import textwrap
 from pathlib import Path
+
+import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import handed as handed_mod
 from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.flowview import ValueStop, ViewError
 from bamboo.codemap.core.keys import DefKey, Module
 from bamboo.codemap.panda.standin_values import ValueStandIns
 from tests.codemap_roots import FIXTURE, fixture_roots
@@ -111,6 +115,66 @@ def test_rules_out_is_ruled_out_by_over_the_gathered_constants(tmp_path):
             assert handed.rules_out(place, target, route, mask=mask) == handed.ruled_out_by(place, target, gathered)
     assert handed.ruled_out_by(place, target, {"mode": "b"}) and not handed.ruled_out_by(place, target, {"mode": "a"})
     assert not handed.ruled_out_by(place, target, {})
+
+
+class _Viewed:
+    """A FlowView seen through: it counts bindings_of's reads per scope, and value_of raises for the bindings of the
+    name *raising* (as value_of does for a binding it cannot read)."""
+
+    def __init__(self, flow: view.FlowView, raising: str = "") -> None:
+        self.flow, self.raising = flow, raising
+        self.bindings_read: collections.Counter = collections.Counter()
+
+    def bindings_of(self, scope):
+        self.bindings_read[scope] += 1
+        return self.flow.bindings_of(scope)
+
+    def value_of(self, binding):
+        if binding.name == self.raising:
+            raise ViewError(f"no binding of {binding.name!r}")
+        return self.flow.value_of(binding)
+
+    def __getattr__(self, name):
+        return getattr(self.flow, name)
+
+
+def _again_before(flow: view.FlowView, def_: DefKey, name: str) -> list:
+    """again's reading before the index: the def's bindings_of, filtered by name, the parameter's own left out."""
+    found = []
+    for ref in flow.bindings_of(def_):
+        if ref.binding.name == name:
+            value = flow.value_of(ref.binding)
+            if not (isinstance(value, ValueStop) and value.kind == "parameter"):
+                found.append(ref.binding)
+    return found
+
+
+def test_again_reads_each_defs_bindings_once_and_answers_as_before(tmp_path):
+    """The auditor's Q388: again reads bindings_of once per def, whatever names are asked and how often, and answers
+    as before -- ``mode = "c"`` binds target2's mode again, its parameter and the others' names do not -- with a fresh
+    list each time."""
+    flow, _sites, _handed = _setup(tmp_path)
+    counting = _Viewed(flow)
+    handed = handed_mod.Handed(counting, ValueStandIns(flow))  # type: ignore[arg-type]
+    asks = [(_key("target2"), "mode"), (_key("target2"), "x"), (_key("target2"), "read"), (_key("target"), "mode")]
+    for def_, name in asks * 2:
+        assert handed.again(def_, name) == _again_before(flow, def_, name)
+    assert len(handed.again(_key("target2"), "mode")) == 1 and handed.again(_key("target"), "mode") == []
+    assert counting.bindings_read == {_key("target2"): 1, _key("target"): 1}
+    handed.again(_key("target2"), "mode").clear()
+    assert len(handed.again(_key("target2"), "mode")) == 1
+
+
+def test_again_reads_value_of_on_the_asked_names_bindings_only(tmp_path):
+    """The auditor's Q389: value_of may raise, so the parameter test runs on the asked name's bindings only -- a
+    binding of another name it cannot read raises nothing on this ask, and one of the asked name raises on every ask,
+    as before the index."""
+    flow, _sites, _handed = _setup(tmp_path)
+    handed = handed_mod.Handed(_Viewed(flow, raising="read"), ValueStandIns(flow))  # type: ignore[arg-type]
+    assert [one.name for one in handed.again(_key("target2"), "mode")] == ["mode"]
+    for _ in range(2):
+        with pytest.raises(ViewError):
+            handed.again(_key("target2"), "read")
 
 
 def test_a_binding_again_and_a_display_under_each_mask(tmp_path):
