@@ -18,17 +18,16 @@ import ast
 import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence, Union
 
-from bamboo.codemap.core.calls import RULE_LAUNCHED
-from bamboo.codemap.core.callsites import CallSite, Target
+from bamboo.codemap.core.callsites import CallSite
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import (
-    UNSET,
     ArmsInconsistent,
     FlowView,
     Reached,
     ValueStop,
     ViewError,
 )
+from bamboo.codemap.core.handed import R1_PARITY, Handed
 from bamboo.codemap.core.keys import (
     ArmKey,
     Binding,
@@ -38,7 +37,7 @@ from bamboo.codemap.core.keys import (
     Span,
     StmtKey,
 )
-from bamboo.codemap.core.view import Sites
+from bamboo.codemap.core.view import Caller, Callers
 from bamboo.codemap.panda.standin_sql import Listed
 from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql.statement import Piece, Statement, TextSpan, read_statement
@@ -69,8 +68,10 @@ def _arms(view: FlowView, via: Iterable[StmtKey]) -> list[ArmKey]:
     return list(found)
 
 
-#: A read of a parameter: where it is read, its function, and its name -- the ruled_out stand-in's question.
-_Guard = tuple[Span, DefKey, str]
+#: A read of a parameter: where it is read, its function, its name, and the walk's own chain of calls from that
+#: function outward so far, innermost first (the route the shared parts' 2.2 rules it out along; the auditor's Q372 /
+#: Q380: r1 passes its own walk's chain, not 2.3's routes).
+_Guard = tuple[Span, DefKey, str, tuple[Caller, ...]]
 
 
 class _Handed:
@@ -84,43 +85,38 @@ class BindReader:
     """What fills a bind of a statement one call runs, read over the rebuilt views, the evaluation stand-in valuing
     what they end at (Q4; the auditor's Q304 boundary).
 
-    *settle*: the stand-in -- ``(expression, the function holding it) -> [values.Handed]``.  *callers*: every call
-    into a definition, from the CallSite records.  The answer is the values, or ``None`` where one way in is not
-    known (today's ``known``: the rest would read as every value)."""
+    *settle*: the stand-in -- ``(expression, the function holding it) -> [values.Handed]``.  *callers*: the calls
+    into a definition and whether they are every one (``Sites.callers_of``, the shared parts' 2.1).  *handed*: the
+    constants a route hands and what they rule out (the shared parts' 2.2), read with the TEMPORARY
+    ``R1_PARITY`` mask until the measure step.  The answer is the values, or ``None`` where one way in is not known
+    (today's ``known``: the rest would read as every value)."""
 
     def __init__(
         self,
         view: FlowView,
         settle: Callable[[ast.expr, ast.AST], list[Any]],
-        callers: Callable[[DefKey], Sequence[SiteKey]],
+        callers: Callable[[DefKey], Callers],
         in_lists: Callable[[Span], dict[str, Listed]],
-        ruled_out: Optional[Callable[[Span, DefKey, dict[str, object]], bool]] = None,
+        handed: Optional[Handed] = None,
         element: Optional[Callable[[Span, tuple[object, ...]], Optional[Span]]] = None,
         callees: Optional[Callable[[SiteKey], Optional[Sequence[DefKey]]]] = None,
-        target_of: Optional[Callable[[SiteKey, DefKey], Optional[Target]]] = None,
-        missed: Optional[Callable[[DefKey], bool]] = None,
     ) -> None:
         self.view = view
         self.settle = settle
+        #: The calls into a definition and whether they are every one: ``Sites.callers_of`` (the shared parts' 2.1).
         self.callers = callers
         #: The IN-list placeholders panda hands in (today's sql.in_lists: the bind a helper call makes and the list
         #: expression filling it, by its Span), for the function holding a call (by the call's statement).
         self.in_lists = in_lists
-        #: Whether a function never runs a statement when its parameters hold given constants: the ``ruled_out``
-        #: stand-in (today's pathcond.ruled_out_by; panda.standin_values).
-        self.ruled_out = ruled_out
+        #: The constants a route of calls hands and the statements they rule out (core.handed, the shared parts'
+        #: 2.2); None reads no rule-out.
+        self.handed = handed
         #: The element of a display that an unpacked target's steps name: the display_shape stand-in's
         #: ``display_element`` (spec v0.27; panda.standin_values).
         self.element = element
         #: The definitions a call runs where the CallSite records place every way it goes; None or empty where they
         #: do not (a call into the outside, one not placed).
         self.callees = callees
-        #: The target a caller's site reaches a definition by (its via and its rule), from the CallSite records:
-        #: arguments_at binds by its via, and a handed site whose rule is ``python:launched`` is a launch.
-        self.target_of = target_of
-        #: Whether a call spelled with a definition's name may reach it unplaced (today's ``Calls.missed``): its
-        #: placed callers are then not every caller.
-        self.missed = missed
         self._through_parameter = False
         #: values_along at a statement along given arms, and the statement holding a span: each read once (a run's
         #: binds and conditions entries, and every walk through a parameter, ask them again).
@@ -359,11 +355,13 @@ class BindReader:
         """values_along with no arm forced at *statement*."""
         return self._values_along([], statement)
 
-    def _rules_out(self, guards: Sequence[_Guard], constant: object) -> bool:
-        """Whether a call handing *constant* -- by its argument or its default -- never runs any read *guards* name:
-        the read itself, and each read further in that the parameter is handed on to as it is."""
-        return self.ruled_out is not None and any(
-            self.ruled_out(read, def_, {name: constant}) for read, def_, name in guards
+    def _rules_out(self, guards: Sequence[_Guard], caller: Caller) -> bool:
+        """Whether *caller* never runs any read *guards* name -- the read itself, and each read further in that the
+        parameter is handed on to as it is --: each read's constants along its chain out to *caller*, for its own
+        parameter only, decide a test against it (the shared parts' 2.2 under the TEMPORARY ``R1_PARITY`` mask)."""
+        return self.handed is not None and any(
+            self.handed.rules_out(read, def_, (*chain, caller), names=[name], mask=R1_PARITY)
+            for read, def_, name, chain in guards
         )
 
     def _values_along(self, arms: Sequence[ArmKey], at: StmtKey) -> dict:
@@ -398,52 +396,56 @@ class BindReader:
         valued in the caller -- as today's ``values.handed`` reads a parameter:
 
         - a call whose constant rules out the code that reads the parameter is passed over (today's
-          ``never_reaching``, through the ``ruled_out`` stand-in: ``if site:`` under a call handing ``None``), and so
-          is a call leaving it to a default constant that does (``if anti_labels is not None:`` under a call that
-          leaves ``anti_labels=None``);
+          ``never_reaching``: ``if site:`` under a call handing ``None``), and so is a call leaving it to a default
+          constant that does (``if anti_labels is not None:`` under a call that leaves ``anti_labels=None``); the
+          rule is the shared parts' 2.2 along the walk's own chain out to the call, for the read's own parameter,
+          under the TEMPORARY ``R1_PARITY`` mask (today's values.handed exactly);
         - a call that leaves the parameter to its default otherwise hands no value of its own: not known (a default
           is never taken as fixed);
         - ``None`` where one call's value is not known -- a call the views cannot read, a spread, a value not
           settled -- as today's ``known`` reads a statement's own fields;
-        - ``None`` where the placed calls may not be every caller (today's ``Calls.missed``), or a site reaches the
-          function otherwise than by a call or a launch (a handed callback, a decorator): what it hands is not read.
+        - ``None`` where the calls are not every caller (``Sites.callers_of``'s stops, the shared parts' 2.1): a call
+          by the name placed nowhere (today's ``Calls.missed``), a site reaching the function otherwise than by a
+          call or a launch (a handed callback, a decorator), a send (no caller, as today), or no call at all; and
+          any other stop that calls the list incomplete.
 
-        Each site is bound by its target's via; a launch (``Process(target=f, args=...)``) as arguments_at reads one
+        Each call is bound by its target's via; a launch (``Process(target=f, args=...)``) as arguments_at reads one
         (``launched``, spec v0.23)."""
         def_ = self.view._scope_key(self.view._stmt(binding.stmt))
         if not isinstance(def_, DefKey):
             return None
         found: list[str] = []
-        if self.missed is not None and self.missed(def_):
-            self._count("missed")
-            self._count("unsettled")
-            return None
-        sites: list[tuple[SiteKey, str, bool]] = []
-        for site in self.callers(def_):
-            target = self.target_of(site, def_) if self.target_of is not None else None
-            via = target.via if target is not None else "instance"
-            if site.kind == "call":
-                sites.append((site, via, False))
-            elif site.kind == "handed" and target is not None and target.rule == RULE_LAUNCHED:
-                sites.append((site, via, True))
-            else:
-                self._count("not a call")
+        callers = self.callers(def_)
+        # Today's counts, in today's order: a call by the name placed nowhere first, then a site that is no call and
+        # no launch, then a send (the shared parts' 2.1: a send is no caller, as today's Calls.callers; the bind
+        # reader counting one was a (c1)), then no caller at all.
+        for prefix, kind in (("missed:", "missed"), ("site:", "not a call"), ("request", "request")):
+            if any(stop.startswith(prefix) for stop in callers.stops):
+                self._count(kind)
                 self._count("unsettled")
                 return None
-        if not sites:
+        if not callers.calls:
             # No call the records place reaches the function: whoever calls it is not known, and neither is what
             # they hand -- not "nothing" (TaskBuffer.commandToHarvester, called through an untyped self.tbuf).
             self._count("no caller")
             self._count("unsettled")
             return None
-        for site, via, launched in sites:
+        if not callers.complete:
+            # A stop none of the above names (one 2.1 may add): the list is still not every caller, so the
+            # parameter is not known -- the reader fails closed on the question 2.1 answers (the auditor's Q381).
+            self._count("incomplete")
+            self._count("unsettled")
+            return None
+        mine: _Guard = (read, def_, binding.name, ())
+        for caller in callers.calls:
             try:
-                argument = self.view.arguments_at(site, def_, via, launched=launched).get(binding.name)
+                argument = self.view.arguments_at(
+                    caller.site.site, def_, caller.via, launched=caller.launched
+                ).get(binding.name)
             except ViewError:
                 argument = None
             if argument is not None and argument.how in ("filled", "default") and argument.expr is not None:
-                constant = self.view.constant_value(argument.expr) if self.ruled_out else UNSET
-                if constant is not UNSET and self._rules_out(((read, def_, binding.name), *guards), constant):
+                if self._rules_out((mine, *guards), caller):
                     self._count("ruled-out call" if argument.how == "filled" else "ruled-out default")
                     continue
             if argument is None or argument.expr is None or argument.how != "filled":
@@ -451,8 +453,13 @@ class BindReader:
                 return None
             expr = self.view._expr(argument.expr)
             # A bare name the caller hands on is the parameter's value itself: the guards read where it is read go
-            # with it to the caller's callers (today's handed_constants reads a forwarding method through).
-            onward = ((read, def_, binding.name), *guards) if isinstance(expr, ast.Name) else ()
+            # with it to the caller's callers, each chain one call longer (today's handed_constants reads a
+            # forwarding method through).
+            onward = (
+                tuple((r, d, n, (*chain, caller)) for r, d, n, chain in (mine, *guards))
+                if isinstance(expr, ast.Name)
+                else ()
+            )
             got = self._value(expr, argument.expr, seen, onward)
             if got is None:
                 return None
@@ -460,24 +467,6 @@ class BindReader:
             self._through_parameter = True
             found.extend(one for one in got if one not in found)
         return found
-
-
-def missed_callers(sites: Iterable[CallSite]) -> Callable[[DefKey], bool]:
-    """BindReader's ``missed`` from the CallSite records: whether a call by the definition's name may reach it unplaced
-    -- core's rule now (``Sites.callers_of``'s ``missed:<name>`` stop, the shared parts' 2.1), read through until the
-    bind reader switches to ``callers_of`` whole."""
-    held = Sites(sites)
-    return lambda def_: held._missed_name(def_) is not None
-
-
-def target_of_sites(sites: Iterable[CallSite]) -> Callable[[SiteKey, DefKey], Optional[Target]]:
-    """BindReader's ``target_of`` from the CallSite records: the target each site reaches a definition by."""
-    found: dict[tuple[SiteKey, DefKey], Target] = {}
-    for one in sites:
-        for outcome in one.outcomes:
-            for target in outcome.targets:
-                found.setdefault((one.site, target.def_), target)
-    return lambda site, def_: found.get((site, def_))
 
 
 def run_statements(

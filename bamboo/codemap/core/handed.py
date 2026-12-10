@@ -86,6 +86,7 @@ R3_PARITY = Mask(skip_rebound=True, scalars_only=True)
 #: again before the place is still read as handed (the auditor's Q379).  Removed at the measure step.
 R1_PARITY = Mask(bound_on_route=False, constant_value_only=True)
 
+
 @dataclass(frozen=True, slots=True)
 class HandedAt:
     """What a call hands one parameter of its callee, as a reader reads it at the call (the shared parts' 2.5;
@@ -116,9 +117,20 @@ class Handed:
 
     # --- the rule -----------------------------------------------------------------------------------------------
 
-    def rules_out(self, place: StmtKey, def_: DefKey, route: Sequence[Caller], *, mask: Mask = FULL) -> bool:
-        """Whether the constants *route* hands *def_*, for the parameters *place*'s tests read, rule *place* out."""
-        names = self.stand_ins.params_tested(place, def_)
+    def rules_out(
+        self,
+        place: StmtKey,
+        def_: DefKey,
+        route: Sequence[Caller],
+        *,
+        names: Optional[Sequence[str]] = None,
+        mask: Mask = FULL,
+    ) -> bool:
+        """Whether the constants *route* hands *def_*, for the parameters *place*'s tests read (or *names*), rule
+        *place* out.  *names*: the bind reader's r1 asks with the read's own parameter only, as today's values.handed
+        does (the auditor's Q380); every reader asks with the tested parameters after the measure step."""
+        if names is None:
+            names = self.stand_ins.params_tested(place, def_)
         constants = self.handed_constants(def_, names, route, at=place, mask=mask)
         return bool(constants) and bool(self.stand_ins.ruled_out(place, def_, constants))
 

@@ -9,13 +9,15 @@ import textwrap
 
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
 from bamboo.codemap.core import values
+from bamboo.codemap.core.callsites import CallSite, Outcome, Target
 from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.flowview import FlowView
+from bamboo.codemap.core.handed import Handed
 from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span
+from bamboo.codemap.core.view import Callers, Sites
 from bamboo.codemap.panda.sqlruns import (
     BindReader,
     StatementRun,
-    missed_callers,
     one_literal,
     placed_callees,
     run_from_json,
@@ -112,12 +114,27 @@ def caller(cur):
 """
 
 
+def _into(view: FlowView, listed, target_of=None):
+    """``Sites.callers_of`` over CallSite records made for a test: each site *listed* for a definition is placed at
+    it by the target *target_of* names (a plain call where it names none)."""
+
+    def callers(def_: DefKey) -> Callers:
+        records = []
+        for site in listed(def_):
+            scope = view._scope_key(view._enclosing_scope(view._stmt(view.statement_of(site.span))))
+            target = (target_of(site, def_) if target_of is not None else None) or Target(def_)
+            records.append(CallSite(site, scope, (Outcome(targets=(target,)),)))
+        return Sites(records).callers_of(def_)
+
+    return callers
+
+
 def _reader(view: FlowView, callers=None, in_lists=None) -> BindReader:
     handed = values.handed(values.resolver(None), None, None)
     return BindReader(
         view,
         lambda node, func: list(handed(node, func, "pkg/m.py") or []),
-        callers or (lambda def_: []),
+        _into(view, callers or (lambda def_: [])),
         in_lists or (lambda at: {}),
     )
 
@@ -344,7 +361,7 @@ def test_a_call_the_records_place_is_valued_by_its_callees_returns():
     reader = BindReader(
         view,
         _reader(view).settle,
-        lambda def_: [],
+        _into(view, lambda def_: []),
         lambda at: {":t__in": Listed(span_of(M, kinds_call), made)},
         callees=lambda site: placed.get(site.span),
     )
@@ -381,7 +398,7 @@ def test_an_unpacked_target_is_the_element_its_steps_name():
     sites = [SiteKey(span_of(M, one), "call") for one in _named_calls(view, "query")]
     plain = _reader(view, lambda def_: sites)
     reader = BindReader(
-        view, plain.settle, lambda def_: sites, lambda at: {}, element=ValueStandIns(view).display_element
+        view, plain.settle, _into(view, lambda def_: sites), lambda at: {}, element=ValueStandIns(view).display_element
     )
     bound = reader.bound(run, statement, ":status")
     assert bound is not None and bound.values == ("running",)
@@ -476,7 +493,7 @@ def test_a_target_unpacking_a_calls_result_is_the_element_of_each_return():
     reader = BindReader(
         view,
         _reader(view).settle,
-        lambda def_: [],
+        _into(view, lambda def_: []),
         lambda at: {},
         element=ValueStandIns(view).display_element,
         callees=lambda site: placed.get(site.span),
@@ -510,7 +527,9 @@ def test_a_call_leaving_a_parameter_to_a_default_that_rules_the_read_out_is_pass
     run = _run(view)
     sites = [SiteKey(span_of(M, one), "call") for one in _named_calls(view, "query")]
     plain = _reader(view, lambda def_: sites)
-    reader = BindReader(view, plain.settle, lambda def_: sites, lambda at: {}, ValueStandIns(view).ruled_out)
+    reader = BindReader(
+        view, plain.settle, _into(view, lambda def_: sites), lambda at: {}, Handed(view, ValueStandIns(view))
+    )
     bound = reader.bound(run, _Statement(run.statements[0]), ":label")
     assert bound is not None and bound.values == ("user",)
     assert reader.counts["ruled-out default"] == 1
@@ -549,8 +568,8 @@ def test_a_guard_read_further_in_rules_out_a_call_into_the_forwarding_function()
         DefKey(M, "query"): [SiteKey(span_of(M, inner), "call")],
         DefKey(M, "forward"): [SiteKey(span_of(M, one), "call") for one in outer],
     }
-    reader = BindReader(view, _reader(view).settle, lambda def_: sites.get(def_, []), lambda at: {},
-                        ValueStandIns(view).ruled_out)  # fmt: skip
+    reader = BindReader(view, _reader(view).settle, _into(view, lambda def_: sites.get(def_, [])), lambda at: {},
+                        Handed(view, ValueStandIns(view)))  # fmt: skip
     bound = reader.bound(run, _Statement(run.statements[0]), ":label")
     assert bound is not None and bound.values == ("user",)
     assert reader.counts["ruled-out default"] == 1
@@ -639,8 +658,8 @@ def test_a_launch_is_a_caller_and_another_handed_site_makes_the_parameter_not_kn
 
     def reader_with(rule):
         targets = {sites[1]: Target(DefKey(M, "work"), rule=rule)}
-        return BindReader(view, _reader(view).settle, lambda def_: sites, lambda at: {},
-                          target_of=lambda site, def_: targets.get(site))  # fmt: skip
+        callers = _into(view, lambda def_: sites, lambda site, def_: targets.get(site))
+        return BindReader(view, _reader(view).settle, callers, lambda at: {})
 
     launched = reader_with("python:launched").bound(run, statement, ":status")
     assert launched is not None and sorted(launched.values) == ["A", "B"]
@@ -664,16 +683,47 @@ def test_a_call_by_the_name_placed_nowhere_may_reach_the_function():
         return CallSite(SiteKey(Span(M, 9, 4, 9, 20), "call"), DefKey(M, "start"), (Outcome(placing=placing),),
                         {"node": "Attribute", "attr": "work"})  # fmt: skip
 
-    assert not missed_callers([placed])(DefKey(M, "work"))
-    assert not missed_callers([placed, site("outside")])(DefKey(M, "work"))
+    def missed(*records: CallSite) -> bool:
+        return any(stop.startswith("missed:") for stop in Sites(records).callers_of(DefKey(M, "work")).stops)
+
+    assert not missed(placed)
+    assert not missed(placed, site("outside"))
     closed = CallSite(SiteKey(Span(M, 9, 4, 9, 20), "call"), DefKey(M, "start"),
                       (Outcome(closed=Closed("premise", "builtin_runs_no_corpus_code", "python:no-corpus-dunder")),),
                       {"node": "Attribute", "attr": "work"})  # fmt: skip
-    assert not missed_callers([placed, closed])(DefKey(M, "work"))  # a way a rule closes is no open way
-    missed = missed_callers([placed, site("receiver-undeclared")])
-    assert missed(DefKey(M, "work"))
-    reader = BindReader(view, _reader(view).settle, lambda def_: [placed.site], lambda at: {}, missed=missed)
+    assert not missed(placed, closed)  # a way a rule closes is no open way
+    assert missed(placed, site("receiver-undeclared"))
+    held = Sites([placed, site("receiver-undeclared")])
+    reader = BindReader(view, _reader(view).settle, held.callers_of, lambda at: {})
     assert reader.bound(run, _Statement(run.statements[0]), ":status") is None and reader.counts["missed"] == 1
+
+
+def test_a_send_into_the_function_makes_the_parameter_not_known():
+    """The shared parts' 2.1 (a (c1) of the switch): a call whose target's mode is ``request`` reaches the function
+    over a send -- its values come from outside the process --, so it is no caller and the calls are not every one:
+    the parameter is not known (today's bind reader bound it as a call)."""
+    view, _text = _view(_LAUNCHED)
+    run = _run(view)
+    (call,) = _named_calls(view, "work")
+    site = SiteKey(span_of(M, call), "call")
+    sent = _into(view, lambda def_: [site], lambda one, def_: Target(def_, mode="request"))
+    reader = BindReader(view, _reader(view).settle, sent, lambda at: {})
+    assert reader.bound(run, _Statement(run.statements[0]), ":status") is None and reader.counts["request"] == 1
+    assert _reader(view, lambda def_: [site]).bound(run, _Statement(run.statements[0]), ":status") is not None
+
+
+def test_a_list_a_stop_calls_incomplete_makes_the_parameter_not_known():
+    """The auditor's Q381 2: a stop the reader does not name (one 2.1 may add) still calls the list incomplete, so
+    the parameter is not known though the list holds a call -- the reader fails closed on what 2.1 answers."""
+    view, _text = _view(_LAUNCHED)
+    run = _run(view)
+    (call,) = _named_calls(view, "work")
+    (caller,) = _into(view, lambda def_: [SiteKey(span_of(M, call), "call")])(DefKey(M, "work")).calls
+    reader = BindReader(view, _reader(view).settle, lambda def_: Callers((caller,), False, ("other",)), lambda at: {})
+    assert reader.bound(run, _Statement(run.statements[0]), ":status") is None and reader.counts["incomplete"] == 1
+    whole = BindReader(view, _reader(view).settle, lambda def_: Callers((caller,), True, ()), lambda at: {})
+    bound = whole.bound(run, _Statement(run.statements[0]), ":status")
+    assert bound is not None and bound.values == ("A",)
 
 
 _VIA_CLASS = """\
@@ -704,8 +754,8 @@ def test_a_call_read_off_its_class_binds_by_the_targets_via():
 
     def reader_via(via):
         target = Target(DefKey(M, "Base.m"), via=via)
-        return BindReader(view, _reader(view).settle, lambda def_: sites, lambda at: {},
-                          target_of=lambda site, def_: target)  # fmt: skip
+        callers = _into(view, lambda def_: sites, lambda site, def_: target)
+        return BindReader(view, _reader(view).settle, callers, lambda at: {})
 
     by_class = reader_via("class").bound(run, statement, ":status")
     by_instance = reader_via("instance").bound(run, statement, ":status")

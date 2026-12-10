@@ -84,6 +84,19 @@ def test_a_route_hands_its_own_constants_and_rules_out_per_chain(tmp_path):
     assert not handed.rules_out(place, target, route_b[:1])
 
 
+def test_names_narrow_the_parameters_a_rule_out_asks_with(tmp_path):
+    """The bind reader's r1 asks with the read's own parameter only (``names``, the auditor's Q380): the test at the
+    place reads ``mode``, so asking with ``flag`` alone hands no constant that decides it, though the route hands
+    ``flag`` one."""
+    flow, sites, handed = _setup(tmp_path)
+    target, place = _key("target"), _at(flow, _key("target"), 3)
+    route_b = _route(flow, sites, target, (7, 13))
+    assert handed.rules_out(place, target, route_b, names=["mode"])
+    assert handed.handed_constants(target, ["flag"], route_b, at=place) == {"flag": 2}
+    assert not handed.rules_out(place, target, route_b, names=["flag"])
+    assert not handed.rules_out(place, target, route_b, names=["absent"])
+
+
 def test_a_binding_again_and_a_display_under_each_mask(tmp_path):
     """The full gathering reads a parameter bound again through the one binding the route leaves (bound_on_route) and
     a display as its shape; the TEMPORARY parity masks keep each reader's set of today: r3 skips the binding again
