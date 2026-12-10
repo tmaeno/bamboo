@@ -931,3 +931,34 @@ def test_a_guard_read_further_in_rules_out_the_outer_call_at_the_call():
     assert _values(reader, run, ":a") == ["none"]
     assert _values(reader, run, ":b") == ["none", "v"]
     assert reader.counts["ruled-out at the call"] == 1
+
+
+_OTHER_TESTED = """\
+def query(cur, flag, site):
+    var_map = {":x": 1}
+    if flag:
+        var_map[":site"] = site
+        cur.execute("SELECT 1 FROM t WHERE x=:x AND site=:site", var_map)
+
+
+def caller(cur):
+    query(cur, False, "a")
+    query(cur, True, "b")
+"""
+
+
+def test_a_call_whose_constant_for_another_tested_parameter_rules_the_read_out_is_passed_over():
+    """The measure step (the auditor's Q407): the rule-out asks with the parameters the read's place tests, not the
+    read's own alone -- ``query(cur, False, "a")`` never runs ``var_map[":site"] = site`` under ``if flag:``, so its
+    "a" is not among the bind's values (today's values.handed, asking with ``site`` alone, kept it)."""
+    from bamboo.codemap.panda.standin_values import ValueStandIns
+
+    view, _text = _view(_OTHER_TESTED)
+    run = _run(view)
+    sites = [SiteKey(span_of(M, one), "call") for one in _named_calls(view, "query")]
+    reader = BindReader(
+        view, _reader(view).settle, _into(view, lambda def_: sites), lambda at: {}, Handed(view, ValueStandIns(view))
+    )
+    bound = reader.bound(run, _Statement(run.statements[0]), ":site")
+    assert bound is not None and bound.values == ("b",)
+    assert reader.counts["ruled-out call"] == 1

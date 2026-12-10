@@ -28,7 +28,7 @@ from bamboo.codemap.core.flowview import (
     ValueStop,
     ViewError,
 )
-from bamboo.codemap.core.handed import R1_PARITY, Handed
+from bamboo.codemap.core.handed import Handed
 from bamboo.codemap.core.keys import (
     ArmKey,
     Binding,
@@ -101,9 +101,9 @@ class BindReader:
 
     *settle*: the stand-in -- ``(expression, the function holding it) -> [values.Handed]``.  *callers*: the calls
     into a definition and whether they are every one (``Sites.callers_of``, the shared parts' 2.1).  *handed*: the
-    constants a route hands and what they rule out (the shared parts' 2.2), read with the TEMPORARY
-    ``R1_PARITY`` mask until the measure step.  The answer is the values, or ``None`` where one way in is not known
-    (today's ``known``: the rest would read as every value)."""
+    constants a route hands and what they rule out (the shared parts' 2.2), read whole since the measure step: for
+    the parameters a read's place tests, through a binding again on the route.  The answer is the values, or ``None``
+    where one way in is not known (today's ``known``: the rest would read as every value)."""
 
     def __init__(
         self,
@@ -473,11 +473,12 @@ class BindReader:
 
     def _rules_out(self, guards: Sequence[_Guard], caller: Caller) -> bool:
         """Whether *caller* never runs any read *guards* name -- the read itself, and each read further in that the
-        parameter is handed on to as it is --: each read's constants along its chain out to *caller*, for its own
-        parameter only, decide a test against it (the shared parts' 2.2 under the TEMPORARY ``R1_PARITY`` mask)."""
+        parameter is handed on to as it is --: each read's constants along its chain out to *caller*, for the
+        parameters its place tests, decide a test against it (the shared parts' 2.2, whole: the measure step lifted
+        R1_PARITY and the read's own name alone -- the auditor's Q407; on the pins it rules out more calls, never a
+        call that reaches the read)."""
         return self.handed is not None and any(
-            self.handed.rules_out(read, def_, (*chain, caller), names=[name], mask=R1_PARITY)
-            for read, def_, name, chain in guards
+            self.handed.rules_out(read, def_, (*chain, caller)) for read, def_, _name, chain in guards
         )
 
     def _values_along(self, arms: Sequence[ArmKey], at: StmtKey) -> dict:
@@ -514,8 +515,8 @@ class BindReader:
         - a call whose constant rules out the code that reads the parameter is passed over (today's
           ``never_reaching``: ``if site:`` under a call handing ``None``), and so is a call leaving it to a default
           constant that does (``if anti_labels is not None:`` under a call that leaves ``anti_labels=None``); the
-          rule is the shared parts' 2.2 along the walk's own chain out to the call, for the read's own parameter,
-          under the TEMPORARY ``R1_PARITY`` mask (today's values.handed exactly);
+          rule is the shared parts' 2.2 along the walk's own chain out to the call, for the parameters the read's
+          place tests (today's values.handed asked with the read's own parameter only);
         - a call that leaves the parameter to its default otherwise hands no value of its own: not known (a default
           is never taken as fixed);
         - ``None`` where one call's value is not known -- a call the views cannot read, a spread, a value not
