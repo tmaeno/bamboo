@@ -784,18 +784,42 @@ def test_a_def_handed_as_a_value_keeps_its_caller_and_stops_callers_not_known(or
     ]
 
 
-def test_a_decorator_s_call_no_statement_holds_stops_map_raised(origin):
-    # @deco(4) at the module's top runs when the def statement it decorates runs, but 8.3 statement_of finds no
-    # statement holding it (the def's span starts at ``def``): a map defect, stopped at that caller, not raised
-    # (the switch design's problem 1; handed_sources raised here before the switch).
+def test_a_decorator_s_call_at_the_module_top_is_read_at_the_def_it_decorates(origin):
+    # @deco(4) at the module's top runs when the def statement it decorates runs.  8.3 statement_of places it there
+    # since the map's v0.34, so it hands 4 as any caller does (the auditor's R142; it stopped map-raised before).
     found = origin.handed_sources(_def("deco"), "level")
-    ((line, stops, ways),) = _entries(found)
-    assert (line, [reason for reason, _what in stops], ways) == (
-        _line("@deco(4)"),
-        [STOP_RAISED],
-        [],
-    )
-    assert stops[0][1].startswith("ViewError: no statement holds")
+    assert _entries(found) == [(_line("@deco(4)"), [], [END_CONSTANT])]
+
+
+def test_a_caller_no_statement_holds_stops_map_raised_and_the_others_are_read(
+    tmp_path, monkeypatch
+):
+    # The generic guard (the switch design's problem 1): where 8.3 statement_of raises for a caller, that caller
+    # stops map-raised with the error and the other callers are read.  The map places every fixture call since
+    # v0.34, so the error is made here, for target(3) alone.
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "r.py").write_text(textwrap.dedent(_SOURCE))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: FsPath(root)}), {}))
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    flow = FlowView(calls.index)
+    origin = Origin(Entry(flow, sites, ValueStandIns(flow)))
+    unplaced = _line("target(3)")
+    real = FlowView.statement_of
+
+    def statement_of(self, span):
+        if span.line == unplaced:
+            raise view.ViewError("made here")
+        return real(self, span)
+
+    monkeypatch.setattr(FlowView, "statement_of", statement_of)
+    entries = {
+        line: (stops, ways)
+        for line, stops, ways in _entries(origin.handed_sources(_def("target"), "p"))
+    }
+    assert entries[unplaced] == ([(STOP_RAISED, "ViewError: made here")], [])
+    assert entries[_line("target(const())")] == ([], [END_CONSTANT])
 
 
 def test_a_parameter_of_the_def_read_ends_at_the_parameter(origin):

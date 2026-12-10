@@ -76,9 +76,9 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
 
 :meth:`Origin.handed_sources` reads the map's 2.1 ``callers_of``: each caller's hand-in, and where the callers are
 not every one (``complete`` false, read as such: never by its stops' names), one more entry with no caller and the
-stop ``callers-not-known``, the stops in *what* (R94 r2).  A caller no statement holds -- a decorator's call at a
-module's top, which 8.3 ``statement_of`` cannot place -- stops ``map-raised`` with the error (a map defect: a
-decorator runs when the def statement it decorates runs; the auditor's R136 B).
+stop ``callers-not-known``, the stops in *what* (R94 r2).  A caller no statement holds (8.3 ``statement_of``
+raises) stops ``map-raised`` with the error, and the other callers are read: a guard, since 8.3 places a
+decorator's call at the def it decorates from the map's v0.34 (the auditor's R136 B and R142).
 
 Not built (absent, not empty, so no reader takes an empty list for "none"): B.9's attribute steps (``steps`` holds
 item steps only), ``needs``, ``keyed``, ``changes`` and ``row_key``; a generator's yields, and a class's fields.
@@ -282,7 +282,7 @@ class Origin:
         Where the callers are not every one (2.1's ``complete`` false: a call missed by name, no call at all, a site
         reaching *def_* otherwise than by a call or a launch, a send), one more entry, last, with no caller: the stop
         ``callers-not-known`` at *def_*, 2.1's stops in *what* (R94 r2).  A caller no statement holds (8.3
-        ``statement_of`` raises: a decorator's call at a module's top) stops ``map-raised`` with the error."""
+        ``statement_of`` raises) stops ``map-raised`` with the error; the other callers are read."""
         callers = self.entry.sites.callers_of(def_)
         found: list[tuple[Optional[SiteKey], Sources]] = []
         for caller in callers.calls:
