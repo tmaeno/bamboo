@@ -399,9 +399,14 @@ class BindReader:
         if not isinstance(def_, DefKey):
             return None
         found: list[str] = []
-        for site in self.callers(def_):
-            if site.kind != "call":
-                continue
+        sites = [site for site in self.callers(def_) if site.kind == "call"]
+        if not sites:
+            # No call the records place reaches the function: whoever calls it is not known, and neither is what
+            # they hand -- not "nothing" (TaskBuffer.commandToHarvester, called through an untyped self.tbuf).
+            self._count("no caller")
+            self._count("unsettled")
+            return None
+        for site in sites:
             try:
                 argument = self.view.arguments_at(site, def_).get(binding.name)
             except ViewError:

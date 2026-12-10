@@ -592,3 +592,20 @@ def test_an_in_list_placeholder_a_call_that_may_change_the_map_reaches_names_no_
     lists = {":stat__in": Listed(span_of(M, helper.args[0]), made)}
     reader = _reader(view, in_lists=lambda at: lists)
     assert reader.lines(run, _Statement(run.statements[0]), ":stat__in") == []
+
+
+_NO_CALLER = """\
+def query(cur, command):
+    var_map = {":command": command}
+    cur.execute("SELECT 1 FROM t WHERE command=:command", var_map)
+"""
+
+
+def test_a_parameter_of_a_function_no_placed_call_reaches_is_not_known():
+    """No call the records place reaches the function (called through a receiver of no known type): its parameter
+    is not known -- an empty set would let another way's value stand for all (worker_module 164's KILL_WORKERS)."""
+    view, _text = _view(_NO_CALLER)
+    run = _run(view)
+    reader = _reader(view, lambda def_: [])
+    assert reader.bound(run, _Statement(run.statements[0]), ":command") is None
+    assert reader.counts["no caller"] == 1
