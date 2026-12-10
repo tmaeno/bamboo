@@ -1,5 +1,6 @@
 """What a route of calls hands a definition, and the statements its constants rule out: the shared parts' 2.2
-(x13_cx/p225/design.md draft 3, R94's r1 and r3), one rule for the bind reader, ORIGIN's r3 and ``run_calls``.
+(x13_cx/p225/design.md draft 3, R94's r1 and r3), one rule for the bind reader, ORIGIN's r3 and ``run_calls``; and a
+parameter end read at a call: 2.5 (R94's r4), :meth:`Handed.argument_for`.
 
 **The one gathering** (today's ``route_constant`` / ``bound_on_route`` / display shapes; the querier's ``run_calls``,
 whose port this is).  For a route (:class:`~bamboo.codemap.core.view.Route`'s calls, innermost first; a single call
@@ -84,6 +85,22 @@ R3_PARITY = Mask(skip_rebound=True, scalars_only=True)
 #: which asks at a read ``_parameter`` reached --; not for other places: with no bound_on_route, a parameter bound
 #: again before the place is still read as handed (the auditor's Q379).  Removed at the measure step.
 R1_PARITY = Mask(bound_on_route=False, constant_value_only=True)
+
+@dataclass(frozen=True, slots=True)
+class HandedAt:
+    """What a call hands one parameter of its callee, as a reader reads it at the call (the shared parts' 2.5;
+    ORIGIN's ``_argument``): *how* ``filled`` -- *expr* the argument, read in the caller at *at*, the call's
+    statement --, ``default`` -- *expr* the callee's default, a constant (read as a value, in no scope) --, or a stop:
+    ``spread`` (no expression the source spells fills it: a spread, an unknown, the views unable to bind the call;
+    *why* says which) or ``expression`` (a default that is no constant; *why* its text).  *steps* are the reader's,
+    carried through: the element of the handed value the reader's target names."""
+
+    how: str
+    expr: Optional[Span] = None
+    at: Optional[StmtKey] = None
+    why: str = ""
+    steps: tuple[object, ...] = ()
+
 
 _SCALARS = (str, int, float, bool, type(None))
 _IF = "If"
@@ -195,6 +212,27 @@ class Handed:
         if isinstance(node, ast.Name) and node.id in self.params(def_) and not self.again(def_, node.id):
             return self.constant(node.id, def_, route, mask=mask)
         return UNSET
+
+    # --- a parameter end read at a call (2.5) --------------------------------------------------------------------
+
+    def argument_for(
+        self, caller: Caller, callee: DefKey, parameter: str, steps: tuple[object, ...] = ()
+    ) -> HandedAt:
+        """What *caller* hands *callee*'s *parameter* (the shared parts' 2.5; ORIGIN's ``_argument``): a filled
+        argument, read in the caller at the call's statement; a default only where it is a constant; else a stop.
+        Each reader finds its parameter ends its own way and reads the expression its own way: this is the one step
+        they share, where a callee's return reaches one of its parameters, directly or not."""
+        try:
+            arg = self.view.arguments_at(caller.site.site, callee, caller.via, launched=caller.launched).get(parameter)
+        except ViewError as error:
+            return HandedAt("spread", why=f"{parameter}: {error}", steps=steps)
+        if arg is None or arg.expr is None or arg.how not in ("filled", "default"):
+            return HandedAt("spread", why=parameter, steps=steps)
+        if arg.how == "default":
+            if isinstance(self.view._expr(arg.expr), ast.Constant):
+                return HandedAt("default", arg.expr, steps=steps)
+            return HandedAt("expression", why=ast.unparse(self.view._expr(arg.expr)), steps=steps)
+        return HandedAt("filled", arg.expr, self.statement_of(caller), steps=steps)
 
     # --- the reads under them -----------------------------------------------------------------------------------
 

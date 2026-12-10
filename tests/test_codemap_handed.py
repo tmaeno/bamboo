@@ -106,3 +106,52 @@ def test_a_binding_again_and_a_display_under_each_mask(tmp_path):
     assert isinstance(full["mode"], calls_mod.Displayed) and len(full["mode"]) == 1
     assert handed.handed_constants(target, ["mode"], shaped, at=place, mask=handed_mod.R3_PARITY) == {}
     assert handed.handed_constants(target, ["mode"], shaped, at=place, mask=handed_mod.R1_PARITY) == {"mode": ["x"]}
+
+
+_ARGUMENT_SOURCE = """\
+def via_local(v):
+    w = v
+    return w
+
+def dflt(v=7):
+    return v
+
+def dflt_expr(v=len("ab")):
+    return v
+
+def use(n):
+    a = via_local(11)
+    b = via_local(12)
+    d = dflt()
+    e = dflt_expr()
+    f = via_local(*n)
+    return a, b, d, e, f
+"""
+
+
+def test_a_parameter_end_is_read_at_each_call(tmp_path):
+    """The shared parts' 2.5 (ORIGIN's ``_argument``): what a call hands a parameter its callee's return reaches --
+    directly or not, ``w = v; return w`` here -- is that call's argument, read in the caller at the call's statement,
+    one value per call; a default only where it is a constant; else a stop (a spread, a default that is no constant)."""
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(textwrap.dedent(_ARGUMENT_SOURCE))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    flow = view.FlowView(calls.index)
+    handed = handed_mod.Handed(flow, ValueStandIns(flow))
+
+    def caller_at(def_: DefKey, line: int) -> view.Caller:
+        return next(one for one in sites.callers_of(def_).calls if one.site.site.span.line == line)
+
+    via_local, dflt, dflt_expr = _key("via_local"), _key("dflt"), _key("dflt_expr")
+    first, second = (handed.argument_for(caller_at(via_local, line), via_local, "v", (0,)) for line in (12, 13))
+    assert (first.how, flow.constant_value(first.expr), first.at.line, first.steps) == ("filled", 11, 12, (0,))
+    assert (second.how, flow.constant_value(second.expr), second.at.line) == ("filled", 12, 13)
+    left = handed.argument_for(caller_at(dflt, 14), dflt, "v")
+    assert (left.how, flow.constant_value(left.expr), left.at) == ("default", 7, None)
+    expression = handed.argument_for(caller_at(dflt_expr, 15), dflt_expr, "v")
+    assert (expression.how, expression.expr, expression.why) == ("expression", None, "len('ab')")
+    spread = handed.argument_for(caller_at(via_local, 16), via_local, "v")
+    assert (spread.how, spread.expr) == ("spread", None)
