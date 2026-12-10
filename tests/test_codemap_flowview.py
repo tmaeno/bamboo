@@ -1239,6 +1239,67 @@ def test_a_loop_target_says_what_it_iterates_and_where_it_sits_in_an_element():
     assert all(stop.kind == "loop-target" for stop in stops.values())
 
 
+def test_a_walrus_is_read_later_in_its_own_statement():
+    """8.3: a read later in a ``:=``'s own statement, in evaluation order, reads the walrus -- after it in an ``and``
+    or ``or`` (pin s: ``(rule_expiration_time := ...) and (rule_expiration_time - now) < ...``), in an IfExp's branch
+    when it is in the test --; no earlier binding reaches such a read where the walrus certainly runs before it, and
+    one still does where the walrus may not run (an ``or``'s later operand, a comprehension).  A walrus that is the
+    whole test has no read in its test; values_along at the statement holds none of them (it answers the statement's
+    start)."""
+    view, text = _view(
+        """\
+        def f(g, h):
+            n = 0
+            if (n := g()) and n > 1:
+                pass
+            m = 0
+            if (h or (m := g())) and m:
+                pass
+            k = 0
+            v = k if (k := g()) else 0
+            if t := g():
+                use(t)
+            w = 0
+            if [(w := x) for x in g] and w:
+                pass
+        """
+    )
+    reads = {(one.binding.name, one.binding.stmt.line): sorted((span.line, span.col) for span in one.reads)
+             for one in view.bindings_of(_def("f"))}  # fmt: skip
+    assert reads[("n", 3)] == [(3, 22)]
+    assert reads[("n", 2)] == []
+    assert reads[("m", 6)] == [(6, 29)]
+    assert reads[("m", 5)] == [(6, 29)]
+    assert reads[("k", 9)] == [(9, 8)]
+    assert reads[("k", 8)] == []
+    assert reads[("t", 10)] == [(11, 12)]
+    # A walrus in a comprehension binds in the enclosing scope but may run no time: not certain, so ``w = 0`` reaches.
+    assert reads[("w", 13)] == [(13, 33)]
+    assert reads[("w", 12)] == [(13, 33)]
+    assert [one.write.stmt.line for one in view.values_along([], _at(view, 3))["n"]] == [2]
+
+
+def test_an_assignment_runs_its_value_before_its_targets():
+    """An ``Assign`` evaluates its value before its targets' subscripts, so ``a[n] = (n := g())`` reads the walrus at
+    the target's ``n`` and the earlier ``n = 0`` does not reach it; an ``AugAssign`` loads its target first, so in
+    ``a[j] += (j := g())`` the target's ``j`` is the earlier ``j = 0``'s read, not the walrus's."""
+    view, text = _view(
+        """\
+        def f(a, g):
+            n = 0
+            a[n] = (n := g())
+            j = 0
+            a[j] += (j := g())
+        """
+    )
+    reads = {(one.binding.name, one.binding.stmt.line): sorted((span.line, span.col) for span in one.reads)
+             for one in view.bindings_of(_def("f"))}  # fmt: skip
+    assert reads[("n", 3)] == [(3, 6)]
+    assert reads[("n", 2)] == []
+    assert reads[("j", 5)] == []
+    assert reads[("j", 4)] == [(5, 6)]
+
+
 def test_an_augmented_binding_carries_the_operand_it_adds():
     """Spec v0.31 (tmaeno 2026-12-10): the augmented stop carries the operand added -- ``x`` for ``n += x``, ``[y]``
     for ``acc += [y]`` --, steps None.  Whether a grown container is E1 is the reader's, from the binding statement

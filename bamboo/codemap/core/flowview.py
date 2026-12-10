@@ -653,7 +653,7 @@ class FlowView:
             written = by_name.get(load.id)
             if not written:
                 continue
-            for site in reaching(load, written):
+            for site in _with_walruses_before(load, written, reaching(load, written)):
                 reads.setdefault((id(site), load.id), []).append(self._span(load))
         found: list[BindingRef] = []
         for name, sites in by_name.items():
@@ -1213,6 +1213,87 @@ def _own_binders(scope: ast.AST) -> Iterator[tuple[ast.AST, str]]:
             holder = _statement_holding(node)
             if holder is not None:
                 yield holder, node.name
+
+
+def _with_walruses_before(load: ast.Name, written: list[ast.AST], reached: Iterable[ast.AST]) -> list[ast.AST]:
+    """*reached*, the bindings reaching *load* across statements, with the walruses of *load*'s own statement that run
+    before it (8.3: a read later in a ``:=``'s own statement, in evaluation order, reads it).  Where one of them
+    certainly runs before the load, no binding before it reaches the load: the last such walrus and the ones after it.
+
+    Evaluation order at the lowest node holding both: an ``IfExp``'s test before its branches; an ``Assign``'s or
+    ``AnnAssign``'s value before its targets (``a[n] = (n := f())`` reads the walrus at the target's ``n``, while an
+    ``AugAssign`` loads its target first, in source order); else source order.  Certainly: no ``and`` / ``or`` operand
+    but the first, no ``IfExp`` branch and no comprehension between the walrus and that node; at a BoolOp the walrus's
+    operand comes first, at an IfExp the walrus is in the test."""
+    statement = _statement_holding(load)
+    found: list[tuple[ast.NamedExpr, bool]] = []
+    for site in written:
+        if not isinstance(site, ast.NamedExpr) or _statement_holding(site) is not statement:
+            continue
+        common = _lowest_common(site, load)
+        if common is None:
+            continue
+        site_child, load_child = _child_toward(common, site), _child_toward(common, load)
+        if isinstance(common, ast.IfExp):
+            if site_child is not common.test or load_child is common.test:
+                continue
+        elif isinstance(common, (ast.Assign, ast.AnnAssign)):
+            if site_child is not common.value or load_child is common.value:
+                continue
+        elif (site.end_lineno, site.end_col_offset) > (load.lineno, load.col_offset):  # type: ignore[operator]
+            continue
+        found.append((site, _runs_whenever(site, common)))
+    if not found:
+        return list(reached)
+    found.sort(key=lambda one: (one[0].lineno, one[0].col_offset))
+    certain = [index for index, (_, sure) in enumerate(found) if sure]
+    if certain:
+        return [site for site, _ in found[certain[-1] :]]
+    kept = list(reached)
+    return kept + [site for site, _ in found if not any(site is one for one in kept)]
+
+
+def _ancestors(node: ast.AST) -> list[ast.AST]:
+    found, current = [], getattr(node, "parent", None)
+    while current is not None:
+        found.append(current)
+        if isinstance(current, ast.stmt):
+            break
+        current = getattr(current, "parent", None)
+    return found
+
+
+def _lowest_common(one: ast.AST, other: ast.AST) -> Optional[ast.AST]:
+    theirs = {id(node) for node in _ancestors(other)}
+    return next((node for node in _ancestors(one) if id(node) in theirs), None)
+
+
+def _child_toward(holder: ast.AST, node: ast.AST) -> ast.AST:
+    current = node
+    while getattr(current, "parent", None) is not holder:
+        current = current.parent  # type: ignore[attr-defined]
+    return current
+
+
+def _runs_whenever(site: ast.AST, common: ast.AST) -> bool:
+    """Whether *site* runs whenever *common*'s part after it runs: no conditional edge between them, and at *common*
+    a BoolOp's earlier operand or an IfExp's test."""
+    current = site
+    while True:
+        parent = current.parent  # type: ignore[attr-defined]
+        if parent is common:
+            if isinstance(common, ast.BoolOp):
+                return True
+            if isinstance(common, ast.IfExp):
+                return current is common.test
+            return True
+        if isinstance(parent, ast.BoolOp) and current is not parent.values[0]:
+            return False
+        if isinstance(parent, ast.IfExp) and current is not parent.test:
+            return False
+        if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)):
+            return False
+        current = parent
 
 
 def _own_loads(scope: ast.AST) -> Iterator[ast.Name]:
