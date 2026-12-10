@@ -1222,9 +1222,17 @@ def _with_walruses_before(load: ast.Name, written: list[ast.AST], reached: Itera
 
     Evaluation order at the lowest node holding both: an ``IfExp``'s test before its branches; an ``Assign``'s or
     ``AnnAssign``'s value before its targets (``a[n] = (n := f())`` reads the walrus at the target's ``n``, while an
-    ``AugAssign`` loads its target first, in source order); else source order.  Certainly: no ``and`` / ``or`` operand
-    but the first, no ``IfExp`` branch and no comprehension between the walrus and that node; at a BoolOp the walrus's
-    operand comes first, at an IfExp the walrus is in the test."""
+    ``AugAssign`` loads its target first, in source order); in one iteration of a comprehension its generators before
+    its element (``[q for x in xs if (q := g(x))]`` reads the walrus at the element's ``q``), a walrus later in the
+    iteration reaching the load on the next iterations only, and none reaching the first iterable, which runs before
+    the loop; else source order.  Certainly: no ``and`` / ``or`` operand but the first, no ``IfExp`` branch and no
+    comprehension between the walrus and that node; at a BoolOp the walrus's operand comes first, at an IfExp the
+    walrus is in the test.
+
+    Two limits, named: a walrus in a later operand of an ``and`` filter (``if x and (q := g(x))``) has certainly run
+    when the element runs, yet reads as not certain -- a superset, not a wrong answer; and a generator expression runs
+    when it is consumed, not where it is written, so a walrus inside one reaches a later statement's read here though
+    at run time it may not have run (0 generator expressions holding a walrus on pins s, d and j)."""
     statement = _statement_holding(load)
     found: list[tuple[ast.NamedExpr, bool]] = []
     for site in written:
@@ -1240,6 +1248,17 @@ def _with_walruses_before(load: ast.Name, written: list[ast.AST], reached: Itera
         elif isinstance(common, (ast.Assign, ast.AnnAssign)):
             if site_child is not common.value or load_child is common.value:
                 continue
+        elif isinstance(common, _COMPREHENSIONS):
+            # One iteration runs its generators (iterables and ``if``s, in source order) before its element (a
+            # DictComp's key before its value).  A walrus earlier in the iteration than the load runs before it; one
+            # later reaches it on the next iterations only, not certainly.  The first iterable runs once, outside,
+            # before any iteration: no walrus of the comprehension reaches it.
+            first = common.generators[0].iter
+            if load is first or _below(load, first):
+                continue
+            site_at, load_at = _iteration_place(common, site_child, site), _iteration_place(common, load_child, load)
+            found.append((site, site_at < load_at and _runs_whenever(site, common)))
+            continue
         elif (site.end_lineno, site.end_col_offset) > (load.lineno, load.col_offset):  # type: ignore[operator]
             continue
         found.append((site, _runs_whenever(site, common)))
@@ -1251,6 +1270,19 @@ def _with_walruses_before(load: ast.Name, written: list[ast.AST], reached: Itera
         return [site for site, _ in found[certain[-1] :]]
     kept = list(reached)
     return kept + [site for site, _ in found if not any(site is one for one in kept)]
+
+
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+
+
+def _iteration_place(comprehension: ast.AST, child: ast.AST, node: ast.AST) -> tuple[int, int, int]:
+    """Where *node* (under *child*, a direct child of *comprehension*) runs in one iteration: the generators first,
+    then the element (a DictComp's key, then its value), in source order within each."""
+    if isinstance(comprehension, ast.DictComp):
+        rank = 1 if child is comprehension.key else 2 if child is comprehension.value else 0
+    else:
+        rank = 0 if any(child is one for one in comprehension.generators) else 1  # type: ignore[attr-defined]
+    return (rank, node.lineno, node.col_offset)  # type: ignore[attr-defined]
 
 
 def _ancestors(node: ast.AST) -> list[ast.AST]:

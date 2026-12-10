@@ -1300,6 +1300,32 @@ def test_an_assignment_runs_its_value_before_its_targets():
     assert reads[("j", 4)] == [(5, 6)]
 
 
+def test_a_comprehension_runs_its_generators_before_its_element():
+    """In one iteration a comprehension runs its generators before its element (a DictComp's key before its value):
+    in ``[q for x in xs if (q := g(x))]`` the element's ``q`` reads the walrus only (the ``if`` passed first); in
+    ``[(r := g(x)) for x in xs if r]`` the ``if``'s ``r`` reads ``r = 0`` on the first iteration and the walrus on the
+    next ones, so both reach it (the querier's probe on 1ba38ff3; 0 such statements on pins s, d and j)."""
+    view, text = _view(
+        """\
+        def f(g, xs):
+            q = 0
+            ys = [q for x in xs if (q := g(x))]
+            r = 0
+            zs = [(r := g(x)) for x in xs if r]
+            k = 0
+            d = {k: v for v in xs if (k := g(v))}
+        """
+    )
+    reads = {(one.binding.name, one.binding.stmt.line): sorted((span.line, span.col) for span in one.reads)
+             for one in view.bindings_of(_def("f"))}  # fmt: skip
+    assert reads[("q", 3)] == [(3, 10)]
+    assert reads[("q", 2)] == []
+    assert reads[("r", 5)] == [(5, 37)]
+    assert reads[("r", 4)] == [(5, 37)]
+    assert reads[("k", 7)] == [(7, 9)]
+    assert reads[("k", 6)] == []
+
+
 def test_an_augmented_binding_carries_the_operand_it_adds():
     """Spec v0.31 (tmaeno 2026-12-10): the augmented stop carries the operand added -- ``x`` for ``n += x``, ``[y]``
     for ``acc += [y]`` --, steps None.  Whether a grown container is E1 is the reader's, from the binding statement
