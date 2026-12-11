@@ -209,6 +209,35 @@ def btarget(x, flag):
 
 def bcall():
     return btarget("abc", True)  # @CB
+
+
+def twice(x, mode):
+    if mode == "m":
+        x = None
+    if x is None:
+        x = "b"
+    place = 1  # @TW_P
+    return place
+
+
+def tinner(y, m):
+    if y is None:
+        return 0
+    log.info("tinner runs")  # @TW_IN
+    return 1
+
+
+def touter(x, mode):
+    if mode == "m":
+        x = None
+    if x is None:
+        x = "b"
+    return tinner(x, mode)  # @TW_FW
+
+
+def tcalls():
+    twice("a", "m")  # @TW_C1
+    touter("a", "m")  # @TW_C2
 """
 
 
@@ -517,6 +546,61 @@ def test_a_test_above_a_binding_again_reads_the_parameter_handed(
     def_ = _def("btarget")
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "SB"), ["x"]))
     assert found[(_at("CB"),)] == ((Handed("x", "None", BOUND),), False)
+
+
+# A parameter bound again twice, the second binding's guard reading the name below the first: twice("a", "m") binds
+# x to None, then `if x is None` binds it to "b", so x is "b" at TW_P and tinner runs TW_IN.  Handed.bound and
+# bound_again rule a binding again out on the route's entry constants by the bare name, so the guard reads x = "a"
+# and the second binding is ruled out (the auditor's Q431q, cause (x)).  The fix reads them by binding (7.6a2's
+# first commit): the sound answer is UNSET (both bindings run) or, with a wider bound rule, "b".
+_BOUND_TWICE = (
+    "7.6a (x): Handed.bound / bound_again rule a binding again out by the bare name on the entry constants, so a "
+    "guard below another binding again reads the handed value; fixed when they read by binding with 7.6a2's first "
+    "commit"
+)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_BOUND_TWICE)
+def test_a_guard_below_another_binding_again_does_not_take_the_entry_value(
+    origin: Origin,
+) -> None:
+    # lock (iv), c1: today x is BOUND None at TW_P (the first binding, the second ruled out on x = "a").
+    def_ = _def("twice")
+    found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "TW_P"), ["x"]))
+    assert found[(_at("TW_C1"),)][0] in (
+        (Handed("x", how=UNKNOWN),),
+        (Handed("x", "'b'", BOUND),),
+    )
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_BOUND_TWICE)
+def test_a_forwarded_parameter_bound_again_twice_does_not_rule_the_callee_out(
+    origin: Origin,
+) -> None:
+    # lock (iv), c2: touter forwards x, bound again twice, to tinner; today constant(y) is None at the forwarder and
+    # `if y is None: return` rules TW_IN out, a run Python makes (y is "b").
+    def_ = _def("tinner")
+    found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "TW_IN")))
+    assert found[(_at("TW_FW"), _at("TW_C2"))][1] is False
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="7.6a (xii): Origin.written follows a forwarder whose outer parameter the route binds again and reports "
+    "the outer call's argument; fixed by the querier's commit right after 7.6a2's first commit's pair",
+)
+def test_a_forwarder_binding_its_parameter_again_is_where_the_handing_is_read(
+    origin: Origin,
+) -> None:
+    # lock (v): today the route (TW_FW, TW_C2) reports x handed the literal "a" at TW_C2, though touter binds x again
+    # before TW_FW.  The handing is read at the forwarder: x unknown there, or bound again to "b".
+    def_ = _def("tinner")
+    found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "TW_IN")))
+    assert found[(_at("TW_FW"), _at("TW_C2"))][0] in (
+        (Handed("x", how=UNKNOWN, at=_at("TW_FW")),),
+        (Handed("x", "'b'", BOUND, at=_at("TW_FW")),),
+    )
 
 
 # --- the print filter ----------------------------------------------------------------------------------------
