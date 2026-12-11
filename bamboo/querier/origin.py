@@ -13,7 +13,8 @@ map's 2.2, :class:`bamboo.codemap.core.handed.Handed` (ORIGIN's own steps, moved
   constants leave where the def binds it again), gathered once per route, for the names asked (the statement's
   tested parameters, or a print's holes' parameters), and whether the route rules the statement out
   (``rules_out`` by binding, on every parameter the route hands);
-- a parameter the def binds again on the route is RunHanded ``bound again`` with the value 2.2 gives, or
+- a parameter the def may bind again on the way to the statement (2.2's ``bound_again`` at it: a binding again
+  that reaches the statement on no way does not count) is RunHanded ``bound again`` with the value 2.2 gives, or
   ``unknown`` where it gives none (a ``:=`` binding, a binding off the arms the constants take: today's UNSET);
 - ``written`` stays ORIGIN's: RunHanded's spelling (today's _written), which no other reader has.  It walks out
   along the route through each forwarded parameter, reading each call's arguments by 2.2's ``arguments`` (the
@@ -799,7 +800,9 @@ class Origin:
             constants = self.handed.handed_constants(def_, names, sites, at=statement)
             given: list[Handed] = []
             for name in names:
-                if self.handed.bound_again(name, def_, sites):
+                # Bound again on the way to *statement* only (2.2's `at`, cause (xv)): a binding below it that
+                # no loop brings back leaves the parameter's own value there.
+                if self.handed.bound_again(name, def_, sites, at=statement):
                     if name in constants:
                         value = repr(constants[name])
                         given.append(Handed(parameter=name, value=value, how=BOUND))
