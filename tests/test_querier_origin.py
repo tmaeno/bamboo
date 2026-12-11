@@ -196,6 +196,19 @@ def starter2():
             args=(True,),
         )
     )
+
+
+def btarget(x, flag):
+    if x is None:
+        return 0
+    if flag:
+        x = None
+    read = 1  # @SB
+    return read
+
+
+def bcall():
+    return btarget("abc", True)  # @CB
 """
 
 
@@ -488,6 +501,22 @@ def test_a_binding_on_another_arm_than_the_statement_is_unset(
     assert origin.handed.bound("flag", def_, chain.calls, statement) is UNSET
     found = _by_chain(origin.run_calls(def_, statement, ["flag"]))
     assert found[(_at("C7"),)] == ((Handed("flag", how=UNKNOWN),), False)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="7.6a 1.6: run_calls rules on one value per parameter name (ruled_out_by), so a test above a binding "
+    "again reads the bound value: `if x is None` reads x = None and rules out a run Python makes; fixed when "
+    "run_calls moves to rules_out(..., names=...) with 7.6a2's first commit",
+)
+def test_a_test_above_a_binding_again_reads_the_parameter_handed(
+    origin: Origin,
+) -> None:
+    # btarget("abc", True): SB runs, as x is "abc" at the early exit; x holds None only from the binding below it.
+    def_ = _def("btarget")
+    found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "SB"), ["x"]))
+    assert found[(_at("CB"),)] == ((Handed("x", "None", BOUND),), False)
 
 
 # --- the print filter ----------------------------------------------------------------------------------------
