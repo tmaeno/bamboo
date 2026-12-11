@@ -496,10 +496,12 @@ def test_a_binding_the_route_constants_leave_running_gives_its_value(
     # sim=(1,): a tuple display is settled and not None, so `flag = True` runs: bound again, and the run is not
     # ruled out
     assert found[(_at("C2_TUPLE"),)] == ((Handed("flag", "True", BOUND),), False)
-    # sim=[1]: a list display may change in place, so it decides nothing (the map's 2.2 rule, the auditor's
-    # Q397-Q401): `if sim is not None:` is undecided and flag unknown.  A correct reading given up to the sound rule
-    # (the auditor's R152, label (b)): a list is never None, whatever is done to it.
-    assert found[(_at("C2_SIM"),)] == ((Handed("flag", how=UNKNOWN),), False)
+    # sim=[1]: a list display may change in place, so its value decides nothing (the map's 2.2 rule, the auditor's
+    # Q397-Q401), yet it reaches Point as its Shape, read for identity and type alone (7.6a2's commit 3, cause (iii)
+    # "a list / set display handed as its Shape", class (b), the auditor's R215): a list is never None, whatever is
+    # done to it, so `if sim is not None:` holds and `flag = True` runs, bound again as for the tuple, and the run is
+    # not ruled out (until commit 3: flag unknown, the correct reading given up to the sound rule, R152 label (b))
+    assert found[(_at("C2_SIM"),)] == ((Handed("flag", "True", BOUND),), False)
     # sim left to None: the binding is ruled out, flag holds the literal handed, which rules the run out
     assert found[(_at("C2_NONE"),)] == (
         (Handed("flag", "False", LITERAL, _at("C2_NONE")),),
@@ -518,7 +520,8 @@ def test_value_of_reads_the_binding_as_python_binds_it(
     origin: Origin, name, mark, statement
 ) -> None:
     # tmaeno's Q-D: value_of gives e; today's bound_on_route says UNSET here (a level-1 (a), design section 4).
-    # sim=(1,), a settled display, decides `if sim is not None:` (a list display would not: the map's 2.2 rule).
+    # sim=(1,), a settled display, decides `if sim is not None:` (a list display does too from 7.6a2's commit 3, as
+    # its Shape: cause (iii), C2_SIM).
     def_ = _def(name)
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, statement)))
     assert found[(_at(mark),)] == ((Handed("flag", "True", BOUND),), False)
@@ -563,7 +566,10 @@ def test_a_binding_on_another_arm_than_the_statement_is_unset(
     # (ArmsInconsistent, 11.3 rule 4): bound() answers UNSET.  The binding reaches S7 on no way, so the parameter
     # is not bound again at S7 (bound_again's `at`, cause (xv)), and the record says what the route hands: the
     # literal False, Python's value there.  Before `at` it said how "unknown"; today's bound_on_route gives the
-    # binding's value (True), a level-1 (a), today's builder short of Python (design draft 3.1, section 4).
+    # binding's value (True), a level-1 (a), today's builder short of Python (design draft 3.1, section 4).  The
+    # run is ruled out from 7.6a2's commit 3 (cause (iii) "a list / set display handed as its Shape", class (b), the
+    # auditor's R215): sim=[1] reaches Point as a list Shape, never None, so `if sim is not None:` holds and the
+    # else holding S7 does not run on this route (until commit 3 undecided, so not ruled out).
     def_ = _def("target7")
     statement = _statement(origin, def_, "S7")
     (chain,) = [one for one in origin.entry.routes(def_) if one.spelled == (_at("C7"),)]
@@ -571,7 +577,7 @@ def test_a_binding_on_another_arm_than_the_statement_is_unset(
     found = _by_chain(origin.run_calls(def_, statement, ["flag"]))
     assert found[(_at("C7"),)] == (
         (Handed("flag", "False", LITERAL, _at("C7")),),
-        False,
+        True,
     )
 
 
