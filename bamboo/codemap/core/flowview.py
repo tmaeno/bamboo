@@ -15,9 +15,15 @@ Increment (ii) (tmaeno 2026-12-09; the map's design x13_cx/p223/inc2/ii_design.m
 - ``values_along(arms, at)`` (11.3, rules 1-5): what each local and each chain key holds at a statement along the arms
   taken; rule 6 (a call that may change the root) is the stop ``call-may-change`` until may_change is built.
 
-**A named, time-limited narrowing** (spec v0.17, 8.3): until ``Expr`` (7.2) exists, :meth:`FlowView.arms_of` gives an
-arm's test as its :class:`Span`, not as a ``PathCondition``.  No reader re-reads that Span's source text (the querier
-design's B.15, rule 6): the Span is a key only.
+7.6a1 (tmaeno 2026-12-11; the map's design x13_cx/p226/design_76a.md draft 3, spec v0.35):
+
+- ``expr_of(span)`` (7.2): the expression at a Span as :mod:`~bamboo.codemap.core.expr`'s Expr, each Name with the
+  bindings of its scope that reach the read (``bindings``, by :meth:`FlowView.bindings_of`'s reads).
+
+**A named narrowing** (spec v0.17, 8.3; open with its first reader since v0.35): :meth:`FlowView.arms_of` gives an
+arm's test as its :class:`Span`, not as a ``PathCondition`` -- its Expr is ``expr_of(arm.test)``; ``PathCondition``'s
+``at`` / ``in`` / ``bindings`` wait for a reader that needs them.  No reader re-reads that Span's source text (the
+querier design's B.15, rule 6): the Span is a key only.
 
 Nothing here imports the panda layer.
 """
@@ -41,6 +47,8 @@ from typing import (
 from bamboo.codemap.core import calls as _calls
 from bamboo.codemap.core.calls import is_test_module, left_out
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, span_of
+from bamboo.codemap.core.expr import Builder as ExprBuilder
+from bamboo.codemap.core.expr import Expr
 from bamboo.codemap.core.keys import (
     ArmKey,
     Binding,
@@ -59,6 +67,8 @@ from bamboo.codemap.core.pathcond import attach_parents
 from bamboo.codemap.core.reaching import reaching, reaching_end, walked
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+#: The scopes a Name read may sit in that bindings_of does not read: a lambda's, a comprehension's.
+_INNER_SCOPES = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _TRIES: tuple[type[ast.AST], ...] = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
@@ -273,6 +283,10 @@ class FlowView:
         #: not change under a view, so neither do these; a StmtKey is immutable, so an answer is shared safely.
         self._holders: dict[Module, list[tuple[Span, ...]]] = {}
         self._statement_at: dict[Span, StmtKey] = {}
+        #: expr_of's answers, and each scope's reads by the bindings reaching them (bindings_of read once per scope).
+        self._expr_at: dict[Span, Expr] = {}
+        self._reads_of: dict[Scope, dict[Span, tuple[Binding, ...]]] = {}
+        self._expr_builder = ExprBuilder(self._span, self._read_bindings, self._walrus_binding)
         for module, tree in index.trees.items():
             attach_parents(tree)
             self._module_of[id(tree)] = module
@@ -704,6 +718,56 @@ class FlowView:
             if one.binding == binding:
                 return list(one.reads)
         return []
+
+    # --- 7.2: Expr (7.6a1) --------------------------------------------------------------------------------------
+
+    def expr_of(self, span: Span) -> Expr:
+        """The outermost expression at *span* as Expr (7.2): built from this view's ast, nothing folded; each Name
+        with every binding of its scope reaching the read (v0.35 ``bindings``; none for a name its scope does not
+        bind -- a global, a builtin -- where 7.6a leaves ``ref`` None)."""
+        found = self._expr_at.get(span)
+        if found is None:
+            found = self._expr_at[span] = self._expr_builder.build(self._expr(span))
+        return found
+
+    def _read_bindings(self, node: ast.Name) -> tuple[Binding, ...]:
+        """The bindings of *node*'s scope that reach the read (bindings_of's reads), in bindings_of's order; none for
+        a read inside a lambda or a comprehension, whose own names bindings_of does not read (fail closed: unknown;
+        the auditor's Q427)."""
+        holder = self._name_scope(node)
+        current = getattr(node, "parent", None)
+        while current is not None and current is not holder:
+            if isinstance(current, _INNER_SCOPES):
+                return ()
+            current = getattr(current, "parent", None)
+        scope = self._scope_key(holder)
+        reads = self._reads_of.get(scope)
+        if reads is None:
+            held: dict[Span, list[Binding]] = {}
+            for ref in self.bindings_of(scope):
+                for read in ref.reads:
+                    held.setdefault(read, []).append(ref.binding)
+            reads = self._reads_of[scope] = {read: tuple(found) for read, found in held.items()}
+        return reads.get(self._span(node), ())
+
+    def _walrus_binding(self, node: ast.NamedExpr) -> Binding:
+        """A ``:=``'s Binding, as bindings_of keys it: the ``:=`` itself binds the name."""
+        assert isinstance(node.target, ast.Name)
+        return Binding(self._span(node), node.target.id)
+
+    @staticmethod
+    def _name_scope(node: ast.AST) -> ast.AST:
+        """The scope a read at *node* is evaluated in: the innermost def, class or module whose body holds it -- a
+        default, a decorator, an annotation, a base is evaluated where the def or class statement runs."""
+        child: ast.AST = node
+        current = getattr(node, "parent", None)
+        while current is not None:
+            if isinstance(current, ast.Module):
+                return current
+            if isinstance(current, (*_FUNCTIONS, ast.ClassDef)) and any(child is one for one in current.body):
+                return current
+            child, current = current, getattr(current, "parent", None)
+        raise ViewError("a node outside every scope")
 
     # --- 11.3: values (increment (ii)) ---------------------------------------------------------------------------
 
