@@ -69,6 +69,36 @@ class HandedAt:
     steps: tuple[object, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class Step:
+    """Where :meth:`Handed.handed_step`'s walk stops, and why (7.6a's design A16; the auditor's R203).
+
+    *kind*: ``no-route`` (the route is empty); ``no-argument`` (the views give no argument at this call: they cannot
+    bind it, it does not reach the def, or there is no such parameter); ``unknown`` (a spread may fill it, or nothing
+    does); ``spread`` (an argument no expression spells, or a default with none); ``argument`` (a filled argument not
+    forwarded: a constant, a display, another expression, a name that is no parameter of the caller); ``default``
+    (the def's default); ``route-end`` (a bare name of the caller's own parameter at the route's last call: the walk
+    stopped because the route did -- no caller, or the hop cap -- not because the code hands an expression);
+    ``bound-again`` (a forwarder whose outer parameter the rest of the route binds again before the call: *def_* /
+    *name* are the outer's, *at* the forwarding statement, *rest* the route outward of it).  *index*: the stopping
+    call's place in the route (0 innermost); *caller* that call; *def_* / *name*: the parameter at that step.
+
+    *expr*, the one expression every reader reads (R205): the call's :class:`Arg` expression; for a ``default`` stop
+    whose Arg spells none, :meth:`Handed.default`'s.  On pins s / d / j the two are the same span at every default
+    stop (117 / 58 / 133 stops).  The forwarding test is the ast node's being an ``ast.Name``; the Expr builder makes
+    a :class:`~bamboo.codemap.core.expr.Name` from that node only, so a reader testing the built Expr agrees."""
+
+    kind: str
+    index: int = 0
+    caller: Optional[Caller] = None
+    def_: Optional[DefKey] = None
+    name: str = ""
+    arg: Optional[Arg] = None
+    expr: Optional[Span] = None
+    at: Optional[StmtKey] = None
+    rest: tuple[Caller, ...] = ()
+
+
 #: The values a constant may be to decide a test, a rebinding or an arm (the auditor's Q397 / Q399, on the map's A397
 #: and the querier's R149 / R150): ones that cannot change between the call handing them and the place they decide --
 #: str, bytes, a number, bool, None, Ellipsis, and a tuple or frozenset of them, recursively; and a tuple display's
@@ -147,29 +177,55 @@ class Handed:
     # --- the gathering (the querier's run_calls steps; today's route_constant / bound_on_route) -------------
 
     def constant(self, name: str, def_: DefKey, route: Sequence[Caller]) -> object:
-        """The constant *route* hands *def_*'s *name* (today's route_constant), or UNSET."""
-        if not route:
-            return UNSET
-        caller = route[0]
-        arg = self.arguments(caller, def_).get(name)
-        if arg is None or arg.how == "unknown":
-            return UNSET
-        expr = arg.expr if arg.how != "default" or arg.expr is not None else self.default(def_, name)
-        if expr is None:
-            return UNSET
-        node = self.view._expr(expr)
-        if not isinstance(node, ast.Name):
+        """The constant *route* hands *def_*'s *name* (today's route_constant), or UNSET: :meth:`handed_step`'s stop
+        read as a value -- a binding again's by :meth:`bound`; an argument's or a default's where it is a constant
+        (its value) or a list / tuple / set display (its Displayed); anything else UNSET."""
+        step = self.handed_step(name, def_, route)
+        if step.kind == "bound-again":
+            assert step.def_ is not None and step.at is not None
+            return self.bound(step.name, step.def_, step.rest, step.at)
+        if step.kind in ("argument", "default") and step.expr is not None:
+            node = self.view._expr(step.expr)
             if isinstance(node, ast.Constant):
-                return self.view.constant_value(expr)
-            shape = self._display(expr)
-            return shape if shape is not None else UNSET
-        outer = caller.site.scope
-        if arg.how != "default" and len(route) > 1 and isinstance(outer, DefKey) and node.id in self.params(outer):
-            forwarding = self.statement_of(caller)
-            if self.bound_again(node.id, outer, route[1:], at=forwarding):
-                return self.bound(node.id, outer, route[1:], forwarding)
-            return self.constant(node.id, outer, route[1:])
+                return self.view.constant_value(step.expr)
+            if not isinstance(node, ast.Name):
+                shape = self._display(step.expr)
+                return shape if shape is not None else UNSET
         return UNSET
+
+    def handed_step(self, name: str, def_: DefKey, route: Sequence[Caller]) -> Step:
+        """Where *def_*'s *name* is handed along *route*, walked outward from its innermost call (7.6a's design A16;
+        the auditor's R203): at each call, the argument it hands the parameter (11.3 arguments_at); where that is a
+        bare name of the caller's own parameter and the route goes on, the walk moves out to it -- unless the rest
+        of the route binds it again before the forwarding call (:meth:`bound_again` at that statement).  The one
+        walk both readers read: constant as a value, the querier's written as its record's spelling."""
+        if not route:
+            return Step("no-route", def_=def_, name=name)
+        index = 0
+        while True:
+            caller = route[index]
+            arg = self.arguments(caller, def_).get(name)
+            if arg is None:
+                return Step("no-argument", index, caller, def_, name)
+            if arg.how == "unknown":
+                return Step("unknown", index, caller, def_, name, arg)
+            expr = arg.expr if arg.how != "default" or arg.expr is not None else self.default(def_, name)
+            if expr is None:
+                return Step("spread", index, caller, def_, name, arg)
+            kind = "default" if arg.how == "default" else "argument"
+            node = self.view._expr(expr)
+            outer = caller.site.scope
+            if kind == "argument" and isinstance(node, ast.Name) and isinstance(outer, DefKey) \
+                    and node.id in self.params(outer):
+                rest = tuple(route[index + 1:])
+                if not rest:
+                    return Step("route-end", index, caller, def_, name, arg, expr)
+                forwarding = self.statement_of(caller)
+                if self.bound_again(node.id, outer, rest, at=forwarding):
+                    return Step("bound-again", index, caller, outer, node.id, arg, expr, forwarding, rest)
+                def_, name, index = outer, node.id, index + 1
+                continue
+            return Step(kind, index, caller, def_, name, arg, expr)
 
     def bound_again(self, name: str, def_: DefKey, route: Sequence[Caller], *, at: StmtKey) -> bool:
         """Whether *def_* may bind *name* again on *route* before *at* reads it: a ``del`` of it, or a binding again

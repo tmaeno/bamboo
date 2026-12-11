@@ -505,3 +505,58 @@ def test_a_forwarder_hands_its_constant_where_its_binding_again_cannot_reach_the
     assert not handed.rules_out(there, inner, through)
     assert handed.constant("y", inner, through2) is handed_mod.UNSET
     assert not handed.raised
+
+
+_STEP_SOURCE = """\
+def leaf(a, b=7, **kw):
+    return a
+
+def direct():
+    return leaf(1)
+
+def via(p, q):
+    return leaf(p, q)
+
+def via_top():
+    return via("x", 2)
+
+def lonely(p):
+    return leaf(p)
+
+def rebinder(p, flag):
+    if flag:
+        p = 3
+    return leaf(p, flag)
+
+def call_rebinder(f):
+    return rebinder("y", f)
+
+def missing():
+    return leaf()
+"""
+
+
+def test_the_shared_step_says_where_and_why_a_walk_stops(tmp_path):
+    """7.6a's design A16 (the auditor's R203): one kind per stop, and constant read off it as today's."""
+    flow, sites, handed = _setup(tmp_path, _STEP_SOURCE)
+    leaf = _key("leaf")
+    routes = {tuple(c.site.scope.qualname for c in one.calls): one.calls for one in view.routes(flow, sites, leaf)}
+
+    def step(name, *callers):
+        return handed.handed_step(name, leaf, routes[callers])
+
+    assert handed.handed_step("a", leaf, ()).kind == "no-route"
+    assert (step("a", "direct").kind, handed.constant("a", leaf, routes[("direct",)])) == ("argument", 1)
+    assert (step("b", "direct").kind, handed.constant("b", leaf, routes[("direct",)])) == ("default", 7)
+    assert step("kw", "direct").kind == "spread" and step("zz", "direct").kind == "no-argument"
+    forwarded = step("a", "via", "via_top")
+    assert (forwarded.kind, forwarded.index, forwarded.def_, forwarded.name) == ("argument", 1, _key("via"), "p")
+    assert handed.constant("a", leaf, routes[("via", "via_top")]) == "x"
+    ended = step("a", "lonely")
+    assert ended.kind == "route-end" and handed.constant("a", leaf, routes[("lonely",)]) is handed_mod.UNSET
+    again = step("a", "rebinder", "call_rebinder")
+    assert (again.kind, again.index, again.def_, again.name) == ("bound-again", 0, _key("rebinder"), "p")
+    assert again.rest == routes[("rebinder", "call_rebinder")][1:] and again.at is not None
+    assert step("b", "rebinder", "call_rebinder").kind == "route-end"
+    assert step("a", "missing").kind == "unknown"
+    assert not handed.raised
