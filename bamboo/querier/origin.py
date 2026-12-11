@@ -10,9 +10,9 @@ map's 2.2, :class:`bamboo.codemap.core.handed.Handed` (ORIGIN's own steps, moved
 
 - what a route hands a parameter (``handed_constants``: today's route_constant, bound_again and bound_on_route --
   a constant at the route's first call, a display shape, a parameter read on outward, the one binding the route's
-  constants leave where the def binds it again), gathered once per route, and whether those constants rule the
-  statement out (``ruled_out_by``, on the names asked: the statement's tested parameters, or a print's holes'
-  parameters);
+  constants leave where the def binds it again), gathered once per route, for the names asked (the statement's
+  tested parameters, or a print's holes' parameters), and whether the route rules the statement out
+  (``rules_out`` by binding, on every parameter the route hands);
 - a parameter the def binds again on the route is RunHanded ``bound again`` with the value 2.2 gives, or
   ``unknown`` where it gives none (a ``:=`` binding, a binding off the arms the constants take: today's UNSET);
 - ``written`` stays ORIGIN's: RunHanded's spelling (today's _written), which no other reader has.  It walks out
@@ -86,7 +86,7 @@ item steps only), ``needs``, ``keyed``, ``changes`` and ``row_key``; a generator
 No reader of today's querier switches to these (beta).
 
 Callees: :class:`~bamboo.querier.entry.Entry` (B.8's routes), the map's shared parts 2.1 ``callers_of``, 2.2
-``Handed.handed_constants`` / ``ruled_out_by`` / ``rules_out`` / ``bound_again`` / ``arguments`` / ``params`` /
+``Handed.handed_constants`` / ``rules_out`` / ``bound_again`` / ``arguments`` / ``params`` /
 ``default`` and 2.5
 ``Handed.argument_for``, 8.3's ``bindings_of`` / ``statement_of`` / ``parent``, 11.3's ``value_of`` /
 ``values_along`` / ``returns_of``, 2.3's ``calls_from``, and the map's stand-ins ``expr_facts``,
@@ -261,8 +261,8 @@ class Origin:
         self.entry = entry
         self.view = entry.view
         self.stand_in = entry.stand_in
-        #: The map's 2.2 / 2.5 over the same view and stand-ins.
-        self.handed = shared.Handed(self.view, self.stand_in)
+        #: The map's 2.2 / 2.5 over the same view (its decisions read by core's PointStandIns).
+        self.handed = shared.Handed(self.view)
         self._returned_by: dict[tuple[DefKey, _Classes, _Steps], _Read] = {}
         self._reading: set[tuple[DefKey, _Classes, _Steps]] = set()
         #: (name, statement, classes) of each name being read on the way (today's ``_active`` mark).
@@ -786,7 +786,8 @@ class Origin:
         self, def_: DefKey, statement: Any, names: Optional[Sequence[str]] = None
     ) -> list[RunCall]:
         """Each route into *def_* and what it hands *names* (default: the parameters *statement*'s tests read,
-        today's ``_run_calls``), the route ruled out where its constants decide a test against *statement*."""
+        today's ``_run_calls``), the route ruled out where its bindings decide a test against *statement* (2.2's
+        ``rules_out``, each name read by its bindings, every parameter's handed ones known)."""
         if names is None:
             names = sorted(set(self.stand_in.params_tested(statement, def_)))
         if not names:
@@ -812,9 +813,9 @@ class Origin:
                     at=spelled[0],
                     chain=spelled,
                     handed=tuple(given),
-                    # 2.2's rule on the constants gathered once above for *names*: a print's holes' parameters
-                    # are not the statement's tested ones (the auditor's R136; the map's Handed.ruled_out_by).
-                    ruled_out=self.handed.ruled_out_by(statement, def_, constants),
+                    # 2.2's rule by binding on every parameter the route hands: a ruling is a fact of the route,
+                    # not of the names a print shows (the auditor's R189q).
+                    ruled_out=self.handed.rules_out(statement, def_, sites),
                 )
             )
         return sorted(found, key=lambda one: [_place(at) for at in one.chain])
