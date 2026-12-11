@@ -504,10 +504,13 @@ def test_a_walrus_binding_is_not_held_by_ifs_alone(origin: Origin) -> None:
 
 def test_a_handler_binding_gives_no_value(origin: Origin) -> None:
     # except ValueError as flag: the binding's key is the handler (value_of: except-name).  Bound again (no test
-    # rules it out), and no value: how "unknown", as today.
+    # rules it out), and no value: how "unknown", as today (bound_again asks no place, so it names a binding that
+    # does not reach S8).  The run is ruled out: Python deletes the handler's name at the handler's end, so on
+    # this route `if flag:` raises (unbound) or reads the parameter's False, and S8 never runs.  rules_out by
+    # binding (7.6a2's first commit) reads only the parameter reaching the test.
     def_ = _def("target8")
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "S8")))
-    assert found[(_at("C8"),)] == ((Handed("flag", how=UNKNOWN),), False)
+    assert found[(_at("C8"),)] == ((Handed("flag", how=UNKNOWN),), True)
 
 
 def test_a_binding_in_a_loop_gives_no_value(origin: Origin) -> None:
@@ -532,17 +535,12 @@ def test_a_binding_on_another_arm_than_the_statement_is_unset(
     assert found[(_at("C7"),)] == ((Handed("flag", how=UNKNOWN),), False)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="7.6a 1.6: run_calls rules on one value per parameter name (ruled_out_by), so a test above a binding "
-    "again reads the bound value: `if x is None` reads x = None and rules out a run Python makes; fixed when "
-    "run_calls moves to rules_out(..., names=...) with 7.6a2's first commit",
-)
 def test_a_test_above_a_binding_again_reads_the_parameter_handed(
     origin: Origin,
 ) -> None:
     # btarget("abc", True): SB runs, as x is "abc" at the early exit; x holds None only from the binding below it.
+    # run_calls rules by binding (7.6a 1.6, 7.6a2's first commit): the test above the binding reads the parameter
+    # handed; one value per name read it as the bound None and ruled out a run Python makes.
     def_ = _def("btarget")
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "SB"), ["x"]))
     assert found[(_at("CB"),)] == ((Handed("x", "None", BOUND),), False)
@@ -550,21 +548,15 @@ def test_a_test_above_a_binding_again_reads_the_parameter_handed(
 
 # A parameter bound again twice, the second binding's guard reading the name below the first: twice("a", "m") binds
 # x to None, then `if x is None` binds it to "b", so x is "b" at TW_P and tinner runs TW_IN.  Handed.bound and
-# bound_again rule a binding again out on the route's entry constants by the bare name, so the guard reads x = "a"
-# and the second binding is ruled out (the auditor's Q431q, cause (x)).  The fix reads them by binding (7.6a2's
-# first commit): the sound answer is UNSET (both bindings run) or, with a wider bound rule, "b".
-_BOUND_TWICE = (
-    "7.6a (x): Handed.bound / bound_again rule a binding again out by the bare name on the entry constants, so a "
-    "guard below another binding again reads the handed value; fixed when they read by binding with 7.6a2's first "
-    "commit"
-)
+# bound_again read by binding (7.6a2's first commit): ruling a binding again out on the route's entry constants
+# by the bare name read the guard as x = "a" and ruled the second binding out (the auditor's Q431q, cause (x)).
+# The sound answer is UNSET (both bindings run) or, with a wider bound rule, "b".
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_BOUND_TWICE)
 def test_a_guard_below_another_binding_again_does_not_take_the_entry_value(
     origin: Origin,
 ) -> None:
-    # lock (iv), c1: today x is BOUND None at TW_P (the first binding, the second ruled out on x = "a").
+    # c1: by the bare name, x was BOUND None at TW_P (the first binding, the second ruled out on x = "a").
     def_ = _def("twice")
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "TW_P"), ["x"]))
     assert found[(_at("TW_C1"),)][0] in (
@@ -573,12 +565,11 @@ def test_a_guard_below_another_binding_again_does_not_take_the_entry_value(
     )
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_BOUND_TWICE)
 def test_a_forwarded_parameter_bound_again_twice_does_not_rule_the_callee_out(
     origin: Origin,
 ) -> None:
-    # lock (iv), c2: touter forwards x, bound again twice, to tinner; today constant(y) is None at the forwarder and
-    # `if y is None: return` rules TW_IN out, a run Python makes (y is "b").
+    # c2: touter forwards x, bound again twice, to tinner; by the bare name constant(y) was None at the forwarder
+    # and `if y is None: return` ruled TW_IN out, a run Python makes (y is "b").
     def_ = _def("tinner")
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "TW_IN")))
     assert found[(_at("TW_FW"), _at("TW_C2"))][1] is False
