@@ -57,7 +57,7 @@ class Env:
     """What a reader knows at one decision (spec 7.6, Env).  This one knows nothing; a reader extends it.
 
     - :meth:`value`: a :class:`Known` (the binding's value -- a settled value, a :class:`~.domains.Shape`,
-      NOT_NONE -- and its token) or NOT_KNOWN; anything else is read as not known.
+      NOT_NONE, MATCH -- and its token) or NOT_KNOWN; anything else is read as not known.
     - :meth:`reaching`: the bindings that reach *this* read on the reader's run, narrowed by what it knows (v0.35;
       Handed: ``values_along(arms taken, the read's statement)`` with ``name.bindings``), or None to leave
       ``name.bindings``.  Empty: the read does not run on this run -- unknown, never a value.

@@ -12,7 +12,8 @@ A value read through a binding decides only where it cannot change in place:
 
 A **MATCH** is what ``re.search`` / ``re.match`` / ``re.fullmatch`` give where the pattern matches: a Match object --
 true, none of the singletons, equal to no value Point reads (cause (ix): today's evaluator read it as True).  It is
-not settled, so no binding hands it.
+not settled: no reader hands it today (an Env handing one would be read soundly: a Match is no singleton, and its
+identity does not change).
 
 A display written in the test itself is built fresh where the test runs, so it is read as its items: a list, a tuple,
 a frozenset (each item settled).  ``is`` / ``is not`` decide only where one side is None, True, False or Ellipsis:
@@ -172,7 +173,12 @@ def _member(item: object, items: tuple[object, ...] | list[object] | frozenset[o
 def _with_shape(op: str, left: object, right: object) -> object:
     """A comparison with a Shape or NOT_NONE on a side (``is`` handled before): what a tuple's length decides."""
     if op in ("Eq", "NotEq"):
-        shape, other = (left, right) if isinstance(left, Shape) else (right, left)
+        # the side holding a tuple Shape decides (a list Shape against a tuple Shape is False either way round)
+        shape: object
+        if isinstance(right, Shape) and right.kind == "tuple":
+            shape, other = right, left
+        else:
+            shape, other = (left, right) if isinstance(left, Shape) else (right, left)
         if not isinstance(shape, Shape) or shape.kind != "tuple" or other is NOT_NONE:
             return UNKNOWN
         equal = _tuple_equal(shape, other)

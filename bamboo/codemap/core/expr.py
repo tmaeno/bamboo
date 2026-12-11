@@ -213,6 +213,9 @@ class Other:
 
 Expr = Union[Name, Attribute, Constant, Compare, BoolOp, UnaryOp, BinOp, Call, Subscript, Slice, NamedExpr, Container,
              IfExp, Template, Other]  # fmt: skip
+#: The node types, for a walker's isinstance.
+NODES = (Name, Attribute, Constant, Compare, BoolOp, UnaryOp, BinOp, Call, Subscript, Slice, NamedExpr, Container,
+         IfExp, Template, Other)  # fmt: skip
 
 
 # --- building (the views' ast in, Expr out) ------------------------------------------------------------------------
@@ -388,8 +391,7 @@ def _key_of(value: object) -> object:
     if isinstance(value, Hole):
         spec = cast(Template, atom_key(value.spec)) if value.spec is not None else None
         return Hole(atom_key(value.value) if value.value is not None else None, value.conversion, spec)
-    if isinstance(value, (Name, Attribute, Constant, Compare, BoolOp, UnaryOp, BinOp, Call, Subscript, Slice,
-                          NamedExpr, Container, IfExp, Template, Other)):
+    if isinstance(value, NODES):
         return atom_key(value)
     return value
 

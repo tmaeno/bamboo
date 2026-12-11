@@ -1,0 +1,271 @@
+"""FlowView.guards_of (8.3, v0.35), PointStandIns and Handed's rule by binding (7.6a's design 1.6, 3.4, 4;
+x13_cx/p226/design_76a.md draft 3 and amendments)."""
+
+from __future__ import annotations
+
+import ast
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import handed as handed_mod
+from bamboo.codemap.core import pathcond, view
+from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.decisions import PointStandIns
+from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
+from bamboo.codemap.core.keys import Binding, DefKey, Module
+from bamboo.codemap.panda.standin_values import ValueStandIns
+from tests.codemap_roots import FIXTURE, fixture_roots
+
+PACKAGE = "pkg"
+MODULE = Module(FIXTURE, f"{PACKAGE}/m.py")
+
+_SOURCE = """\
+def guarded(mode, flag, items):
+    if mode is None:
+        return 0
+    if flag:
+        pass
+    else:
+        raise ValueError(mode)
+    while flag:
+        if mode == "w":
+            continue
+        x = 1
+    if mode in ("a", "b"):
+        if not flag:
+            y = 2
+        else:
+            y = [n for n in items]
+    try:
+        z = 3
+    except KeyError as error:
+        z = error
+    f = lambda: mode == "l"
+    shape = ("t", 1)
+    listed = [1, *items]
+    keyed = {"k": mode, "j": 2}
+    return x, y, z, f, shape, listed, keyed, -1
+
+def outer():
+    return guarded("a", True, [1])
+
+TOP = 1
+"""
+
+_REBOUND = """\
+def btarget(x, flag):
+    if x is None:
+        return 0
+    if flag:
+        x = None
+    read = 1
+    return read
+
+def bcall():
+    return btarget("abc", True)
+
+def ntarget(newStatus, check):
+    if newStatus in ["cancelled", "closed"]:
+        newStatus = "failed"
+    if check and newStatus == "queued":
+        here = 1
+    return here
+
+def ncall_queued():
+    return ntarget("queued", True)
+
+def ncall_cancelled():
+    return ntarget("cancelled", True)
+
+def ltarget(sim):
+    if sim is None:
+        return 0
+    there = 1
+    return there
+
+def lcall():
+    return ltarget([1])
+"""
+
+
+def _setup(tmp_path: Path, source: str):
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(textwrap.dedent(source))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    flow = view.FlowView(calls.index)
+    return flow, sites, handed_mod.Handed(flow, ValueStandIns(flow))
+
+
+def _key(qualname: str) -> DefKey:
+    return DefKey(MODULE, qualname, 0)
+
+
+class _ByName(Env):
+    """Today's reading, for comparison: every binding of a name holds the constant handed by that name."""
+
+    def __init__(self, constants: dict[str, object]) -> None:
+        self.constants = constants
+
+    def value(self, key: Binding) -> object:
+        return Known(self.constants[key.name]) if key.name in self.constants else NOT_KNOWN
+
+
+def test_guards_of_is_pathconds_guards_at_every_statement(tmp_path):
+    """8.3 guards_of ports pathcond.guards as is (the differential check's (vi), expected 0): early exits by body and
+    by else, the enclosing ifs, no while or try, nothing above a lambda; none outside a function."""
+    flow, _, _ = _setup(tmp_path, _SOURCE)
+    tree = flow.index.trees[MODULE]
+    func = next(one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef) and one.name == "guarded")
+    seen = 0
+    for node in ast.walk(func):
+        if not isinstance(node, (ast.stmt, ast.ExceptHandler)) or node is func:
+            continue
+        today = [
+            (flow._span(one.test), one.runs_on, flow._span(one.at), one.exit) for one in pathcond.guards(node, func)
+        ]
+        ported = [(one.test, one.runs_on, one.at, one.exit) for one in flow.guards_of(flow._span(node))]
+        assert ported == today, ast.unparse(node)[:40]
+        seen += bool(today)
+    assert seen >= 8
+    (top,) = [one for one in tree.body if isinstance(one, ast.Assign)]
+    assert flow.guards_of(flow._span(top)) == [] and flow.function_of(flow._span(top)) is None
+    (y2,) = [one for one in ast.walk(func) if isinstance(one, ast.Assign) and one.lineno == 14]
+    assert [(g.at.line, g.runs_on, g.exit) for g in flow.guards_of(flow._span(y2))] == [
+        (13, True, False), (12, True, False), (2, False, True), (4, True, True)
+    ]
+
+
+def test_point_stand_ins_answer_as_the_value_stand_ins_by_name(tmp_path):
+    """With today's constants read by name, PointStandIns' decisions are ValueStandIns' on the fixture."""
+    flow, _, _ = _setup(tmp_path, _SOURCE)
+    old, new = ValueStandIns(flow), PointStandIns(flow)
+    guarded = _key("guarded")
+    tree = flow.index.trees[MODULE]
+    statements = [flow._span(one) for one in ast.walk(tree) if isinstance(one, ast.stmt)]
+    for constants in ({"mode": None}, {"mode": "a", "flag": False}, {"mode": "w", "flag": True}, {"flag": 0}, {}):
+        for place in statements:
+            assert new.ruled_out(place, guarded, _ByName(constants)) == old.ruled_out(place, guarded, constants)
+            assert new.arms_taken(guarded, place, _ByName(constants)) == old.arms_taken(guarded, place, constants)
+    for place in statements:
+        assert new.params_tested(place, guarded) == old.params_tested(place, guarded)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.expr):
+            span = flow._span(node)
+            if flow._expr(span) is not node:
+                continue
+            shape = old.display_shape(span)
+            got = new.display_shape(span)
+            assert (got is None) == (shape is None) and (got is None or (got.kind, got.length) ==
+                                                         (shape.kind.__name__, len(shape)))
+            facts, point = old.expr_facts(span), new.expr_facts(span)
+            assert (point.text, point.kind, point.name) == (facts.text, facts.kind, facts.name)
+            for steps in ((0,), (1,), (2,), ("k",), ("j",), (0, 0)):
+                assert new.display_element(span, steps) == old.display_element(span, steps), ast.unparse(node)
+
+
+def test_the_rule_by_binding_reads_a_test_above_a_binding_again_by_the_parameters_own_value(tmp_path):
+    """7.6a's design 1.6: on bcall's route, line 2's ``x`` is reached by the parameter alone and reads "abc", so line
+    6 is not ruled out -- today's rule (lock (i), 5d83de83) says it is."""
+    flow, sites, handed = _setup(tmp_path, _REBOUND)
+    target = _key("btarget")
+    place = next(ref.key for ref in flow.stmts_of(target) if ref.key.line == 6)
+    (route,) = [one.calls for one in view.routes(flow, sites, target) if len(one.calls) == 1]
+    assert handed.rules_out(place, target, route)
+    assert not handed.rules_out_by_binding(place, target, route)
+
+
+def test_a_read_both_bindings_reach_is_narrowed_by_the_arms_the_route_takes(tmp_path):
+    """1.5's class (updateInputStatusJedi's ``newStatus``): with "queued" the binding again does not run, so the read
+    holds the parameter's "queued" and the place runs; with "cancelled" it runs, the read holds "failed", and the
+    place is ruled out -- as today's rule reads both."""
+    flow, sites, handed = _setup(tmp_path, _REBOUND)
+    target = _key("ntarget")
+    place = next(ref.key for ref in flow.stmts_of(target) if ref.key.line == 16)
+    routes = {one.calls[0].site.scope.qualname: one.calls for one in view.routes(flow, sites, target)
+              if len(one.calls) == 1}
+    for caller, ruled in (("ncall_queued", False), ("ncall_cancelled", True)):
+        route = routes[caller]
+        assert handed.rules_out(place, target, route) is ruled
+        assert handed.rules_out_by_binding(place, target, route) is ruled
+
+
+def test_a_list_display_handed_stays_unknown_until_not_none(tmp_path):
+    """R179i: the Env by binding keeps ``_settled`` -- ``ltarget([1])``'s ``sim is None`` stays undecided, as
+    today (NotNone moves it at 7.6a2's commit 3)."""
+    flow, sites, handed = _setup(tmp_path, _REBOUND)
+    target = _key("ltarget")
+    place = next(ref.key for ref in flow.stmts_of(target) if ref.key.line == 28)
+    (route,) = [one.calls for one in view.routes(flow, sites, target) if len(one.calls) == 1]
+    env = handed.binding_env(target, route)
+    own = Binding(flow._span(flow.node_of(target)), "sim")
+    assert env.value(own) is NOT_KNOWN
+    assert not handed.rules_out(place, target, route) and not handed.rules_out_by_binding(place, target, route)
+
+
+def test_the_env_knows_only_the_names_asked_and_shows_shapes(tmp_path):
+    flow, sites, handed = _setup(tmp_path, _REBOUND)
+    target = _key("ntarget")
+    (route,) = [one.calls for one in view.routes(flow, sites, target)
+                if one.calls[0].site.scope.qualname == "ncall_queued"]
+    own = Binding(flow._span(flow.node_of(target)), "newStatus")
+    assert handed.binding_env(target, route).value(own) == Known("queued", "handed")
+    assert handed.binding_env(target, route, ["check"]).value(own) is NOT_KNOWN
+    assert handed_mod._point(calls_mod.Displayed(2, tuple)) == Shape("tuple", 2)
+
+
+_TWICE = """\
+def inner(y, m):
+    if y is None:
+        return 0
+    there = 1
+    return there
+
+def outer(x, mode):
+    if mode == "m":
+        x = None
+    if x is None:
+        x = "b"
+    return inner(x, mode)
+
+def caller():
+    return outer("a", "m")
+
+def t(x, mode):
+    if mode == "m":
+        x = None
+    if x is None:
+        x = "b"
+    place = 1
+    return place
+
+def c():
+    return t("a", "m")
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="carried, a known unsound rule (7.6a cause (x), the auditor's Q431 1): fixed at 7.6a2's commit 1",
+)
+def test_a_second_binding_again_is_ruled_on_by_the_value_the_first_leaves(tmp_path):
+    """Cause (x): bound / bound_again rule a binding again out by the parameters' entry constants read by bare name.
+    In ``t("a", "m")`` x is None after line 19, so line 20's ``x is None`` holds and line 21 binds "b" -- but read
+    with the entry "a" it is ruled out, and bound takes line 19's None as the one binding left.  Through outer as
+    a forwarder, constant() hands inner's y None, so the rule by binding too rules line 4 out where Python runs it;
+    and handed_constants hands t's x None at line 22, where Python's is "b".  Read by binding at 7.6a2's commit 1."""
+    flow, sites, handed = _setup(tmp_path, _TWICE)
+    inner, t = _key("inner"), _key("t")
+    there = next(ref.key for ref in flow.stmts_of(inner) if ref.key.line == 4)
+    (through,) = [one.calls for one in view.routes(flow, sites, inner) if len(one.calls) == 2]
+    assert not handed.rules_out_by_binding(there, inner, through)
+    place = next(ref.key for ref in flow.stmts_of(t) if ref.key.line == 22)
+    (route,) = [one.calls for one in view.routes(flow, sites, t) if len(one.calls) == 1]
+    held = handed.handed_constants(t, ["x"], route, at=place)
+    assert "x" not in held or held["x"] == "b"

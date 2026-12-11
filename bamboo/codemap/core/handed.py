@@ -31,9 +31,12 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, Protocol, Sequence
+from typing import Any, Iterable, Mapping, Optional, Protocol, Sequence
 
+from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.calls import Displayed
+from bamboo.codemap.core.decisions import PointStandIns
+from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
 from bamboo.codemap.core.flowview import (
     UNSET,
     Arg,
@@ -304,6 +307,51 @@ class Handed:
             here = self.view.parent(here)
         return True
 
+    # --- the rule by binding (7.6a's design 3.4 / 4.2; built in 7.6a1, read by rules_out from 7.6a2's commit 1) -----
+
+    def binding_env(self, def_: DefKey, route: Sequence[Caller], names: Optional[Sequence[str]] = None) -> HandedEnv:
+        """The Env *route*'s constants give *def_* (spec v0.35's Env.value / Env.reaching): a parameter's own
+        binding holds what the route hands it (:meth:`constant`), a binding again its value by :meth:`bound`'s
+        forms, each only where it cannot change in place (:func:`_settled`; a list or set display stays unknown
+        until NotNone, the design's commit 3); each read's reaching bindings are narrowed along the arms the
+        parameters' constants take.  *names*: only these parameters' bindings are known (ORIGIN's run_calls asks
+        for its own); all where None."""
+        return HandedEnv(self, def_, route, names)
+
+    def rules_out_by_binding(
+        self, place: StmtKey, def_: DefKey, route: Sequence[Caller], *, names: Optional[Sequence[str]] = None
+    ) -> bool:
+        """Whether *route* rules *place* out, each test's Names read by their bindings (7.6a's design 1.6 / 3.4):
+        :class:`~bamboo.codemap.core.decisions.PointStandIns`'s ruled_out over :meth:`binding_env`.  7.6a2's commit 1
+        makes this :meth:`rules_out`."""
+        return self.points.ruled_out(place, def_, self.binding_env(def_, route, names))
+
+    @property
+    def points(self) -> PointStandIns:
+        found = getattr(self, "_points", None)
+        if found is None:
+            found = self._points = PointStandIns(self.view)
+        return found
+
+    def binding_value(self, binding: Binding, def_: DefKey, route: Sequence[Caller]) -> object:
+        """What a binding again holds by :meth:`bound`'s forms -- a constant, a display's shape, a parameter never
+        bound again read outward -- where it is held by ifs alone; UNSET for a ``del``, a binding with no value, or
+        any other form."""
+        if self.deleted(binding):
+            return UNSET
+        value = self.view.value_of(binding)
+        if isinstance(value, ValueStop) or not self.held_by_ifs(binding.stmt, def_):
+            return UNSET
+        node = self.view._expr(value)
+        if isinstance(node, ast.Constant):
+            return self.view.constant_value(value)
+        shape = self.stand_ins.display_shape(value)
+        if shape is not None:
+            return shape
+        if isinstance(node, ast.Name) and node.id in self.params(def_) and not self.again(def_, node.id):
+            return self.constant(node.id, def_, route)
+        return UNSET
+
     def statement_of(self, caller: Caller) -> StmtKey:
         """The statement holding *caller*'s site: 8.3's ``statement_of``, one reading of it for every reader (the
         auditor's Q385) -- a call in a lambda is held by the statement holding the lambda, a decorator's by the
@@ -323,3 +371,84 @@ class Handed:
             if value is not UNSET and _settled(value):
                 out[one] = value
         return out
+
+
+class HandedEnv(Env):
+    """The Env of :meth:`Handed.binding_env`: values by binding, reaching narrowed per read."""
+
+    def __init__(self, handed: Handed, def_: DefKey, route: Sequence[Caller], names: Optional[Iterable[str]]) -> None:
+        self.handed = handed
+        self.def_ = def_
+        self.route = route
+        self.names: Optional[frozenset[str]] = None if names is None else frozenset(names)
+        view = handed.view
+        self.own = Binding(view._span(view.node_of(def_)), "")
+        self._values: dict[Binding, object] = {}
+        self._params_only: Optional[HandedEnv] = None
+        #: per read statement: the writes reaching it along the arms taken, or None where the views cannot say
+        self._reached: dict[StmtKey, Optional[dict[Any, Any]]] = {}
+
+    def _own(self, binding: Binding) -> bool:
+        """Whether *binding* is a parameter's own (the def's statement binds it)."""
+        return binding.stmt == self.own.stmt and binding.name in self.handed.params(self.def_)
+
+    def value(self, key: Binding) -> object:
+        if self.names is not None and key.name not in self.names:
+            return NOT_KNOWN
+        found = self._values.get(key)
+        if found is None:
+            if self._own(key):
+                held = self.handed.constant(key.name, self.def_, self.route)
+            elif key.name in self.handed.params(self.def_) and key in self.handed.again(self.def_, key.name):
+                held = self.handed.binding_value(key, self.def_, self.route)
+            else:
+                held = UNSET
+            found = self._values[key] = (
+                Known(_point(held), "handed") if held is not UNSET and _settled(held) else NOT_KNOWN
+            )
+        return found
+
+    def reaching(self, name: E.Name) -> Optional[list[Binding]]:
+        """The bindings reaching the read on the arms the parameters' constants take, at the read's own statement
+        (v0.35; never at the place); None where the views cannot say."""
+        if name.span is None or not name.bindings:
+            return None
+        view = self.handed.view
+        try:
+            read = view.statement_of(name.span)
+        except ViewError:
+            return None
+        if read not in self._reached:
+            try:
+                arms = self.handed.points.arms_taken(self.def_, read, self.params_only())
+                self._reached[read] = dict(view.values_along(arms, read))
+            except (ArmsInconsistent, ViewError):
+                self._reached[read] = None
+        reached = self._reached[read]
+        if reached is None:
+            return None
+        writes = {one.write for one in reached.get(name.id, ()) if isinstance(one.write, Binding)}
+        return [one for one in name.bindings if one in writes]
+
+    def params_only(self) -> HandedEnv:
+        """The parameters' own constants alone (what bound reads its arms by: today's ``_constants``)."""
+        if self._params_only is None:
+            self._params_only = _ParamsOnly(self.handed, self.def_, self.route, self.names)
+        return self._params_only
+
+
+class _ParamsOnly(HandedEnv):
+    """A HandedEnv knowing only the parameters' own bindings, and narrowing nothing."""
+
+    def value(self, key: Binding) -> object:
+        return super().value(key) if self._own(key) else NOT_KNOWN
+
+    def reaching(self, name: E.Name) -> Optional[list[Binding]]:
+        return None
+
+
+def _point(value: object) -> object:
+    """A handed value as Point reads it: a display's shape as a Shape (its kind, its length)."""
+    if isinstance(value, Displayed):
+        return Shape(value.kind.__name__, len(value))
+    return value

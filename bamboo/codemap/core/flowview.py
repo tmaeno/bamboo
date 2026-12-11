@@ -101,6 +101,18 @@ class Arm:
 
 
 @dataclass(frozen=True, slots=True)
+class Guard:
+    """One ``if`` deciding whether a statement runs (8.3 ``guards_of``, v0.35): its test's Span, the value the
+    statement runs on, the ``if`` itself, and whether it decides by an early exit above the statement (True) or by
+    holding it in its body or else (False)."""
+
+    test: Span
+    runs_on: bool
+    at: StmtKey
+    exit: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ExitRef:
     """One exit of a function (8.3 ``exits_of``) with the arms it sits in (none for a fall-off)."""
 
@@ -528,6 +540,49 @@ class FlowView:
         if reaching_end(node, [node.args]):
             found.append(ExitRef(Exit("fall_off", def_=def_), ()))
         return found
+
+    def guards_of(self, stmt: StmtKey) -> list[Guard]:
+        """The tests that decide whether *stmt* runs, innermost first (8.3, v0.35; 7.6a's design 4.1): at each
+        statement holding it, the early exits above it in its block -- an ``if`` whose body, or else, ends in a
+        ``return``, ``continue``, ``break`` or ``raise`` --, then the ``if`` itself where it is one.  Today's
+        ``pathcond.guards`` ported as is (no ``while`` or ``try``).  *stmt* may be a binding's statement (a ``:=``,
+        an ``except ... as`` handler).  Nothing above the statement's own function is read, nor above a lambda
+        holding it; a statement outside every function has none."""
+        node = self._binder(stmt)
+        if _enclosing_function(node) is None:
+            return []
+        found: list[Guard] = []
+        child: ast.AST = node
+        current = getattr(node, "parent", None)
+        while current is not None:
+            for field in ("body", "orelse", "finalbody"):
+                block = getattr(current, field, None)
+                if not isinstance(block, list) or not any(child is one for one in block):
+                    continue
+                for statement in block[: next(i for i, one in enumerate(block) if one is child)]:
+                    if isinstance(statement, ast.If):
+                        if _jumps(statement.body):
+                            found.append(Guard(self._span(statement.test), False, self._span(statement), True))
+                        elif statement.orelse and _jumps(statement.orelse):
+                            found.append(Guard(self._span(statement.test), True, self._span(statement), True))
+            if isinstance(current, (*_FUNCTIONS, ast.Lambda)):
+                break
+            if isinstance(current, ast.If):
+                if any(child is one for one in current.body):
+                    found.append(Guard(self._span(current.test), True, self._span(current), False))
+                elif any(child is one for one in current.orelse):
+                    found.append(Guard(self._span(current.test), False, self._span(current), False))
+            child, current = current, getattr(current, "parent", None)
+        return found
+
+    def function_of(self, stmt: StmtKey) -> Optional[DefKey]:
+        """The function whose own code *stmt* is (a binding's statement too), as ``pathcond.enclosing_function``
+        reads it: the innermost def holding it, a lambda's body being its def's; None outside every function."""
+        func = _enclosing_function(self._binder(stmt))
+        if func is None:
+            return None
+        key = getattr(func, KEY_ATTRIBUTE, None)
+        return key if isinstance(key, DefKey) else None
 
     # --- 2.3 --------------------------------------------------------------------------------------------------
 
@@ -1170,6 +1225,22 @@ class FlowView:
 
 
 # --- helpers ----------------------------------------------------------------------------------------------------
+
+
+def _enclosing_function(node: ast.AST) -> Optional[ast.AST]:
+    """The innermost def holding *node* (a lambda is no def: its body is its def's), as pathcond reads it."""
+    current = getattr(node, "parent", None)
+    while current is not None:
+        if isinstance(current, _FUNCTIONS):
+            return current
+        current = getattr(current, "parent", None)
+    return None
+
+
+def _jumps(body: list[ast.stmt]) -> bool:
+    """Whether entering *body* leaves the block it is in: its last statement is a return, continue, break or
+    raise (pathcond's rule)."""
+    return bool(body) and isinstance(body[-1], (ast.Continue, ast.Break, ast.Return, ast.Raise))
 
 
 def _unpacked_at(target: ast.expr, name: str) -> Optional[tuple[Optional[tuple[int, ...]]]]:

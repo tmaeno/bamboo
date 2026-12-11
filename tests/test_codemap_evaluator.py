@@ -224,6 +224,7 @@ def test_a_list_affix_is_not_read_and_a_tuple_shape_never_equals_a_list():
     assert _t("s.startswith(['a'])", s="abc") is UNKNOWN and _t("s.endswith(('c',))", s="abc") is True
     assert _t("x == [1, 2]", x=Shape("tuple", 2)) is False
     assert _t("x == y", x=Shape("tuple", 1), y=Shape("list", 1)) is False
+    assert _t("y == x", x=Shape("tuple", 1), y=Shape("list", 1)) is False  # either way round (R179 b)
 
 
 # --- sound: a decided answer is Python's on every value the kinds stand for (the auditor's Q430 3) ----------------
