@@ -298,6 +298,9 @@ class FlowView:
         #: expr_of's answers, and each scope's reads by the bindings reaching them (bindings_of read once per scope).
         self._expr_at: dict[Span, Expr] = {}
         self._reads_of: dict[Scope, dict[Span, tuple[Binding, ...]]] = {}
+        #: each scope's binders (_binders), walked once: a view does not change under its readers (the auditor's Q388
+        #: reason), and values_along / _reads asked them per write (the querier's s #980 profile)
+        self._binders_at_scope: dict[ast.AST, list[tuple[ast.AST, str]]] = {}
         self._expr_builder = ExprBuilder(self._span, self._read_bindings, self._walrus_binding)
         for module, tree in index.trees.items():
             attach_parents(tree)
@@ -743,7 +746,7 @@ class FlowView:
         here.  Reads in nested scopes are not followed (a closure's read is the enclosing view's question)."""
         node = self._scope_node(scope)
         by_name: dict[str, list[ast.AST]] = {}
-        for site, name in _binders(node):
+        for site, name in self._binders_of(node):
             sites = by_name.setdefault(name, [])
             if not any(site is one for one in sites):
                 sites.append(site)
@@ -1007,7 +1010,7 @@ class FlowView:
         self._consistent(arms, taken, scope, target)
         skip = set(arms) | {arm.key for arm in self.arms_of(at)}
         by_name: dict[str, list[ast.AST]] = {}
-        for site, name in _binders(scope):
+        for site, name in self._binders_of(scope):
             held = by_name.setdefault(name, [])
             if not any(site is one for one in held):
                 held.append(site)
@@ -1133,11 +1136,18 @@ class FlowView:
             return ()
         return tuple(arm.key for arm in self.arms_of(self._span(statement)) if arm.key not in skip)
 
+    def _binders_of(self, scope: ast.AST) -> list[tuple[ast.AST, str]]:
+        """*scope*'s binders (:func:`_binders`), in its order, walked once per scope."""
+        found = self._binders_at_scope.get(scope)
+        if found is None:
+            found = self._binders_at_scope[scope] = list(_binders(scope))
+        return found
+
     def _reads(self, scope: ast.AST, value: ast.expr, at: ast.AST) -> list[Optional[Binding]]:
         """The bindings a bare local name *value* reads at *at*; ``[None]`` for any other expression."""
         if not isinstance(value, ast.Name):
             return [None]
-        sites = [site for site, name in _binders(scope) if name == value.id]
+        sites = [site for site, name in self._binders_of(scope) if name == value.id]
         unique: list[ast.AST] = []
         for one in sites:
             if not any(one is held for held in unique):
