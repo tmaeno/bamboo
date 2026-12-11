@@ -175,10 +175,23 @@ def keys_changed(
       ``execute`` is corpus code.  v0.29's premise (ii) -- the runner changes no other key -- is an assumption (the
       auditor's Q324: PanDA's WrappedCursor.execute writes the INTO binds).
     - Anything else (``querySQL(S)``, the corpus's other functions, a runner whose statements are not all known):
-      None, any key."""
+      None, any key.
+
+    Each span's answer is read once and kept, so *statements_at* must answer the same for the same site for as long
+    as the hand-in lives (panda's ``sqlruns.run_statements`` is a dict built once): one that fills in progressively
+    would have its early answer kept.  *sites* are read once when the hand-in is made and
+    :func:`sqltext.returning_into` reads only a statement's text, so then a span's answer never changes, while
+    FlowView asks it once per chain key and binding (about 240,000 asks on a pin, re-reading the statements' texts
+    each time before; perf, 2026-12-11)."""
     by_span = {one.site.span: one for one in sites}
+    known: dict[Span, Optional[frozenset[object]]] = {}
 
     def changed(span: Span) -> Optional[frozenset[object]]:
+        if span not in known:
+            known[span] = _changed(span)
+        return known[span]
+
+    def _changed(span: Span) -> Optional[frozenset[object]]:
         site = by_span.get(span)
         callee = site.callee if site is not None else None
         if site is None or not callee or not site.outcomes:

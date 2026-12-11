@@ -320,6 +320,33 @@ def test_keys_changed_says_a_dunder_only_builtin_none_and_a_runner_its_returning
     assert changed(Span(M, 9, 0, 9, 9)) is None
 
 
+def test_keys_changed_reads_each_span_once():
+    """The hand-in keeps each span's answer (perf, 2026-12-11): a second ask of a runner's span answers the same and
+    does not ask *statements_at* again; another span is read on its own."""
+    from bamboo.codemap.core.callsites import CallSite, Closed, Outcome
+    from bamboo.codemap.core.keys import DefKey
+
+    driver = Outcome(closed=Closed("premise", "builtin_runs_no_corpus_code", "python:no-corpus-dunder"))
+    runner = {"node": "Attribute", "attr": "execute"}
+    sites = [
+        CallSite(SiteKey(Span(M, line, 0, line, 9), "call"), DefKey(M, "f"), (driver,), runner)
+        for line in (1, 2)
+    ]
+    insert = "INSERT INTO t (PandaID, x) VALUES (1, :x) RETURNING PandaID INTO :newPandaID"
+    held = {one.site: _statements(insert) for one in sites}
+    asked: list = []
+
+    def statements_at(site):
+        asked.append(site)
+        return held.get(site)
+
+    changed = sql_view.keys_changed(sites, statements_at)
+    first = changed(sites[0].site.span)
+    assert first == frozenset({":newPandaID"}) and changed(sites[0].site.span) == first
+    assert asked == [sites[0].site]
+    assert changed(sites[1].site.span) == first and asked == [sites[0].site, sites[1].site]
+
+
 def test_returning_into_names_the_binds_the_runner_writes():
     from bamboo.codemap.sql import text as sqltext
 
