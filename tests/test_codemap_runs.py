@@ -4564,6 +4564,52 @@ def test_a_run_says_the_tests_it_starts_under_and_what_each_call_hands_them(tmp_
     assert [(call.chain[-1], call.ruled_out) for call in plain.calls] == [(message, False), (periodic, False), (dry, True)]
 
 
+FORWARDED_AGAIN = """\
+from pandajedi.jedicore.MsgWrapper import MsgWrapper
+
+_logger = None
+
+
+def get_tasks(vo, target_tasks=None):
+    if target_tasks:
+        log = MsgWrapper(_logger, f"jediTasks={target_tasks}")  # FA0
+    else:
+        log = MsgWrapper(_logger, f"vo={vo}")  # FA1
+    log.debug("start")
+
+
+def forward(vo, target_tasks=None, sim_tasks=None):
+    if sim_tasks is not None:
+        target_tasks = sim_tasks
+    return get_tasks(vo, target_tasks=target_tasks)  # FA2
+
+
+def dry_run(vo):
+    forward(vo, sim_tasks=[1, 2])  # FA3
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="lock: runs.py's _written crosses a forwarder that binds its parameter again (the querier's (xii)); "
+    "the builder goes at step 10 with its readers (T4, the auditor's R209)",
+)
+def test_a_forwarder_binding_its_parameter_again_is_not_read_through_to_the_outer_default(tmp_path: Path) -> None:
+    """``getTasksToBeProcessed_JEDI``'s shape at task_complex_module 3259: ``forward`` binds ``target_tasks =
+    sim_tasks`` before it hands ``target_tasks`` on, so the dry run's route hands ``get_tasks`` the list, not
+    ``forward``'s default ``None``.  The record must not say DEFAULT None at the dry run's call; today's ``_written``
+    walks past the binding and says so (the rebuild's dump, print 653's TaskBroker 259 route).  Routes' ``ruled_out``
+    is right on this shape and is not the lock."""
+    fragment = _build(tmp_path, [], getter=FORWARDED_AGAIN)
+    prints = {node.owner: node for node in fragment.function_prints}
+    runs = {run.line: run for run in prints["pkg/getter.py::get_tasks"].runs}
+    forward, dry = (f"pkg/getter.py:{_line(FORWARDED_AGAIN, marker)}" for marker in ("FA2", "FA3"))
+    (call,) = runs[_line(FORWARDED_AGAIN, "FA0")].calls
+    assert call.chain == [forward, dry] and call.ruled_out is False
+    assert [(one.parameter, one.how, one.value) for one in call.handed] != [("target_tasks", HANDED_DEFAULT, "None")]
+
+
 SPEC_SET = SPEC.replace('        self.jobStatus = "failed"\n', '        self.jobStatus = "failed"  # BI_S1\n')
 
 GENERATOR = """\
