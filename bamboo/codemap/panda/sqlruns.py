@@ -125,8 +125,8 @@ class BindReader:
         #: The constants a route of calls hands and the statements they rule out (core.handed, the shared parts'
         #: 2.2); None reads no rule-out.
         self.handed = handed
-        #: The element of a display that an unpacked target's steps name: the display_shape stand-in's
-        #: ``display_element`` (spec v0.27; panda.standin_values).
+        #: The element of a display that an unpacked target's steps name: core's
+        #: ``PointStandIns.display_element`` (spec v0.27; 7.6a2's commit 2), as its builder injects it.
         self.element = element
         #: The definitions a call runs where the CallSite records place every way it goes; None or empty where they
         #: do not (a call into the outside, one not placed).
@@ -270,7 +270,7 @@ class BindReader:
 
         - a bare local: each binding reaching it, followed and joined (today's union), unknown where one is unknown --
           a binding's value followed on, a parameter to its callers' arguments (:meth:`_parameter`), an unpacked
-          target to the element its steps name (spec v0.27, the display_shape stand-in's ``display_element``); a
+          target to the element its steps name (spec v0.27, core's ``PointStandIns.display_element``); a
           binding the views end at otherwise (a loop target, a handler's name) hands the name to the stand-in;
         - inside a callee whose returns are valued for one call (*call*), a parameter of that callee: what that call
           hands it (:meth:`_at_call`, the shared parts' 2.5), not what every caller does; steps still to take (a

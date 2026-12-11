@@ -1045,9 +1045,10 @@ def test_returns_of_gives_each_return_of_the_def_s_own_body_with_what_it_returns
 
 
 def test_display_element_takes_an_element_of_a_display_by_its_steps():
-    """The display_shape stand-in's element (spec v0.20: Expr's Container, until Expr; the auditor's Q295 7): an index
-    of a list or tuple display with no starred item up to it, a key of a dict display whose keys are all constants."""
-    from bamboo.codemap.panda.view import ValueStandIns
+    """Core's display element (PointStandIns over Expr's Container, spec v0.20; the auditor's Q295 7; 7.6a2's commit 2):
+    an index of a list or tuple display with no starred item up to it, a key of a dict display whose keys are all
+    constants."""
+    from bamboo.codemap.core.decisions import PointStandIns
 
     view, text = _view(
         """\
@@ -1059,7 +1060,7 @@ def test_display_element_takes_an_element_of_a_display_by_its_steps():
             v = {":status": a, k: b}
         """
     )
-    stand = ValueStandIns(view)
+    stand = PointStandIns(view)
     pair = _span_of_expr(view, text, 2, "(0, (a, 'done'))")
     assert stand.display_element(pair, (0,)) == _span_of_expr(view, text, 2, "0")
     assert stand.display_element(pair, (1, 1)) == _span_of_expr(view, text, 2, "'done'")

@@ -390,7 +390,7 @@ def caller(cur):
 def test_an_unpacked_target_is_the_element_its_steps_name():
     """Spec v0.27 composed in the reader (the auditor's Q322 5): the unpacked stop's value and steps name the element
     of the display, which is followed as any other expression -- here to a parameter and its caller."""
-    from bamboo.codemap.panda.standin_values import ValueStandIns
+    from bamboo.codemap.core.decisions import PointStandIns
 
     view, _text = _view(_UNPACKED)
     run = _run(view)
@@ -398,7 +398,7 @@ def test_an_unpacked_target_is_the_element_its_steps_name():
     sites = [SiteKey(span_of(M, one), "call") for one in _named_calls(view, "query")]
     plain = _reader(view, lambda def_: sites)
     reader = BindReader(
-        view, plain.settle, _into(view, lambda def_: sites), lambda at: {}, element=ValueStandIns(view).display_element
+        view, plain.settle, _into(view, lambda def_: sites), lambda at: {}, element=PointStandIns(view).display_element
     )
     bound = reader.bound(run, statement, ":status")
     assert bound is not None and bound.values == ("running",)
@@ -484,7 +484,7 @@ def query(cur, flag):
 def test_a_target_unpacking_a_calls_result_is_the_element_of_each_return():
     """The auditor's Q324 3: a target unpacking a call's result is, through the callee the CallSite records place
     the call at, the element its steps name in each return (``return (status, value)`` read at (0,)), joined."""
-    from bamboo.codemap.panda.standin_values import ValueStandIns
+    from bamboo.codemap.core.decisions import PointStandIns
 
     view, _text = _view(_PAIR)
     run = _run(view)
@@ -495,7 +495,7 @@ def test_a_target_unpacking_a_calls_result_is_the_element_of_each_return():
         _reader(view).settle,
         _into(view, lambda def_: []),
         lambda at: {},
-        element=ValueStandIns(view).display_element,
+        element=PointStandIns(view).display_element,
         callees=lambda site: placed.get(site.span),
     )
     bound = reader.bound(run, _Statement(run.statements[0]), ":status")
@@ -791,7 +791,7 @@ def query(cur, many):
 def _placed_reader(view: FlowView, names, shared: bool, target_of=None) -> BindReader:
     """A reader whose callees and callers are the calls by each of *names*, each placed at the definition of that
     name (by the target *target_of* names), with the shared parts (*shared*) or without them (today's reader)."""
-    from bamboo.codemap.panda.standin_values import ValueStandIns
+    from bamboo.codemap.core.decisions import PointStandIns
 
     placed: dict[Span, list[DefKey]] = {}
     listed: dict[DefKey, list[SiteKey]] = {}
@@ -800,9 +800,9 @@ def _placed_reader(view: FlowView, names, shared: bool, target_of=None) -> BindR
             site = SiteKey(span_of(M, one), "call")
             placed[site.span] = [DefKey(M, name)]
             listed.setdefault(DefKey(M, name), []).append(site)
-    stand_ins = ValueStandIns(view)
     callers = _into(view, lambda def_: listed.get(def_, []), target_of)
     handed = Handed(view) if shared else None
+    stand_ins = handed.points if handed is not None else PointStandIns(view)
     return BindReader(view, _reader(view).settle, callers, lambda at: {}, handed,
                       element=stand_ins.display_element, callees=lambda site: placed.get(site.span))  # fmt: skip
 

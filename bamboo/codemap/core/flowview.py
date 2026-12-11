@@ -161,7 +161,7 @@ class ValueStop:
     ``unpacked`` (spec v0.27, tmaeno 2026-12-09): *value* is the expression unpacked -- ``pair()`` for ``m, n =
     pair()`` -- and *steps* the target's place in it, ``(0,)`` for ``m``, ``(1, 0)`` for ``x`` of ``a, (x, y) = e``;
     *steps* None where a starred target sits at or before the target's place, so no index names it.  A reader takes
-    the element through the display_shape stand-in's ``display_element``; the value stays a Span, not evaluated.
+    the element through core's ``PointStandIns.display_element``; the value stays a Span, not evaluated.
 
     ``loop-target`` (spec v0.31, tmaeno 2026-12-10): the same two fields for a ``for`` / ``async for`` target --
     *value* the iterable (``arg_list`` for ``for args, kwargs in arg_list``), *steps* the target's place in one of
