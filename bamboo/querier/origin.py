@@ -93,8 +93,9 @@ Callees: :class:`~bamboo.querier.entry.Entry` (B.8's routes), the map's shared p
 ``Handed.handed_constants`` / ``rules_out`` / ``bound_again`` / ``arguments`` / ``params`` /
 ``default`` and 2.5
 ``Handed.argument_for``, 8.3's ``bindings_of`` / ``statement_of`` / ``parent``, 11.3's ``value_of`` /
-``values_along`` / ``returns_of``, 2.3's ``calls_from``, and the map's stand-ins ``expr_facts``,
-``display_element``, ``params_tested`` and ``ruled_out`` (through 2.2).  No source is read here (B.15 rule 6).
+``values_along`` / ``returns_of``, 2.3's ``calls_from``, and core's PointStandIns (7.6's decisions, the one its
+Handed reads; 7.6a2's commit 4): ``expr_facts``, ``display_element``, ``params_tested``, and ``ruled_out`` through
+2.2.  No source is read here (B.15 rule 6).
 """
 
 from __future__ import annotations
@@ -103,6 +104,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence, Union
 
 import bamboo.codemap.core.handed as shared
+from bamboo.codemap.core.decisions import PointStandIns
 from bamboo.codemap.core.keys import Binding, DefKey, SiteKey, Span, StmtKey
 from bamboo.codemap.core.view import (
     Caller,
@@ -262,9 +264,11 @@ class Origin:
     def __init__(self, entry: Entry) -> None:
         self.entry = entry
         self.view = entry.view
-        self.stand_in = entry.stand_in
         #: The map's 2.2 / 2.5 over the same view (its decisions read by core's PointStandIns).
         self.handed = shared.Handed(self.view)
+        #: ORIGIN's own expr_facts, display_element and params_tested: the PointStandIns its Handed reads, one per
+        #: view (7.6a2's commit 4), so the guards are read once and its raised Reasons are Handed.raised.
+        self.stand_in: PointStandIns = self.handed.points
         self._returned_by: dict[tuple[DefKey, _Classes, _Steps], _Read] = {}
         self._reading: set[tuple[DefKey, _Classes, _Steps]] = set()
         #: (name, statement, classes) of each name being read on the way (today's ``_active`` mark).
