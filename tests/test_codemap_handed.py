@@ -387,3 +387,37 @@ def test_a_route_step_that_is_no_call_into_the_def_before_it_hands_nothing(tmp_p
     chain = (kdet_call, gdet_call, cdet_call)
     assert handed.constant("v", _key("kdet"), chain) is handed_mod.UNSET
     assert handed.constant("on", _key("kdet"), chain) is True
+
+
+_REBOUND_SOURCE = """\
+def btarget(x, flag):
+    if x is None:
+        return 0
+    if flag:
+        x = None
+    read = 1
+    return read
+
+def bcall():
+    return btarget("abc", True)
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="carried, a known unsound rule (7.6a design 1.6 / 8.1 (a)): fixed at 7.6a2's commit 1 (read by binding)",
+)
+def test_a_parameter_bound_again_below_a_test_is_read_there_with_its_own_value(tmp_path):
+    """7.6a's design 1.6: on bcall's route, btarget's ``x`` is bound again to None at line 5 (``flag`` is True), so
+    its value at the place (line 6) is None.  The early exit's test at line 2 reads the parameter's own value,
+    "abc": the exit is not taken and line 6 runs.  Today's rule hands the place's value to every test on the place
+    by the bare name, so it rules line 6 out -- a wrong "never runs".  Read by binding, line 2's ``x`` is reached
+    by the parameter alone and nothing is ruled out.  The querier's lock (ii) holds run_calls' path the same way."""
+    flow, sites, handed = _setup(tmp_path, _REBOUND_SOURCE)
+    target = _key("btarget")
+    place = _at(flow, target, 6)
+    route = _route(flow, sites, target, (10,))
+    assert handed.bound_again("x", target, route)
+    assert handed.handed_constants(target, ["x"], route, at=place) == {"x": None}
+    assert not handed.rules_out(place, target, route)
