@@ -15,7 +15,6 @@ from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.keys import DefKey, Module
 from bamboo.codemap.core.view import FlowView
-from bamboo.codemap.panda.view import ValueStandIns
 from bamboo.querier.entry import Entry
 from bamboo.querier.origin import (
     END_CONSTANT,
@@ -302,7 +301,7 @@ def origin(tmp_path_factory) -> Origin:
     index = calls.index
     sites = view.Sites(Builder(calls, index).build(), index)
     flow = FlowView(index)
-    return Origin(Entry(flow, sites, ValueStandIns(flow)))
+    return Origin(Entry(flow, sites))
 
 
 def _line(marker: str) -> int:
@@ -446,7 +445,7 @@ def test_a_call_the_map_raised_on_stops_map_raised_with_the_error(
     monkeypatch.setattr(calls, "callees", broken)
     sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
     flow = FlowView(calls.index)
-    origin = Origin(Entry(flow, sites, ValueStandIns(flow)))
+    origin = Origin(Entry(flow, sites))
     at = next(ref.key for ref in flow.stmts_of(_def("f")) if ref.key.line == 7)
     found = origin.sources_of_name("x", at)
     assert found.ways == ()
@@ -804,7 +803,7 @@ def test_a_caller_no_statement_holds_stops_map_raised_and_the_others_are_read(
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: FsPath(root)}), {}))
     sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
     flow = FlowView(calls.index)
-    origin = Origin(Entry(flow, sites, ValueStandIns(flow)))
+    origin = Origin(Entry(flow, sites))
     unplaced = _line("target(3)")
     real = FlowView.statement_of
 
