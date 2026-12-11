@@ -33,12 +33,12 @@ from typing import Any
 
 from bamboo.codemap.core.keys import DefKey
 from bamboo.codemap.core.view import Caller, FlowView, Route, Sites, routes
-from bamboo.codemap.panda.view import ValueStandIns, route_hops
+from bamboo.codemap.panda.view import route_hops
 
 #: arguments_at's how for a parameter the call leaves to its default, and for one a spread leaves unsaid
 ARG_DEFAULT = "default"
 ARG_UNKNOWN = "unknown"
-#: expr_facts' kinds
+#: expr_facts' kinds (core's PointStandIns' Facts, today's strings)
 KIND_CONSTANT = "constant"
 KIND_NAME = "name"
 #: value_of's stop for a parameter's own binding
@@ -75,13 +75,12 @@ def _holds(outer: Any, inner: Any) -> bool:
 
 
 class Entry:
-    """ENTRY's ``routes`` over the map's views (*view*: core's 8.3 / 11.3 views; *sites*: 2.3's Sites; *stand_in*:
-    panda.view's stand-ins)."""
+    """ENTRY's ``routes`` over the map's views (*view*: core's 8.3 / 11.3 views; *sites*: 2.3's Sites).  It reads no
+    stand-in: since 7.6a2's commit 4 ORIGIN reads core's PointStandIns through its Handed (one per view)."""
 
-    def __init__(self, view: FlowView, sites: Sites, stand_in: ValueStandIns) -> None:
+    def __init__(self, view: FlowView, sites: Sites) -> None:
         self.view = view
         self.sites = sites
-        self.stand_in = stand_in
 
     # --- B.8 Out ---------------------------------------------------------------------------------------------
 

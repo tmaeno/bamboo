@@ -19,7 +19,7 @@ from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.flowview import Arg
 from bamboo.codemap.core.keys import DefKey, Module
 from bamboo.codemap.core.view import UNSET, FlowView
-from bamboo.codemap.panda.view import ValueStandIns, route_hops
+from bamboo.codemap.panda.view import route_hops
 from bamboo.querier.entry import Entry
 from bamboo.querier.origin import (
     BOUND,
@@ -300,7 +300,7 @@ def origin(tmp_path_factory) -> Origin:
     index = calls.index
     sites = view.Sites(Builder(calls, index).build(), index)
     flow = FlowView(index)
-    return Origin(Entry(flow, sites, ValueStandIns(flow)))
+    return Origin(Entry(flow, sites))
 
 
 def _def(name: str) -> DefKey:
@@ -419,7 +419,7 @@ def test_a_send_is_no_call_into_its_handler(origin: Origin) -> None:
     )
     sites = _with_send(origin.entry.sites, def_, send)
     assert "request" in sites.callers_of(def_).stops
-    entry = Entry(origin.view, sites, origin.stand_in)
+    entry = Entry(origin.view, sites)
     assert {c.spelled for c in entry.routes(def_)} == {
         c.spelled for c in origin.entry.routes(def_)
     }
@@ -716,3 +716,11 @@ def test_print_routes_are_kept_where_a_literal_default_or_bound_value_is_handed(
         and (_at("REBINDING"),) not in kept
         and (_at("NOBODY"),) not in kept
     )
+
+
+def test_origin_reads_the_point_stand_ins_its_handed_reads(origin: Origin) -> None:
+    # 7.6a2's commit 4 (the auditor's R221): ORIGIN's own expr_facts / display_element / params_tested are core's
+    # PointStandIns, the one its Handed reads -- one per view, so the guards are read once and a raised Reason is
+    # counted where the harnesses print it (Handed.raised)
+    assert origin.stand_in is origin.handed.points
+    assert origin.handed.raised is origin.stand_in.raised
