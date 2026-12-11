@@ -276,7 +276,10 @@ class Origin:
         #: Whether a cycle stopped a read since the innermost ``_returned`` began (:meth:`_returned` stores no
         #: answer it is true for).
         self._cycled = False
-        self._along: dict[StmtKey, dict[Any, Any]] = {}
+        #: values_along's answer per (statement, name): that name's ``local=`` list alone (spec v0.40), over this
+        #: Origin's one view and as long as it lives.  :meth:`_name_read` asks with no arms (it passes ``[]``), so
+        #: (statement, name) is all the answer depends on.
+        self._along: dict[tuple[StmtKey, str], dict[Any, Any]] = {}
         self._calls: dict[Any, dict[Span, Any]] = {}
         #: 2.2 rules_out's answer per (place, the def holding it, each route step's site / via / launched), mask
         #: FULL alone (the measure step's design draft 2, section 5).  The answer reads the views only.
@@ -404,9 +407,12 @@ class Origin:
         statement's start); all of them, where several, each on ``chosen``."""
         walrus = self._walrus(name, at, scope)
         try:
-            along = self._along.get(at)
+            key = (at, name)
+            along = self._along.get(key)
             if along is None:
-                along = self._along[at] = self.view.values_along([], at)
+                # local=name: the same list values_along gives the name in full (spec v0.40), without the other
+                # locals and the chain keys, which ORIGIN does not read here.
+                along = self._along[key] = self.view.values_along([], at, local=name)
         except ViewError as error:
             if not walrus:
                 return [], [SourceStop(STOP_UNREACHED, at, f"{name}: {error}")]
