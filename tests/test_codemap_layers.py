@@ -31,13 +31,18 @@ BREACHES = {
 }
 
 #: The modules a reader may import.  ``core.handed`` holds the shared parts both readers call (R94's 2.2 / 2.5, the
-#: shared parts' design draft 3); it cannot come through ``core.view``, which it imports.
+#: shared parts' design draft 3); it cannot come through ``core.view``, which it imports.  ``core.decisions``,
+#: ``core.evaluator`` and ``core.expr`` are 7.6's decisions, Point and Expr, which ORIGIN / ENTRY read in place of
+#: panda's stand-ins from 7.6a2's commit 4 (the design's A13; the auditor's R220).
 PUBLIC = frozenset(
     {
         "bamboo.codemap.core.keys",
         "bamboo.codemap.core.dump",
         "bamboo.codemap.core.view",
         "bamboo.codemap.core.handed",
+        "bamboo.codemap.core.decisions",
+        "bamboo.codemap.core.evaluator",
+        "bamboo.codemap.core.expr",
         "bamboo.codemap.sql.keys",
         "bamboo.codemap.sql.view",
         "bamboo.codemap.panda.view",
