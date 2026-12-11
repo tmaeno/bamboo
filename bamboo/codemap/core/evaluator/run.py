@@ -1,0 +1,330 @@
+"""Point's mouths over Expr (spec 7.6, the mouths; the design's 3.1-3.5): :func:`evaluate` and :func:`truth`, with the
+:class:`Env` a reader fills.
+
+Today's evaluate.py read over Expr, with the design's corrections, each a named cause of the differential check:
+
+- (i) ``is`` / ``is not`` decide only against None / True / False / Ellipsis (:mod:`.domains`);
+- (ii) a Name's value is per binding: every binding reaching the read (``Name.bindings``, narrowed by
+  :meth:`Env.reaching`) known and alike, else unknown -- never a bare name's;
+- (vii) a display written in the test is its own kind (a tuple a tuple), not a list;
+- (viii) an ``and`` / ``or`` read as a value (inside a comparison, an argument) is Python's operand where every
+  operand before it is known, else unknown -- today's skipped an unknown operand, so its answer could be wrong
+  (``(a and b) == 0`` with a None) and turn over once a was known; read as a test (:func:`truth`) it stays
+  three-valued, as today;
+- (ix) a regular expression's match is a Match (:data:`~.domains.MATCH`), not True: true, none of the singletons,
+  equal to nothing Point reads (today's read it as True, so ``re.search(p, s) == True`` was decided True).
+
+What today's evaluator leaves unknown stays unknown (the design's A3): an IfExp, a NamedExpr, a Template, a Slice, a
+Subscript, an Attribute (no key in 7.6a), a dict display.  An atom holding Other is unknown (rule other-shape; 7.1
+read at the atom).  Nothing raises: an inner error is unknown with rule ``raised`` and its type (decision 9).
+
+Monotone by construction: unknown propagates, a decided operand gives Python's answer, a short circuit decides only
+on a decided operand, and a Name decides only when every binding left is known -- so a value added to the Env never
+turns a decided answer over.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.evaluator import domains as D
+from bamboo.codemap.core.evaluator.domains import UNKNOWN
+from bamboo.codemap.core.evaluator.reasons import Reason, Used, Verdict
+from bamboo.codemap.core.keys import Binding
+
+
+class _NotKnown:
+    def __repr__(self) -> str:
+        return "NOT_KNOWN"
+
+
+#: What :meth:`Env.value` gives for a key it holds no value for.
+NOT_KNOWN: Any = _NotKnown()
+
+
+@dataclass(frozen=True, slots=True)
+class Known:
+    """A value the reader knows for a key, with its token (where it came from), returned unread in Reason.used."""
+
+    value: object
+    token: object = None
+
+
+class Env:
+    """What a reader knows at one decision (spec 7.6, Env).  This one knows nothing; a reader extends it.
+
+    - :meth:`value`: a :class:`Known` (the binding's value -- a settled value, a :class:`~.domains.Shape`,
+      NOT_NONE -- and its token) or NOT_KNOWN; anything else is read as not known.
+    - :meth:`reaching`: the bindings that reach *this* read on the reader's run, narrowed by what it knows (v0.35;
+      Handed: ``values_along(arms taken, the read's statement)`` with ``name.bindings``), or None to leave
+      ``name.bindings``.  Empty: the read does not run on this run -- unknown, never a value.
+    - :meth:`call`: a function the reader reads as pure, by the call's spelling, or None.
+    """
+
+    def value(self, key: Binding) -> object:
+        return NOT_KNOWN
+
+    def reaching(self, name: E.Name) -> Optional[Sequence[Binding]]:
+        return None
+
+    def call(self, name: str) -> Optional[Callable[..., Any]]:
+        return None
+
+
+# --- one leaf's reading ------------------------------------------------------------------------------------------
+
+
+class _Leaf:
+    """What reading one leaf met, for its Reason."""
+
+    __slots__ = ("used", "missing", "others", "unread", "raised", "called", "operated")
+
+    def __init__(self) -> None:
+        self.used: list[Used] = []
+        self.missing: list[object] = []
+        self.others: list[str] = []
+        self.unread: list[str] = []
+        self.raised: Optional[str] = None
+        self.called = False
+        self.operated = False
+
+    def reason(self, key: E.Expr, value: object) -> Reason:
+        missing = tuple(self.missing)
+        if value is UNKNOWN or isinstance(value, D._Unknown):
+            if self.raised is not None:
+                return Reason(key, UNKNOWN, "raised", tuple(self.used), missing, None, self.raised)
+            if self.others:
+                return Reason(key, UNKNOWN, "other-shape", tuple(self.used), missing, self.others[0])
+            shape = self.unread[0] if self.unread else None
+            return Reason(key, UNKNOWN, "not-known", tuple(self.used), missing, shape)
+        if self.used:
+            rule = "env-value"
+        elif self.called:
+            rule = "env-call"
+        elif self.operated:
+            rule = "python-op"
+        else:
+            rule = "constant"
+        return Reason(key, value, rule, tuple(self.used), missing)
+
+
+_NUMBER_OPS: dict[str, Callable[[Any, Any], Any]] = {
+    "Add": lambda a, b: a + b,
+    "Sub": lambda a, b: a - b,
+    "Mult": lambda a, b: a * b,
+    "Div": lambda a, b: a / b,
+    "FloorDiv": lambda a, b: a // b,
+    "Mod": lambda a, b: a % b,
+}
+_SIGNS: dict[str, Callable[[Any], Any]] = {"USub": lambda a: -a, "UAdd": lambda a: +a}
+_MATCHES: dict[str, Callable[[str, str], Any]] = {"re.search": re.search, "re.match": re.match,
+                                                   "re.fullmatch": re.fullmatch}  # fmt: skip
+_AFFIXES = ("startswith", "endswith")
+_KINDS = {"list": list, "tuple": tuple, "set": frozenset}
+
+
+def _number(value: object) -> bool:
+    """An int or a float, not a bool: arithmetic on a flag is more likely a misread than the run's."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _value(x: E.Expr, env: Env, leaf: _Leaf) -> object:
+    if isinstance(x, E.Constant):
+        return x.value
+    if isinstance(x, E.Name):
+        return _name(x, env, leaf)
+    if isinstance(x, E.Compare):
+        leaf.operated = True
+        left = _value(x.left, env, leaf)
+        pending = False
+        result: object = True
+        for op, comparator in zip(x.ops, x.comparators, strict=True):
+            right = _value(comparator, env, leaf)
+            result = D.compare(op, left, right)
+            if result is UNKNOWN:
+                pending = True
+            elif not result:
+                return result
+            left = right
+        return UNKNOWN if pending else result
+    if isinstance(x, E.BoolOp):
+        # (viii): Python's operand, read left to right; an unknown before the deciding one leaves it unknown.
+        found: object = UNKNOWN
+        for one in x.values:
+            found = _value(one, env, leaf)
+            held = D.truthy(found)
+            if held is UNKNOWN:
+                return UNKNOWN
+            if held is (x.op == "Or"):
+                return found
+        return found
+    if isinstance(x, E.UnaryOp):
+        operand = _value(x.operand, env, leaf)
+        if x.op == "Not":
+            held = D.truthy(operand)
+            return UNKNOWN if held is UNKNOWN else not held
+        sign = _SIGNS.get(x.op)
+        if sign is None or not _number(operand):
+            return UNKNOWN
+        leaf.operated = True
+        return sign(operand)
+    if isinstance(x, E.BinOp):
+        compute = _NUMBER_OPS.get(x.op)
+        left, right = _value(x.left, env, leaf), _value(x.right, env, leaf)
+        if compute is None or not (_number(left) and _number(right)):
+            return UNKNOWN
+        leaf.operated = True
+        try:
+            return compute(left, right)
+        except ArithmeticError:
+            return UNKNOWN
+    if isinstance(x, E.Call):
+        return _call(x, env, leaf)
+    if isinstance(x, E.Container):
+        if x.kind == "dict":
+            leaf.unread.append("dict display")
+            return UNKNOWN
+        items = [_value(one, env, leaf) for one in x.elts]
+        if not all(D.settled(one) for one in items):
+            return UNKNOWN
+        return _KINDS[x.kind](items)  # (vii): the display's own kind
+    if isinstance(x, E.Other):
+        leaf.others.append(x.ast_type)
+        return UNKNOWN
+    leaf.unread.append(type(x).__name__)
+    return UNKNOWN
+
+
+def _name(x: E.Name, env: Env, leaf: _Leaf) -> object:
+    """(ii): every binding left reaching the read known and alike, else unknown."""
+    narrowed = env.reaching(x)
+    bindings = tuple(x.bindings) if narrowed is None else tuple(narrowed)
+    if not bindings:
+        leaf.missing.append(E.atom_key(x))
+        return UNKNOWN
+    found: list[tuple[Binding, Known]] = []
+    for binding in bindings:
+        held = env.value(binding)
+        if held is NOT_KNOWN or not isinstance(held, Known):
+            leaf.missing.append(binding)
+        else:
+            found.append((binding, held))
+    if len(found) != len(bindings):
+        return UNKNOWN
+    first = D.point_value(found[0][1].value)
+    if first is UNKNOWN or any(not D.same(first, D.point_value(one.value)) for _, one in found[1:]):
+        return UNKNOWN
+    leaf.used.extend(Used(binding, one.token) for binding, one in found)
+    return first
+
+
+def _call(x: E.Call, env: Env, leaf: _Leaf) -> object:
+    name = E.render(x.func)
+    run = env.call(name)
+    if run is None:
+        found = _library(x, name, env, leaf)
+        if found is UNKNOWN:
+            leaf.others.extend(_others_in(x))  # what keeps a call from being read, for its Reason
+        return found
+    if any(one.arg is None for one in x.keywords):
+        return UNKNOWN  # a ** spread: what it hands is not read
+    args = [_value(one, env, leaf) for one in x.args]
+    kwargs = {one.arg: _value(one.value, env, leaf) for one in x.keywords if one.arg is not None}
+    if not all(D.settled(one) for one in [*args, *kwargs.values()]):
+        return UNKNOWN
+    leaf.called = True
+    return D.point_value(run(*args, **kwargs))
+
+
+def _others_in(x: object) -> list[str]:
+    """The ast types of the Other nodes inside *x* (a call's callee and arguments), outermost first."""
+    if isinstance(x, E.Other):
+        return [x.ast_type]
+    if isinstance(x, E.Keyword):
+        return _others_in(x.value)
+    found: list[str] = []
+    for name in getattr(x, "__slots__", ()):
+        value = getattr(x, name)
+        for one in value if isinstance(value, tuple) else (value,):
+            found.extend(_others_in(one))
+    return found
+
+
+def _library(x: E.Call, name: str, env: Env, leaf: _Leaf) -> object:
+    """Today's library tests on known strings: re.search / match / fullmatch (True where it matches, None where not),
+    startswith / endswith, and re.sub's string where its pattern does not match."""
+    if x.keywords:
+        return UNKNOWN
+    matcher = _MATCHES.get(name)
+    if matcher is not None or name == "re.sub":
+        count = 3 if name == "re.sub" else 2
+        if len(x.args) != count:
+            return UNKNOWN
+        pattern, string = _value(x.args[0], env, leaf), _value(x.args[-1], env, leaf)
+        if not (isinstance(pattern, str) and isinstance(string, str)):
+            return UNKNOWN
+        try:
+            found = re.search(pattern, string) if matcher is None else matcher(pattern, string)
+        except re.error:
+            return UNKNOWN
+        leaf.operated = True
+        if matcher is None:
+            return string if found is None else UNKNOWN
+        return D.MATCH if found is not None else None  # (ix): a Match, not True
+    func = x.func
+    if isinstance(func, E.Attribute) and func.attr in _AFFIXES and len(x.args) == 1:
+        receiver, affix = _value(func.value, env, leaf), _value(x.args[0], env, leaf)
+        if not isinstance(receiver, str):
+            return UNKNOWN
+        # A tuple display is a tuple under (vii); a list affix is Python's TypeError, so unknown (Q430 4).
+        if isinstance(affix, str) or (isinstance(affix, tuple) and all(isinstance(one, str) for one in affix)):
+            leaf.operated = True
+            return receiver.startswith(affix) if func.attr == "startswith" else receiver.endswith(affix)
+    return UNKNOWN
+
+
+# --- the mouths ----------------------------------------------------------------------------------------------------
+
+
+def evaluate(x: E.Expr, env: Env) -> Verdict:
+    """The value of *x* (a Point value, or UNKNOWN) by what *env* knows, with one Reason for it."""
+    leaf = _Leaf()
+    try:
+        value = _value(x, env, leaf)
+    except Exception as error:  # noqa: BLE001 -- 7.6's promise: unknown, rule raised
+        leaf.raised, value = type(error).__name__, UNKNOWN
+    return Verdict(value, (leaf.reason(E.atom_key(x), value),))
+
+
+def truth(x: E.Expr, fixed: Optional[Mapping[E.Expr, bool]], env: Env) -> Verdict:
+    """Whether *x* holds: True / False / UNKNOWN, three-valued over ``and`` / ``or`` / ``not``; each atom read from
+    *fixed* (by its AtomKey, 7.2.2) before *env*, with a Reason per atom read."""
+    reasons: list[Reason] = []
+
+    def held(node: E.Expr) -> object:
+        if fixed:
+            key = E.atom_key(node)
+            if key in fixed:
+                reasons.append(Reason(key, fixed[key], "env-value"))
+                return fixed[key]
+        if isinstance(node, E.BoolOp):
+            values = [held(one) for one in node.values]
+            stop = node.op == "Or"
+            if any(one is stop for one in values):
+                return stop
+            return UNKNOWN if any(one is UNKNOWN for one in values) else not stop
+        if isinstance(node, E.UnaryOp) and node.op == "Not":
+            value = held(node.operand)
+            return UNKNOWN if value is UNKNOWN else not value
+        leaf = _Leaf()
+        try:
+            answer = D.truthy(_value(node, env, leaf))
+        except Exception as error:  # noqa: BLE001 -- unknown, rule raised
+            leaf.raised, answer = type(error).__name__, UNKNOWN
+        reasons.append(leaf.reason(E.atom_key(node), answer))
+        return answer
+
+    return Verdict(held(x), tuple(reasons))
