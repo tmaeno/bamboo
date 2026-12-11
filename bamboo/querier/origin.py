@@ -16,10 +16,13 @@ map's 2.2, :class:`bamboo.codemap.core.handed.Handed` (ORIGIN's own steps, moved
 - a parameter the def may bind again on the way to the statement (2.2's ``bound_again`` at it: a binding again
   that reaches the statement on no way does not count) is RunHanded ``bound again`` with the value 2.2 gives, or
   ``unknown`` where it gives none (a ``:=`` binding, a binding off the arms the constants take: today's UNSET);
-- ``written`` stays ORIGIN's: RunHanded's spelling (today's _written), which no other reader has.  It walks out
-  along the route through each forwarded parameter, reading each call's arguments by 2.2's ``arguments`` (the
-  Caller's via); the default's text where the call leaves it (or a spread leaves it unsaid, as today's ``filled``
-  reads it), else the handed expression's text, ``literal`` where it is a constant.
+- ``written`` stays ORIGIN's: RunHanded's spelling (today's _written), which no other reader has, of the stop of
+  2.2's ``handed_step`` (the map's A16: the walk out along the route through each forwarded parameter that
+  constant reads too, each call's arguments by 2.2's ``arguments``, the Caller's via).  The default's text where
+  the call leaves it (or a spread leaves it unsaid, as today's ``filled`` reads it), else the handed expression's
+  text, ``literal`` where it is a constant; at a forwarder whose outer parameter the rest of the route binds again
+  before the call, ``bound again`` with 2.2's ``bound`` value there, or ``unknown`` (cause (xii): it no longer
+  crosses that forwarder); ``unknown`` where the views give no argument (causes (xiii) / (xiv): not the default).
 
 Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds the return half of B.9's
 ``sources``: :meth:`Origin.sources_of_name` (a name a statement reads: a GuardFrom's start) and
@@ -112,8 +115,6 @@ from bamboo.codemap.core.view import (
 )
 from bamboo.codemap.panda.view import route_hops
 from bamboo.querier.entry import (
-    ARG_DEFAULT,
-    ARG_UNKNOWN,
     KIND_CONSTANT,
     KIND_NAME,
     SITE_CALL,
@@ -838,35 +839,34 @@ class Origin:
 
     def written(self, name: str, def_: DefKey, sites: Sequence[Caller]) -> Handed:
         """What the route *sites* hands *def_*'s *name*, read where it is written (today's _written): RunHanded's
-        spelling, ORIGIN's own; each call's arguments by 2.2's ``arguments`` (the Caller's via)."""
-        for index, caller in enumerate(sites):
-            at = self.entry.spell(caller.site)
-            arg = self.handed.arguments(caller, def_).get(name)
-            if arg is None or arg.how in (ARG_DEFAULT, ARG_UNKNOWN):
-                default = self.handed.default(def_, name)
-                if default is None:
-                    return Handed(parameter=name, how=UNKNOWN, at=at)
-                return Handed(
-                    parameter=name,
-                    value=self.stand_in.expr_facts(default).text,
-                    how=DEFAULT,
-                    at=at,
-                )
-            if arg.expr is None:
-                return Handed(parameter=name, how=UNKNOWN, at=at)
-            facts = self.stand_in.expr_facts(arg.expr)
-            outer = caller.site.scope
-            if (
-                facts.kind == KIND_NAME
-                and index + 1 < len(sites)
-                and isinstance(outer, DefKey)
-                and facts.name in self.handed.params(outer)
-            ):
-                name, def_ = facts.name, outer
-                continue
-            how = LITERAL if facts.kind == KIND_CONSTANT else EXPRESSION
-            return Handed(parameter=name, value=facts.text, how=how, at=at)
-        return Handed(parameter=name, how=UNKNOWN)
+        spelling, ORIGIN's own, of 2.2's :meth:`~bamboo.codemap.core.handed.Handed.handed_step` stop (the map's
+        A16: the one walk constant reads too), placed at the stopping call; its parameter is the step's, the outer
+        one's after a forwarder, as today.
+
+        - ``argument`` / ``route-end``: LITERAL for a constant, else EXPRESSION, by expr_facts' text.  A route-end is
+          still spelled EXPRESSION, as today: the route stopped, not the code (spelling it apart is a later question).
+        - ``default``: DEFAULT, the default's text.
+        - ``bound-again``: a forwarder whose outer parameter the rest of the route binds again before the call
+          (cause (xii)): ``bound again`` with 2.2's ``bound`` value there, or ``unknown`` where it gives none.
+        - ``unknown`` / ``no-argument`` (no argument the views give, causes (xiii) / (xiv): not the default) and
+          ``spread``: ``unknown``.  ``no-route``: ``unknown``, at no place."""
+        step = self.handed.handed_step(name, def_, sites)
+        if step.caller is None or step.def_ is None:
+            return Handed(parameter=name, how=UNKNOWN)
+        at = self.entry.spell(step.caller.site)
+        if step.kind == "bound-again" and step.at is not None:
+            value = self.handed.bound(step.name, step.def_, step.rest, step.at)
+            if value is shared.UNSET:
+                return Handed(parameter=step.name, how=UNKNOWN, at=at)
+            return Handed(parameter=step.name, value=repr(value), how=BOUND, at=at)
+        if step.kind in ("argument", "route-end", "default") and step.expr is not None:
+            facts = self.stand_in.expr_facts(step.expr)
+            if step.kind == "default":
+                how = DEFAULT
+            else:
+                how = LITERAL if facts.kind == KIND_CONSTANT else EXPRESSION
+            return Handed(parameter=step.name, value=facts.text, how=how, at=at)
+        return Handed(parameter=step.name, how=UNKNOWN, at=at)
 
 
 def _at_steps(text: str, steps: _Steps) -> str:

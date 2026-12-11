@@ -16,6 +16,7 @@ import pytest
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.flowview import Arg
 from bamboo.codemap.core.keys import DefKey, Module
 from bamboo.codemap.core.view import UNSET, FlowView
 from bamboo.codemap.panda.view import ValueStandIns, route_hops
@@ -250,6 +251,30 @@ def limited(tasks, n=None):
 
 def lcall():
     limited([1, 2])  # @AT_C
+
+
+def fsingle(y, m):
+    log.info("fsingle runs")  # @FS_P
+    return y
+
+
+def fouter(x, mode):
+    if mode == "m":
+        x = "b"
+    return fsingle(x, mode)  # @FS_FW
+
+
+def fcall():
+    fouter("a", "m")  # @FS_C
+
+
+def missing(a, b=4):
+    log.info("missing runs")  # @MS_P
+    return a
+
+
+def mcall():
+    missing(1)  # @MS_C
 """
 
 
@@ -590,23 +615,58 @@ def test_a_forwarded_parameter_bound_again_twice_does_not_rule_the_callee_out(
     assert found[(_at("TW_FW"), _at("TW_C2"))][1] is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="7.6a (xii): Origin.written follows a forwarder whose outer parameter the route binds again and reports "
-    "the outer call's argument; fixed by the querier's commit right after 7.6a2's first commit's pair",
-)
 def test_a_forwarder_binding_its_parameter_again_is_where_the_handing_is_read(
     origin: Origin,
 ) -> None:
-    # lock (v): today the route (TW_FW, TW_C2) reports x handed the literal "a" at TW_C2, though touter binds x again
-    # before TW_FW.  The handing is read at the forwarder: x unknown there, or bound again to "b".
+    # lock (v), cause (xii): touter binds x again before TW_FW, so the handing is read at the forwarder, not at
+    # TW_C2's literal "a" (before (xii) written crossed the forwarder).  2.2's handed_step stops there, bound-again;
+    # its two bindings again both run on this route, so 2.2's bound gives no value: x unknown at TW_FW.
     def_ = _def("tinner")
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "TW_IN")))
-    assert found[(_at("TW_FW"), _at("TW_C2"))][0] in (
-        (Handed("x", how=UNKNOWN, at=_at("TW_FW")),),
-        (Handed("x", "'b'", BOUND, at=_at("TW_FW")),),
+    assert found[(_at("TW_FW"), _at("TW_C2"))][0] == (
+        Handed("x", how=UNKNOWN, at=_at("TW_FW")),
     )
+
+
+def test_a_forwarder_binding_its_parameter_once_hands_the_bound_value(
+    origin: Origin,
+) -> None:
+    # (xii): fouter binds x again to "b" under `if mode == "m"`, which the route's "m" runs, and forwards x and mode.
+    # The handing of y is read at FS_FW: x bound again to "b", 2.2's bound value there.  m is forwarded unchanged and
+    # read on out to FS_C's literal.
+    def_ = _def("fsingle")
+    found = _by_chain(
+        origin.run_calls(def_, _statement(origin, def_, "FS_P"), ["y", "m"])
+    )
+    assert found[(_at("FS_FW"), _at("FS_C"))] == (
+        (
+            Handed("x", "'b'", BOUND, _at("FS_FW")),
+            Handed("mode", "'m'", LITERAL, _at("FS_C")),
+        ),
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    "planted",
+    [
+        pytest.param({"b": Arg(None, "unknown")}, id="xiii-unknown"),
+        pytest.param({}, id="xiv-no-argument"),
+    ],
+)
+def test_an_argument_the_views_do_not_give_is_unknown_not_the_default(
+    origin: Origin, monkeypatch: pytest.MonkeyPatch, planted: dict
+) -> None:
+    # (xiii) / (xiv): where the views give b no argument at MS_C -- an argument a spread may fill (unknown), or no
+    # argument at all (they cannot bind the call, it does not reach the def) -- the handing is unknown there.  Before
+    # (xii) written read both as b's default 4, a value the call may not leave.  Neither shape is met on the pins
+    # (0 / 0 / 0, census_twice tw2), so the views' answer is planted.
+    def_ = _def("missing")
+    monkeypatch.setattr(
+        origin.handed, "arguments", lambda caller, callee: dict(planted)
+    )
+    found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "MS_P"), ["b"]))
+    assert found[(_at("MS_C"),)][0] == (Handed("b", how=UNKNOWN, at=_at("MS_C")),)
 
 
 # --- the print filter ----------------------------------------------------------------------------------------
