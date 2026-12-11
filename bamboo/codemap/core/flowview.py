@@ -995,7 +995,9 @@ class FlowView:
         ]
         return sorted(found, key=lambda one: (one.at.line, one.at.col))
 
-    def values_along(self, arms: Sequence[ArmKey], at: StmtKey) -> dict[Union[str, ChainKey], list[Reached]]:
+    def values_along(
+        self, arms: Sequence[ArmKey], at: StmtKey, *, local: Optional[str] = None
+    ) -> dict[Union[str, ChainKey], list[Reached]]:
         """What each local and each chain key holds at *at* when the run takes *arms* (11.3, rules 1-6): for each, the
         writes reaching *at* along them, as :class:`Reached`.  An arm set no way takes raises :class:`ArmsInconsistent`
         (rule 4).  A local is keyed by its name, a chain key (rule 2) by
@@ -1003,7 +1005,10 @@ class FlowView:
         as a selection (``Reached.selected_by``), never dropped and killing none of the key's writes.  A test the arms do not decide stays open: a write it holds comes
         back with the arm it needs (rule 1).  A loop's body is one turn's, what comes round the back edge joined
         (rule 3); a ``try`` handler's arm takes every write of the body (rule 5).  A call that may change a chain's
-        root is the stop ``call-may-change`` (rule 6, until may_change)."""
+        root is the stop ``call-may-change`` (rule 6, until may_change).
+
+        *local*: only that local's writes (no other local, no chain key) -- what a reader of one name asks (Handed's
+        reaching, 7.6a2's commit 1): the same list values_along gives it in full, at a fraction of the cost."""
         target = self._stmt(at)
         scope = self._enclosing_scope(target)
         taken = [(self._stmt(arm.stmt), arm.part, arm.index) for arm in arms]
@@ -1015,6 +1020,13 @@ class FlowView:
             if not any(site is one for one in held):
                 held.append(site)
         found: dict[Union[str, ChainKey], list[Reached]] = {}
+        if local is not None:
+            sites = by_name.get(local, [])
+            rereads = [one for one in sites if isinstance(one, ast.AugAssign)]
+            reached = reaching(target, sites, (), rereads, taken=taken) if sites else []
+            if reached:
+                found[local] = [one for site in reached for one in self._reached_local(scope, site, local, skip)]
+            return found
         roots: dict[str, list[ast.AST]] = {}
         for name, sites in by_name.items():
             rereads = [one for one in sites if isinstance(one, ast.AugAssign)]

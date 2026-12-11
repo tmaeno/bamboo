@@ -49,7 +49,7 @@ from bamboo.codemap.core.flowview import (
     ValueStop,
     ViewError,
 )
-from bamboo.codemap.core.keys import Binding, DefKey, Span, StmtKey
+from bamboo.codemap.core.keys import ArmKey, Binding, DefKey, Span, StmtKey
 from bamboo.codemap.core.view import Caller
 
 
@@ -354,8 +354,10 @@ class HandedEnv(Env):
         self.own = Binding(view._span(view.node_of(def_)), "")
         self._values: dict[Binding, object] = {}
         self._params_only: Optional[HandedEnv] = None
-        #: per read statement: the writes reaching it along the arms taken, or None where the views cannot say
-        self._reached: dict[StmtKey, Optional[dict[Any, Any]]] = {}
+        #: per read statement: the arms the parameters' constants take above it; per (read statement, name): the
+        #: writes of that name reaching it along them, or None where the views cannot say
+        self._arms: dict[StmtKey, list[ArmKey]] = {}
+        self._reached: dict[tuple[StmtKey, str], Optional[list[Any]]] = {}
 
     def _own(self, binding: Binding) -> bool:
         """Whether *binding* is a parameter's own (the def's statement binds it)."""
@@ -391,16 +393,20 @@ class HandedEnv(Env):
             read = view.statement_of(name.span)
         except ViewError:
             return None
-        if read not in self._reached:
+        key = (read, name.id)
+        if key not in self._reached:
             try:
-                arms = self.handed.points.arms_taken(self.def_, read, self.params_only())
-                self._reached[read] = dict(view.values_along(arms, read))
+                arms = self._arms.get(read)
+                if arms is None:
+                    arms = self._arms[read] = self.handed.points.arms_taken(self.def_, read, self.params_only())
+                # the one local the read asks of (values_along's *local*: no other name, no chain key)
+                self._reached[key] = view.values_along(arms, read, local=name.id).get(name.id, [])
             except (ArmsInconsistent, ViewError):
-                self._reached[read] = None
-        reached = self._reached[read]
+                self._reached[key] = None
+        reached = self._reached[key]
         if reached is None:
             return None
-        writes = {one.write for one in reached.get(name.id, ()) if isinstance(one.write, Binding)}
+        writes = {one.write for one in reached if isinstance(one.write, Binding)}
         return [one for one in name.bindings if one in writes]
 
     def params_only(self) -> HandedEnv:

@@ -7,12 +7,15 @@ import ast
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import handed as handed_mod
 from bamboo.codemap.core import pathcond, view
 from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.decisions import PointStandIns
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
+from bamboo.codemap.core.flowview import ArmsInconsistent
 from bamboo.codemap.core.keys import Binding, DefKey, Module
 from bamboo.codemap.panda.standin_values import ValueStandIns
 from tests.codemap_roots import FIXTURE, fixture_roots
@@ -310,3 +313,29 @@ def test_a_raised_env_error_is_counted_not_swallowed(tmp_path):
     place = next(ref.key for ref in flow.stmts_of(_key("guarded")) if ref.key.line == 14)
     assert not points.ruled_out(place, _key("guarded"), Broken())
     assert points.raised["env.value: TypeError"] >= 1 and set(points.raised) == {"env.value: TypeError"}
+
+
+def test_values_along_for_one_local_is_that_local_of_the_full_answer(tmp_path):
+    """The perf commit after 7.6a2's commit 1: values_along(..., local=name) gives the list the full answer holds for
+    that name (none where it holds none), and no other key -- at every statement of the fixtures, with no arms and
+    with the arms a route's constants take."""
+    for source in (_REBOUND, _TWICE, _LONE):
+        flow, sites, handed = _setup(tmp_path / str(abs(hash(source))), source)
+        tree = flow.index.trees[MODULE]
+        for func in (one for one in tree.body if isinstance(one, ast.FunctionDef)):
+            def_ = _key(func.name)
+            names = {one.binding.name for one in flow.bindings_of(def_)}
+            routes = [one.calls for one in view.routes(flow, sites, def_)] or [()]
+            for ref in flow.stmts_of(def_):
+                for route in routes:
+                    arms = handed.points.arms_taken(def_, ref.key, handed.binding_env(def_, route)) if route else []
+                    try:
+                        full = flow.values_along(arms, ref.key)
+                    except ArmsInconsistent:
+                        for name in names:  # no way takes the arms: the same for one local
+                            with pytest.raises(ArmsInconsistent):
+                                flow.values_along(arms, ref.key, local=name)
+                        continue
+                    for name in names:
+                        one = flow.values_along(arms, ref.key, local=name)
+                        assert one == ({name: full[name]} if name in full else {}), (func.name, ref.key.line, name)
