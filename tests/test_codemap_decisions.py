@@ -197,16 +197,18 @@ def test_a_read_both_bindings_reach_is_narrowed_by_the_arms_the_route_takes(tmp_
     assert not handed.raised
 
 
-def test_a_list_display_handed_stays_unknown_until_not_none(tmp_path):
-    """R179i: the Env by binding keeps ``_settled`` -- ``ltarget([1])``'s ``sim is None`` stays undecided, as
-    today (NotNone moves it at 7.6a2's commit 3)."""
+def test_a_list_display_handed_is_its_shape(tmp_path):
+    """R179i's lock, flipped at 7.6a2's commit 3 (cause (iii) "a list / set display handed as its Shape", the
+    auditor's R215): ``ltarget([1])``'s ``sim`` reaches Point as a list Shape, so ``sim is None`` is False -- the
+    ``return 0`` under it is ruled out (23f921e5: NOT_KNOWN, not ruled out), the read after it is not."""
     flow, sites, handed = _setup(tmp_path, _REBOUND)
     target = _key("ltarget")
-    place = next(ref.key for ref in flow.stmts_of(target) if ref.key.line == 28)
+    early, place = (next(ref.key for ref in flow.stmts_of(target) if ref.key.line == line) for line in (27, 28))
     (route,) = [one.calls for one in view.routes(flow, sites, target) if len(one.calls) == 1]
     env = handed.binding_env(target, route)
     own = Binding(flow._span(flow.node_of(target)), "sim")
-    assert env.value(own) is NOT_KNOWN
+    assert env.value(own) == Known(Shape("list", 1), "handed")
+    assert handed.rules_out(early, target, route)
     assert not handed.rules_out(place, target, route)
 
 

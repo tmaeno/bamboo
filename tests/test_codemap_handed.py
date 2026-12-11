@@ -13,7 +13,7 @@ from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import handed as handed_mod
 from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
-from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known
+from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
 from bamboo.codemap.core.flowview import ValueStop, ViewError
 from bamboo.codemap.core.keys import Binding, DefKey, Module, Span
 from tests.codemap_roots import FIXTURE, fixture_roots
@@ -328,7 +328,8 @@ def test_a_value_that_may_change_in_place_decides_nothing(tmp_path):
     kept = handed.handed_constants(target, ["opts"], route, at=place)["opts"]
     assert isinstance(kept, calls_mod.Displayed) and kept.kind is list and len(kept) == 0
     own = Binding(flow._span(flow.node_of(target)), "opts")
-    assert handed.binding_env(target, route).value(own) is NOT_KNOWN  # the Env reads only what cannot change
+    # the Env hands the list as its Shape, read for identity and type only (7.6a2's commit 3): `if opts:` stays open
+    assert handed.binding_env(target, route).value(own) == Known(Shape("list", 0), "handed")
     tup, tup_place = _key("tup"), _at(flow, _key("tup"), 12)
     held = Binding(flow._span(flow.node_of(tup)), "mode")
 
@@ -559,4 +560,111 @@ def test_the_shared_step_says_where_and_why_a_walk_stops(tmp_path):
     assert again.rest == routes[("rebinder", "call_rebinder")][1:] and again.at is not None
     assert step("b", "rebinder", "call_rebinder").kind == "route-end"
     assert step("a", "missing").kind == "unknown"
+    assert not handed.raised
+
+
+_SHAPE_SOURCE = """\
+def lnone(x):
+    if x is None:
+        return 0
+    return 1
+
+def call_lnone():
+    return lnone([1])
+
+def snone(x):
+    if x is None:
+        return 0
+    return 1
+
+def call_snone():
+    return snone({1, 2})
+
+def ltrue(x):
+    if x is True:
+        return 0
+    return 1
+
+def call_ltrue():
+    return ltrue([])
+
+def ltruth(x):
+    if x:
+        return 0
+    return 1
+
+def call_ltruth():
+    return ltruth([1])
+
+def lmut(x):
+    x.clear()
+    if x:
+        return 0
+    return 1
+
+def call_lmut():
+    return lmut([1])
+
+def ltup(x, y):
+    if x == y:
+        return 0
+    if x == ():
+        return 2
+    return 1
+
+def call_ltup():
+    return ltup([], ())
+
+def dnone(criteria):
+    if criteria == {}:
+        return 0
+    return 1
+
+def call_dnone():
+    return dnone({"a": 1})
+
+def lagain(x=None, flag=False):
+    if flag:
+        x = [1]
+    if x is not None:
+        y = 1
+    else:
+        y = 2
+    return y
+
+def call_lagain():
+    return lagain(flag=True)
+"""
+
+
+def test_a_list_or_set_display_handed_is_its_shape_for_identity_and_type_only(tmp_path):
+    """7.6a2's commit 3 (the design's 3.3 / A10; the auditor's R215), cause (iii) "a list / set display handed as
+    its Shape": a list or set display a route hands, or a binding again gives, reaches Point as its Shape, which
+    decides ``is`` against a singleton and equality with a tuple Shape -- neither changes in place -- and nothing
+    else.  Each case says whether it fails on 23f921e5 (where the Env read such a display as NOT_KNOWN) or holds on
+    both."""
+    flow, sites, handed = _setup(tmp_path, _SHAPE_SOURCE)
+
+    def ruled(name: str, line: int) -> bool:
+        def_ = _key(name)
+        return handed.rules_out(_at(flow, def_, line), def_, _one_route(flow, sites, name))
+
+    # fail on 23f921e5: `is` against a singleton is decided for a list and a set display
+    assert ruled("lnone", 3) and not ruled("lnone", 4)
+    assert ruled("snone", 11) and not ruled("snone", 12)
+    assert ruled("ltrue", 19) and not ruled("ltrue", 20)
+    # holds on both: truth is never read from a Shape -- not as handed, not after `x.clear()` changes it in place
+    assert not ruled("ltruth", 27) and not ruled("ltruth", 28)
+    assert not ruled("lmut", 36) and not ruled("lmut", 37)
+    # fails on 23f921e5: a list Shape is unequal to a tuple Shape (`[] == ()` is False)
+    assert ruled("ltup", 44)
+    # holds on both: against a tuple written in the test Point leaves a list Shape unknown (sound, not decided)
+    assert not ruled("ltup", 46)
+    # holds on both: a dict display gives no Shape and stays NOT_KNOWN, so `criteria == {}` is not decided
+    dnone = _key("dnone")
+    own = Binding(flow._span(flow.node_of(dnone)), "criteria")
+    assert handed.binding_env(dnone, _one_route(flow, sites, "dnone")).value(own) is NOT_KNOWN
+    assert not ruled("dnone", 54)
+    # fails on 23f921e5: a binding again to a list display decides `is not None`, so its else arm is out
+    assert ruled("lagain", 66) and not ruled("lagain", 64)
     assert not handed.raised

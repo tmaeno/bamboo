@@ -104,7 +104,10 @@ class Step:
 #: str, bytes, a number, bool, None, Ellipsis, and a tuple or frozenset of them, recursively; and a tuple display's
 #: shape, which claims only its length.  A list, dict or set -- a value, a display, a display's shape -- or any other
 #: object may be changed in place before the place with no binding of its name (``opts.append(1)`` before
-#: ``if opts:``), so it decides nothing.  The values gathered keep it, as what the route writes.
+#: ``if opts:``), so its value decides nothing.  The values gathered keep it, as what the route writes.  A list or
+#: set display is handed to Point as its Shape all the same (7.6a2's commit 3; the design's 3.3 / A10, the auditor's
+#: R215): Point reads a list or set Shape for identity and type alone -- ``is`` a singleton, equal to a tuple --
+#: never its truth, length, items or equality with a list, and neither identity nor type changes in place.
 _IMMUTABLE = (str, bytes, int, float, complex, bool, type(None), type(Ellipsis))
 
 
@@ -372,9 +375,9 @@ class Handed:
     def binding_env(self, def_: DefKey, route: Sequence[Caller]) -> HandedEnv:
         """The Env *route*'s constants give *def_* (spec v0.35's Env.value / Env.reaching): a parameter's own
         binding holds what the route hands it (:meth:`constant`), a binding again its value by :meth:`bound`'s
-        forms, each only where it cannot change in place (:func:`_settled`; a list or set display stays unknown
-        until NotNone, the design's commit 3); each read's reaching bindings are narrowed along the arms the
-        parameters' constants take.  One per (def, route), kept: a route's places share it."""
+        forms, each only where it cannot change in place (:func:`_settled`) or is a display (its Shape: a list or
+        set Shape decides identity and type only, from commit 3); each read's reaching bindings are narrowed
+        along the arms the parameters' constants take.  One per (def, route), kept: a route's places share it."""
         key = (def_, tuple(route))
         found = self._envs.get(key)
         if found is None:
@@ -444,7 +447,9 @@ class HandedEnv(Env):
             else:
                 held = UNSET
             found = self._values[key] = (
-                Known(_point(held), "handed") if held is not UNSET and _settled(held) else NOT_KNOWN
+                Known(_point(held), "handed")
+                if held is not UNSET and (_settled(held) or isinstance(held, Displayed))
+                else NOT_KNOWN
             )
         return found
 
