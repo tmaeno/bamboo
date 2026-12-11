@@ -19,7 +19,6 @@ from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.keys import DefKey, Module
 from bamboo.codemap.core.view import FlowView
-from bamboo.codemap.panda.view import ValueStandIns
 from bamboo.querier.entry import Entry
 from bamboo.querier.origin import (
     END_CONSTANT,
@@ -171,7 +170,7 @@ def built(tmp_path_factory) -> tuple[view.Sites, FlowView]:
 @pytest.fixture
 def origin(built) -> Origin:
     sites, flow = built
-    return Origin(Entry(flow, sites, ValueStandIns(flow)))
+    return Origin(Entry(flow, sites))
 
 
 def _line(marker: str) -> int:
@@ -322,7 +321,7 @@ def test_a_send_rules_nothing_out_and_its_parameter_end_stops(built):
     )
     sites = _with_send(sites, _def("handler"), send)
     assert "request" in sites.callers_of(_def("handler")).stops
-    origin = Origin(Entry(flow, sites, ValueStandIns(flow)))
+    origin = Origin(Entry(flow, sites))
     ways, stops = _read(origin, "s", "sends", "@SENDS")
     assert _returns(ways) == [81, 91]
     what = "; ".join(sites.callers_of(_def("handler")).stops)

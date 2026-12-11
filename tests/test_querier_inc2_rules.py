@@ -1,6 +1,7 @@
 """Increment (ii)'s composition rules, read off the modules' own text (querier-inc2-design.md draft 3 section 0;
 B.15 rule 6, B.18.1): entry.py and origin.py call the map's published views, shared parts (core.handed, since
-the shared-parts switch) and stand-ins only -- no source parse,
+the shared-parts switch) and core's PointStandIns (core.decisions, public since 7.6a2's commit 4) only -- no source
+parse,
 no AST (FlowView.node_of hands one: forbidden, the auditor's Q243), no pathcond, and the route cap read from the
 map's route_hops(), never written."""
 
@@ -18,6 +19,7 @@ ALLOWED_IMPORTS = {
     "__future__",
     "dataclasses",
     "typing",
+    "bamboo.codemap.core.decisions",
     "bamboo.codemap.core.handed",
     "bamboo.codemap.core.keys",
     "bamboo.codemap.core.view",
