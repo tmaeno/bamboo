@@ -135,7 +135,7 @@ class Handed:
         for name in names:
             if name not in own:
                 continue
-            if self.bound_again(name, def_, route):
+            if self.bound_again(name, def_, route, at=at):
                 value = self.bound(name, def_, route, at)
             else:
                 value = self.constant(name, def_, route)
@@ -165,16 +165,31 @@ class Handed:
             return shape if shape is not None else UNSET
         outer = caller.site.scope
         if arg.how != "default" and len(route) > 1 and isinstance(outer, DefKey) and node.id in self.params(outer):
-            if self.bound_again(node.id, outer, route[1:]):
-                return self.bound(node.id, outer, route[1:], self.statement_of(caller))
+            forwarding = self.statement_of(caller)
+            if self.bound_again(node.id, outer, route[1:], at=forwarding):
+                return self.bound(node.id, outer, route[1:], forwarding)
             return self.constant(node.id, outer, route[1:])
         return UNSET
 
-    def bound_again(self, name: str, def_: DefKey, route: Sequence[Caller]) -> bool:
-        """Whether *def_* may bind *name* again on *route*: a ``del`` of it, or a binding again the route's Env, read
-        by binding, does not rule out (cause (x) fixed: a binding's tests read the value that reaches them, not the
-        entry constant)."""
+    def bound_again(self, name: str, def_: DefKey, route: Sequence[Caller], *, at: StmtKey) -> bool:
+        """Whether *def_* may bind *name* again on *route* before *at* reads it: a ``del`` of it, or a binding again
+        the route's Env, read by binding, does not rule out (cause (x) fixed), among those that may reach *at*.
+
+        *at* is required (cause (xv), the auditor's R200): a binding again that reaches *at* on no way cannot change
+        what *at* reads -- today's question asked "anywhere".  The reach is static, every way open
+        (``values_along([], at, local=name)``, spec v0.40), and the route's arms would change no answer: this is an
+        existence test that already rules each binding again out by the route's Env; a binding on an arm the route
+        does not take is ruled out by its own guard (the enclosing ``if`` is one); and a binding killed along the
+        arms taken is killed by another binding again or a ``del``, which then reaches *at*.  Where the views cannot
+        say (ViewError), every binding again is kept: today's answer (fail closed)."""
         again = self.again(def_, name)
+        if not again:
+            return False
+        try:
+            reaching = {one.write for one in self.view.values_along([], at, local=name).get(name, ())}
+            again = [binding for binding in again if binding in reaching]
+        except ViewError:
+            pass  # fail closed: every binding again counts, as before at
         if not again:
             return False
         if any(self.deleted(binding) for binding in again):

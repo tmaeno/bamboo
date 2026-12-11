@@ -15,7 +15,7 @@ from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known
 from bamboo.codemap.core.flowview import ValueStop, ViewError
-from bamboo.codemap.core.keys import Binding, DefKey, Module
+from bamboo.codemap.core.keys import Binding, DefKey, Module, Span
 from tests.codemap_roots import FIXTURE, fixture_roots
 
 PACKAGE = "pkg"
@@ -340,7 +340,7 @@ def test_a_value_that_may_change_in_place_decides_nothing(tmp_path):
     assert not handed.rules_out(tup_place, tup, _one_route(flow, sites, "tup"))  # a display's shape: length only
     rebound, rebound_place = _key("rebound"), _at(flow, _key("rebound"), 22)
     rebound_route = _one_route(flow, sites, "rebound")
-    assert handed.bound_again("mode", rebound, rebound_route)
+    assert handed.bound_again("mode", rebound, rebound_route, at=rebound_place)
     assert handed.handed_constants(rebound, ["mode"], rebound_route, at=rebound_place) == {}
 
 
@@ -432,6 +432,76 @@ def test_a_parameter_bound_again_below_a_test_is_read_there_with_its_own_value(t
     target = _key("btarget")
     place = _at(flow, target, 6)
     route = _route(flow, sites, target, (10,))
-    assert handed.bound_again("x", target, route)
+    assert handed.bound_again("x", target, route, at=place)
     assert handed.handed_constants(target, ["x"], route, at=place) == {"x": None}
     assert not handed.rules_out(place, target, route)
+
+
+_AT_SOURCE = """\
+def gen(tasks, n=None):
+    top = n
+    if n is None:
+        none = n
+    for task in tasks:
+        if n is not None and task:
+            n -= 1
+    return n
+
+def caller():
+    return gen([1, 2])
+
+def inner(y, m):
+    if y is None:
+        return 0
+    there = 1
+    return there
+
+def outer(x, m):
+    r = inner(x, m)
+    x = None
+    return r
+
+def call_outer():
+    return outer("a", True)
+
+def outer2(x, flag):
+    if flag:
+        x = None
+    return inner(x, flag)
+
+def call_outer2(f):
+    return outer2("a", f)
+"""
+
+
+def test_a_binding_again_that_cannot_reach_the_statement_asked_about_does_not_count(tmp_path):
+    """Cause (xv) (the auditor's R200; the querier's getTasksToBeProcessed_JEDI 3225 / 3237 shape): ``n -= 1`` in the
+    loop at line 7 reaches line 2 on no way, so at line 2 n is not bound again and the default None is handed; at
+    line 8, below the loop, it is.  An ``at`` the views cannot read keeps every binding again (fail closed)."""
+    flow, sites, handed = _setup(tmp_path, _AT_SOURCE)
+    gen = _key("gen")
+    route = _route(flow, sites, gen, (11,))
+    top, below = _at(flow, gen, 2), _at(flow, gen, 8)
+    assert not handed.bound_again("n", gen, route, at=top)
+    assert handed.handed_constants(gen, ["n"], route, at=top) == {"n": None}
+    assert handed.bound_again("n", gen, route, at=below)
+    nowhere = Span(top.module, 999, 0, 999, 1)
+    assert handed.bound_again("n", gen, route, at=nowhere)
+    assert not handed.raised
+
+
+def test_a_forwarder_hands_its_constant_where_its_binding_again_cannot_reach_the_call(tmp_path):
+    """R200 2: outer binds x again below its call of inner, with nothing ruling it out on the route, and it reaches the
+    call on no way: constant() at the forwarder hands outer's route's "a" (today: bound again, then UNSET), and
+    inner's ``y is None`` exit is decided -- ``there`` runs.  outer2's binding again (under a flag its caller does not
+    hand) reaches its call, so y stays UNSET."""
+    flow, sites, handed = _setup(tmp_path, _AT_SOURCE)
+    inner = _key("inner")
+    by_outer = {one.calls[-1].site.scope.qualname: one.calls for one in view.routes(flow, sites, inner)
+                if len(one.calls) == 2}
+    through, through2 = by_outer["call_outer"], by_outer["call_outer2"]
+    there = next(ref.key for ref in flow.stmts_of(inner) if ref.stmt_type == "Assign")
+    assert handed.constant("y", inner, through) == "a"
+    assert not handed.rules_out(there, inner, through)
+    assert handed.constant("y", inner, through2) is handed_mod.UNSET
+    assert not handed.raised
