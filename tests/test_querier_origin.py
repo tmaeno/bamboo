@@ -238,6 +238,18 @@ def touter(x, mode):
 def tcalls():
     twice("a", "m")  # @TW_C1
     touter("a", "m")  # @TW_C2
+
+
+def limited(tasks, n=None):
+    log.info(f"start {n}")  # @AT_TOP
+    for task in tasks:
+        if n is not None and task:
+            n -= 1
+    return n
+
+
+def lcall():
+    limited([1, 2])  # @AT_C
 """
 
 
@@ -496,21 +508,21 @@ def test_a_walrus_binding_is_not_held_by_ifs_alone(origin: Origin) -> None:
     statement = _statement(origin, def_, "S5")
     (chain,) = [one for one in origin.entry.routes(def_) if one.spelled == (_at("C5"),)]
     # The gathering is the map's 2.2 since the shared-parts switch, read through ORIGIN.
-    assert origin.handed.bound_again("flag", def_, chain.calls)
+    assert origin.handed.bound_again("flag", def_, chain.calls, at=statement)
     assert origin.handed.bound("flag", def_, chain.calls, statement) is UNSET
     found = _by_chain(origin.run_calls(def_, statement))
     assert found[(_at("C5"),)] == ((Handed("flag", how=UNKNOWN),), False)
 
 
 def test_a_handler_binding_gives_no_value(origin: Origin) -> None:
-    # except ValueError as flag: the binding's key is the handler (value_of: except-name).  Bound again (no test
-    # rules it out), and no value: how "unknown", as today (bound_again asks no place, so it names a binding that
-    # does not reach S8).  The run is ruled out: Python deletes the handler's name at the handler's end, so on
-    # this route `if flag:` raises (unbound) or reads the parameter's False, and S8 never runs.  rules_out by
-    # binding (7.6a2's first commit) reads only the parameter reaching the test.
+    # except ValueError as flag: the binding's key is the handler (value_of: except-name).  Python deletes the
+    # handler's name at the handler's end, so the binding reaches S8 on no way: not bound again at S8 (bound_again's
+    # `at`, cause (xv); before it, bound again with no value, how "unknown").  So S8 reads the parameter: the
+    # literal False C8 hands.  The run is ruled out: on this route `if flag:` raises (unbound) or reads False, and
+    # S8 never runs (rules_out by binding reads only the parameter reaching the test).
     def_ = _def("target8")
     found = _by_chain(origin.run_calls(def_, _statement(origin, def_, "S8")))
-    assert found[(_at("C8"),)] == ((Handed("flag", how=UNKNOWN),), True)
+    assert found[(_at("C8"),)] == ((Handed("flag", "False", LITERAL, _at("C8")),), True)
 
 
 def test_a_binding_in_a_loop_gives_no_value(origin: Origin) -> None:
@@ -523,16 +535,19 @@ def test_a_binding_on_another_arm_than_the_statement_is_unset(
     origin: Origin,
 ) -> None:
     # values_along finds no way from the body's binding to the else's statement on the arms the constants take
-    # (ArmsInconsistent, 11.3 rule 4): bound() answers UNSET, and the record says how "unknown", as today's records
-    # do for an UNSET bound.  Today's bound_on_route does not ask whether the binding reaches the statement and
-    # gives the binding's value (True) where Python gives the route's: a level-1 (a), today's builder short of
-    # Python (design draft 3.1, section 4).
+    # (ArmsInconsistent, 11.3 rule 4): bound() answers UNSET.  The binding reaches S7 on no way, so the parameter
+    # is not bound again at S7 (bound_again's `at`, cause (xv)), and the record says what the route hands: the
+    # literal False, Python's value there.  Before `at` it said how "unknown"; today's bound_on_route gives the
+    # binding's value (True), a level-1 (a), today's builder short of Python (design draft 3.1, section 4).
     def_ = _def("target7")
     statement = _statement(origin, def_, "S7")
     (chain,) = [one for one in origin.entry.routes(def_) if one.spelled == (_at("C7"),)]
     assert origin.handed.bound("flag", def_, chain.calls, statement) is UNSET
     found = _by_chain(origin.run_calls(def_, statement, ["flag"]))
-    assert found[(_at("C7"),)] == ((Handed("flag", how=UNKNOWN),), False)
+    assert found[(_at("C7"),)] == (
+        (Handed("flag", "False", LITERAL, _at("C7")),),
+        False,
+    )
 
 
 def test_a_test_above_a_binding_again_reads_the_parameter_handed(
@@ -595,6 +610,28 @@ def test_a_forwarder_binding_its_parameter_again_is_where_the_handing_is_read(
 
 
 # --- the print filter ----------------------------------------------------------------------------------------
+
+
+def test_a_binding_again_below_the_print_leaves_the_parameter_its_default(
+    origin: Origin,
+) -> None:
+    # fixture_at (2.2's bound_again `at`, cause (xv)): `n -= 1` sits in a loop below AT_TOP, under
+    # `if n is not None`, and reaches AT_TOP on no way.  So the print reads n's own value, the default None, and the
+    # route stays among the print's.  Without `at` the loop's binding counted (by binding its guard is not ruled
+    # out: the back edge reaches it), and the print got n unknown and lost the route (7.6a2 commit 1's 6 / 6 / 6,
+    # getTasksToBeProcessed_JEDI's maxNumJobs).
+    def_ = _def("limited")
+    top = _statement(origin, def_, "AT_TOP")
+    (chain,) = origin.entry.routes(def_)
+    assert origin.handed.bound_again("n", def_, chain.calls, at=top) is False
+    found = _by_chain(origin.run_calls(def_, top, ["n"]))
+    assert found[(_at("AT_C"),)] == (
+        (Handed("n", "None", DEFAULT, _at("AT_C")),),
+        False,
+    )
+    assert [one.chain for one in origin.print_calls(def_, top, ["n"])] == [
+        (_at("AT_C"),)
+    ]
 
 
 def test_print_routes_are_kept_where_a_literal_default_or_bound_value_is_handed(
