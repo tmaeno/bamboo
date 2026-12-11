@@ -1,6 +1,10 @@
 """Transitional stand-ins for step 9's increment (ii), RunHanded (tmaeno 2026-12-09; the map's design
 x13_cx/p223/inc2/ii_design.md 2.5.1, section 4).  Each reads today's source reading behind the interface its spec
-element keeps, and goes when that element lands, behind the same call:
+element keeps, and goes when that element lands, behind the same call.  Their replacements are core's
+:class:`~bamboo.codemap.core.decisions.PointStandIns` (7.6a, over Expr and Point): since 7.6a2's commit 1 core.handed
+reads those, not these; sqlruns' display_element and ORIGIN / ENTRY read these until 7.6a2's commits 2 and 4, and this
+module goes at commit 5 (7.6a's design 5.2).
+
 
 - :meth:`ValueStandIns.ruled_out` -- today's ``pathcond.ruled_out_by``: the route's constants decide a test against
   the statement.  Replaced by 7.6's evaluator over a PathCondition (step 9a).

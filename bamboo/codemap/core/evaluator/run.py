@@ -18,6 +18,10 @@ What today's evaluator leaves unknown stays unknown (the design's A3): an IfExp,
 Subscript, an Attribute (no key in 7.6a), a dict display.  An atom holding Other is unknown (rule other-shape; 7.1
 read at the atom).  Nothing raises: an inner error is unknown with rule ``raised`` and its type (decision 9).
 
+Decision 9 has two halves, and the readers keep the second: a raised Reason's *detail* names an Env's own error
+by its source ("env.value: TypeError", "env.reaching: ...", "env.call: ...") -- the reader's bug -- apart from an
+error of the expression read (its type alone); a reader counts both (PointStandIns.raised; the auditor's R191).
+
 Monotone by construction: unknown propagates, a decided operand gives Python's answer, a short circuit decides only
 on a decided operand, and a Name decides only when every binding left is known -- so a value added to the Env never
 turns a decided answer over.
@@ -34,6 +38,20 @@ from bamboo.codemap.core.evaluator import domains as D
 from bamboo.codemap.core.evaluator.domains import UNKNOWN
 from bamboo.codemap.core.evaluator.reasons import Reason, Used, Verdict
 from bamboo.codemap.core.keys import Binding
+
+
+class _EnvError(Exception):
+    """An error the reader's Env raised: the reader's bug, not a fact of the code read (decision 9's count keeps
+    the two apart: the auditor's R191, spec 7.6 v0.39)."""
+
+    def __init__(self, source: str, cause: BaseException) -> None:
+        super().__init__(f"{source}: {type(cause).__name__}")
+        self.detail = f"{source}: {type(cause).__name__}"
+
+
+def _raised(error: BaseException) -> str:
+    """A raised Reason's detail: an Env's error by its source ("env.value: TypeError"), else the error's type."""
+    return error.detail if isinstance(error, _EnvError) else type(error).__name__
 
 
 class _NotKnown:
@@ -200,14 +218,20 @@ def _value(x: E.Expr, env: Env, leaf: _Leaf) -> object:
 
 def _name(x: E.Name, env: Env, leaf: _Leaf) -> object:
     """(ii): every binding left reaching the read known and alike, else unknown."""
-    narrowed = env.reaching(x)
+    try:
+        narrowed = env.reaching(x)
+    except Exception as error:  # noqa: BLE001 -- the reader's Env, counted apart
+        raise _EnvError("env.reaching", error) from error
     bindings = tuple(x.bindings) if narrowed is None else tuple(narrowed)
     if not bindings:
         leaf.missing.append(E.atom_key(x))
         return UNKNOWN
     found: list[tuple[Binding, Known]] = []
     for binding in bindings:
-        held = env.value(binding)
+        try:
+            held = env.value(binding)
+        except Exception as error:  # noqa: BLE001 -- the reader's Env, counted apart
+            raise _EnvError("env.value", error) from error
         if held is NOT_KNOWN or not isinstance(held, Known):
             leaf.missing.append(binding)
         else:
@@ -223,7 +247,10 @@ def _name(x: E.Name, env: Env, leaf: _Leaf) -> object:
 
 def _call(x: E.Call, env: Env, leaf: _Leaf) -> object:
     name = E.render(x.func)
-    run = env.call(name)
+    try:
+        run = env.call(name)
+    except Exception as error:  # noqa: BLE001 -- the reader's Env, counted apart
+        raise _EnvError("env.call", error) from error
     if run is None:
         found = _library(x, name, env, leaf)
         if found is UNKNOWN:
@@ -295,7 +322,7 @@ def evaluate(x: E.Expr, env: Env) -> Verdict:
     try:
         value = _value(x, env, leaf)
     except Exception as error:  # noqa: BLE001 -- 7.6's promise: unknown, rule raised
-        leaf.raised, value = type(error).__name__, UNKNOWN
+        leaf.raised, value = _raised(error), UNKNOWN
     return Verdict(value, (leaf.reason(E.atom_key(x), value),))
 
 
@@ -323,7 +350,7 @@ def truth(x: E.Expr, fixed: Optional[Mapping[E.Expr, bool]], env: Env) -> Verdic
         try:
             answer = D.truthy(_value(node, env, leaf))
         except Exception as error:  # noqa: BLE001 -- unknown, rule raised
-            leaf.raised, answer = type(error).__name__, UNKNOWN
+            leaf.raised, answer = _raised(error), UNKNOWN
         reasons.append(leaf.reason(E.atom_key(node), answer))
         return answer
 

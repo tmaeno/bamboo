@@ -521,14 +521,13 @@ def test_a_call_leaving_a_parameter_to_a_default_that_rules_the_read_out_is_pass
     """``if label is not None:`` under a call leaving ``label=None``: that call never runs the statement, so it hands
     the bind nothing -- as a call handing the constant itself (today's never_reaching); without the rule, the default
     is not known."""
-    from bamboo.codemap.panda.standin_values import ValueStandIns
 
     view, _text = _view(_GUARDED)
     run = _run(view)
     sites = [SiteKey(span_of(M, one), "call") for one in _named_calls(view, "query")]
     plain = _reader(view, lambda def_: sites)
     reader = BindReader(
-        view, plain.settle, _into(view, lambda def_: sites), lambda at: {}, Handed(view, ValueStandIns(view))
+        view, plain.settle, _into(view, lambda def_: sites), lambda at: {}, Handed(view)
     )
     bound = reader.bound(run, _Statement(run.statements[0]), ":label")
     assert bound is not None and bound.values == ("user",)
@@ -558,7 +557,6 @@ def test_a_guard_read_further_in_rules_out_a_call_into_the_forwarding_function()
     """TaskBuffer's methods hand their parameters on to the proxy's as they are: a call into the forwarding function
     leaving ``label=None`` never runs the proxy's guarded statement, so it is passed over (today's handed_constants
     reads a forwarding method through)."""
-    from bamboo.codemap.panda.standin_values import ValueStandIns
 
     view, _text = _view(_FORWARDED)
     run = _run(view)
@@ -569,7 +567,7 @@ def test_a_guard_read_further_in_rules_out_a_call_into_the_forwarding_function()
         DefKey(M, "forward"): [SiteKey(span_of(M, one), "call") for one in outer],
     }
     reader = BindReader(view, _reader(view).settle, _into(view, lambda def_: sites.get(def_, [])), lambda at: {},
-                        Handed(view, ValueStandIns(view)))  # fmt: skip
+                        Handed(view))  # fmt: skip
     bound = reader.bound(run, _Statement(run.statements[0]), ":label")
     assert bound is not None and bound.values == ("user",)
     assert reader.counts["ruled-out default"] == 1
@@ -804,7 +802,7 @@ def _placed_reader(view: FlowView, names, shared: bool, target_of=None) -> BindR
             listed.setdefault(DefKey(M, name), []).append(site)
     stand_ins = ValueStandIns(view)
     callers = _into(view, lambda def_: listed.get(def_, []), target_of)
-    handed = Handed(view, stand_ins) if shared else None
+    handed = Handed(view) if shared else None
     return BindReader(view, _reader(view).settle, callers, lambda at: {}, handed,
                       element=stand_ins.display_element, callees=lambda site: placed.get(site.span))  # fmt: skip
 
@@ -951,13 +949,12 @@ def test_a_call_whose_constant_for_another_tested_parameter_rules_the_read_out_i
     """The measure step (the auditor's Q407): the rule-out asks with the parameters the read's place tests, not the
     read's own alone -- ``query(cur, False, "a")`` never runs ``var_map[":site"] = site`` under ``if flag:``, so its
     "a" is not among the bind's values (today's values.handed, asking with ``site`` alone, kept it)."""
-    from bamboo.codemap.panda.standin_values import ValueStandIns
 
     view, _text = _view(_OTHER_TESTED)
     run = _run(view)
     sites = [SiteKey(span_of(M, one), "call") for one in _named_calls(view, "query")]
     reader = BindReader(
-        view, _reader(view).settle, _into(view, lambda def_: sites), lambda at: {}, Handed(view, ValueStandIns(view))
+        view, _reader(view).settle, _into(view, lambda def_: sites), lambda at: {}, Handed(view)
     )
     bound = reader.bound(run, _Statement(run.statements[0]), ":site")
     assert bound is not None and bound.values == ("b",)

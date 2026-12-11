@@ -7,19 +7,22 @@ whose port this is).  For a route (:class:`~bamboo.codemap.core.view.Route`'s ca
 is the one-call route) and a parameter of the definition it reaches:
 
 - a parameter the definition may bind again on the route (:meth:`Handed.bound_again`) is what the one binding the
-  route's constants leave gives (:meth:`Handed.bound`): the binding chosen by the route's constants of its tests'
-  parameters, gathered by :meth:`Handed.constant` alone; it must sit above the read, be held by ``if`` s alone, and be
-  reached along the arms those constants take, else nothing is said;
+  route leaves gives (:meth:`Handed.bound`): the bindings again ruled out and the arms taken by the route's Env read
+  by binding (7.6a's cause (x): today's read the bindings' tests with the entry constants by bare name); it must sit
+  above the read, be held by ``if`` s alone, and be reached along the arms taken, else nothing is said;
 - else :meth:`Handed.constant`: the literal, or the default the innermost call leaves; a display read as a constant
   (``display_shape``); a bare name of the caller's own parameter followed outward along the route, a forwarder's
   binding again read the same way.
 
-**The rule:** a statement of the definition is ruled out for the route where those constants, for the parameters its
-tests read (``params_tested``), decide a test against it (``ruled_out``).
+**The rule** (7.6a2's commit 1; 7.6a's design 1.6, 3.4, 4.2): a statement of the definition is ruled out for the
+route where one of its guards (8.3 ``guards_of``) is decided against it by Point, each Name read by its bindings
+(:meth:`Handed.binding_env`: a parameter's own binding holds what the route hands it, a binding again its value; each
+read's reaching bindings narrowed along the arms taken).  Today's rule read the place's value of a parameter in every
+test by bare name, also a test above a binding again (design 1.6).
 
-**The stand-ins are handed in** (:class:`StandIns`): ``ruled_out``, ``arms_taken``, ``display_shape`` and
-``params_tested`` -- today's readings over pathcond and ``calls._displayed``, which panda's ``ValueStandIns``
-already gives both readers.  They leave with Expr and the evaluator (7.2 / 7.6), as planned; core does not import panda.
+**The decisions are core's** (:class:`~bamboo.codemap.core.decisions.PointStandIns`, over Expr and Point): the
+stand-ins panda handed in until commit 1 are gone from here.  A display a route hands stays today's ``Displayed`` in
+the values gathered (a reader prints it); the Env reads it as its Shape.
 
 **One gathering for every reader.**  At the switch each reader kept today's range behind a parity mask (ORIGIN's
 r3, the bind reader's r1); the measure step lifted both, every moved row read and attributed to its cause (the
@@ -30,8 +33,9 @@ reader reads the full gathering, for the parameters a place tests, along the rou
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Optional, Protocol, Sequence
+from typing import Any, Optional, Sequence
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.calls import Displayed
@@ -45,20 +49,8 @@ from bamboo.codemap.core.flowview import (
     ValueStop,
     ViewError,
 )
-from bamboo.codemap.core.keys import ArmKey, Binding, DefKey, Span, StmtKey
+from bamboo.codemap.core.keys import Binding, DefKey, Span, StmtKey
 from bamboo.codemap.core.view import Caller
-
-
-class StandIns(Protocol):
-    """The stand-ins the gathering reads, handed in by the reader (panda's ``ValueStandIns`` gives them)."""
-
-    def ruled_out(self, statement: StmtKey, def_: DefKey, constants: Mapping[str, object]) -> bool: ...
-
-    def arms_taken(self, def_: DefKey, at: StmtKey, constants: Mapping[str, object]) -> list[ArmKey]: ...
-
-    def display_shape(self, expr: Span) -> Optional[Any]: ...
-
-    def params_tested(self, statement: StmtKey, def_: DefKey) -> list[str]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +90,8 @@ def _settled(value: object) -> bool:
 
 
 _IF = "If"
+#: A display's kind by its Shape's name, for the values gathered (today's Displayed).
+_DISPLAY_KINDS: dict[str, type] = {"list": list, "tuple": tuple, "set": set}
 
 
 def _reaches(caller: Caller, def_: DefKey) -> bool:
@@ -106,11 +100,11 @@ def _reaches(caller: Caller, def_: DefKey) -> bool:
 
 
 class Handed:
-    """The gathering and the rule over one :class:`FlowView`, with the reader's stand-ins."""
+    """The gathering and the rule over one :class:`FlowView`, its decisions read by core's PointStandIns."""
 
-    def __init__(self, view: FlowView, stand_ins: StandIns) -> None:
+    def __init__(self, view: FlowView) -> None:
         self.view = view
-        self.stand_ins = stand_ins
+        self.points = PointStandIns(view)
         self._types: dict[DefKey, dict[Span, str]] = {}
         #: Each def's bindings by name, bindings_of read once per def (the auditor's Q388): a FlowView does not
         #: change under its readers, so the answer depends on the view alone.
@@ -118,22 +112,19 @@ class Handed:
         #: again's answer per (def, name), filled on the name's first ask (the auditor's Q389: value_of may raise, so
         #: the parameter test runs only on the asked name's bindings, as before).
         self._again: dict[tuple[DefKey, str], list[Binding]] = {}
+        #: binding_env's answer per (def, route): its values and its reached writes depend on those alone, not on the
+        #: place asked, so a route's places share them (commit 1's time)
+        self._envs: dict[tuple[DefKey, tuple[Caller, ...]], HandedEnv] = {}
 
     # --- the rule -----------------------------------------------------------------------------------------------
 
     def rules_out(self, place: StmtKey, def_: DefKey, route: Sequence[Caller]) -> bool:
-        """Whether the constants *route* hands *def_*, for the parameters *place*'s tests read, rule *place* out:
-        :meth:`handed_constants` read by :meth:`ruled_out_by`."""
-        names = self.stand_ins.params_tested(place, def_)
-        return self.ruled_out_by(place, def_, self.handed_constants(def_, names, route, at=place))
-
-    def ruled_out_by(self, place: StmtKey, def_: DefKey, constants: Mapping[str, object]) -> bool:
-        """Whether *constants* -- a route's, as :meth:`handed_constants` gathers them -- rule *place* out: the rule's
-        one line, for a reader that has gathered them already for its values (ORIGIN's run_calls), so a route is
-        gathered once (the auditor's Q385: a split, not a kwarg, so no call carries a route and constants that
-        disagree).  None decide nothing, and only the ones that cannot change in place decide (:func:`_settled`)."""
-        constants = {name: value for name, value in constants.items() if _settled(value)}
-        return bool(constants) and bool(self.stand_ins.ruled_out(place, def_, constants))
+        """Whether *route* rules *place* out: one of its guards decided against it, each Name read by its bindings
+        (:meth:`binding_env`) -- a fact of the route, on every parameter.  The route is read inside, so no call
+        carries a route and values that disagree (the auditor's Q385 reason, kept); no reader restricts the
+        parameters it knows (the auditor's R189 1: a restriction could only lose sound rulings -- the querier's
+        C2_NONE, where a parameter not tested at the place decides a binding again that is)."""
+        return self.points.ruled_out(place, def_, self.binding_env(def_, route))
 
     def handed_constants(
         self, def_: DefKey, names: Sequence[str], route: Sequence[Caller], *, at: StmtKey
@@ -170,7 +161,7 @@ class Handed:
         if not isinstance(node, ast.Name):
             if isinstance(node, ast.Constant):
                 return self.view.constant_value(expr)
-            shape = self.stand_ins.display_shape(expr)
+            shape = self._display(expr)
             return shape if shape is not None else UNSET
         outer = caller.site.scope
         if arg.how != "default" and len(route) > 1 and isinstance(outer, DefKey) and node.id in self.params(outer):
@@ -180,47 +171,40 @@ class Handed:
         return UNSET
 
     def bound_again(self, name: str, def_: DefKey, route: Sequence[Caller]) -> bool:
-        """Whether *def_* may bind *name* again on *route* (today's bound_again): a ``del`` of it, or a binding again
-        the route's constants do not rule out."""
+        """Whether *def_* may bind *name* again on *route*: a ``del`` of it, or a binding again the route's Env, read
+        by binding, does not rule out (cause (x) fixed: a binding's tests read the value that reaches them, not the
+        entry constant)."""
         again = self.again(def_, name)
         if not again:
             return False
         if any(self.deleted(binding) for binding in again):
             return True
-        constants = self._constants(def_, route, again)
-        return any(not self.stand_ins.ruled_out(binding.stmt, def_, constants) for binding in again)
+        env = self.binding_env(def_, route)
+        return any(not self.points.ruled_out(binding.stmt, def_, env) for binding in again)
 
     def bound(self, name: str, def_: DefKey, route: Sequence[Caller], at: StmtKey) -> object:
-        """What *name* holds at *at* when *route* binds it again (today's bound_on_route): the one binding the route's
-        constants leave, with a value, above *at*, held by ifs alone and reached along the arms the constants take --
-        a constant, a display shape, or a parameter never bound again read outward -- or UNSET."""
+        """What *name* holds at *at* when *route* binds it again (today's bound_on_route, read by binding): the one
+        binding the route's Env leaves running, with a value, above *at*, held by ifs alone and reached along the arms
+        the Env takes -- a constant, a display shape, or a parameter never bound again read outward -- or UNSET."""
         again = self.again(def_, name)
         if not again or any(self.deleted(binding) for binding in again):
             return UNSET
-        constants = self._constants(def_, route, again)
-        running = [binding for binding in again if not self.stand_ins.ruled_out(binding.stmt, def_, constants)]
+        env = self.binding_env(def_, route)
+        running = [binding for binding in again if not self.points.ruled_out(binding.stmt, def_, env)]
         if len(running) != 1:
             return UNSET
         binding = running[0]
         value = self.view.value_of(binding)
         if isinstance(value, ValueStop) or not binding.stmt.line < at.line or not self.held_by_ifs(binding.stmt, def_):
             return UNSET
-        arms = list(self.stand_ins.arms_taken(def_, binding.stmt, constants) or [])
+        arms = self.points.arms_taken(def_, binding.stmt, env)
         try:
             reached = self.view.values_along(arms, at)
         except ArmsInconsistent:
             return UNSET
         if not any(one.write == binding and set(one.needs) <= set(arms) for one in reached.get(name, ())):
             return UNSET
-        node = self.view._expr(value)
-        if isinstance(node, ast.Constant):
-            return self.view.constant_value(value)
-        shape = self.stand_ins.display_shape(value)
-        if shape is not None:
-            return shape
-        if isinstance(node, ast.Name) and node.id in self.params(def_) and not self.again(def_, node.id):
-            return self.constant(node.id, def_, route)
-        return UNSET
+        return self.binding_value(binding, def_, route)
 
     # --- a parameter end read at a call (2.5) --------------------------------------------------------------------
 
@@ -309,28 +293,21 @@ class Handed:
 
     # --- the rule by binding (7.6a's design 3.4 / 4.2; built in 7.6a1, read by rules_out from 7.6a2's commit 1) -----
 
-    def binding_env(self, def_: DefKey, route: Sequence[Caller], names: Optional[Sequence[str]] = None) -> HandedEnv:
+    @property
+    def raised(self) -> Counter[str]:
+        """The raised Reasons its rule and gathering met, by detail (decision 9's count; PointStandIns.raised)."""
+        return self.points.raised
+
+    def binding_env(self, def_: DefKey, route: Sequence[Caller]) -> HandedEnv:
         """The Env *route*'s constants give *def_* (spec v0.35's Env.value / Env.reaching): a parameter's own
         binding holds what the route hands it (:meth:`constant`), a binding again its value by :meth:`bound`'s
         forms, each only where it cannot change in place (:func:`_settled`; a list or set display stays unknown
         until NotNone, the design's commit 3); each read's reaching bindings are narrowed along the arms the
-        parameters' constants take.  *names*: only these parameters' bindings are known (ORIGIN's run_calls asks
-        for its own); all where None."""
-        return HandedEnv(self, def_, route, names)
-
-    def rules_out_by_binding(
-        self, place: StmtKey, def_: DefKey, route: Sequence[Caller], *, names: Optional[Sequence[str]] = None
-    ) -> bool:
-        """Whether *route* rules *place* out, each test's Names read by their bindings (7.6a's design 1.6 / 3.4):
-        :class:`~bamboo.codemap.core.decisions.PointStandIns`'s ruled_out over :meth:`binding_env`.  7.6a2's commit 1
-        makes this :meth:`rules_out`."""
-        return self.points.ruled_out(place, def_, self.binding_env(def_, route, names))
-
-    @property
-    def points(self) -> PointStandIns:
-        found = getattr(self, "_points", None)
+        parameters' constants take.  One per (def, route), kept: a route's places share it."""
+        key = (def_, tuple(route))
+        found = self._envs.get(key)
         if found is None:
-            found = self._points = PointStandIns(self.view)
+            found = self._envs[key] = HandedEnv(self, def_, route)
         return found
 
     def binding_value(self, binding: Binding, def_: DefKey, route: Sequence[Caller]) -> object:
@@ -345,12 +322,18 @@ class Handed:
         node = self.view._expr(value)
         if isinstance(node, ast.Constant):
             return self.view.constant_value(value)
-        shape = self.stand_ins.display_shape(value)
+        shape = self._display(value)
         if shape is not None:
             return shape
         if isinstance(node, ast.Name) and node.id in self.params(def_) and not self.again(def_, node.id):
             return self.constant(node.id, def_, route)
         return UNSET
+
+    def _display(self, expr: Span) -> Optional[Displayed]:
+        """A display at *expr* as the values gathered keep it -- today's ``Displayed`` (its kind and length; a reader
+        prints it) -- from PointStandIns' Shape; None for any other expression."""
+        shape = self.points.display_shape(expr)
+        return Displayed(shape.length, _DISPLAY_KINDS[shape.kind]) if shape is not None else None
 
     def statement_of(self, caller: Caller) -> StmtKey:
         """The statement holding *caller*'s site: 8.3's ``statement_of``, one reading of it for every reader (the
@@ -359,28 +342,14 @@ class Handed:
         call site meets now that decorators are covered."""
         return self.view.statement_of(caller.site.site.span)
 
-    def _constants(self, def_: DefKey, route: Sequence[Caller], bindings: Sequence[Binding]) -> dict[str, object]:
-        """The route's constants for the parameters the bindings' tests read, gathered by :meth:`constant` alone
-        (today's ``tested``) -- the ones that decide: they feed bound_again's and bound's ``ruled_out`` and
-        ``arms_taken``, so only a value that cannot change in place is kept (:func:`_settled`; a list there could rule
-        a binding again out and let a handed constant stand where the binding runs -- the querier's R149b)."""
-        tested = sorted({one for binding in bindings for one in self.stand_ins.params_tested(binding.stmt, def_)})
-        out: dict[str, object] = {}
-        for one in tested:
-            value = self.constant(one, def_, route)
-            if value is not UNSET and _settled(value):
-                out[one] = value
-        return out
-
 
 class HandedEnv(Env):
     """The Env of :meth:`Handed.binding_env`: values by binding, reaching narrowed per read."""
 
-    def __init__(self, handed: Handed, def_: DefKey, route: Sequence[Caller], names: Optional[Iterable[str]]) -> None:
+    def __init__(self, handed: Handed, def_: DefKey, route: Sequence[Caller]) -> None:
         self.handed = handed
         self.def_ = def_
         self.route = route
-        self.names: Optional[frozenset[str]] = None if names is None else frozenset(names)
         view = handed.view
         self.own = Binding(view._span(view.node_of(def_)), "")
         self._values: dict[Binding, object] = {}
@@ -393,8 +362,6 @@ class HandedEnv(Env):
         return binding.stmt == self.own.stmt and binding.name in self.handed.params(self.def_)
 
     def value(self, key: Binding) -> object:
-        if self.names is not None and key.name not in self.names:
-            return NOT_KNOWN
         found = self._values.get(key)
         if found is None:
             if self._own(key):
@@ -410,8 +377,14 @@ class HandedEnv(Env):
 
     def reaching(self, name: E.Name) -> Optional[list[Binding]]:
         """The bindings reaching the read on the arms the parameters' constants take, at the read's own statement
-        (v0.35; never at the place); None where the views cannot say."""
-        if name.span is None or not name.bindings:
+        (v0.35; never at the place); None where the views cannot say, and where one binding reaches the read at all:
+        narrowing a lone writer can only drop it, and where the read runs it reads that binding -- where it does not,
+        its guard decides no run of the place -- so its value stands (values_along is read only where two or more
+        bindings reach).  The same holds where bound's arms_taken reads it, every ``if`` above a binding: an ``if``
+        whose test does not run on the route lies on no real path, so an arm claimed for it drops none in
+        values_along, and bound takes a binding only where each ``if`` holding it is claimed, each read where its
+        test runs (held by ifs alone; the auditor's R188)."""
+        if name.span is None or len(name.bindings) < 2:
             return None
         view = self.handed.view
         try:
@@ -433,7 +406,7 @@ class HandedEnv(Env):
     def params_only(self) -> HandedEnv:
         """The parameters' own constants alone (what bound reads its arms by: today's ``_constants``)."""
         if self._params_only is None:
-            self._params_only = _ParamsOnly(self.handed, self.def_, self.route, self.names)
+            self._params_only = _ParamsOnly(self.handed, self.def_, self.route)
         return self._params_only
 
 

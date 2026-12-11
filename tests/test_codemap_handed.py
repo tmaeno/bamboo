@@ -13,9 +13,9 @@ from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import handed as handed_mod
 from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known
 from bamboo.codemap.core.flowview import ValueStop, ViewError
-from bamboo.codemap.core.keys import DefKey, Module
-from bamboo.codemap.panda.standin_values import ValueStandIns
+from bamboo.codemap.core.keys import Binding, DefKey, Module
 from tests.codemap_roots import FIXTURE, fixture_roots
 
 PACKAGE = "pkg"
@@ -61,7 +61,7 @@ def _setup(tmp_path: Path, source: str = _SOURCE) -> tuple[view.FlowView, view.S
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
     flow = view.FlowView(calls.index)
-    return flow, sites, handed_mod.Handed(flow, ValueStandIns(flow))
+    return flow, sites, handed_mod.Handed(flow)
 
 
 def _at(flow: view.FlowView, def_: DefKey, line: int):
@@ -88,19 +88,29 @@ def test_a_route_hands_its_own_constants_and_rules_out_per_chain(tmp_path):
     assert not handed.rules_out(place, target, route_b[:1])
 
 
-def test_rules_out_is_ruled_out_by_over_the_gathered_constants(tmp_path):
-    """The auditor's Q385: rules_out is handed_constants read by ruled_out_by, so a reader that gathered a route's
-    constants for its values asks ruled_out_by with them and gets rules_out's answer, route by route; no constants
-    decide nothing."""
-    flow, sites, handed = _setup(tmp_path)
-    target, place = _key("target"), _at(flow, _key("target"), 3)
-    route_a, route_b = _route(flow, sites, target, (7, 10)), _route(flow, sites, target, (7, 13))
-    names = ValueStandIns(flow).params_tested(place, target)
-    for route in (route_a, route_b, route_b[:1]):
-        gathered = handed.handed_constants(target, names, route, at=place)
-        assert handed.rules_out(place, target, route) == handed.ruled_out_by(place, target, gathered)
-    assert handed.ruled_out_by(place, target, {"mode": "b"}) and not handed.ruled_out_by(place, target, {"mode": "a"})
-    assert not handed.ruled_out_by(place, target, {})
+_DECIDED_ELSEWHERE = """\
+def t2(flag, sim):
+    if sim is not None:
+        flag = True
+    if flag:
+        read = 1
+    return 0
+
+def c2():
+    return t2(False, None)
+"""
+
+
+def test_rules_out_reads_every_parameter_of_the_route(tmp_path):
+    """The auditor's R189 1 (the querier's C2_NONE): ``read`` is tested by ``flag`` alone, but ``sim`` decides
+    whether ``flag = True`` runs.  rules_out knows every parameter the route hands, so with sim None the binding again
+    does not run, flag stays False, and line 5 is ruled out -- as Python does not run it.  (A rule knowing only the
+    place's tested names could not tell, and would lose this sound ruling.)"""
+    flow, sites, handed = _setup(tmp_path, _DECIDED_ELSEWHERE)
+    target, place = _key("t2"), _at(flow, _key("t2"), 5)
+    route = _one_route(flow, sites, "t2")
+    assert handed.rules_out(place, target, route)
+    assert not handed.rules_out(_at(flow, target, 6), target, route)
 
 
 class _Viewed:
@@ -141,7 +151,7 @@ def test_again_reads_each_defs_bindings_once_and_answers_as_before(tmp_path):
     list each time."""
     flow, _sites, _handed = _setup(tmp_path)
     counting = _Viewed(flow)
-    handed = handed_mod.Handed(counting, ValueStandIns(flow))  # type: ignore[arg-type]
+    handed = handed_mod.Handed(counting)  # type: ignore[arg-type]
     asks = [(_key("target2"), "mode"), (_key("target2"), "x"), (_key("target2"), "read"), (_key("target"), "mode")]
     for def_, name in asks * 2:
         assert handed.again(def_, name) == _again_before(flow, def_, name)
@@ -156,7 +166,7 @@ def test_again_reads_value_of_on_the_asked_names_bindings_only(tmp_path):
     binding of another name it cannot read raises nothing on this ask, and one of the asked name raises on every ask,
     as before the index."""
     flow, _sites, _handed = _setup(tmp_path)
-    handed = handed_mod.Handed(_Viewed(flow, raising="read"), ValueStandIns(flow))  # type: ignore[arg-type]
+    handed = handed_mod.Handed(_Viewed(flow, raising="read"))  # type: ignore[arg-type]
     assert [one.name for one in handed.again(_key("target2"), "mode")] == ["mode"]
     for _ in range(2):
         with pytest.raises(ViewError):
@@ -211,7 +221,7 @@ def test_a_parameter_end_is_read_at_each_call(tmp_path):
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
     flow = view.FlowView(calls.index)
-    handed = handed_mod.Handed(flow, ValueStandIns(flow))
+    handed = handed_mod.Handed(flow)
 
     def caller_at(def_: DefKey, line: int) -> view.Caller:
         return next(one for one in sites.callers_of(def_).calls if one.site.site.span.line == line)
@@ -317,9 +327,17 @@ def test_a_value_that_may_change_in_place_decides_nothing(tmp_path):
     assert not handed.rules_out(place, target, route)
     kept = handed.handed_constants(target, ["opts"], route, at=place)["opts"]
     assert isinstance(kept, calls_mod.Displayed) and kept.kind is list and len(kept) == 0
-    assert not handed.ruled_out_by(place, target, {"opts": []})
+    own = Binding(flow._span(flow.node_of(target)), "opts")
+    assert handed.binding_env(target, route).value(own) is NOT_KNOWN  # the Env reads only what cannot change
     tup, tup_place = _key("tup"), _at(flow, _key("tup"), 12)
-    assert handed.ruled_out_by(tup_place, tup, {"mode": ("x", "y")})
+    held = Binding(flow._span(flow.node_of(tup)), "mode")
+
+    class Holding(Env):
+        def value(self, key):  # type: ignore[no-untyped-def]
+            return Known(("x", "y")) if key == held else NOT_KNOWN
+
+    assert handed.points.ruled_out(tup_place, tup, Holding())  # a settled tuple's items decide
+    assert not handed.rules_out(tup_place, tup, _one_route(flow, sites, "tup"))  # a display's shape: length only
     rebound, rebound_place = _key("rebound"), _at(flow, _key("rebound"), 22)
     rebound_route = _one_route(flow, sites, "rebound")
     assert handed.bound_again("mode", rebound, rebound_route)
@@ -403,13 +421,9 @@ def bcall():
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="carried, a known unsound rule (7.6a design 1.6 / 8.1 (a)): fixed at 7.6a2's commit 1 (read by binding)",
-)
 def test_a_parameter_bound_again_below_a_test_is_read_there_with_its_own_value(tmp_path):
-    """7.6a's design 1.6: on bcall's route, btarget's ``x`` is bound again to None at line 5 (``flag`` is True), so
+    """Lock (i) (5d83de83), flipped at 7.6a2's commit 1.  7.6a's design 1.6: on bcall's route, btarget's ``x`` is
+    bound again to None at line 5 (``flag`` is True), so
     its value at the place (line 6) is None.  The early exit's test at line 2 reads the parameter's own value,
     "abc": the exit is not taken and line 6 runs.  Today's rule hands the place's value to every test on the place
     by the bare name, so it rules line 6 out -- a wrong "never runs".  Read by binding, line 2's ``x`` is reached

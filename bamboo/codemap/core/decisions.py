@@ -17,6 +17,7 @@ value by its bindings (v0.35) -- not today's constants by bare name.
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from dataclasses import dataclass
 from typing import Optional
 
@@ -42,6 +43,9 @@ class PointStandIns:
     def __init__(self, view: FlowView) -> None:
         self.view = view
         self._guards: dict[tuple[StmtKey, DefKey], list[Guard]] = {}
+        #: the raised Reasons its decisions met, by detail -- decision 9's count (spec 7.6; the auditor's R191): an
+        #: Env's error ("env.value: ...") is the reader's bug and must be 0; an expression's own is a fact, read
+        self.raised: Counter[str] = Counter()
 
     def guards(self, statement: StmtKey, def_: DefKey) -> list[Guard]:
         """*statement*'s guards (8.3 guards_of) where it is *def_*'s own; none where it is another function's."""
@@ -56,7 +60,7 @@ class PointStandIns:
         """Whether *def_* never runs *statement* by what *env* knows: one of its guards decided against the value the
         statement runs on."""
         for guard in self.guards(statement, def_):
-            answer = truth(self.view.expr_of(guard.test), None, env).value
+            answer = self._truth(self.view.expr_of(guard.test), env)
             if answer is not UNKNOWN and answer is not guard.runs_on:
                 return True
         return False
@@ -70,12 +74,20 @@ class PointStandIns:
                 continue
             node = self.view._stmt(ref.key)
             assert isinstance(node, ast.If)
-            answer = truth(self.view.expr_of(self.view._span(node.test)), None, env).value
+            answer = self._truth(self.view.expr_of(self.view._span(node.test)), env)
             if answer is True:
                 found.append(ArmKey(ref.key, "body"))
             elif answer is False:
                 found.append(ArmKey(ref.key, "orelse"))
         return found
+
+    def _truth(self, x: E.Expr, env: Env) -> object:
+        """Point's truth of *x*, its raised Reasons counted (decision 9)."""
+        verdict = truth(x, None, env)
+        for reason in verdict.why:
+            if reason.rule == "raised":
+                self.raised[reason.detail or "?"] += 1
+        return verdict.value
 
     def params_tested(self, statement: StmtKey, def_: DefKey) -> list[str]:
         """*def_*'s parameters the guards of *statement* read, sorted: a Name one of the parameter's bindings in

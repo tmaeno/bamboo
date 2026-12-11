@@ -272,3 +272,21 @@ def test_a_decided_answer_is_pythons_on_every_value_the_kinds_stand_for(text):
             compared += 1
             assert held == answer, (text, full, combo, answer)
     assert compared > 0, text
+
+
+def test_an_envs_own_error_is_raised_by_its_source():
+    """Decision 9's count (the auditor's R191): an error the reader's Env raises is the reader's bug, named by its
+    source; an error of the expression read (a pure call's ZeroDivisionError) keeps its type alone."""
+
+    class Broken(Env):
+        def value(self, key):  # type: ignore[no-untyped-def]
+            raise RuntimeError("a reader's bug")
+
+        def reaching(self, name):  # type: ignore[no-untyped-def]
+            return None
+
+    verdict = truth(_x("x is None"), None, Broken())
+    assert verdict.value is UNKNOWN and verdict.why[0].rule == "raised"
+    assert verdict.why[0].detail == "env.value: RuntimeError"
+    own = truth(_x("boom(1)"), None, _Values(calls={"boom": lambda v: 1 // 0}))
+    assert own.why[0].detail == "ZeroDivisionError"
