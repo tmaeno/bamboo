@@ -1,9 +1,12 @@
 """The decisions the value stand-ins answer, re-expressed on Expr and Point (7.6a's design section 4; spec v0.35):
-:class:`PointStandIns`, core's replacement for panda's ``ValueStandIns``, over one :class:`FlowView`.
+:class:`PointStandIns`, over one :class:`FlowView`, which replaced panda's value stand-ins (gone at 7.6a2's
+commit 5).
 
-7.6a1: built and checked against today's answers call by call (the differential check); no reader reads it until
-7.6a2's switches.  The decisions that read values take an :class:`~bamboo.codemap.core.evaluator.Env` -- a Name's
-value by its bindings (v0.35) -- not today's constants by bare name.
+7.6a1: built and checked against the stand-ins' answers call by call (the differential check); read since
+7.6a2's switches.  The stand-ins' answers over the decisions fixture stay as literals in
+tests/test_codemap_decisions.py.  The decisions that read values take an
+:class:`~bamboo.codemap.core.evaluator.Env` -- a Name's value by its bindings (v0.35) -- not today's constants
+by bare name.
 
 - :meth:`PointStandIns.ruled_out`: a test of :meth:`FlowView.guards_of` decided against the value its statement
   runs on;
@@ -30,7 +33,7 @@ from bamboo.codemap.core.keys import ArmKey, DefKey, Span, StmtKey
 @dataclass(frozen=True, slots=True)
 class Facts:
     """An expression's text for display (render), its kind -- constant, name, display or other, as today's -- and a
-    bare name's id: today's ExprFacts' fields, so ORIGIN reads it as it reads that (7.6a2's commit 4)."""
+    bare name's id: the fields the value stand-ins' ExprFacts had, which ORIGIN reads since 7.6a2's commit 4."""
 
     text: str
     kind: str

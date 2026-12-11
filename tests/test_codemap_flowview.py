@@ -6,6 +6,7 @@ import textwrap
 import pytest
 
 from bamboo.codemap.core.corpus import read_modules, span_of
+from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
 from bamboo.codemap.core.flowview import END, FlowView, ViewError
 from bamboo.codemap.core.keys import Binding, DefKey, Module, ModuleBody, SiteKey, Span
 from bamboo.codemap.core.reaching import reaching
@@ -762,13 +763,24 @@ def test_arguments_at_binds_as_python_does_by_via_and_the_def_s_kind():
     assert bound(20, "f(1, z=2)", "f") == {"a": ("filled", "1"), "kw": ("keywords-left", None)}
 
 
-def test_the_value_stand_ins_read_today_s_source_readings_behind_their_spec_interfaces():
-    """Increment (ii)'s stand-ins (panda.view, tmaeno 2026-12-09 Q1 / Q-C, spec v0.20): ruled_out and arms_taken as
-    today's pathcond, display_shape as today's Displayed, expr_facts and params_tested; route_hops the tuning
-    constant kept to match Waker.routes."""
-    from bamboo.codemap.core.calls import Displayed
+class _ByName(Env):
+    """Constants read by name: every binding of a name holds the constant given for that name."""
+
+    def __init__(self, constants: dict) -> None:
+        self.constants = constants
+
+    def value(self, key: Binding) -> object:
+        return Known(self.constants[key.name]) if key.name in self.constants else NOT_KNOWN
+
+
+def test_point_stand_ins_decide_the_increment_ii_fixture_and_route_hops_stays():
+    """Increment (ii)'s stand-in fixture (spec v0.20), read by core's PointStandIns since the value stand-ins went
+    (7.6a2's commit 5; the auditor's R220): arms_taken and ruled_out under constants read by name, a list handed as
+    its Shape (commit 3); params_tested; display_shape as a Shape; expr_facts' text, kind and name.  route_hops, the
+    tuning constant kept to match Waker.routes, stays in panda.view."""
+    from bamboo.codemap.core.decisions import PointStandIns
     from bamboo.codemap.core.keys import ArmKey
-    from bamboo.codemap.panda.view import ValueStandIns, route_hops
+    from bamboo.codemap.panda.view import route_hops
 
     view, text = _view(
         """\
@@ -780,24 +792,22 @@ def test_the_value_stand_ins_read_today_s_source_readings_behind_their_spec_inte
                 log([target, 1])
         """
     )
-    stand = ValueStandIns(view)
+    stand = PointStandIns(view)
     test, read = _at(view, 2), _at(view, 6)
-    given = {"simTasks": Displayed(1, list)}
 
-    assert stand.arms_taken(_def("get"), read, given) == [ArmKey(test, "body")]
-    assert stand.arms_taken(_def("get"), read, {"simTasks": None}) == [ArmKey(test, "orelse")]
-    assert stand.ruled_out(read, _def("get"), {"is_dry_run": False}) is True
-    assert stand.ruled_out(read, _def("get"), {"is_dry_run": True}) is False
+    assert stand.arms_taken(_def("get"), read, _ByName({"simTasks": Shape("list", 1)})) == [ArmKey(test, "body")]
+    assert stand.arms_taken(_def("get"), read, _ByName({"simTasks": None})) == [ArmKey(test, "orelse")]
+    assert stand.ruled_out(read, _def("get"), _ByName({"is_dry_run": False})) is True
+    assert stand.ruled_out(read, _def("get"), _ByName({"is_dry_run": True})) is False
     assert stand.params_tested(read, _def("get")) == ["is_dry_run"]
-    display = _span_of_expr(view, text, 6, "[target, 1]")
-    shape = stand.display_shape(display)
-    assert isinstance(shape, Displayed) and (len(shape), shape.kind, repr(shape)) == (2, list, "[..., ...]")
+    assert stand.display_shape(_span_of_expr(view, text, 6, "[target, 1]")) == Shape("list", 2)
     assert stand.display_shape(_span_of_expr(view, text, 6, "target")) is None
     facts = [stand.expr_facts(_span_of_expr(view, text, 6, one)) for one in ("[target, 1]", "target", "1")]
     assert [(one.text, one.kind, one.name) for one in facts] == [
         ("[target, 1]", "display", None), ("target", "name", "target"), ("1", "constant", None)
     ]
     assert route_hops() == 4
+    assert not stand.raised
 
 
 def test_values_along_raises_arms_inconsistent_where_no_way_takes_the_arms():
@@ -833,10 +843,10 @@ def test_values_along_raises_arms_inconsistent_where_no_way_takes_the_arms():
     assert [one.write.stmt for one in taken["x"]] == [_at(view, 5)]
 
 
-def test_the_value_stand_ins_take_a_binding_s_key_a_walrus_or_a_handler_too():
+def test_point_stand_ins_take_a_binding_s_key_a_walrus_or_a_handler_too():
     """The querier's P-W: a Binding's ``stmt`` may be a ``:=`` or an ``except ... as`` handler; ruled_out and
-    params_tested read it as value_of does, the site today's pathcond takes, rather than refusing it."""
-    from bamboo.codemap.panda.view import ValueStandIns
+    params_tested read it as value_of does (PointStandIns since 7.6a2's commit 5, the value stand-ins' test kept)."""
+    from bamboo.codemap.core.decisions import PointStandIns
 
     view, text = _view(
         """\
@@ -849,14 +859,15 @@ def test_the_value_stand_ins_take_a_binding_s_key_a_walrus_or_a_handler_too():
                 pass
         """
     )
-    stand = ValueStandIns(view)
+    stand = PointStandIns(view)
     bindings = [one.binding for one in view.bindings_of(_def("f")) if one.binding.name == "flag"]
     walrus = next(one for one in bindings if one.stmt.line == 3)
     handler = next(one for one in bindings if one.stmt.line == 6)
     assert stand.params_tested(walrus.stmt, _def("f")) == ["sim"]
-    assert stand.ruled_out(walrus.stmt, _def("f"), {"sim": None}) is True
+    assert stand.ruled_out(walrus.stmt, _def("f"), _ByName({"sim": None})) is True
     assert stand.params_tested(handler.stmt, _def("f")) == []
-    assert stand.ruled_out(handler.stmt, _def("f"), {"sim": None}) is False
+    assert stand.ruled_out(handler.stmt, _def("f"), _ByName({"sim": None})) is False
+    assert not stand.raised
 
 
 _LAUNCHES = """\

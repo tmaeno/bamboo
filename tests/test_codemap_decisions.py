@@ -17,7 +17,6 @@ from bamboo.codemap.core.decisions import PointStandIns
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
 from bamboo.codemap.core.flowview import ArmsInconsistent
 from bamboo.codemap.core.keys import Binding, DefKey, Module
-from bamboo.codemap.panda.standin_values import ValueStandIns
 from tests.codemap_roots import FIXTURE, fixture_roots
 
 PACKAGE = "pkg"
@@ -142,32 +141,80 @@ def test_guards_of_is_pathconds_guards_at_every_statement(tmp_path):
     ]
 
 
-def test_point_stand_ins_answer_as_the_value_stand_ins_by_name(tmp_path):
-    """With today's constants read by name, PointStandIns' decisions are ValueStandIns' on the fixture."""
+#: ValueStandIns' answers over _SOURCE, written down at 7f6b3e07 before panda.standin_values went (7.6a2's commit 5;
+#: the auditor's R220): the comparison PointStandIns was built against, kept executable.  Per constants set: the
+#: statement lines ruled out, and the ``if`` arms taken -- arms_taken at a place is the arms of the tests on lines
+#: above it (today's rule, any nesting).
+_CONSTANTS = ({"mode": None}, {"mode": "a", "flag": False}, {"mode": "w", "flag": True}, {"flag": 0}, {})
+_RULED_OUT = (
+    [4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 20, 21, 22, 23, 24, 25],
+    [3, 5, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 20, 21, 22, 23, 24, 25],
+    [3, 7, 11, 13, 14, 16],
+    [5, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 20, 21, 22, 23, 24, 25],
+    [],
+)
+_ARMS = (
+    {2: "body", 9: "orelse", 12: "orelse"},
+    {2: "orelse", 4: "orelse", 9: "orelse", 12: "body", 13: "body"},
+    {2: "orelse", 4: "body", 9: "body", 12: "orelse", 13: "orelse"},
+    {4: "orelse", 13: "body"},
+    {},
+)
+#: params_tested by statement line: ["mode"] at 3 / 4, none at these, ["flag", "mode"] at every other statement
+_TESTS_MODE, _TESTS_NONE = {3, 4}, {1, 2, 27, 28, 30}
+#: display_shape where it finds one (None at every other expression), and display_element where it finds one
+_SHAPES = {"('t', 1)": ("tuple", 2), "(x, y, z, f, shape, listed, keyed, -1)": ("tuple", 8),
+           "('a', 'b')": ("tuple", 2), "[1]": ("list", 1)}  # fmt: skip
+_ELEMENTS = {
+    ("('t', 1)", (0,)): "'t'", ("('t', 1)", (1,)): "1", ("[1, *items]", (0,)): "1",
+    ("{'k': mode, 'j': 2}", ("k",)): "mode", ("{'k': mode, 'j': 2}", ("j",)): "2",
+    ("(x, y, z, f, shape, listed, keyed, -1)", (0,)): "x", ("(x, y, z, f, shape, listed, keyed, -1)", (1,)): "y",
+    ("(x, y, z, f, shape, listed, keyed, -1)", (2,)): "z", ("('a', 'b')", (0,)): "'a'", ("('a', 'b')", (1,)): "'b'",
+    ("[1]", (0,)): "1",
+}  # fmt: skip
+#: expr_facts' kind by text (its text is ast.unparse; its name the text for a name, else None)
+_KINDS = {
+    "name": {"KeyError", "TOP", "ValueError", "error", "f", "flag", "guarded", "items", "keyed", "listed", "mode", "n",
+             "shape", "x", "y", "z"},
+    "constant": {"'a'", "'b'", "'j'", "'k'", "'l'", "'t'", "'w'", "0", "1", "2", "3", "None", "True"},
+    "display": {"('a', 'b')", "('t', 1)", "(x, y, z, f, shape, listed, keyed, -1)", "[1, *items]", "[1]"},
+}  # fmt: skip
+
+
+def test_point_stand_ins_answer_as_the_value_stand_ins_did(tmp_path):
+    """PointStandIns against the value stand-ins' answers written down above (their comparison, the auditor's R214 /
+    R220): with constants read by name, the places ruled out and the arms taken, the parameters tested, and over
+    every expression the display shape, the display element at six step shapes, and the expression's facts."""
     flow, _, _ = _setup(tmp_path, _SOURCE)
-    old, new = ValueStandIns(flow), PointStandIns(flow)
+    new = PointStandIns(flow)
     guarded = _key("guarded")
     tree = flow.index.trees[MODULE]
     statements = [flow._span(one) for one in ast.walk(tree) if isinstance(one, ast.stmt)]
-    for constants in ({"mode": None}, {"mode": "a", "flag": False}, {"mode": "w", "flag": True}, {"flag": 0}, {}):
+    for constants, ruled, arms in zip(_CONSTANTS, _RULED_OUT, _ARMS, strict=True):
+        env = _ByName(constants)
+        assert sorted(place.line for place in statements if new.ruled_out(place, guarded, env)) == ruled
         for place in statements:
-            assert new.ruled_out(place, guarded, _ByName(constants)) == old.ruled_out(place, guarded, constants)
-            assert new.arms_taken(guarded, place, _ByName(constants)) == old.arms_taken(guarded, place, constants)
+            taken = sorted((arm.stmt.line, arm.part) for arm in new.arms_taken(guarded, place, env))
+            assert taken == sorted((line, part) for line, part in arms.items() if line < place.line), place.line
     for place in statements:
-        assert new.params_tested(place, guarded) == old.params_tested(place, guarded)
+        tests = [] if place.line in _TESTS_NONE else ["mode"] if place.line in _TESTS_MODE else ["flag", "mode"]
+        assert new.params_tested(place, guarded) == tests, place.line
     for node in ast.walk(tree):
-        if isinstance(node, ast.expr):
-            span = flow._span(node)
-            if flow._expr(span) is not node:
-                continue
-            shape = old.display_shape(span)
-            got = new.display_shape(span)
-            assert (got is None) == (shape is None) and (got is None or (got.kind, got.length) ==
-                                                         (shape.kind.__name__, len(shape)))
-            facts, point = old.expr_facts(span), new.expr_facts(span)
-            assert (point.text, point.kind, point.name) == (facts.text, facts.kind, facts.name)
-            for steps in ((0,), (1,), (2,), ("k",), ("j",), (0, 0)):
-                assert new.display_element(span, steps) == old.display_element(span, steps), ast.unparse(node)
+        if not isinstance(node, ast.expr):
+            continue
+        span = flow._span(node)
+        if flow._expr(span) is not node:
+            continue
+        text = ast.unparse(node)
+        shape = new.display_shape(span)
+        assert (shape.kind, shape.length) == _SHAPES[text] if shape is not None else text not in _SHAPES, text
+        for steps in ((0,), (1,), (2,), ("k",), ("j",), (0, 0)):
+            element = new.display_element(span, steps)
+            want = _ELEMENTS.get((text, steps))
+            assert (ast.unparse(flow._expr(element)) if element is not None else None) == want, (text, steps)
+        facts = new.expr_facts(span)
+        kind = next((one for one, texts in _KINDS.items() if text in texts), "other")
+        assert (facts.text, facts.kind, facts.name) == (text, kind, text if kind == "name" else None), text
     assert not new.raised  # decision 9's count: none expected here
 
 
