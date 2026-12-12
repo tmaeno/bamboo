@@ -22,8 +22,22 @@ from typing import Any, NamedTuple, Optional
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import texts as T
 from bamboo.codemap.core.corpus import span_of
-from bamboo.codemap.core.evaluator.renderings import Hooks, Rendered, renderings
-from bamboo.codemap.core.keys import Binding, DefKey, Module, SiteKey, Span, StmtKey
+from bamboo.codemap.core.evaluator.renderings import (
+    EVERY_CAP,
+    SET_BOUND,
+    Hooks,
+    Rendered,
+    renderings,
+)
+from bamboo.codemap.core.keys import (
+    Binding,
+    DefKey,
+    Module,
+    OutsideType,
+    SiteKey,
+    Span,
+    StmtKey,
+)
 from bamboo.codemap.panda import sql, sqleval
 
 #: What a tracing tag may hold besides holes: comments and blanks (today's sqleval._SQL_COMMENT).
@@ -44,8 +58,15 @@ class TextsReader:
     """The texts each runner call of the corpus runs, read by core's renderings over one FlowView and the CallSite
     records."""
 
-    def __init__(self, view: Any, sites: Any) -> None:
+    def __init__(self, view: Any, sites: Any, types: Optional[Any] = None) -> None:
+        """*types*: the build's mypy answers (``Types.receiver_classes``: a Span to the classes of its value), which
+        decide whether a Name atom keeps one key across two tests (R294 / R295); without them no Name atom does."""
         self.view = view
+        self._types = types
+        #: The last texts_at's readings of a loop at zero passes, never drawn (3.3): the Python check's exemption.
+        self.zero_passes: list[Built] = []
+        self.templates: list[T.SqlTemplate] = []
+        self.zero_templates: list[T.SqlTemplate] = []
         self._targets: dict[SiteKey, list[tuple[DefKey, str]]] = {}
         for site in sites.found:
             for outcome in site.outcomes:
@@ -64,7 +85,8 @@ class TextsReader:
         run = self.view.function_of(stmt)
         lists = sql.in_lists(func)
         joins = {id(one.join): one for one in sql.all_in_lists(func) if one.join is not None}
-        hooks = Hooks(run, self._callees, self._known_call(joins), self._known_name(lists), self._known_unpacked(lists))
+        hooks = Hooks(run, self._callees, self._known_call(joins), self._known_name(lists), self._known_unpacked(lists),
+                      self._name_types)  # fmt: skip
         kept = self._untagged(text, module, hooks)
         if isinstance(kept, list):  # an f-string's head, less its tag: each part read, then run together
             assert isinstance(text, ast.JoinedStr)  # _untagged gives a head only for an f-string
@@ -72,26 +94,46 @@ class TextsReader:
         else:
             found = renderings(self.view, span_of(module, kept), hooks)
         built = [self._built(one) for one in found.templates]
+        self.zero_passes = [self._built(one) for one in found.zero_passes]
+        #: The last texts_at's templates and zero-pass templates (a reader matching texts by structure: the checks).
+        self.templates, self.zero_templates = list(found.templates), list(found.zero_passes)
         return built, found.complete, found.why
 
     def _head(self, parts: list, fstring: ast.JoinedStr, module: Module, hooks: Hooks) -> Rendered:
         """The f-string's parts before its tag, as today reads ``f"{sql} {comment}"`` (``f"{sql} "``)."""
         stmt = self.view.statement_of(span_of(module, fstring))
         carriers = (stmt,) if self.view.function_of(stmt) == hooks.run else ()
-        templates: list[T.SqlTemplate] = []
+        combined: list[list[T.SqlTemplate]] = [[]]
         notes: dict[str, None] = {}
         for part in parts:
             if isinstance(part, ast.Constant):
-                templates.append(T.SqlTemplate((T.Literal(str(part.value), stmt, carriers),)))
-                continue
-            got = renderings(self.view, span_of(module, part.value), hooks)
-            if not got.templates:
-                return got
-            templates.append(got.templates[0])
-            notes.update(dict.fromkeys(got.why))  # a drawn part's notes (a view error, an assumption)
-        return Rendered((T.joined(*templates),), True, tuple(notes))
+                options: tuple[T.SqlTemplate, ...] = (T.SqlTemplate((T.Literal(str(part.value), stmt, carriers),)),)
+            else:
+                got = renderings(self.view, span_of(module, part.value), hooks)
+                if not got.templates:
+                    return got
+                options = got.templates  # each chain of the part (b1b): every combination across the parts
+                notes.update(dict.fromkeys(got.why))  # a drawn part's notes (a view error, an assumption)
+            combined = [[*one, option] for one in combined for option in options]
+            if len(combined) > EVERY_CAP:
+                return Rendered((), False, (SET_BOUND,))
+        found: dict[str, T.SqlTemplate] = {}
+        for one in combined:
+            template = T.joined(*one)
+            found.setdefault(T.reading(template).text, template)
+        return Rendered(tuple(found.values()), True, tuple(notes))
 
     # --- the hooks ---
+
+    def _name_types(self, span: Span) -> Optional[tuple[str, ...]]:
+        """The classes of the value at *span* by qualified name (a class outside the corpus by its name, a corpus class
+        or a class object by its repr, never an immutable builtin), or None where mypy gives no class (Any, unchecked)."""
+        if self._types is None:
+            return None
+        answer = self._types(span)
+        if not isinstance(answer, tuple):
+            return None
+        return tuple(one.fqname if isinstance(one, OutsideType) else repr(one) for one in answer)
 
     def _callees(self, site: SiteKey) -> list[tuple[DefKey, str]]:
         return self._targets.get(site, [])
@@ -115,11 +157,22 @@ class TextsReader:
 
         def known(binding: Binding) -> Optional[T.SqlTemplate]:
             held = lists.get(binding.name)
-            if held is None or held.join is not None or self._at(held.site) != binding.stmt:
+            if held is None or held.join is not None:
                 return None
+            if self._at(held.site) != binding.stmt and not self._helper_assign(binding.stmt):
+                return None
+            # the name's placeholder however many helper calls bind it (today's lists by name: the last call's)
             return T.SqlTemplate((T.Literal(held.bind, binding.stmt),))
 
         return known
+
+    def _helper_assign(self, stmt: StmtKey) -> bool:
+        """Whether *stmt* unpacks the IN-list helper's answer (``names, var_map = get_sql_IN_bind_variables(...)``)."""
+        node = self.view._stmt(stmt)
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)):
+            return False
+        called = node.value.func
+        return (called.attr if isinstance(called, ast.Attribute) else getattr(called, "id", "")) == sql.IN_LIST_HELPER
 
     def _known_call(self, joins: dict):
         """A list written out by hand: its ``",".join(...)`` reads as its placeholder, at the join's statement."""

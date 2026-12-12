@@ -18,7 +18,7 @@ carriers one stretch, as today's runs of one way) and the run's statements that 
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple, Optional, Union
 
 from bamboo.codemap.core.expr import Expr
@@ -39,6 +39,9 @@ class Literal:
     text: str
     at: Span
     via: tuple[StmtKey, ...] = ()
+    #: The name that put it into a name last (today's Via.name), None before any or after a callee's return: a
+    #: statement putting it into the same name again carries nothing new (today's sqleval.carried).
+    holder: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +55,7 @@ class Hole:
     why: str
     via: tuple[StmtKey, ...] = ()
     made: bool = False
+    holder: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +69,7 @@ class Repeat:
     listed: bool = False
     joiner: Optional[str] = None
     via: tuple[StmtKey, ...] = ()
+    holder: Optional[str] = None
 
 
 Part = Union[Literal, Hole, Repeat]
@@ -104,20 +109,23 @@ def joined(*templates: SqlTemplate) -> SqlTemplate:
     return SqlTemplate(tuple(part for one in templates for part in one.parts))
 
 
-def carried(template: SqlTemplate, stmt: StmtKey) -> SqlTemplate:
-    """*template* with *stmt* -- a statement of the run's function that put it into a name -- among each part's
-    carriers."""
-    return SqlTemplate(tuple(_carried(part, stmt) for part in template.parts))
+def carried(template: SqlTemplate, stmt: Optional[StmtKey], name: Optional[str] = None) -> SqlTemplate:
+    """*template* put into the name *name* by *stmt* (a statement of the run's function, else None): each part not
+    held by *name* already gets *stmt* among its carriers and *name* as its holder; a part *name* holds keeps its
+    carriers (today's sqleval.carried: a piece whose Via names the same name is not carried again)."""
+    return SqlTemplate(tuple(_carried(part, stmt, name) for part in template.parts))
 
 
-def _carried(part: Part, stmt: StmtKey) -> Part:
-    if stmt in part.via:
+def released(template: SqlTemplate) -> SqlTemplate:
+    """*template* as a callee's return hands it back: held by no name (today's RETURNED way)."""
+    return SqlTemplate(tuple(replace(part, holder=None) for part in template.parts))
+
+
+def _carried(part: Part, stmt: Optional[StmtKey], name: Optional[str]) -> Part:
+    if name is not None and part.holder == name:
         return part
-    if isinstance(part, Literal):
-        return Literal(part.text, part.at, (*part.via, stmt))
-    if isinstance(part, Hole):
-        return Hole(part.value, part.why, (*part.via, stmt), part.made)
-    return Repeat(part.alternatives, part.end, part.listed, part.joiner, (*part.via, stmt))
+    via = part.via if stmt is None or stmt in part.via else (*part.via, stmt)
+    return replace(part, via=via, holder=name if name is not None else part.holder)
 
 
 def reading(template: SqlTemplate) -> Reading:
@@ -148,10 +156,12 @@ def reading(template: SqlTemplate) -> Reading:
         out.append(text)
         length += len(text)
 
-    def write(parts: tuple[Part, ...]) -> None:
+    def write(parts: tuple[Part, ...], carry: bool = True) -> None:
         nonlocal length
         for part in parts:
-            via.update(dict.fromkeys(part.via))
+            if carry and not (isinstance(part, Literal) and not part.text):
+                # a literal with no text puts no piece, so nothing carries it (today's: an empty write is no way)
+                via.update(dict.fromkeys(part.via))
             if isinstance(part, Literal):
                 put(part.text, "literal", part.at, (part.at, part.via))
             elif isinstance(part, Hole):
@@ -163,7 +173,7 @@ def reading(template: SqlTemplate) -> Reading:
                 for index, alternative in enumerate(part.alternatives):
                     if index and part.listed and part.joiner:
                         mark(part.joiner)
-                    write(alternative)
+                    write(alternative, carry=False)  # the part's own carriers stand for its passes (today's way)
                 if part.end:
                     _cut_end(out, pieces, part.end, before, first)
                     length = sum(len(one) for one in out)

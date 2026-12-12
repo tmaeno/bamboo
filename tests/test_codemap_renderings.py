@@ -3,13 +3,16 @@ literal at its writing statement, carried by the run's own statements -- today's
 
 import ast
 import textwrap
+from typing import Optional
 
 import pytest
 
 from bamboo.codemap.core import texts as T
 from bamboo.codemap.core.corpus import read_modules
+from bamboo.codemap.core.evaluator import renderings as rendering_module
 from bamboo.codemap.core.evaluator.renderings import (
     ASSUMED,
+    COVERED,
     FRAGMENT,
     Hooks,
     renderings,
@@ -42,15 +45,32 @@ def _executed(view: FlowView) -> Span:
     raise AssertionError("no execute call")
 
 
-def _read(source: str, **hooks):
+def _read(source: str, types: Optional[dict] = None, **hooks):
+    """*source*'s execute read by renderings; *types*: a Name's classes by its id (mypy's, as the build hands them:
+    R294 / R295), every other name of no type."""
     view = _view(source)
+    if types is not None:
+        hooks["name_types"] = _typed(view, types)
     return view, renderings(view, _executed(view), Hooks(DefKey(M, "f"), **hooks))
+
+
+def _typed(view: FlowView, types: dict):
+    def name_types(span: Span) -> Optional[tuple]:
+        node = view._expr(span)
+        return types.get(node.id) if isinstance(node, ast.Name) else None
+
+    return name_types
 
 
 def _one(source: str, **hooks):
     view, got = _read(source, **hooks)
     assert got.complete and len(got.templates) == 1, got
     return view, T.reading(got.templates[0])
+
+
+def _texts(rendered) -> list[str]:
+    """The texts of a Rendered, sorted."""
+    return sorted(T.reading(one).text for one in rendered.templates)
 
 
 def _places(view: FlowView, read: T.Reading) -> list:
@@ -89,7 +109,7 @@ def test_a_chain_of_assignments_and_augmented_adds_keeps_each_writer() -> None:
     assert read.via == (_stmt(view, 2), _stmt(view, 3))
 
 
-def test_a_read_two_bindings_reach_is_several_and_not_drawn() -> None:
+def test_a_read_two_bindings_reach_is_one_chain_per_binding() -> None:
     _, got = _read(
         """\
         def f(cur, c):
@@ -100,7 +120,7 @@ def test_a_read_two_bindings_reach_is_several_and_not_drawn() -> None:
             cur.execute(sql)
         """
     )
-    assert got.templates == () and not got.complete and got.why == ("several: sql",)
+    assert got.complete and _texts(got) == ["SELECT a FROM t", "SELECT b FROM t"]
 
 
 def test_a_parameter_with_no_default_is_a_hole_carried_by_nothing() -> None:
@@ -115,14 +135,18 @@ def test_a_parameter_with_no_default_is_a_hole_carried_by_nothing() -> None:
     assert read.via == (_stmt(view, 2),)
 
 
-def test_a_parameter_with_a_default_and_a_loop_grown_text_are_several() -> None:
-    _, with_default = _read(
+def test_a_str_default_is_the_default_or_a_hole_and_a_loop_grown_text_is_a_repeat_part() -> None:
+    view, with_default = _read(
         """\
         def f(cur, table="t"):
             cur.execute("SELECT a FROM " + table)
         """
     )
-    assert with_default.why == ("several: table",)
+    # the default, which a caller leaving the argument out runs, or what a caller hands (today's make_choice)
+    assert _texts(with_default) == ["SELECT a FROM t", "SELECT a FROM {}"]
+    default = next(one for one in with_default.templates if T.reading(one).text == "SELECT a FROM t")
+    # written in the def (today's lit at the function), carried by no statement of the run
+    assert _places(view, T.reading(default)) == [("SELECT a FROM ", "literal", 2), ("t", "literal", 1)]
     _, grown = _read(
         """\
         def f(cur, names):
@@ -132,7 +156,10 @@ def test_a_parameter_with_a_default_and_a_loop_grown_text_are_several() -> None:
             cur.execute(sql)
         """
     )
-    assert grown.why == ("several: sql",)
+    # a name a for over an unknown sequence only appends to: one repeat part for the passes (3.3, today's marks);
+    # zero passes listed apart, never drawn (UNKNOWN_EMPTY False)
+    assert _texts(grown) == [f"SELECT 1{T.REPEAT_OPEN}, {{}}{T.REPEAT_CLOSE}"]
+    assert [T.reading(one).text for one in grown.zero_passes] == ["SELECT 1"]
 
 
 def test_a_fragment_the_run_s_own_augmented_add_appends_stays_a_hole_with_its_reason() -> None:
@@ -256,7 +283,7 @@ def test_a_dict_display_read_by_a_constant_key_and_by_an_unknown_one() -> None:
             cur.execute("SELECT a FROM " + tables[k])
         """
     )
-    assert got.why == ("several: a mapping read by a key not known",)
+    assert got.why[:1] == ("several: a mapping read by a key not known",)
 
 
 def test_re_sub_keeps_untouched_text_in_place_and_puts_written_text_at_the_call() -> None:
@@ -326,7 +353,7 @@ def test_an_augmented_add_carries_only_what_it_appends() -> None:
     assert read.via == (_stmt(view, 3), _stmt(view, 5), _stmt(view, 2), _stmt(view, 4))
 
 
-def test_writes_a_later_augmented_add_keeps_are_one_chain_a_branch_s_are_two() -> None:
+def test_writes_a_later_augmented_add_keeps_are_one_chain_a_branch_s_are_two_chains() -> None:
     view, read = _one(
         """\
         def f(cur):
@@ -347,7 +374,7 @@ def test_writes_a_later_augmented_add_keeps_are_one_chain_a_branch_s_are_two() -
             cur.execute(sql)
         """
     )
-    assert got.why == ("several: sql",)
+    assert _texts(got) == ["SELECT a FROM t", "SELECT a FROM t WHERE b = :b"]
     _, got = _read(
         """\
         def f(cur, c):
@@ -358,7 +385,7 @@ def test_writes_a_later_augmented_add_keeps_are_one_chain_a_branch_s_are_two() -
             cur.execute(sql)
         """
     )
-    assert got.why == ("several: sql",)  # the earlier += reads two writes
+    assert _texts(got) == ["SELECT a FROM t ORDER BY a", "SELECT a FROM t WHERE b = :b ORDER BY a"]  # the earlier += reads two
 
 
 def test_format_reads_a_text_built_in_several_statements_and_unescapes_braces() -> None:
@@ -384,7 +411,8 @@ def test_format_reads_a_text_built_in_several_statements_and_unescapes_braces() 
                 cur.execute(sql.format(table))
         """
     )
-    assert got.why == ("several: table",)  # a loop target's items: b1b's
+    # a known sequence's items: one pass each, so the call runs once per item (today unrolls it)
+    assert _texts(got) == ["SELECT a FROM t WHERE b = 1", "SELECT a FROM u WHERE b = 1"]
 
 
 def test_a_hole_in_a_format_s_text_takes_no_field_and_the_reading_says_it_assumed_so() -> None:
@@ -444,12 +472,15 @@ def test_a_callee_that_can_return_none_is_two_texts_and_one_that_only_does_is_a_
     spans = [Span(M, one.lineno, one.col_offset, one.end_lineno or 0, one.end_col_offset or 0) for one in texts]
     spans.sort(key=lambda one: one.line)
     in_f = renderings(view, spans[0], Hooks(DefKey(M, "f"), callees=callees))
-    assert in_f.why == ("several: maybe (and None)",)  # "t1" or "None": b1b's (today draws both)
+    # "t1", or the None its end hands back read as "None": one per chain (today draws both)
+    assert _texts(in_f) == ["SELECT a FROM None", "SELECT a FROM t1"]
+    none_at = next(one for one in in_f.templates if T.reading(one).text.endswith("None"))
+    assert _places(view, T.reading(none_at)) == [("SELECT a FROM ", "literal", 9), ("None", "literal", 1)]
     in_g = renderings(view, spans[1], Hooks(DefKey(M, "g"), callees=callees))
     assert T.reading(in_g.templates[0]).text == "SELECT a FROM {}"
 
 
-def test_an_augmented_add_in_a_try_body_whose_handler_reaches_the_read_is_several() -> None:
+def test_an_augmented_add_in_a_try_body_whose_handler_reaches_the_read_is_two_chains() -> None:
     _, got = _read(
         """\
         def f(cur, g):
@@ -461,7 +492,7 @@ def test_an_augmented_add_in_a_try_body_whose_handler_reaches_the_read_is_severa
             cur.execute(sql)
         """
     )
-    assert got.why == ("several: sql",)  # "SELECT a FROM t" runs when g raises
+    assert _texts(got) == ["SELECT a FROM t", "SELECT a FROM t{}"]  # "SELECT a FROM t" runs when g raises
 
 
 @pytest.mark.xfail(strict=True, reason="core reaching does not take a suppressing with's exit (R287 2): switch (1)")
@@ -479,4 +510,941 @@ def test_a_with_whose_manager_suppresses_lets_the_earlier_binding_reach_the_read
             cur.execute(sql)
         """
     )
-    assert got.why == ("several: sql",)
+    assert _texts(got) == ["SELECT 1 FROM t", "SELECT 2 FROM t"]
+
+
+def test_a_statement_putting_a_text_into_the_name_holding_it_carries_nothing_new() -> None:
+    view, got = _read(
+        """\
+        def f(cur, c):
+            sql = "UPDATE t SET "
+            sql += "a=1,"
+            if c:
+                sql += "b=:b,"
+            sql = sql[:-1]
+            sql += " WHERE k=:k"
+            cur.execute(sql)
+        """
+    )
+    # `sql = sql[:-1]` puts sql's own pieces back into sql: no carrier (today's sqleval.carried); checked on today's
+    # texts_at: via [2, 3, 7] and [2, 3, 5, 7]
+    vias = sorted((T.reading(one).text, [v.line for v in T.reading(one).via]) for one in got.templates)
+    assert vias == [("UPDATE t SET a=1 WHERE k=:k", [2, 3, 7]), ("UPDATE t SET a=1,b=:b WHERE k=:k", [2, 3, 5, 7])]
+
+
+def test_a_number_added_is_arithmetic_not_text() -> None:
+    _, read = _one(
+        """\
+        def f(cur, n):
+            cur.execute(f"SELECT a FROM t WHERE rownum<={n + 1}")
+        """
+    )
+    assert read.text == "SELECT a FROM t WHERE rownum<={}"  # never "...{}1": n + 1 is a number read at run time
+    _, read = _one(
+        """\
+        def f(cur):
+            cur.execute(f"SELECT a FROM t WHERE rownum<={8 + 1}")
+        """
+    )
+    assert read.text == "SELECT a FROM t WHERE rownum<=9"
+
+
+def test_a_number_added_reads_the_write_its_chain_chose() -> None:
+    _, got = _read(
+        """\
+        def f(cur, n):
+            try:
+                n = int(n)
+            except ValueError:
+                n = 8
+            cur.execute(f"SELECT a FROM t WHERE rownum<={n + 1}")
+        """
+    )
+    assert _texts(got) == ["SELECT a FROM t WHERE rownum<=9", "SELECT a FROM t WHERE rownum<={}"]  # as today's two
+
+
+# --- 3.2b's pruning (b1b): a chain is dropped only where truth says its constraints cannot all hold
+
+
+def test_two_appends_under_one_test_are_taken_together() -> None:
+    _, got = _read(
+        """\
+        def f(cur, x):
+            a = "SELECT 1 FROM t1 WHERE 1=1"
+            b = " UNION SELECT 1 FROM t2 WHERE 1=1"
+            if x is not None:
+                a += " AND x=:x"
+                b += " AND x=:x"
+            cur.execute(a + b)
+        """
+    )
+    # a chain taking a's += and skipping b's has (a) x is not None and (b) not(x is not None): one test both ways
+    assert _texts(got) == [
+        "SELECT 1 FROM t1 WHERE 1=1 AND x=:x UNION SELECT 1 FROM t2 WHERE 1=1 AND x=:x",
+        "SELECT 1 FROM t1 WHERE 1=1 UNION SELECT 1 FROM t2 WHERE 1=1",
+    ]
+
+
+def test_a_skipped_write_s_single_guard_fixes_its_arm_and_narrows_a_flag() -> None:
+    _, got = _read(
+        """\
+        def f(cur, ids):
+            s = ""
+            go = True
+            if ids:
+                s = ":id1"
+            else:
+                go = False
+            if go:
+                cur.execute("SELECT 1 FROM t WHERE i IN (" + s + ")")
+        """
+    )
+    # the chain of s = "" skips s = ":id1": not(ids) fixes the else arm, where go = False reaches `if go`
+    assert _texts(got) == ["SELECT 1 FROM t WHERE i IN (:id1)"]
+
+
+def test_an_early_return_above_the_call_rules_out_a_chain_needing_its_test() -> None:
+    _, got = _read(
+        """\
+        def f(cur, a):
+            sql = "SELECT 1"
+            if a:
+                sql = "SELECT 2"
+            if a:
+                return
+            cur.execute(sql)
+        """,
+        {"a": ("builtins.bool",)},
+    )
+    assert _texts(got) == ["SELECT 1"]  # (c): the call runs only where a is false
+
+
+def test_a_skipped_write_in_the_try_body_holding_the_read_still_says_its_guard() -> None:
+    _, got = _read(
+        """\
+        def f(cur, x):
+            try:
+                sql = "SELECT 1 FROM t1 "
+                if x is not None:
+                    sql += "AND x=:x "
+                sql += "UNION SELECT 1 FROM t2 "
+                if x is not None:
+                    sql += "AND x=:x "
+                cur.execute(sql)
+            except Exception:
+                return None
+        """
+    )
+    # an exception before the second `+=` leaves the try body, the run with it: skipping it still means not(x...)
+    assert _texts(got) == ["SELECT 1 FROM t1 AND x=:x UNION SELECT 1 FROM t2 AND x=:x ", "SELECT 1 FROM t1 UNION SELECT 1 FROM t2 "]
+
+
+def test_a_skipped_write_in_a_try_body_the_read_is_outside_of_says_nothing() -> None:
+    _, got = _read(
+        """\
+        def f(cur, x):
+            sql = "SELECT 1"
+            try:
+                if x:
+                    sql = "SELECT 2"
+                g()
+                if x:
+                    sql = "SELECT 3"
+            except Exception:
+                pass
+            cur.execute(sql)
+        """
+    )
+    # g() may raise after "SELECT 2" with x true: "SELECT 2" runs although the later write's guard holds
+    assert _texts(got) == ["SELECT 1", "SELECT 2", "SELECT 3"]
+
+
+def test_a_test_in_a_loop_reading_only_names_bound_outside_it_is_one_atom() -> None:
+    _, got = _read(
+        """\
+        def f(cur, flag, items):
+            if flag:
+                sql = "SELECT 1"
+            else:
+                sql = "SELECT 2"
+            for _item in items:
+                if flag:
+                    cur.execute(sql)
+        """,
+        {"flag": ("builtins.bool",)},
+    )
+    assert _texts(got) == ["SELECT 1"]  # the call's guard reads flag, bound outside the loop: one atom
+
+
+def test_a_test_in_a_loop_reading_a_name_the_loop_binds_says_nothing() -> None:
+    _, got = _read(
+        """\
+        def f(cur, items, x):
+            sql = "SELECT 0"
+            for _item in items:
+                if x:
+                    sql = "SELECT 1"
+                if not x:
+                    cur.execute(sql)
+                x = not x
+        """
+    )
+    # x is bound in the loop: "SELECT 1" written on a pass with x true runs on the next, where x is false -- the
+    # two tests are not one atom across passes, so the chain stays
+    assert _texts(got) == ["SELECT 0", "SELECT 1"]
+
+
+def test_a_test_and_its_negative_comparison_are_one_atom() -> None:
+    _, got = _read(
+        """\
+        def f(cur, n):
+            if n == -1:
+                sql = "DELETE FROM t "
+            else:
+                sql = "UPDATE t SET n=:n "
+            sql += "WHERE k=:k"
+            if n != -1:
+                cur.execute(sql)
+        """,
+        {"n": ("builtins.int",)},
+    )
+    assert _texts(got) == ["UPDATE t SET n=:n WHERE k=:k"]  # n == -1 and n != -1 on one chain cannot both hold
+
+
+def test_a_flag_set_beside_a_skipped_write_decides_its_and() -> None:
+    _, got = _read(
+        """\
+        def f(cur, task, dataset):
+            sql = "SELECT a FROM t WHERE "
+            use_and = False
+            if task is not None:
+                sql += "task=:task "
+                use_and = True
+            if dataset is not None:
+                if use_and:
+                    sql += "AND "
+                sql += "dataset=:dataset "
+            cur.execute(sql)
+        """
+    )
+    # design 3.2a 1: the chain skipping the first `+=` gets not(task is not None), which fixes that arm and narrows
+    # use_and to False -- no stray "AND"; the four texts Python runs, each once
+    assert _texts(got) == [
+        "SELECT a FROM t WHERE ",
+        "SELECT a FROM t WHERE dataset=:dataset ",
+        "SELECT a FROM t WHERE task=:task ",
+        "SELECT a FROM t WHERE task=:task AND dataset=:dataset ",
+    ]
+
+
+def test_a_test_over_an_attribute_or_a_call_has_no_key() -> None:
+    _, got = _read(
+        """\
+        def f(cur, obj):
+            if obj.ready():
+                sql = "SELECT 1"
+            else:
+                sql = "SELECT 2"
+            if not obj.ready():
+                cur.execute(sql)
+        """
+    )
+    # obj.ready() may answer otherwise the second time: no key, so neither chain is ruled out (3.2b (a); R293)
+    assert _texts(got) == ["SELECT 1", "SELECT 2"]
+
+
+def test_a_not_equal_against_a_name_stays_its_own_atom() -> None:
+    _, got = _read(
+        """\
+        def f(cur, a, b):
+            if a == b:
+                sql = "SELECT 1"
+            else:
+                sql = "SELECT 2"
+            if a != b:
+                cur.execute(sql)
+        """
+    )
+    # no builtin constant on either side: a class may define __ne__ (R293 4), so `!=` is not read as `not ==`
+    assert _texts(got) == ["SELECT 1", "SELECT 2"]
+
+
+def test_a_skipped_write_in_an_inner_try_whose_handler_the_read_follows_says_nothing() -> None:
+    _, got = _read(
+        """\
+        def f(cur, x, g):
+            try:
+                sql = "SELECT 1"
+                try:
+                    g()
+                    if x:
+                        sql = "SELECT 2"
+                except ValueError:
+                    pass
+                cur.execute(sql)
+            except Exception:
+                return None
+        """
+    )
+    # the inner try's body does not hold the read: g() raising there leaves "SELECT 1" to the read, x or not (R293 2)
+    assert _texts(got) == ["SELECT 1", "SELECT 2"]
+
+
+def test_a_name_over_a_mutable_value_keeps_no_key_across_two_tests() -> None:
+    source = """\
+        def f(cur, xs):
+            if not xs:
+                sql = "SELECT 1"
+            else:
+                sql = "SELECT 2"
+            xs.append(1)
+            if xs:
+                cur.execute(sql)
+        """
+    # xs is a list: `not xs` and `xs` are not one atom across the append (it runs "SELECT 1": R294)
+    assert _texts(_read(source, {"xs": ("builtins.list",)})[1]) == ["SELECT 1", "SELECT 2"]
+    assert _texts(_read(source)[1]) == ["SELECT 1", "SELECT 2"]  # no type: unknown too (R295)
+    assert _texts(_read(source, {"xs": ("builtins.tuple",)})[1]) == ["SELECT 1", "SELECT 2"]  # a tuple: not taken
+
+
+def test_an_identity_test_keeps_its_key_whatever_the_type() -> None:
+    _, got = _read(
+        """\
+        def f(cur, x):
+            if x is None:
+                sql = "SELECT 1"
+            else:
+                sql = "SELECT 2"
+            x.append(1)
+            if x is not None:
+                cur.execute(sql)
+        """,
+        {"x": ("builtins.list", "builtins.None")},
+    )
+    assert _texts(got) == ["SELECT 2"]  # `is None` is identity: a change in place does not move it (R294's control)
+
+
+def test_a_list_display_s_value_is_not_read_across_a_change_in_place() -> None:
+    _, got = _read(
+        """\
+        def f(cur, x):
+            xs = []
+            if x:
+                sql = "SELECT 1"
+                xs.append(x)
+            else:
+                sql = "SELECT 2"
+            if xs:
+                cur.execute(sql)
+        """
+    )
+    # xs = [] is not known empty at `if xs`: the append changed it, so "SELECT 1" stays (it runs)
+    assert _texts(got) == ["SELECT 1", "SELECT 2"]
+
+
+# --- loops of unknown length (3.3), each expectation checked on today's texts_at (texts and via)
+
+
+def _marked(rendered) -> list[str]:
+    return sorted(
+        T.reading(one).text.replace(T.REPEAT_OPEN, "<o>").replace(T.REPEAT_CLOSE, "<c>") for one in rendered.templates
+    )
+
+
+def test_a_repeat_part_ends_less_the_separator_a_slice_cuts() -> None:
+    _, got = _read(
+        """\
+        def f(cur, names):
+            sql = "SELECT a FROM t WHERE x IN ("
+            for name in names:
+                sql += ":" + name + ","
+            sql = sql[:-1] + ")"
+            cur.execute(sql)
+        """
+    )
+    assert _marked(got) == ["SELECT a FROM t WHERE x IN (<o>:{}<c>)"]
+    assert [T.reading(one).text for one in got.zero_passes] == ["SELECT a FROM t WHERE x IN )"]
+    assert [v.line for v in T.reading(got.templates[0]).via] == [2, 3, 5]  # the loop carries the passes (today's)
+
+
+def test_a_repeat_part_holds_each_text_one_pass_may_append() -> None:
+    _, got = _read(
+        """\
+        def f(cur, ids):
+            sql = "SELECT a FROM t WHERE "
+            for i, _x in enumerate(ids):
+                if i > 0:
+                    sql += " OR "
+                sql += "id=:id{}".format(i)
+            cur.execute(sql)
+        """
+    )
+    assert _marked(got) == ["SELECT a FROM t WHERE <o> OR id=:id{}id=:id{}<c>"]  # two alternatives, as today's
+
+
+def test_a_while_reading_its_text_is_unrolled_and_its_zero_passes_drawn() -> None:
+    _, got = _read(
+        """\
+        def f(cur, n):
+            sql = "SELECT a FROM t WHERE x IN ("
+            while len(sql) < 30 + 3 * n:
+                sql += ":x,"
+            cur.execute(sql[:-1] + ")")
+        """
+    )
+    # the loop reads its text: unrolled to one and two passes, as today's, and one covering text for more passes
+    # (R297: a repeat part before the two, so a run of 3+ passes matches); a while's test may be false from the start
+    assert _marked(got) == [
+        "SELECT a FROM t WHERE x IN (:x)",
+        "SELECT a FROM t WHERE x IN (:x,:x)",
+        "SELECT a FROM t WHERE x IN (<o>:x,<c>:x,:x)",
+        "SELECT a FROM t WHERE x IN )",
+    ]
+    assert COVERED in got.why
+
+
+def test_a_name_a_known_sequence_s_loop_appends_to_reads_each_pass_in_order() -> None:
+    view, read = _one(
+        """\
+        def f(cur):
+            sql = "UPDATE f SET status=:status"
+            for c in ["lfn", "GUID"]:
+                sql += f",{c}=:{c}"
+            sql += " WHERE row_ID=:row_ID"
+            cur.execute(sql)
+        """
+    )
+    # unrolled item by item (checked on today's texts_at: texts, pieces and via the same)
+    assert read.text == "UPDATE f SET status=:status,lfn=:lfn,GUID=:GUID WHERE row_ID=:row_ID"
+    assert [v.line for v in read.via] == [2, 4, 3, 5]
+
+
+# --- a list built by appends in a loop, then joined (each expectation checked on today's texts_at: texts and via)
+
+
+def test_a_list_appended_to_in_a_loop_and_joined_is_a_listed_repeat_part() -> None:
+    _, got = _read(
+        """\
+        def f(cur, attrs, seq):
+            attr_list = []
+            for attr in attrs:
+                if attr in seq:
+                    attr_list.append(f"{seq[attr]}")
+                else:
+                    attr_list.append(f":{attr}")
+            cur.execute("INSERT INTO t VALUES(" + ",".join(attr_list) + ")")
+        """
+    )
+    # one item per pass, each pass one of the appended values in the code's order, joined by "," (today's joined_by)
+    assert _marked(got) == ["INSERT INTO t VALUES(<o>{},:{}<c>)"]
+
+
+def test_a_list_appended_to_over_a_known_sequence_is_unrolled() -> None:
+    view, read = _one(
+        """\
+        def f(cur):
+            attr_list = []
+            for attr in ["a", "b"]:
+                attr_list.append(f":{attr}")
+            cur.execute("INSERT INTO t VALUES(" + ",".join(attr_list) + ")")
+        """
+    )
+    assert read.text == "INSERT INTO t VALUES(:a,:b)"
+
+
+def test_a_known_sequence_bound_to_a_name_is_unrolled_and_its_for_carries_nothing() -> None:
+    _, got = _read(
+        """\
+        def f(cur):
+            tables = ("t1", "t2")
+            for table in tables:
+                cur.execute(f"SELECT 1 FROM {table}")
+        """
+    )
+    assert _texts(got) == ["SELECT 1 FROM t1", "SELECT 1 FROM t2"]
+    assert sorted({v.line for one in got.templates for v in T.reading(one).via}) == [2, 4]  # not the for (3)
+
+
+def test_a_pass_that_may_append_nothing_draws_the_text_with_nothing_appended() -> None:
+    _, got = _read(
+        """\
+        def f(cur, attrs, changed):
+            attr_list = []
+            for attr in attrs:
+                if attr in changed:
+                    attr_list.append(f"{attr}=:{attr}")
+            cur.execute("UPDATE t SET " + ",".join(attr_list) + " WHERE k=:k")
+        """
+    )
+    # every append is under a test: passes may append nothing, so the empty list joined is a text too (today's two)
+    assert _marked(got) == ["UPDATE t SET  WHERE k=:k", "UPDATE t SET <o>{}=:{}<c> WHERE k=:k"]
+
+
+def test_a_loop_s_write_read_at_the_call_alone_is_read_by_its_loop() -> None:
+    _, read = _one(
+        """\
+        def f(cur):
+            sql = "UPDATE f SET status=:status"
+            for c in ["lfn", "GUID"]:
+                sql += f",{c}=:{c}"
+            cur.execute(sql + " WHERE k=:k")
+        """
+    )
+    # the loop's += is the read's one last write: still the known sequence unrolled, never passes of an unknown loop
+    assert read.text == "UPDATE f SET status=:status,lfn=:lfn,GUID=:GUID WHERE k=:k"
+
+
+# --- pruning in a callee with the values the call hands (R299), each callee read in a context of its own
+
+
+def _two_defs(source: str, callee: str):
+    view = _view(source)
+    lines = {
+        node.lineno
+        for node in ast.walk(view.index.trees[M])
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == callee
+    }
+
+    def callees(site):
+        return [(DefKey(M, callee), "instance")] if site.span.line in lines else []
+
+    return view, renderings(view, _executed(view), Hooks(DefKey(M, "f"), callees=callees))
+
+
+def test_a_callee_s_branch_an_argument_decides_is_read_per_call() -> None:
+    source = """\
+        def g(kind):
+            sql = "SELECT 1"
+            if kind == "a":
+                sql += " WHERE a=1"
+            return sql
+
+        def f(cur):
+            cur.execute(g("a") + " UNION " + g("b"))
+        """
+    _, got = _two_defs(source, "g")
+    # two calls, two contexts: "a" keeps the WHERE, "b" drops it (today reads the callee with what each call hands)
+    assert _texts(got) == ["SELECT 1 WHERE a=1 UNION SELECT 1"]
+    _, got = _two_defs(source.replace('g("a")', 'g(kind="a")'), "g")
+    assert _texts(got) == ["SELECT 1 WHERE a=1 UNION SELECT 1"]  # by keyword, then by position
+
+
+def test_a_display_only_read_decides_a_membership_one_escaping_or_stored_into_does_not() -> None:
+    only_read = """\
+        def h(d=None):
+            if d is None:
+                d = {}
+            sql = "S"
+            if "k" in d:
+                sql += " K"
+            return sql
+
+        def f(cur):
+            cur.execute(h())
+        """
+    assert _texts(_two_defs(only_read, "h")[1]) == ["S"]  # d is None, so d = {}, read only: "k" in d is false
+    escaping = only_read.replace('            sql = "S"', '            touch(d)\n            sql = "S"')
+    assert _texts(_two_defs(escaping, "h")[1]) == ["S", "S K"]  # it goes into touch(): unknown (R299 4)
+    stored = only_read.replace('            sql = "S"', '            d["k"] = 1\n            sql = "S"')
+    assert _texts(_two_defs(stored, "h")[1]) == ["S", "S K"]  # a store into it: unknown (and Python runs "S K")
+
+
+def test_an_int_default_is_a_hole_and_a_str_default_decides_the_tests_on_its_chain() -> None:
+    _, int_default = _read(
+        """\
+        def f(cur, days=90):
+            cur.execute(f"SELECT a FROM t WHERE d>{days}")
+        """
+    )
+    assert _texts(int_default) == ["SELECT a FROM t WHERE d>{}"]  # today's: only a str default is read
+    _, decided = _read(
+        """\
+        def f(cur, parents=None, table="t"):
+            sql = "SELECT a FROM " + table
+            if table is None:
+                sql += " WHERE 1=0"
+            cur.execute(sql)
+        """
+    )
+    # the chain taking the default "t" reads `table is None` false; the hole's chain reads both arms
+    assert _texts(decided) == ["SELECT a FROM t", "SELECT a FROM {}", "SELECT a FROM {} WHERE 1=0"]
+
+
+def test_an_if_expression_is_one_value_per_chain_its_test_read_as_the_value_taken_says() -> None:
+    _, both = _read(
+        """\
+        def f(cur, flag):
+            sql = "SELECT a FROM " + ("t1" if flag else "t2")
+            cur.execute(sql)
+        """
+    )
+    assert _texts(both) == ["SELECT a FROM t1", "SELECT a FROM t2"]
+    _, decided = _read(
+        """\
+        def f(cur):
+            mode = None
+            sql = "SELECT a FROM " + ("t1" if mode is None else "t2")
+            cur.execute(sql)
+        """
+    )
+    assert _texts(decided) == ["SELECT a FROM t1"]  # truth decides the test against "t2" (today's decide)
+    _, met_twice = _read(
+        """\
+        def f(cur, flag):
+            sql = "SELECT " + ("a" if flag is None else "b")
+            if flag is None:
+                sql += " FROM t1"
+            else:
+                sql += " FROM t2"
+            cur.execute(sql)
+        """
+    )
+    # one test, both ways, on one chain: dropped
+    assert _texts(met_twice) == ["SELECT a FROM t1", "SELECT b FROM t2"]
+
+
+def test_a_comprehension_s_join_is_the_hole_the_join_makes() -> None:
+    view, got = _read(
+        """\
+        def f(cur, labels):
+            sql = "SELECT a FROM t WHERE x IN (" + ", ".join(f":l_{one}" for one in labels) + ")"
+            cur.execute(sql)
+        """
+    )
+    assert _texts(got) == ["SELECT a FROM t WHERE x IN ({})"]
+    assert got.complete
+
+
+def test_a_callee_s_returns_are_one_per_chain_each_with_its_own_guards_and_an_unpacked_known_item() -> None:
+    view = _view(
+        """\
+        def arch(age):
+            views = [(7, "V7"), (30, "V30")]
+            for limit, name in views:
+                if age < limit:
+                    return name
+            if age is None:
+                return "VNONE"
+            return
+
+        def f(cur, age):
+            cur.execute("SELECT a FROM " + arch(age))
+        """
+    )
+
+    def callees(site):
+        return [(DefKey(M, "arch"), "instance")] if site.span.line == 11 else []
+
+    got = renderings(view, _executed(view), Hooks(DefKey(M, "f"), callees=callees))
+    # each return one per chain; the loop's item one per chain, its unpacked name the item's element; the bare return
+    # read as "None"
+    assert _texts(got) == ["SELECT a FROM None", "SELECT a FROM V30", "SELECT a FROM V7", "SELECT a FROM VNONE"]
+    v7 = next(one for one in got.templates if T.reading(one).text.endswith("V7"))
+    assert _places(view, T.reading(v7)) == [("SELECT a FROM ", "literal", 11), ("V7", "literal", 2)]
+
+
+def test_a_callee_s_return_whose_guards_the_handed_constant_decides_against_is_dropped() -> None:
+    view = _view(
+        """\
+        def pick(kind):
+            if kind is None:
+                return "T0"
+            return "T1"
+
+        def f(cur):
+            cur.execute("SELECT a FROM " + pick(None) + ", " + pick(True))
+        """
+    )
+
+    def callees(site):
+        return [(DefKey(M, "pick"), "instance")] if site.span.line == 7 else []
+
+    got = renderings(view, _executed(view), Hooks(DefKey(M, "f"), callees=callees))
+    # per call: "T0" under `kind is None` (a), "T1" past the early return above it (c) -- each by its handed constant
+    assert _texts(got) == ["SELECT a FROM T0, T1"]
+
+
+def _counted(monkeypatch) -> list:
+    """The plans of the runs renderings walks (one reader each, on code with no loop)."""
+    made: list = []
+
+    class Counted(rendering_module._Reader):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            made.append(list(self.plan))
+
+    monkeypatch.setattr(rendering_module, "_Reader", Counted)
+    return made
+
+
+def test_a_prefix_whose_constraints_cannot_hold_drops_every_chain_sharing_it_unwalked(monkeypatch) -> None:
+    made = _counted(monkeypatch)
+    _, got = _read(
+        """\
+        def f(cur, a, b1, b2, b3, b4):
+            s = "x"
+            if a:
+                s = "y"
+            t1 = "1"
+            if b1:
+                t1 = "2"
+            t2 = "1"
+            if b2:
+                t2 = "2"
+            t3 = "1"
+            if b3:
+                t3 = "2"
+            t4 = "1"
+            if b4:
+                t4 = "2"
+            if a:
+                return
+            cur.execute(s + t1 + t2 + t3 + t4)
+        """,
+        {"a": ("builtins.bool",)},
+    )
+    assert len(_texts(got)) == 16 and all(text.startswith("x") for text in _texts(got))
+    # s = "y" needs a, the early return not a: its first choice already cannot hold, so its 16 chains are one run
+    assert len(made) == 16 + 1
+
+
+_LEAVES = """\
+    def f(cur, a, b0, b1, b2, b3, c):
+        t1 = "1"
+        if b1:
+            t1 = "2"
+        t2 = "1"
+        if b2:
+            t2 = "2"
+        t3 = "1"
+        if b3:
+            t3 = "2"
+        if a:
+            u = "p"
+            if c:
+                u = "q"
+        s = "x"
+        if b0:
+            s = "y" + t1 + t2 + t3 + u
+        if a:
+            return
+        cur.execute(s)
+    """
+
+
+def test_every_chain_walked_counts_toward_the_bound_a_dropped_one_too(monkeypatch) -> None:
+    made = _counted(monkeypatch)
+    view = _view(_LEAVES)
+    hooks = Hooks(DefKey(M, "f"), name_types=_typed(view, {"a": ("builtins.bool",)}))
+    # s = "y" reads u, every write of which needs a against the early return: its 16 chains are dropped at their
+    # last choice, each walked
+    got = renderings(view, _executed(view), hooks)
+    assert got.complete and _texts(got) == ["x"] and len(made) == 1 + 16
+    made.clear()
+    got = renderings(view, _executed(view), hooks, bound=1)
+    assert not got.complete and got.why == (rendering_module.SET_BOUND, rendering_module.RUNS_BOUND)
+    assert len(made) == 1 * 8 + 1
+
+
+def test_a_loop_s_start_is_the_last_write_before_it_not_one_a_later_augmented_add_extends() -> None:
+    _, got = _read(
+        """\
+        def f(cur, rows):
+            sql = "INSERT INTO C "
+            sql += "VALUES ("
+            for name in rows:
+                sql += name + ","
+            sql = sql[:-1]
+            sql += ") "
+            cur.execute(sql)
+        """
+    )
+    # `sql = "INSERT INTO C "` reaches the loop's start only through the += after it: that +='s value, no start of
+    # its own (a text without "VALUES (" no execution writes)
+    assert [one.replace("", "<").replace("", ">") for one in _texts(got)] == ["INSERT INTO C VALUES (<{}>) "]
+
+
+def _unmarked(rendered) -> list[str]:
+    """The texts, a repeat part shown as <...>."""
+    return [one.replace("", "<").replace("", ">") for one in _texts(rendered)]
+
+
+def test_a_separator_test_on_the_first_pass_reads_the_start_the_chain_took() -> None:
+    _, got = _read(
+        """\
+        def f(cur, attrs):
+            ret = ""
+            for attr in attrs:
+                if ret != "":
+                    ret += ","
+                ret += attr
+            cur.execute("SELECT " + ret + " FROM t")
+        """
+    )
+    texts = _unmarked(got)
+    # the "," a pass appends only where ret is not "": never on the pass whose start is ret = "" (R300); the covering
+    # text past the passes unrolled reads no value (its tests unread, R297)
+    assert not [one for one in texts if one.startswith("SELECT ,")], texts
+    assert "SELECT {} FROM t" in texts and "SELECT {},{} FROM t" in texts
+
+
+def test_a_test_on_a_known_sequence_s_item_reads_the_item_the_chain_took() -> None:
+    _, got = _read(
+        """\
+        def f(cur):
+            for table in ("A", "B", "C"):
+                if table != "B":
+                    if table == "A":
+                        cur.execute("SELECT 1 FROM " + table)
+        """
+    )
+    assert _texts(got) == ["SELECT 1 FROM A"]
+
+
+def test_a_callee_s_chosen_return_decides_the_caller_s_test_on_it() -> None:
+    view = _view(
+        """\
+        def arch(age):
+            if age > 10:
+                return None
+            return "T1"
+
+        def f(cur, age):
+            v = arch(age)
+            if v is None:
+                return
+            cur.execute("SELECT a FROM " + v)
+        """
+    )
+
+    def callees(site):
+        return [(DefKey(M, "arch"), "instance")] if site.span.line == 7 else []
+
+    got = renderings(view, _executed(view), Hooks(DefKey(M, "f"), callees=callees))
+    # the chain whose call returned None meets `v is None` true, and the return above the execute: dropped
+    assert _texts(got) == ["SELECT a FROM T1"]
+
+
+_AFTER_LOOP = {
+    "known": """\
+        def f(cur, extra, rows):
+            sql = "UPDATE t SET a=1"
+            for k in ["b", "c"]:
+                sql += "," + k + "=:" + k
+            if extra:
+                sql += ",d=:d"
+            sql += " WHERE x=1"
+            cur.execute(sql)
+        """,
+    "appended": """\
+        def f(cur, extra, rows):
+            sql = "UPDATE t SET a=1"
+            for k in rows:
+                sql += ",{}"
+            if extra:
+                sql += ",d=:d"
+            sql += " WHERE x=1"
+            cur.execute(sql)
+        """,
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_AFTER_LOOP))
+def test_a_write_after_a_loop_read_whole_is_a_chain_beside_the_loop(shape: str) -> None:
+    _, got = _read(_AFTER_LOOP[shape])
+    texts = _unmarked(got)
+    # the read after `if extra` takes the += under it or the loop whole (job_complex 4078's nEvents): both drawn
+    assert len(texts) == 2 and sum(one.endswith(",d=:d WHERE x=1") for one in texts) == 1, texts
+
+
+def test_a_write_of_an_empty_text_carries_nothing() -> None:
+    view, got = _read(
+        """\
+        def f(cur, ids):
+            sql = "SELECT 1 FROM t WHERE (y=1 "
+            extra = ""
+            if ids:
+                extra = "OR x IN (:a) "
+            sql += extra
+            sql += ") "
+            cur.execute(sql)
+        """
+    )
+    by_text = {T.reading(one).text: sorted(stmt.line for stmt in T.reading(one).via) for one in got.templates}
+    # today's via: `extra = ""` and the += putting it put no piece (task_complex 1644)
+    assert by_text == {"SELECT 1 FROM t WHERE (y=1 ) ": [2, 7], "SELECT 1 FROM t WHERE (y=1 OR x IN (:a) ) ": [2, 5, 6, 7]}
+
+
+_EXITS_NOT_LEAVING = {
+    "a raise before the return, caught": """\
+        def f(cur, x):
+            sql = "SELECT 1"
+            if x is None:
+                sql = "SELECT 2"
+            try:
+                if x is None:
+                    g()
+                    return
+            except ValueError:
+                pass
+            cur.execute(sql)
+        """,
+    "a continue skipping the return": """\
+        def f(cur, flag, ys):
+            sql = "SELECT 1"
+            if flag:
+                sql = "SELECT 2"
+            for y in ys:
+                if flag:
+                    if y:
+                        continue
+                    return
+            cur.execute(sql)
+        """,
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_EXITS_NOT_LEAVING))
+def test_an_exit_arm_some_way_through_which_goes_on_rules_out_nothing(shape: str) -> None:
+    view, got = _read(_EXITS_NOT_LEAVING[shape], {"flag": ("builtins.bool",)})
+    # the call runs with the exit's test true (the handler, or the continue): guards_of gives no exit there -- the
+    # `if` is no earlier statement of a block holding the call -- so (c) says nothing (R305 1)
+    assert not [one for one in view.guards_of(view.statement_of(_executed(view))) if one.exit]
+    assert _texts(got) == ["SELECT 1", "SELECT 2"]
+
+
+_EXITS_LEAVING = {
+    "a try holding the if and the call": """\
+        def f(cur, x):
+            sql = "SELECT 1"
+            if x is None:
+                sql = "SELECT 2"
+            try:
+                if x is None:
+                    g()
+                    return
+                cur.execute(sql)
+            except ValueError:
+                pass
+        """,
+    "a continue skipping the call in its pass": """\
+        def f(cur, x, ys):
+            sql = "SELECT 1"
+            if x is None:
+                sql = "SELECT 2"
+            for y in ys:
+                if x is None:
+                    if y:
+                        continue
+                    return
+                cur.execute(sql)
+        """,
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_EXITS_LEAVING))
+def test_an_exit_whose_every_way_skips_the_call_rules_out_its_test(shape: str) -> None:
+    _, got = _read(_EXITS_LEAVING[shape])
+    # a raise before the return leaves the try with the call; the continue skips the call, and `x is None` (no name
+    # the loop binds) takes the same arm in every pass: the call never runs with x None (R305 1)
+    assert _texts(got) == ["SELECT 1"]
