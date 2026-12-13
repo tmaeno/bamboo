@@ -8,10 +8,13 @@ assembled from along a chain of bindings, and the text as the SQL reading takes 
 - :class:`Repeat` -- the part a loop of unknown length appends to a text name it only appends to (today's
   ``sqleval.HoleAt`` with ``REPEATED``): one or more passes, each one of its alternatives; the passes less a final
   ``end``; joined by ``joiner`` when ``listed``.  Past ``MAX_TEMPLATES`` alternatives it holds none and matches any
-  string.  Zero passes are not represented (``UNKNOWN_EMPTY`` False, spec v0.43).
+  string.  Zero passes are not represented (``UNKNOWN_EMPTY`` False, spec v0.43).  With ``first`` (v0.43.2), the
+  first pass is one of ``first`` and every later pass one of ``alternatives``.
 
 :func:`reading` writes a template as today's ``sql.reading_text`` does: a hole ``{}``, a repeat part between
-:data:`REPEAT_OPEN` and :data:`REPEAT_CLOSE` with each alternative once, run together or joined, less its end -- with
+:data:`REPEAT_OPEN` and :data:`REPEAT_CLOSE` with each alternative once, run together or joined, less its end (with
+``first``: its first alternative once, then each alternative once -- a parseable text of one pass sequence's form,
+not necessarily one that runs, spec v0.43.2) -- with
 each stretch's place (kind ``literal`` with its Span, ``hole`` with none; adjacent literals of one place and one set of
 carriers one stretch, as today's runs of one way) and the run's statements that carried any stretch.  Core holds no PanDA name and imports no sql module: the two marks are sqltext's, equal by a test.
 """
@@ -62,7 +65,8 @@ class Hole:
 class Repeat:
     """The part a loop of unknown length appends (spec v0.43 7.4): one or more passes, each one of
     ``alternatives``, less a final ``end``; joined by ``joiner`` when ``listed``.  No alternatives: matches any
-    string (past MAX_TEMPLATES)."""
+    string (past MAX_TEMPLATES).  ``first`` (v0.43.2, R1): where not empty, the first pass is one of these and the
+    later passes are ``alternatives``' -- a loop that writes its separator on every pass but the first."""
 
     alternatives: tuple[tuple["Part", ...], ...]
     end: str = ""
@@ -70,6 +74,7 @@ class Repeat:
     joiner: Optional[str] = None
     via: tuple[StmtKey, ...] = ()
     holder: Optional[str] = None
+    first: tuple[tuple["Part", ...], ...] = ()
 
 
 Part = Union[Literal, Hole, Repeat]
@@ -168,14 +173,16 @@ def reading(template: SqlTemplate) -> Reading:
                 put(HOLE, "hole", None)
             else:
                 mark(REPEAT_OPEN)
-                first = len(pieces)
+                start = len(pieces)
                 before = length
-                for index, alternative in enumerate(part.alternatives):
+                # with `first`, one pass sequence's form: its first alternative, then each later one (v0.43.2)
+                passes = (part.first[0], *part.alternatives) if part.first else part.alternatives
+                for index, alternative in enumerate(passes):
                     if index and part.listed and part.joiner:
                         mark(part.joiner)
                     write(alternative, carry=False)  # the part's own carriers stand for its passes (today's way)
                 if part.end:
-                    _cut_end(out, pieces, part.end, before, first)
+                    _cut_end(out, pieces, part.end, before, start)
                     length = sum(len(one) for one in out)
                 mark(REPEAT_CLOSE)
 

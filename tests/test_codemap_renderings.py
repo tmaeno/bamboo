@@ -1782,3 +1782,352 @@ def f(cur, ids, down, order):
     # task_complex 2946's constituent filter: before F4 its variant was one bare `{}`
     assert "{}" not in _texts(got)
     assert any("NOT IN (" in one for one in _texts(got))
+
+
+# --- F5 (spec 7.4 v0.43.2, R1 / R3): a pass read at its position -- the first pass and the later ones
+
+
+def _repeats(rendered) -> list:
+    """Each repeat part of *rendered*'s templates, as (first's readings, alternatives' readings)."""
+    out = []
+    for template in rendered.templates:
+        for part in template.parts:
+            if isinstance(part, T.Repeat):
+                out.append(([T.reading(T.SqlTemplate(one)).text for one in part.first],
+                            sorted(T.reading(T.SqlTemplate(one)).text for one in part.alternatives)))  # fmt: skip
+    return out
+
+
+def _ran(source: str, *args) -> list[str]:
+    """The texts *source*'s f hands cur.execute, run on *args*."""
+    ran: list[str] = []
+
+    class Cur:
+        def execute(self, sql, *_rest):
+            ran.append(sql)
+
+    space: dict = {}
+    exec(textwrap.dedent(source), space)  # noqa: S102
+    space["f"](Cur(), *args)
+    return ran
+
+
+def test_a_text_accumulator_writes_its_separator_on_the_later_passes_only() -> None:
+    _, got = _read(
+        """\
+        def f(cur, cols):
+            ret = ""
+            for c in cols:
+                if ret != "":
+                    ret += ","
+                ret += ":" + c
+            cur.execute("SELECT a FROM t WHERE b IN (" + ret + ")")
+        """
+    )
+    # the first pass starts from ret = "" (the "," arm cannot run), a later pass from a ret every pass made non-empty
+    # (the "," arm must run): before, `:{}:{}` and `,:{}` first passes were drawn and the covering read `,:{}:{}`
+    assert _marked(got) == [
+        "SELECT a FROM t WHERE b IN (:{})",
+        "SELECT a FROM t WHERE b IN (:{},:{})",
+        "SELECT a FROM t WHERE b IN (<o>:{},:{}<c>,:{},:{})",
+    ]
+    assert _repeats(got) == [([":{}"], [",:{}"])]
+
+
+def test_a_flag_set_on_every_way_writes_its_separator_on_the_later_passes_only() -> None:
+    _, got = _read(
+        """\
+        def f(cur, cols):
+            sql = "SELECT a FROM t WHERE "
+            use_and = False
+            for c in cols:
+                if use_and:
+                    sql += "AND "
+                sql += "{}=:{} ".format(c, c)
+                use_and = True
+            cur.execute(sql)
+        """
+    )
+    assert _marked(got) == ["SELECT a FROM t WHERE <o>{}=:{} AND {}=:{} <c>"]
+    assert _repeats(got) == [(["{}=:{} "], ["AND {}=:{} "])]
+
+
+def test_a_flag_set_on_some_ways_only_leaves_both_arms_on_the_later_passes() -> None:
+    _, got = _read(
+        """\
+        def f(cur, cols):
+            sql = "SELECT a FROM t WHERE "
+            use_and = False
+            for c in cols:
+                if use_and:
+                    sql += "AND "
+                sql += "{}=:{} ".format(c, c)
+                if c:
+                    use_and = True
+            cur.execute(sql)
+        """
+    )
+    assert _repeats(got) == [(["{}=:{} "], ["AND {}=:{} ", "{}=:{} "])]
+
+
+def test_a_continue_before_the_flag_is_set_leaves_the_later_passes_undecided() -> None:
+    _, got = _read(
+        """\
+        def f(cur, cols):
+            sql = "SELECT a FROM t WHERE "
+            use_and = False
+            for c in cols:
+                if use_and:
+                    sql += "AND "
+                sql += "{}=:{} ".format(c, c)
+                if not c:
+                    continue
+                use_and = True
+            cur.execute(sql)
+        """
+    )
+    # R330 2 (h_continue_first): the way through the continue reaches the back edge with use_and as it was; the
+    # continue also makes may_append_nothing say a pass may append nothing (it reads any continue), so `first` holds
+    # the empty text too -- no string beyond the start alone, which is drawn
+    assert _repeats(got) == [(["{}=:{} ", ""], ["AND {}=:{} ", "{}=:{} "])]
+    assert "SELECT a FROM t WHERE " in _marked(got)
+
+
+def test_an_emptiness_test_on_a_dict_the_loop_fills_decides_each_position() -> None:
+    _, got = _read(
+        """\
+        def f(cur, cols):
+            sql = "SELECT a FROM t"
+            var_map = {}
+            for c in cols:
+                if len(var_map) == 0:
+                    sql += " WHERE "
+                else:
+                    sql += " AND "
+                sql += "{}=:{}".format(c, c)
+                var_map[c] = 1
+            cur.execute(sql, var_map)
+        """
+    )
+    # misc_standalone 1174's shape: before, the reading wrote ` AND {}=:{} WHERE {}=:{}`
+    assert _marked(got) == ["SELECT a FROM t<o> WHERE {}=:{} AND {}=:{}<c>"]
+
+
+def test_a_union_builder_reads_each_pass_with_the_text_it_holds() -> None:
+    _, got = _read(
+        """\
+        def f(cur, tables):
+            sql = ""
+            for t in tables:
+                if sql != "":
+                    sql += "UNION ALL "
+                sql += "SELECT a FROM {} WHERE x=:x ".format(t)
+            cur.execute(sql)
+        """
+    )
+    # the loop reads its text (unrolled, 3.3): pass two reads the text pass one left, the pass after the covering
+    # the text the covered passes left -- non-empty -- so `UNION ALL` runs on each; the covering's first pass alone
+    # starts from "" (spec 7.4: each pass's tests read with that pass's value)
+    assert _marked(got) == [
+        "<o>SELECT a FROM {} WHERE x=:x UNION ALL SELECT a FROM {} WHERE x=:x <c>"
+        "UNION ALL SELECT a FROM {} WHERE x=:x UNION ALL SELECT a FROM {} WHERE x=:x ",
+        "SELECT a FROM {} WHERE x=:x ",
+        "SELECT a FROM {} WHERE x=:x UNION ALL SELECT a FROM {} WHERE x=:x ",
+    ]
+
+
+def test_a_union_builder_over_a_known_list_reads_its_first_item_as_the_first_pass() -> None:
+    source = """\
+        def f(cur):
+            sql = ""
+            for t in ("a", "b"):
+                if sql != "":
+                    sql += "UNION ALL "
+                sql += "SELECT a FROM {} WHERE x=:x ".format(t)
+            cur.execute(sql)
+        """
+    _, got = _read(source)
+    # R3 (task_standalone 1493's shape): the first item with the first pass's premise, the second with a later's;
+    # before, four texts, three of them no run makes
+    assert _texts(got) == _ran(source) == ["SELECT a FROM a WHERE x=:x UNION ALL SELECT a FROM b WHERE x=:x "]
+
+
+def test_an_inner_loop_s_first_pass_may_follow_an_outer_pass() -> None:
+    _, got = _read(
+        """\
+        def f(cur, groups):
+            ret = ""
+            for g in groups:
+                for c in g:
+                    if ret != "":
+                        ret += ","
+                    ret += ":" + c
+            cur.execute("SELECT a FROM t WHERE b IN (" + ret + ")")
+        """
+    )
+    # R330 1 (h_nested_accum): the inner loop's head is reached again by the outer back edge with ret non-empty, so
+    # its first pass may write "," -- `first` holds both, the first pass's own form first (the reading parses)
+    assert _repeats(got) == [([":{}", ",:{}"], [",:{}"])]
+    assert "SELECT a FROM t WHERE b IN (:{}:{})" not in _marked(got)
+    assert "SELECT a FROM t WHERE b IN (<o>:{},:{}<c>,:{},:{})" in _marked(got)
+
+
+def test_an_inner_loop_after_its_own_reset_starts_from_the_reset() -> None:
+    _, got = _read(
+        """\
+        def f(cur, groups):
+            for g in groups:
+                ret = ""
+                for c in g:
+                    if ret != "":
+                        ret += ","
+                    ret += ":" + c
+                cur.execute("SELECT a FROM t WHERE b IN (" + ret + ")")
+        """
+    )
+    assert _repeats(got) == [([":{}"], [",:{}"])]
+
+
+def test_a_test_after_the_pass_writes_its_name_is_read_with_no_premise() -> None:
+    source = """\
+        def f(cur, cols):
+            ret = ""
+            for c in cols:
+                ret += ":" + c
+                if ret != "":
+                    ret += ","
+            cur.execute("SELECT a FROM t WHERE b IN (" + ret + ")")
+        """
+    _, got = _read(source)
+    # the pass start's ret = "" no longer holds at the test: had it decided the test, the covering's first pass
+    # would be `:{}` alone, and a run of three passes or more (its first pass `:x,`) would match no text
+    assert _ran(source, ["x"]) == ["SELECT a FROM t WHERE b IN (:x,)"]
+    assert "SELECT a FROM t WHERE b IN (:{},)" in _marked(got)
+    assert _repeats(got) and all(first == [] for first, _later in _repeats(got))
+
+
+def test_a_test_on_the_loop_s_target_stays_undecided_at_every_position() -> None:
+    _, got = _read(
+        """\
+        def f(cur, attrs):
+            sql = "SELECT a FROM t WHERE x=1"
+            for attr in attrs:
+                if attr == "b":
+                    sql += " AND b=:b"
+                sql += " AND {}=:{}".format(attr, attr)
+            cur.execute(sql)
+        """
+    )
+    assert _repeats(got) == [([], [" AND b=:b AND {}=:{}", " AND {}=:{}"])]
+
+
+def test_a_formatted_text_with_a_literal_stretch_is_known_non_empty() -> None:
+    def appends(text: str) -> bool:
+        return rendering_module._appends_text(ast.parse(text, mode="eval").body)
+
+    assert appends('"SELECT {} ".format(t)') and appends('"a=%s" % x') and appends('"%%" % ()')
+    assert not appends('"{}".format(t)') and not appends('"%s" % x') and not appends('"{".format(t)')
+    assert not appends("c") and appends('":" + c')
+
+
+def test_a_first_pass_that_may_append_nothing_leaves_the_empty_text_in_first() -> None:
+    source = """\
+        def f(cur, cols):
+            sql = "SELECT a FROM t WHERE "
+            use_and = False
+            for c in cols:
+                if use_and:
+                    sql += "AND "
+                if c:
+                    sql += c + "=1 "
+                use_and = True
+            cur.execute(sql)
+        """
+    _, got = _read(source)
+    # a first pass on an empty c appends nothing and sets use_and: the second pass writes `AND x=1` first -- the
+    # repeat part's strings hold it only with the empty text among `first`'s
+    assert _ran(source, ["", "x"]) == ["SELECT a FROM t WHERE AND x=1 "]
+    assert _repeats(got) == [(["{}=1 ", ""], ["AND ", "AND {}=1 "])]
+
+
+def test_a_known_sequence_s_pass_may_append_nothing() -> None:
+    source = """\
+        def f(cur, extra):
+            sql = "SELECT a FROM t WHERE x=1"
+            for table in ("a", "b"):
+                if table == "b" or extra:
+                    sql += f" AND {table}=:{table}"
+            cur.execute(sql)
+        """
+    _, got = _read(source)
+    # each pass's texts hold the way that appends nothing (h_known_cond): from b1b on, unrolled drew no such pass and
+    # missed the text the run makes when extra is false
+    assert set(_ran(source, False) + _ran(source, True)) <= set(_texts(got))
+    # the item test is not decided in a pass (the target unknown there, R2's rule): the other two are drawn too
+    assert _texts(got) == [
+        "SELECT a FROM t WHERE x=1",
+        "SELECT a FROM t WHERE x=1 AND a=:a",
+        "SELECT a FROM t WHERE x=1 AND a=:a AND b=:b",
+        "SELECT a FROM t WHERE x=1 AND b=:b",
+    ]
+
+
+def test_a_dict_a_call_takes_before_the_loop_has_no_first_pass_premise() -> None:
+    _, got = _read(
+        """\
+        def f(cur, cols, common):
+            sql = "SELECT a FROM t"
+            var_map = {}
+            common(var_map)
+            for c in cols:
+                if len(var_map) == 0:
+                    sql += " WHERE "
+                else:
+                    sql += " AND "
+                sql += "{}=:{}".format(c, c)
+                var_map[c] = 1
+            cur.execute(sql, var_map)
+        """
+    )
+    # the call may fill var_map before the first pass: its emptiness there is not known, both arms stay first
+    assert _repeats(got) == [([" WHERE {}=:{}", " AND {}=:{}"], [" AND {}=:{}"])]
+
+
+def test_a_dict_a_call_takes_in_the_loop_has_no_later_pass_premise() -> None:
+    _, got = _read(
+        """\
+        def f(cur, cols, flush):
+            sql = "SELECT a FROM t"
+            var_map = {}
+            for c in cols:
+                if len(var_map) == 0:
+                    sql += " WHERE "
+                else:
+                    sql += " AND "
+                sql += "{}=:{}".format(c, c)
+                var_map[c] = 1
+                flush(var_map)
+            cur.execute(sql, var_map)
+        """
+    )
+    # the call may empty var_map after the fill: no premise at either position (the loop's own name then)
+    assert _repeats(got) == [([], [" AND {}=:{}", " WHERE {}=:{}"])]
+
+
+def test_a_brace_in_a_first_pass_alternative_leaves_the_format_premise_unmet() -> None:
+    later = ((T.Literal(",x", None), T.Hole(None, "attr")),)
+    assert not rendering_module._braced(T.Repeat(later, first=((T.Literal("x", None), T.Hole(None, "attr")),)))
+    # F4's premise reads `first` too (spec 7.6 v0.43.2): a field a format would read there
+    assert rendering_module._braced(T.Repeat(later, first=((T.Literal("{y}", None),),)))
+
+
+def test_a_cut_end_reads_first_too() -> None:
+    hole = T.Hole(None, "attr")
+    later = ((T.Literal(",", None), hole, T.Literal(",", None)),)
+    text = T.SqlTemplate((T.Literal("IN (", None), T.Repeat(later, first=((hole, T.Literal(",", None)),))))
+    # every alternative, `first`'s included, ends with the cut text: it moves into the part's end
+    cut = rendering_module._cut_end(text, 1)
+    assert cut is not None and cut.parts[-1].end == ","
+    # a one-pass run ends with `first`'s alternative: where that lacks the tail, the cut is no text any run gives
+    lacking = T.SqlTemplate((T.Literal("IN (", None), T.Repeat(later, first=((hole,),))))
+    assert rendering_module._cut_end(lacking, 1) is None

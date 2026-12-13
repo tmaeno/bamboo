@@ -553,6 +553,99 @@ class _Reader:
         return self.last_writes([one for one in dict.fromkeys(r.write for r in reached) if isinstance(one, Binding)
                                  and not self.within(loop, one.stmt)], loop_at)  # fmt: skip
 
+    def pass_premises(self, loop: ast.AST) -> tuple[dict, dict]:
+        """Spec 7.4 v0.43.2's pass-position premise (R1 / R3): for each name a test in *loop*'s body reads and the
+        body rebinds or fills, its value at the first pass and at a later one -- name -> ("const", value) or
+        ("empty", bool) -- where every way agrees; a name with no premise stays unknown in a pass (R2's rule).
+        First: every way into the loop's head from outside it, an outer loop's back edge included (R330 1).  Later:
+        every way from the pass's start to the back edge, each continue and a handler that falls through included
+        (R330 2).  Read once per renderings call."""
+        key = ("premises", id(loop))
+        if key in self.shared:
+            return self.shared[key]  # type: ignore[no-any-return]
+        tested = {node.id for test in _tests_in(loop.body) for node in ast.walk(test)  # type: ignore[attr-defined]
+                  if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}  # fmt: skip
+        first: dict = {}
+        later: dict = {}
+        for name in sorted(tested):
+            writes = _writes_of(loop.body, name)  # type: ignore[attr-defined]
+            if writes is None or not any(writes.values()):
+                continue  # not rebound or filled in the loop (or bound in a way not read): nothing to premise
+            at_first = self._first_value(loop, name)
+            if (writes["fill"] or at_first is not None and at_first[0] == "empty") and not _grown_only(
+                    loop.body, name):  # type: ignore[attr-defined]  # fmt: skip
+                continue  # a container the body may change past the fills read (a call takes it): no premise
+            at_later = self._later_value(loop, name, writes, at_first)
+            if at_first is not None:
+                first[name] = at_first
+            if at_later is not None:
+                later[name] = at_later
+        self.shared[key] = (first, later)
+        return first, later
+
+    def _first_value(self, loop: ast.AST, name: str) -> Optional[tuple]:
+        """*name*'s value at *loop*'s first pass, every way into its head from outside agreeing; None where not known.
+        Inside an enclosing loop a write in this loop reaches its head again through the outer back edge, so only a
+        constant written just before the loop, in its block, is read there (R330 1, h_nested_accum)."""
+        if self._outer_loop(loop) is not None:
+            block = _block_of(loop)
+            index = next((i for i, one in enumerate(block) if one is loop), 0)
+            before = block[index - 1] if index else None
+            if (isinstance(before, ast.Assign) and len(before.targets) == 1 and isinstance(before.targets[0], ast.Name)
+                    and before.targets[0].id == name):  # fmt: skip
+                return _display_value(before.value)
+            return None
+        loop_at = self.view._span(loop)  # type: ignore[attr-defined]
+        reached = self.view.values_along((), loop_at, local=name).get(name, [])  # type: ignore[attr-defined]
+        values = []
+        for write in dict.fromkeys(one.write for one in reached):
+            if not isinstance(write, Binding) or self.within(loop, write.stmt):
+                if isinstance(write, Binding) and self.within(loop, write.stmt):
+                    continue  # this loop's own back edge: not the first pass
+                return None
+            node = self.view._stmt(write.stmt)  # type: ignore[attr-defined]
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+                return None
+            value = _display_value(node.value)
+            if value is None or (value[0] == "empty" and self._changed_outside(write, loop)):
+                return None
+            values.append(value)
+        if not values or any(one != values[0] for one in values):
+            return None
+        return values[0]
+
+    def _changed_outside(self, binding: Binding, loop: ast.AST) -> bool:
+        """Whether a container *binding* writes may be changed in place before *loop*'s first pass: a use of it
+        outside the loop's body and before it (its header included) that may change it (_may_change)."""
+        first = loop.body[0]  # type: ignore[attr-defined]
+        for span in self.view.uses_of(binding):  # type: ignore[attr-defined]
+            node = self.view._expr(span)  # type: ignore[attr-defined]
+            after = (node.lineno, node.col_offset) >= (first.lineno, first.col_offset)
+            if after or _within(node, loop.body):  # type: ignore[attr-defined]
+                continue  # in a pass, or after the loop: not on a way to its head
+            if _may_change(node):
+                return True
+        return False
+
+    def _later_value(self, loop: ast.AST, name: str, writes: dict, first: Optional[tuple]) -> Optional[tuple]:
+        """*name*'s value at a later pass: the same constant every way to the back edge assigns, or non-empty where
+        every way appends a text known non-empty / fills the container, or where the first pass found it non-empty
+        and the loop only appends to it or fills it (it only grows).  None where not known."""
+        body = loop.body  # type: ignore[attr-defined]
+        assigns, appends, fills = writes["assign"], writes["append"], writes["fill"]
+        if assigns and (appends or fills):
+            return None
+        if assigns:
+            values = [_display_value(one.value) for one in assigns]
+            if any(one is None or one[0] != "const" for one in values) or any(one != values[0] for one in values):
+                return None
+            return values[0] if _every_pass(body, {id(one) for one in assigns}) else None
+        grows = appends or fills
+        if first is not None and (first == ("empty", False) or first[0] == "const" and first[1] not in ("", None)):
+            return ("empty", False)
+        sure = {id(one) for one in appends if _appends_text(one.value)} | {id(one) for one in fills}
+        return ("empty", False) if grows and sure and _every_pass(body, sure) else None
+
     def unrolled(self, name: str, loop: ast.AST, items: list, depth: int, params: dict) -> T.SqlTemplate:
         """*name* after a for over a known sequence: what it held where the loop starts, then each pass in order, the
         target read as that pass's item (today unrolls it; one text per way through each pass, chosen per pass)."""
@@ -564,11 +657,18 @@ class _Reader:
         again = self.view.values_along((), first, local=name).get(name, [])  # type: ignore[attr-defined]
         enders = self.last_writes([one for one in dict.fromkeys(r.write for r in again) if isinstance(one, Binding)
                                    and self.within(loop, one.stmt)], first)  # fmt: skip
+        appends = [node for node in ast.walk(loop) if isinstance(node, ast.AugAssign)
+                   and isinstance(node.target, ast.Name) and node.target.id == name]  # fmt: skip
+        empty = self.may_append_nothing(loop, appends)
+        at_first, at_later = self.pass_premises(loop)
         for index, item in enumerate(items):
             texts: dict[str, T.SqlTemplate] = {}
+            premise = at_first if index == 0 else at_later  # R3: the first item is the first pass, the rest later ones
             for ender in enders:
-                for one in _passes(self, ender, (id(loop), name), depth, params, {id(loop): item}, loop):
+                for one in _passes(self, ender, (id(loop), name), depth, params, {id(loop): item}, loop, premise):
                     texts.setdefault(T.reading(one).text, one)
+            if empty and texts:
+                texts.setdefault("", T.SqlTemplate(()))  # a way through the pass that appends nothing (3.3)
             if not texts:
                 continue
             options = list(texts.values())
@@ -614,16 +714,17 @@ class _Reader:
         again = self.view.values_along((), first, local=name).get(name, [])  # type: ignore[attr-defined]
         enders = self.last_writes([one for one in dict.fromkeys(r.write for r in again) if isinstance(one, Binding)
                                    and self.within(loop, one.stmt)], first)  # fmt: skip
-        alternatives: dict[str, tuple] = {}
-        for ender in enders:
-            for one in _passes(self, ender, (id(loop), name), depth, params, loop=loop):
-                alternatives.setdefault(T.reading(one).text, one.parts)
         appends = [node for node in ast.walk(loop) if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name)
                    and node.target.id == name]  # fmt: skip
-        if self.may_append_nothing(loop, appends):
-            alternatives.setdefault("", ())  # an empty pass
-        kept = () if len(alternatives) > MAX_TEMPLATES or not alternatives else tuple(alternatives.values())
-        return T.joined(start, T.SqlTemplate((T.Repeat(kept, via=self.carriers(loop_at), holder=name),)))
+        empty_pass = self.may_append_nothing(loop, appends)
+        # the cover's passes are the loop's first ones: its first pass read with the first-pass premise, the others
+        # with the later-pass one (spec 7.4 v0.43.2: the covering Template reads what the premise decides)
+        at_first, at_later = self.pass_premises(loop)
+        kept = self._pass_alternatives(enders, loop, name, depth, params, at_later, cover=True, empty_pass=empty_pass)
+        firsts = (self._pass_alternatives(enders, loop, name, depth, params, at_first, cover=True,
+                                          empty_pass=empty_pass) if at_first != at_later else kept)  # fmt: skip
+        repeat = T.Repeat(kept, via=self.carriers(loop_at), holder=name, first=_first_of(firsts, kept))
+        return T.joined(start, T.SqlTemplate((repeat,)))
 
     def repeated(self, name: str, loop: ast.AST, depth: int, params: dict) -> T.SqlTemplate:
         """*name* after *loop*, which only appends to it: what it held where the loop starts, then one Repeat whose
@@ -639,7 +740,8 @@ class _Reader:
             return start  # a while's test false from the start: no pass (drawn, as today's)
         appends = [node for node in ast.walk(loop) if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name)
                    and node.target.id == name]  # fmt: skip
-        if self.may_append_nothing(loop, appends) and not self.choose(("appends", id(loop), depth, id(params)), (True, False)):
+        empty = self.may_append_nothing(loop, appends)
+        if empty and not self.choose(("appends", id(loop), depth, id(params)), (True, False)):
             return start  # passes that each appended nothing: the start alone (drawn)
         self.used_repeat = isinstance(loop, (ast.For, ast.AsyncFor))
         if self.zero_mode and self.used_repeat:
@@ -651,18 +753,33 @@ class _Reader:
         enders = [one for one in dict.fromkeys(r.write for r in again) if isinstance(one, Binding)
                   and self.within(loop, one.stmt)]  # fmt: skip
         enders = self.last_writes(enders, first)  # a += another always follows ends no pass
+        at_first, at_later = self.pass_premises(loop)
+        kept = self._pass_alternatives(enders, loop, name, depth, params, at_later)
+        # the first pass may append nothing and a later one the later passes' text (`AND x` after an empty first
+        # pass): `first` holds the empty text then (an empty later pass adds nothing to the string)
+        firsts = (self._pass_alternatives(enders, loop, name, depth, params, at_first, empty_pass=empty)
+                  if at_first != at_later else kept)  # fmt: skip
+        # the passes' part is one value the loop wrote (today's HoleAt at the loop): the loop statement carries it
+        carriers = self.carriers(loop_at)
+        repeat = T.Repeat(kept, via=carriers, holder=name, first=_first_of(firsts, kept))
+        return T.joined(start, T.SqlTemplate((repeat,)))  # held by the name
+
+    def _pass_alternatives(self, enders: list, loop: ast.AST, name: str, depth: int, params: dict, premise: dict,
+                           cover: bool = False, empty_pass: bool = False) -> tuple:
+        """The texts one pass of *loop* may append to *name*, read under a pass position's *premise* (spec 7.4
+        v0.43.2): each pass way ending at one of *enders*, every way not ruled out (R2 / R1) -- the cover's (*cover*)
+        keeping a way's empty text, and an empty pass where *empty_pass*; past MAX_TEMPLATES, none -- any text."""
         alternatives: dict[str, tuple] = {}
         for ender in enders:
-            for one in _passes(self, ender, (id(loop), name), depth, params, loop=loop):
+            for one in _passes(self, ender, (id(loop), name), depth, params, loop=loop, premise=premise):
                 text = T.reading(one).text
-                if text and text not in alternatives:
+                if (text or cover) and text not in alternatives:
                     alternatives[text] = one.parts
             if len(alternatives) > MAX_TEMPLATES:
                 break
-        kept = () if len(alternatives) > MAX_TEMPLATES or not alternatives else tuple(alternatives.values())
-        # the passes' part is one value the loop wrote (today's HoleAt at the loop): the loop statement carries it
-        carriers = self.carriers(loop_at)
-        return T.joined(start, T.SqlTemplate((T.Repeat(kept, via=carriers, holder=name),)))  # held by the name
+        if empty_pass:
+            alternatives.setdefault("", ())  # an empty pass
+        return () if len(alternatives) > MAX_TEMPLATES or not alternatives else tuple(alternatives.values())
 
     def read_after_its_loop(self, binding: Binding, at: StmtKey) -> bool:
         """Whether *binding* is written in a loop that does not hold the read at *at*."""
@@ -1202,6 +1319,354 @@ def _positive(x: E.Expr, value: bool) -> tuple[E.Expr, bool]:
     return x, value
 
 
+def _constant_type(value: object) -> str:
+    """The Constant type name of a premise's constant (expr.Constant's spelling)."""
+    return {bool: "bool", int: "int", float: "float", str: "str"}.get(type(value), "none")
+
+
+def _emptiness(x: E.Expr, premise: dict) -> Optional[bool]:
+    """The truth of *x* where it is an emptiness test of a name *premise* holds the emptiness of (spec 7.4 v0.43.2):
+    `x` read as a truth, `x == ""` / `x != ""` (either side) of a non-empty one, `len(x)` against an int; else
+    None.  A non-empty value's length is only known to be one or more, so `len(x)` decides only where every such
+    length agrees."""
+
+    def empty_of(node: E.Expr) -> Optional[bool]:
+        if isinstance(node, E.Name) and premise.get(node.id, ("",))[0] == "empty":
+            return bool(premise[node.id][1])
+        return None
+
+    if isinstance(x, E.Name):
+        empty = empty_of(x)
+        return None if empty is None else not empty
+    if not (isinstance(x, E.Compare) and len(x.ops) == 1):
+        return None
+    op, left, right = x.ops[0], x.left, x.comparators[0]
+    for name, other in ((left, right), (right, left)):
+        empty = empty_of(name)
+        if empty is False and isinstance(other, E.Constant) and other.value == "" and op in ("Eq", "NotEq"):
+            # a non-empty text or container is not "" either way; an empty one is a container's display (an empty
+            # text's premise is the constant "", decided by _constants_in), and a container is never ""
+            return op == "NotEq"
+    if (isinstance(left, E.Call) and isinstance(left.func, E.Name) and left.func.id == "len" and len(left.args) == 1
+            and not left.keywords and isinstance(right, E.Constant) and type(right.value) is int):  # fmt: skip
+        empty = empty_of(left.args[0])
+        if empty is None or op not in _ORDER:
+            return None
+        bound = right.value
+        lengths = [0] if empty else [n for n in (1, 2, abs(bound), abs(bound) + 1, 10**9) if n >= 1]
+        answers = {_ORDER[op](n, bound) for n in lengths}
+        return answers.pop() if len(answers) == 1 else None
+    return None
+
+
+#: The comparisons `len(x)` is decided against an int by (_emptiness).
+_ORDER: dict = {"Eq": lambda a, b: a == b, "NotEq": lambda a, b: a != b, "Lt": lambda a, b: a < b,
+                "LtE": lambda a, b: a <= b, "Gt": lambda a, b: a > b, "GtE": lambda a, b: a >= b}  # fmt: skip
+
+
+def _premised(x: E.Expr, premise: dict) -> E.Expr:
+    """*x* with what a pass position's premise decides written in (spec 7.4 v0.43.2, R1 / R3): each emptiness test
+    of a name the premise holds the emptiness of, its truth; each name it holds a constant for, that constant --
+    the leaves of an `and` / `or` / `not` alike.  Every other leaf as written."""
+    if not premise:
+        return x
+    if isinstance(x, E.BoolOp):
+        return E.BoolOp(x.op, tuple(_premised(one, premise) for one in x.values), x.span)
+    if isinstance(x, E.UnaryOp) and x.op == "Not":
+        return E.UnaryOp("Not", _premised(x.operand, premise), x.span)
+    empty = _emptiness(x, premise)
+    if empty is not None:
+        return E.Constant(empty, "bool", x.span)
+    return _constants_in(x, premise)
+
+
+def _constants_in(x: E.Expr, premise: dict) -> E.Expr:
+    """*x* with each name *premise* holds a constant for written as that constant (a comparison's sides too)."""
+    if isinstance(x, E.Name) and premise.get(x.id, ("",))[0] == "const":
+        value = premise[x.id][1]
+        return E.Constant(value, _constant_type(value), x.span)
+    if isinstance(x, E.Compare):
+        sides = tuple(_constants_in(one, premise) for one in x.comparators)
+        return E.Compare(_constants_in(x.left, premise), x.ops, sides, x.span)
+    return x
+
+
+def _appends_text(node: ast.AST) -> bool:
+    """Whether *node*, the value an augmented `+=` appends, is a text known non-empty: a non-empty str written, an
+    f-string with a non-empty literal stretch, a str written with a non-empty literal stretch outside its fields
+    formatted by `.format(...)` or `%`, or a `+` with such a side."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and node.value != ""
+    if isinstance(node, ast.JoinedStr):
+        return any(isinstance(one, ast.Constant) and one.value != "" for one in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _appends_text(node.left) or _appends_text(node.right)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format"
+            and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str)):  # fmt: skip
+        try:
+            return any(literal for literal, *_field in string.Formatter().parse(node.func.value.value))
+        except ValueError:
+            return False  # a malformed format: it raises, nothing appended
+    if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and isinstance(node.left, ast.Constant)
+            and isinstance(node.left.value, str)):  # fmt: skip
+        return _PERCENT_FIELD.sub("", node.left.value) != ""
+    return False
+
+
+def _written_value(node: ast.AST, name: str) -> Optional[tuple]:
+    """The premise value *node*, a statement writing *name*, leaves it holding: non-empty where it appends a text
+    known non-empty (_appends_text), the value an assignment writes (_display_value); else None."""
+    if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+        return ("empty", False) if isinstance(node.op, ast.Add) and _appends_text(node.value) else None
+    if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == name):  # fmt: skip
+        return _display_value(node.value)
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+        return _display_value(node.value)
+    return None
+
+
+def _written_before(loop: ast.AST, name: str, at: ast.AST) -> bool:
+    """Whether a pass of *loop* may change *name* before *at*, a statement of its body: a node of the body binding or
+    changing it (a target, a walrus, an except name, a del, a method call on it) written above *at*, or in an inner
+    loop holding *at* (its own back edge comes before *at* again)."""
+    inner = [one for one in ast.walk(loop) if isinstance(one, (ast.For, ast.AsyncFor, ast.While)) and one is not loop
+             and _within(at, one.body)]  # fmt: skip
+    for node in ast.walk(loop):
+        if node is loop or not _changes(node, name):
+            continue
+        if node.lineno < at.lineno or any(_within(node, one.body) for one in inner):  # type: ignore[attr-defined]
+            return True
+    return False
+
+
+def _changes(node: ast.AST, name: str) -> bool:
+    """Whether *node* binds or changes *name* in place (the forms _writes_of reads, and the ones it refuses)."""
+    def named(target: Optional[ast.AST]) -> bool:
+        return target is not None and any(isinstance(one, ast.Name) and one.id == name for one in ast.walk(target))
+
+    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        return any(named(one) for one in targets)
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return named(node.target)
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return any(named(one.optional_vars) for one in node.items)
+    if isinstance(node, ast.NamedExpr):
+        return node.target.id == name
+    if isinstance(node, ast.ExceptHandler):
+        return node.name == name
+    if isinstance(node, ast.Delete):
+        return any(named(one) for one in node.targets)
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == name)  # fmt: skip
+
+
+#: A `%` conversion of a str written (`%s`, `%(name)s`, `%-10.2f`; `%%` is a literal `%`, kept apart by _appends_text).
+_PERCENT_FIELD = re.compile(r"%(?!%)(?:\([^)]*\))?[-#0 +]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[hlL]?[diouxXeEfFgGcrsa]")
+
+
+def _may_leave(stmt: ast.AST) -> bool:
+    """Whether a way through *stmt* may end the pass before the statements after it: a continue / break (not an
+    inner loop's), a return, a raise (nested defs left out)."""
+    stack = [stmt]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Return, ast.Raise)):
+            return True
+        if isinstance(node, (ast.Continue, ast.Break)):
+            return True
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                continue
+            if isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
+                # an inner loop's continue / break stays in it; its return / raise does not
+                stack.extend(one for one in ast.walk(child) if isinstance(one, (ast.Return, ast.Raise)))
+                continue
+            stack.append(child)
+    return False
+
+
+def _every_pass(block: list, ids: set) -> bool:
+    """Whether every way through *block* to the loop's back edge -- the block's end, or a continue in it -- passes one
+    of the statements *ids* first (R330 2).  An if counts where both arms do; a try where its body and every handler
+    do (a handler falling through is a way); a with does not count by its body alone (its manager may swallow).  A
+    statement a way may leave the pass in, met first, ends it: False."""
+    for stmt in block:
+        if id(stmt) in ids:
+            return True
+        if isinstance(stmt, ast.If) and _every_pass(stmt.body, ids) and _every_pass(stmt.orelse, ids):
+            return True
+        if isinstance(stmt, ast.Try) and _every_pass(stmt.body, ids) and stmt.handlers and all(
+                _every_pass(one.body, ids) for one in stmt.handlers):  # fmt: skip
+            return True
+        if _may_leave(stmt):
+            return False
+    return False
+
+
+def _may_change(node: ast.AST) -> bool:
+    """Whether *node*, a read of a container's name, may change the container in place: a method but a reading one,
+    a subscript store or del, an argument of a call but a reading builtin's, an alias (assigned, returned, stored,
+    starred, any other use).  A test, a comparison, an operand, a subscript read, an iteration, a formatted value and
+    a reading builtin's argument do not."""
+    parent = getattr(node, "parent", None)
+    if isinstance(parent, ast.Attribute):
+        return parent.attr not in _READ_METHODS
+    if isinstance(parent, ast.Subscript):
+        return parent.value is node and not isinstance(parent.ctx, ast.Load)
+    if isinstance(parent, ast.keyword):
+        parent = getattr(parent, "parent", None)
+    if isinstance(parent, ast.Call):
+        return parent.func is node or not (isinstance(parent.func, ast.Name) and parent.func.id in _READING_CALLS)
+    if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return parent.iter is not node
+    return not isinstance(parent, (ast.Compare, ast.BoolOp, ast.UnaryOp, ast.BinOp, ast.If, ast.While, ast.IfExp,
+                                   ast.Assert, ast.FormattedValue, ast.Expr))  # fmt: skip
+
+
+def _grown_only(block: list, name: str) -> bool:
+    """Whether *block* (nested defs left out) changes the container *name* only by the fills _writes_of reads (a
+    subscript store, a filling method): every other read of it one that does not change it (_may_change)."""
+    stack = list(block)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+        if not (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)):
+            continue
+        parent = getattr(node, "parent", None)
+        if isinstance(parent, ast.Attribute) and parent.attr in _FILLERS:
+            continue
+        if isinstance(parent, ast.Subscript) and parent.value is node and isinstance(parent.ctx, ast.Store):
+            continue
+        if _may_change(node):
+            return False
+    return True
+
+
+#: The methods that read a container and change nothing, and the builtins that read an argument and change nothing
+#: (_may_change).
+_READ_METHODS = frozenset({"get", "keys", "values", "items", "copy", "count", "index"})
+_READING_CALLS = frozenset({"len", "bool", "str", "repr", "list", "tuple", "sorted", "set", "frozenset", "dict",
+                            "any", "all", "sum", "min", "max", "enumerate", "reversed", "zip", "iter", "isinstance"})
+
+#: The in-place calls that fill a container (a premise's "non-empty after"), and those that may empty it.
+_FILLERS = frozenset({"append", "add", "insert", "setdefault"})
+_EMPTIERS = frozenset({"pop", "popitem", "remove", "discard", "clear"})
+
+
+def _tests_in(block: list) -> list:
+    """The tests of the ifs, whiles and if-expressions in *block*, nested blocks included, nested defs left out."""
+    out = []
+    stack = list(block)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)):
+            out.append(node.test)
+        stack.extend(ast.iter_child_nodes(node))
+    return out
+
+
+def _writes_of(block: list, name: str) -> Optional[dict]:
+    """How *block* (a loop's body, nested blocks included, nested defs left out) writes *name*: "assign" (an
+    assignment or an annotated one to the name), "append" (`name += ...`), "fill" (a subscript store into it or an
+    append / add / insert / setdefault call on it) -- the statements; None where it binds or changes the name any
+    other way (a for / with target, a walrus, another augmented operator, a del, an except name, a call that may
+    empty it)."""
+    out: dict = {"assign": [], "append": [], "fill": []}
+    stack = list(block)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    if not isinstance(node, ast.Assign) or len(node.targets) == 1:
+                        out["assign"].append(node)
+                    else:
+                        return None
+                elif (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
+                      and target.value.id == name):  # fmt: skip
+                    out["fill"].append(node)
+                elif any(isinstance(one, ast.Name) and one.id == name for one in ast.walk(target)):
+                    return None  # unpacked into, or any other target spelling
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            if not isinstance(node.op, ast.Add):
+                return None
+            out["append"].append(node)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
+            targets = [node.target] if isinstance(node, (ast.For, ast.AsyncFor)) else [
+                one.optional_vars for one in node.items if one.optional_vars is not None]  # fmt: skip
+            if any(isinstance(one, ast.Name) and one.id == name for target in targets for one in ast.walk(target)):
+                return None
+        elif isinstance(node, ast.NamedExpr) and node.target.id == name:
+            return None
+        elif isinstance(node, ast.ExceptHandler) and node.name == name:
+            return None
+        elif isinstance(node, ast.Delete) and any(isinstance(one, ast.Name) and one.id == name
+                                                  for target in node.targets for one in ast.walk(target)):  # fmt: skip
+            return None
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and isinstance(node.func.value, ast.Name) and node.func.value.id == name):  # fmt: skip
+            if node.func.attr in _EMPTIERS:
+                return None
+            if node.func.attr in _FILLERS:
+                statement = getattr(node, "parent", None)
+                out["fill"].append(statement if isinstance(statement, ast.Expr) else node)
+    return out
+
+
+def _block_of(node: ast.AST) -> list:
+    """The statement list *node* sits in (its parent's body, else, finally or a handler's body)."""
+    parent = getattr(node, "parent", None)
+    for field_name in ("body", "orelse", "finalbody"):
+        block = getattr(parent, field_name, None)
+        if isinstance(block, list) and any(one is node for one in block):
+            return block
+    for handler in getattr(parent, "handlers", ()) or ():
+        if any(one is node for one in handler.body):
+            return handler.body  # type: ignore[no-any-return]
+    return [node]
+
+
+def _display_value(node: Optional[ast.AST]) -> Optional[tuple]:
+    """A premise value read off an expression written: ("const", v) for a str / int / float / bool / None written,
+    ("empty", bool) for a list / tuple / set / dict display (or an argument-less list() / dict() / set()); else
+    None."""
+    if isinstance(node, ast.Constant) and (node.value is None or isinstance(node.value, (str, int, float, bool))):
+        return ("const", node.value)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return ("empty", not node.elts)
+    if isinstance(node, ast.Dict):
+        return ("empty", not node.keys)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("list", "dict", "set")
+            and not node.args and not node.keywords):  # fmt: skip
+        return ("empty", True)
+    return None
+
+
+def _first_of(firsts: tuple, later: tuple) -> tuple:
+    """A repeat part's ``first`` (spec 7.4 v0.43.2): the first pass's alternatives where they differ from the later
+    passes', else none (the same strings: v0.43's part).  Neither where either is past MAX_TEMPLATES (any text).
+    The ones no later pass appends come first and the empty one last, so the text T.reading writes (first[0], then
+    each later one) begins with a first pass's own form (`:{}` before `,:{}` where a pass before may come from an
+    outer loop's pass)."""
+    if not firsts or not later:
+        return ()
+    reading = lambda parts: T.reading(T.SqlTemplate(parts)).text  # noqa: E731
+    seen = {reading(one) for one in later}
+    if {reading(one) for one in firsts} - {""} == seen - {""}:
+        return ()  # an empty first pass alone does not make a first: empty passes add nothing to the string
+    return tuple(sorted(firsts, key=lambda one: (reading(one) == "", reading(one) in seen)))
+
+
 def _bound_in(view: Any, binding: Binding, loop: ast.AST) -> bool:
     """Whether *binding* sits in *loop*: its target (the loop statement itself) or a binding in its body, nested
     blocks included (R329 1: an assignment, an augmented / annotated one, a for / with target, a walrus, an except
@@ -1215,7 +1680,7 @@ def _braced(part: T.Repeat) -> bool:
     parts included -- so a format over it would read a field there (F4's premise unmet: the whole a hole)."""
     if "{" in part.end + (part.joiner or "") or "}" in part.end + (part.joiner or ""):
         return True
-    for alternative in part.alternatives:
+    for alternative in (*part.first, *part.alternatives):
         for one in alternative:
             if isinstance(one, T.Literal) and ("{" in one.text or "}" in one.text):
                 return True
@@ -1383,11 +1848,13 @@ def _texts_of(outer: "_Reader", spans: list, depth: int, params: dict, targets: 
 
 
 def _passes(outer: "_Reader", ender: Binding, pass_of: tuple, depth: int, params: dict,
-            targets: Optional[dict] = None, loop: Optional[ast.AST] = None) -> list[T.SqlTemplate]:
+            targets: Optional[dict] = None, loop: Optional[ast.AST] = None,
+            premise: Optional[dict] = None) -> list[T.SqlTemplate]:
     """Every text one pass appends ending at *ender*: a reader of its own, walked over its choices as renderings walks
     a call's, reading from the pass's empty start.  Read once per renderings call: the same in every run."""
     items = tuple(sorted((loop, getattr(item, "span", None) or id(item)) for loop, item in (targets or {}).items()))
-    key = ("passes", ender, pass_of, depth, outer.paths.get(id(params), ()), items)
+    key = ("passes", ender, pass_of, depth, outer.paths.get(id(params), ()), items,
+           tuple(sorted((premise or {}).items(), key=repr)))
     if key in outer.shared:
         return list(outer.shared[key])
     out: list[T.SqlTemplate] = []
@@ -1400,7 +1867,7 @@ def _passes(outer: "_Reader", ender: Binding, pass_of: tuple, depth: int, params
             got = reader.bound(ender, depth, params)
         except Several:
             break
-        cut = _pass_cut(outer, reader, plan, params, loop)
+        cut = _pass_cut(outer, reader, plan, params, loop, premise)
         _push(pending, reader, plan, cut)
         if cut is None:
             out.append(got)
@@ -1408,7 +1875,8 @@ def _passes(outer: "_Reader", ender: Binding, pass_of: tuple, depth: int, params
     return out
 
 
-def _pass_cut(outer: "_Reader", reader: "_Reader", plan: list, params: dict, loop: Optional[ast.AST]) -> Optional[int]:
+def _pass_cut(outer: "_Reader", reader: "_Reader", plan: list, params: dict, loop: Optional[ast.AST],
+              premise: Optional[dict] = None) -> Optional[int]:
     """3.2b on one pass way (R2; spec 7.6 v0.43.2): the pass reader's chain judged in the pass's call context -- its
     def and the constants the call hands it, defaults included (the outer reader's context, copied) -- with every
     name bound inside *loop* unknown (a pass's value differs from pass to pass).  The context's return is not one of
@@ -1422,6 +1890,9 @@ def _pass_cut(outer: "_Reader", reader: "_Reader", plan: list, params: dict, loo
         reader.contexts.setdefault(id(params), (def_, constants, None, handed, 0))
     in_pass = copy.copy(pruner)
     in_pass.unknown_in = loop
+    in_pass.premise = premise or {}
+    if not reader.picks:  # a pass way with no choice is judged whole (its guards, the premise)
+        return 0 if PRUNE and in_pass.infeasible(reader, PRUNE, id(params)) else None
     return _cut(in_pass, reader, plan, id(params))
 
 
@@ -1473,8 +1944,9 @@ def _cut_end(template: T.SqlTemplate, k: int) -> Optional[T.SqlTemplate]:
     while k > 0 and parts:
         last = parts[-1]
         if isinstance(last, T.Repeat) and last.alternatives:
-            # the passes less a final text every alternative ends with (today's REPEATED end, sql._passes)
-            texts = [T.reading(T.SqlTemplate(one)).text for one in last.alternatives]
+            # the passes less a final text every alternative ends with (today's REPEATED end, sql._passes); with
+            # `first`, a run of one pass ends with a first pass's alternative, so `first`'s must end with it too
+            texts = [T.reading(T.SqlTemplate(one)).text for one in (*last.first, *last.alternatives)]
             tail = texts[0][-k:] if len(texts[0]) >= k else None
             if tail is None or not all(one.endswith(tail) and len(one) > k for one in texts):
                 return None
@@ -1546,6 +2018,12 @@ class _ChainEnv(Env):
     def pinned(self, pins: dict) -> "_ChainEnv":
         other = copy.copy(self)
         other.pins = pins
+        return other
+
+    def passing(self, loop: ast.AST) -> "_ChainEnv":
+        """This env within one pass of *loop*: every binding inside it unknown (R2's rule)."""
+        other = copy.copy(self)
+        other.unknown_in = loop
         return other
 
     def value(self, key: Binding) -> object:
@@ -1662,6 +2140,9 @@ class _Pruner:
         self.keyless: dict[str, int] = {}
         #: Set on a copy judging one pass of a loop (R2): the names bound inside it are unknown (_ChainEnv).
         self.unknown_in: Optional[ast.AST] = None
+        #: Set with unknown_in: the pass position's premise (R1 / R3, spec 7.4 v0.43.2) -- name -> ("const", value)
+        #: or ("empty", bool) -- written into the tests before they are judged (_premised).
+        self.premise: dict = {}
 
     def keyed(self, x: E.Expr) -> Optional[str]:
         """None where the test *x* is made of keyed atoms only, else why not: "a state atom" (an Attribute, a
@@ -1824,20 +2305,32 @@ class _Pruner:
                             values: Optional["_Values"] = None) -> bool:  # fmt: skip
         literals: list[tuple[Any, bool, Optional[ArmKey], bool]] = []  # (test, value, arm fixed, keyed across tests)
         origins: list[Optional[tuple]] = []  # per literal: (the place it guards, the place's pass), or None
+        given: list[Optional[tuple]] = []  # per literal: what its pass position gives (_skipped_in_pass), or None
         disjunctions: list[E.Expr] = []
         for place, passes in dict.fromkeys(places):
             got = self.literals(place, rules, exit_at)
             literals.extend(got)
             origins.extend([(place, passes)] * len(got))
+            given.extend([None] * len(got))
         if "b" in rules:
             for key, chosen, options in picks:
-                if not isinstance(chosen, Binding):
-                    continue
+                if not (isinstance(chosen, Binding) or chosen is _COVER or chosen is None and key[-1] == "pass"):
+                    continue  # None of a pass key: the pass's start (chosen_write); _COVER: the passes covered
                 read = self.view.statement_of(key[2]) if key[0] == "read" else key[2]
                 for skipped in options:
                     if skipped == chosen or not isinstance(skipped, Binding):
                         continue
-                    found = self._skipped(chosen, skipped, read)
+                    within = self._skipped_in_pass(reader, chosen, skipped, read)
+                    if within is not None and within[1] is not None:
+                        # a pass the outer chain unrolled: its one guard judged with the pass's values, apart from
+                        # the chain's arms and keys (another pass may take the other arm)
+                        if len(within[0]) == 1:
+                            literals.append((within[0][0][0], not within[0][0][1], None, False))
+                            origins.append(None)
+                            given.append(within[1])
+                        continue
+                    found = within[0] if within is not None else (
+                        self._skipped(chosen, skipped, read) if isinstance(chosen, Binding) else None)  # fmt: skip
                     if found is None:
                         continue
                     if len(found) == 1:
@@ -1845,6 +2338,7 @@ class _Pruner:
                         flipped = None if arm is None else ArmKey(arm.stmt, "orelse" if arm.part == "body" else "body")
                         literals.append((test, not runs_on, flipped, keyed))
                         origins.append(None)
+                        given.append(None)
                     else:
                         disjunctions.append(E.UnaryOp("Not", E.BoolOp("And", tuple(self._literal(t, v) for t, v, _a, _k in found))))
         if "a" in rules:
@@ -1854,6 +2348,7 @@ class _Pruner:
                     in_pass = self._bound_in_its_loop(self.view._stmt(self.view.statement_of(key[2])), key[2])
                     literals.append((key[2], chosen is options[0], None, not in_pass))
                     origins.append(None)
+                    given.append(None)
         fixed: dict = {}  # each literal's test as written, for truth's atoms
         positive: dict = {}  # each literal over its positive form, for one test met both ways
         atoms: dict = {}  # each keyed literal that is no `and` / `or`, over its positive form: a compound's leaves (R4)
@@ -1884,9 +2379,14 @@ class _Pruner:
                     atoms[E.atom_key(expr)] = held
         env = _ChainEnv(self.view, [arm for _t, _v, arm, _k in literals if arm is not None], handed, def_,
                         values.took if values is not None else None, self.unknown_in)  # fmt: skip
-        for (test, value, _arm, _keyed), origin in zip(literals, origins, strict=True):
+        for (test, value, _arm, _keyed), origin, position in zip(literals, origins, given, strict=True):
             pins = self._pins(test, origin, values.reads) if values is not None and origin is not None else {}
-            written = self.view.expr_of(test)
+            written = _premised(self.view.expr_of(test), self._premise_at(test, position, pins))
+            if position is not None:
+                answer = _decided(written, env.passing(position[0]))  # the loop's other names: unknown in a pass
+                if answer is not UNKNOWN and answer is not value:
+                    return True
+                continue
             if _compound(written):
                 # an `and` / `or` (an exit guard `if a is None and b is None: return`): judged three-valued over the
                 # chain's other literals' atoms, its leaves over their positive form -- the chain's facts, not a
@@ -1905,6 +2405,33 @@ class _Pruner:
             if truth(one, fixed, env).value is False:
                 return True
         return False
+
+    def _premise_at(self, test: Span, position: Optional[tuple], pins: dict) -> dict:
+        """The values *test*'s pass position gives the names it reads (spec 7.4 v0.43.2's premise; R1 / R3): a pass
+        reader's premise, or *position*'s (loop, premise, exact) -- a premise name the pass may write before the test
+        left out (the pass start's value no longer holds there); *exact*: the value the chain took for the name it
+        read after the test, no write between (spec 7.4: each pass's tests read with that pass's value) -- then the
+        writes the chain took for a name in the test's pass (*pins*) over both."""
+        loop = self.unknown_in if position is None else position[0]
+        premise = {**self.premise, **(position[1] if position is not None else {})}
+        if loop is not None and premise:
+            at = self.view._stmt(self.view.statement_of(test))
+            premise = {name: one for name, one in premise.items() if not _written_before(loop, name, at)}
+        if position is not None:
+            premise.update(position[2])
+        return {**{name: one for name, one in premise.items() if name not in pins}, **self._appended(pins)}
+
+    def _appended(self, pins: dict) -> dict:
+        """The names a test reads through the write the chain took for them in its pass, where that write appends a
+        text known non-empty (`sqlP += f"SELECT ..."`): non-empty there (R3; spec 7.4 v0.43.2, a pass's tests read
+        with that pass's value)."""
+        out: dict = {}
+        for name, binding in pins.items():
+            node = self.view._stmt(binding.stmt) if isinstance(binding, Binding) else None
+            if (isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add) and isinstance(node.target, ast.Name)
+                    and node.target.id == name and _appends_text(node.value)):  # fmt: skip
+                out[name] = ("empty", False)
+        return out
 
     def _pins(self, test: Span, origin: tuple, reads: Sequence) -> dict:
         """The write each name *test* reads holds there, where the chain read that name in the same pass at a
@@ -1950,6 +2477,47 @@ class _Pruner:
         shared = set(self.literals(chosen.stmt, frozenset({"a"})))
         below = [one for one in own if one not in shared]
         return below or None
+
+    def _skipped_in_pass(self, reader: "_Reader", chosen: Any, skipped: Binding,
+                         read: StmtKey) -> Optional[tuple[list, Optional[tuple]]]:
+        """3.2b (b) within one pass of a loop (R1's later position; design_changes.md's row "(b) within a pass", built
+        now a reader needs it): the chain read *read*, in the loop's body, from no write of the name in this pass --
+        a pass reader's start (*chosen* None), or in a chain that unrolls the loop (UNKNOWN_PASSES) a write from before
+        the loop, from the pass before (after the read in the body, by the back edge) or the covered passes
+        (_COVER); so *skipped*, a write of this pass's body before the read (no inner loop between), had a guard not
+        holding in this pass: (its guards not shared with the read, the pass position) -- the position None in a
+        pass reader (its own premise), else (loop, the later-pass premise where a pass ran before, {name: the value
+        *chosen* holds}).  None where any of that is not so."""
+        skip_node, read_node = self.view._stmt(skipped.stmt), self.view._stmt(read)
+        loop = self.unknown_in if self.unknown_in is not None else _loop_holding(read_node)
+        body = getattr(loop, "body", None)
+        if loop is None or body is None or not (_within(skip_node, body) and _within(read_node, body)):
+            return None
+        if _loop_holding(skip_node) is not loop or _loop_holding(read_node) is not loop:
+            return None
+        if not skipped.stmt.line < read.line or self._cut_away_from(skip_node, read_node):
+            return None
+        position: Optional[tuple] = None
+        if self.unknown_in is not None:
+            if chosen is not None and (not isinstance(chosen, Binding)
+                                       or _within(self.view._stmt(chosen.stmt), body) and _before(chosen.stmt, read)):
+                return None  # a write of this pass: what it says is (b)'s own rule, not this one
+        elif chosen is _COVER:
+            position = (loop, reader.pass_premises(loop)[1], {})
+        elif isinstance(chosen, Binding):
+            node = self.view._stmt(chosen.stmt)
+            back = _within(node, body)
+            if back and _before(chosen.stmt, read):
+                return None  # a write of this pass: (b)'s own rule
+            value = _written_value(node, skipped.name)
+            position = (loop, reader.pass_premises(loop)[1] if back else {},
+                        {skipped.name: value} if value is not None else {})  # fmt: skip
+        else:
+            return None
+        own = self.literals(skipped.stmt, frozenset({"a"}))
+        shared = set(self.literals(read, frozenset({"a"})))
+        below = [one for one in own if one not in shared]
+        return (below, position) if below else None
 
 
 def _cut(pruner: "_Pruner", reader: _Reader, plan: list, top: int) -> Optional[int]:

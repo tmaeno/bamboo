@@ -78,3 +78,20 @@ def test_adjacent_literals_of_one_place_and_carriers_are_one_stretch() -> None:
         (texts.Literal("a", _span(1)), texts.Hole(None, "an attribute"), texts.Literal("b", _span(1)))
     )
     assert [one.kind for one in texts.reading(split_by_hole).pieces] == ["literal", "hole", "literal"]
+
+
+def test_a_repeat_part_with_first_writes_first_s_first_once_then_each_later_one() -> None:
+    hole = texts.Hole(None, "attr")
+    later = ((texts.Literal(",:", _span(4)), hole),)
+    repeat = texts.Repeat(later, first=((texts.Literal(":", _span(5)), hole), *later))
+    read = texts.reading(texts.SqlTemplate((texts.Literal("IN (", _span(3)), repeat, texts.Literal(")", _span(6)))))
+    # spec 7.4 v0.43.2: one pass sequence's form -- first[0], then each of alternatives once
+    assert read.text == "IN (" + texts.REPEAT_OPEN + ":{},:{}" + texts.REPEAT_CLOSE + ")"
+    assert [read.text[one.start : one.end] for one in read.pieces] == ["IN (", ":", "{}", ",:", "{}", ")"]
+
+
+def test_a_repeat_part_with_no_first_reads_as_v0_43_s() -> None:
+    parts = ((texts.Literal("a", _span(1)),), (texts.Literal("b", _span(2)),))
+    assert texts.reading(texts.SqlTemplate((texts.Repeat(parts, first=()),))) == texts.reading(
+        texts.SqlTemplate((texts.Repeat(parts),))
+    )
