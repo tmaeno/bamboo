@@ -1602,3 +1602,125 @@ def f(cur, x):
     )
     # numeric() reads a name every binding of which binds a numeric constant: a str one leaves the + a join (R333)
     assert _texts(got) == ["SELECT a FROM t WHERE b = {} x"]
+
+
+_PREFIXED = """\
+def helper(attrs, prefix=None):
+    out = []
+    for attr in attrs:
+        if prefix is not None:
+            out.append(f"{{prefix}}.{{attr}}")
+        else:
+            out.append(f"{{attr}}")
+    return ",".join(out)
+
+
+def f(cur, attrs):
+    cur.execute(f"INSERT INTO t ({{helper(attrs{handed})}}) VALUES (:a)")
+"""
+
+
+@pytest.mark.parametrize(("handed", "expected"), [("", "{}"), (", 'p'", "p.{}")], ids=["the default", "handed"])
+def test_an_append_a_handed_constant_rules_out_in_every_pass_is_no_alternative(handed: str, expected: str) -> None:
+    _, got = _two_defs(_PREFIXED.format(handed=handed), "helper")
+    # R2: a pass's guards read in the call's context -- the default None (or the "p" handed) decides `prefix is not
+    # None` in every pass, so one append is the list's only alternative (SpecBase.columnNames' `None.` before)
+    assert _texts(got) == [f"INSERT INTO t ({T.REPEAT_OPEN}{expected}{T.REPEAT_CLOSE}) VALUES (:a)"]
+
+
+def test_a_grown_text_a_handed_constant_rules_out_in_every_pass_drops_that_way() -> None:
+    _, got = _two_defs(
+        """\
+def helper(attrs, prefix=None):
+    ret = ""
+    for attr in attrs:
+        if prefix is not None:
+            ret += f"{prefix}."
+        ret += f"{attr},"
+    ret = ret[:-1]
+    return ret
+
+
+def f(cur, attrs):
+    cur.execute(f"INSERT INTO t ({helper(attrs)}) VALUES (:a)")
+""",
+        "helper",
+    )
+    # JediDatasetSpec.columnNames' shape: the pass way taking `ret += f"{prefix}."` is ruled out by the default
+    assert not any("None" in one for one in _texts(got))
+
+
+@pytest.mark.parametrize(
+    ("test", "kept"),
+    [
+        # a test on the name the loop binds: unknown in a pass, both ways stay (R329 1)
+        ('attr == "x"', ["X", "{}"]),
+        # per atom (R330): use_seq handed False decides the `and` whatever attr holds
+        ("use_seq and attr in seqs", ["{}"]),
+    ],
+    ids=["a loop-bound name", "per atom"],
+)
+def test_a_pass_test_is_decided_only_by_what_holds_in_every_pass(test: str, kept: list) -> None:
+    _, got = _two_defs(
+        f"""\
+def helper(attrs, seqs, use_seq=False):
+    out = []
+    for attr in attrs:
+        if {test}:
+            out.append("X")
+        else:
+            out.append(f"{{attr}}")
+    return ",".join(out)
+
+
+def f(cur, attrs, seqs):
+    cur.execute(f"SELECT {{helper(attrs, seqs)}} FROM t")
+""",
+        "helper",
+    )
+    (text,) = _texts(got)
+    inside = text[text.index(T.REPEAT_OPEN) + 1 : text.index(T.REPEAT_CLOSE)]
+    assert sorted(inside.split(",")) == sorted(kept)
+
+
+def test_a_plus_beside_a_parameter_handed_a_number_is_a_sum() -> None:
+    _, got = _two_defs(
+        """\
+def helper(n, margin=100):
+    return n + margin
+
+
+def f(cur, n):
+    cur.execute("SELECT a FROM t WHERE rownum <= {}".format(helper(n)))
+""",
+        "helper",
+    )
+    # R2: numeric() reads the constant the context hands a parameter, a default the call omits included
+    # (h_callee_number's `<= {}100` before)
+    assert _texts(got) == ["SELECT a FROM t WHERE rownum <= {}"]
+
+
+def test_a_default_rebound_before_the_loop_decides_a_pass_through_the_chains_value() -> None:
+    _, got = _two_defs(
+        """\
+def helper(attrs, defaults=None):
+    if defaults is None:
+        defaults = {}
+    out = []
+    for attr in attrs:
+        if attr in defaults:
+            out.append("NULL")
+        else:
+            out.append(f"{attr}")
+    return ",".join(out)
+
+
+def f(cur, attrs):
+    cur.execute(f"INSERT INTO t ({helper(attrs)}) VALUES (:a)")
+""",
+        "helper",
+    )
+    # R329 2: `defaults` is bound before the loop, so the handed None does not decide it in a pass; the chain's value
+    # does (Env.reaching on the arm the None takes: `{}`), and `attr in {}` is false whatever attr holds
+    # (JediFileSpec.columnNames' defaultVales)
+    assert _texts(got) == [f"INSERT INTO t ({T.REPEAT_OPEN}{{}}{T.REPEAT_CLOSE}) VALUES (:a)"]

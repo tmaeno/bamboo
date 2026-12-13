@@ -240,7 +240,8 @@ class _Reader:
             return self.hole(node, "a constant that is no text")
         if isinstance(node, E.Template):
             return self.fstring(node, depth, params)
-        if isinstance(node, E.BinOp) and node.op == "Add" and (self.numeric(node.left) or self.numeric(node.right)):
+        if isinstance(node, E.BinOp) and node.op == "Add" and (self.numeric(node.left, params)
+                                                               or self.numeric(node.right, params)):
             # a number added: arithmetic, not text -- its sum where both are numbers written, else a value read at run
             # time (today's sqleval adds numbers; `rownum<={nRanges + 1}` is "rownum<=9", never "...{}1"; and
             # `n - m + margin`, margin bound to numbers, is one value, never "{}200000": str + int raises)
@@ -303,16 +304,18 @@ class _Reader:
             self.reads.append((node.id, read_at, bindings[0], id(params), self.pass_now(), len(self.taken)))
         return self.bound(bindings[0], depth, params)
 
-    def numeric(self, node: E.Expr) -> bool:
+    def numeric(self, node: E.Expr, params: Optional[dict] = None) -> bool:
         """Whether *node* is a number, by its own shape: a number written, arithmetic text has no meaning for (``-``,
-        ``/``, ``//``, ``**``; a sign), a name mypy types int / float, or a name every binding of which binds a number
-        written -- read without a choice, so a ``+`` with it is a sum, not text (str + int raises)."""
+        ``/``, ``//``, ``**``; a sign), a name mypy types int / float, a name every binding of which binds a number
+        written -- read without a choice, so a ``+`` with it is a sum, not text (str + int raises) -- or a parameter
+        read only through its own binding that the context (*params*) hands a number (a default the call omits
+        included: R2, h_callee_number)."""
         if _numeric(node):
             return True
         if isinstance(node, E.BinOp) and node.op in ("Sub", "Div", "FloorDiv", "Pow"):
             return True
         if isinstance(node, E.UnaryOp) and node.op in ("USub", "UAdd"):
-            return self.numeric(node.operand)
+            return self.numeric(node.operand, params)
         if not isinstance(node, E.Name):
             return False
         types = self.hooks.name_types(node.span) if node.span is not None else None
@@ -321,6 +324,11 @@ class _Reader:
         bindings = list(node.bindings)
         if not bindings:
             return False
+        value_of = self.view.value_of  # type: ignore[attr-defined]
+        only_handed = all(getattr(value_of(one), "kind", None) == "parameter" for one in bindings)
+        if params and node.id in params and only_handed:
+            handed, its = params[node.id]
+            return self.numeric(handed, its)
         for binding in bindings:
             value = self.view.value_of(binding)  # type: ignore[attr-defined]
             got = self.view.constant_value(value) if isinstance(value, Span) else None  # type: ignore[attr-defined]
@@ -559,7 +567,7 @@ class _Reader:
         for index, item in enumerate(items):
             texts: dict[str, T.SqlTemplate] = {}
             for ender in enders:
-                for one in _passes(self, ender, (id(loop), name), depth, params, {id(loop): item}):
+                for one in _passes(self, ender, (id(loop), name), depth, params, {id(loop): item}, loop):
                     texts.setdefault(T.reading(one).text, one)
             if not texts:
                 continue
@@ -608,7 +616,7 @@ class _Reader:
                                    and self.within(loop, one.stmt)], first)  # fmt: skip
         alternatives: dict[str, tuple] = {}
         for ender in enders:
-            for one in _passes(self, ender, (id(loop), name), depth, params):
+            for one in _passes(self, ender, (id(loop), name), depth, params, loop=loop):
                 alternatives.setdefault(T.reading(one).text, one.parts)
         appends = [node for node in ast.walk(loop) if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name)
                    and node.target.id == name]  # fmt: skip
@@ -645,7 +653,7 @@ class _Reader:
         enders = self.last_writes(enders, first)  # a += another always follows ends no pass
         alternatives: dict[str, tuple] = {}
         for ender in enders:
-            for one in _passes(self, ender, (id(loop), name), depth, params):
+            for one in _passes(self, ender, (id(loop), name), depth, params, loop=loop):
                 text = T.reading(one).text
                 if text and text not in alternatives:
                     alternatives[text] = one.parts
@@ -915,6 +923,10 @@ class _Reader:
         loop = next(iter(loops.values()), None) if len(loops) == 1 else None
         if loop is None:
             return None
+        every = list(calls)  # what a pass may append, by the code's shape (may_append_nothing reads it)
+        calls = [call for call in calls if not self.ruled_out_in_pass(call, params, loop)]
+        if not calls:
+            return T.SqlTemplate(())  # every append ruled out in this context (R2): the list stays empty
         joiner = separator.parts[0].text  # type: ignore[union-attr]
         loop_at = self.view._span(loop)  # type: ignore[attr-defined]
         items = self.known_items(loop)
@@ -929,11 +941,26 @@ class _Reader:
                     out.append(T.SqlTemplate((replace(separator.parts[0]),)))
                 out.append(found[0] if len(found) == 1 else self.choose(("item", id(loop), index, depth, id(params)), found))
             return T.joined(*out)
-        if self.may_append_nothing(loop, calls) and not self.choose(("appends", id(loop), depth, id(params)), (True, False)):
+        if self.may_append_nothing(loop, every) and not self.choose(("appends", id(loop), depth, id(params)),
+                                                                    (True, False)):  # fmt: skip
             return T.SqlTemplate(())  # passes that each appended nothing: the empty list joined (drawn)
         found = _texts_of(self, arguments, depth, params, {})
         kept = () if len(found) > MAX_TEMPLATES else tuple(one.parts for one in found)
         return T.SqlTemplate((T.Repeat(kept, listed=True, joiner=joiner, via=self.carriers(loop_at)),))
+
+    def ruled_out_in_pass(self, call: ast.AST, params: dict, loop: ast.AST) -> bool:
+        """Whether the guards of *call* (an append inside *loop*) cannot hold in this call context, a pass read as
+        _pass_cut reads one (R2): the context's def and handed constants, defaults included; every name bound inside
+        the loop unknown; three-valued per atom (3.2b)."""
+        pruner: Optional[_Pruner] = self.shared.get(_PRUNER)
+        if pruner is None or not PRUNE:
+            return False
+        stmt = self.view.statement_of(self.view._span(call))  # type: ignore[attr-defined]
+        context = self.contexts.get(id(params))
+        def_, handed = (context[0], context[1]) if context is not None else (self.hooks.run, {})
+        in_pass: _Pruner = copy.copy(pruner)
+        in_pass.unknown_in = loop
+        return in_pass._context_infeasible(self, PRUNE, [(stmt, ())], [], None, handed, def_)
 
     def mutated(self, binding: Binding) -> bool:
         """Whether a read *binding* reaches is changed in place: the receiver of an append / extend / insert /
@@ -1169,6 +1196,14 @@ def _positive(x: E.Expr, value: bool) -> tuple[E.Expr, bool]:
     return x, value
 
 
+def _bound_in(view: Any, binding: Binding, loop: ast.AST) -> bool:
+    """Whether *binding* sits in *loop*: its target (the loop statement itself) or a binding in its body, nested
+    blocks included (R329 1: an assignment, an augmented / annotated one, a for / with target, a walrus, an except
+    name)."""
+    node = view._stmt(binding.stmt)
+    return node is loop or _within(node, loop.body)  # type: ignore[attr-defined]
+
+
 def _compound(x: E.Expr) -> bool:
     """Whether *x*, under any number of `not`, is an `and` / `or`: a test judged over the chain's atoms (R4)."""
     while isinstance(x, E.UnaryOp) and x.op == "Not":
@@ -1328,7 +1363,7 @@ def _texts_of(outer: "_Reader", spans: list, depth: int, params: dict, targets: 
 
 
 def _passes(outer: "_Reader", ender: Binding, pass_of: tuple, depth: int, params: dict,
-            targets: Optional[dict] = None) -> list[T.SqlTemplate]:
+            targets: Optional[dict] = None, loop: Optional[ast.AST] = None) -> list[T.SqlTemplate]:
     """Every text one pass appends ending at *ender*: a reader of its own, walked over its choices as renderings walks
     a call's, reading from the pass's empty start.  Read once per renderings call: the same in every run."""
     items = tuple(sorted((loop, getattr(item, "span", None) or id(item)) for loop, item in (targets or {}).items()))
@@ -1342,14 +1377,32 @@ def _passes(outer: "_Reader", ender: Binding, pass_of: tuple, depth: int, params
         reader = _Reader(outer.view, outer.hooks, outer.hops, plan=plan, pass_of=pass_of, targets=dict(targets or {}),
                          shared=outer.shared, paths=dict(outer.paths))  # fmt: skip
         try:
-            out.append(reader.bound(ender, depth, params))
+            got = reader.bound(ender, depth, params)
         except Several:
             break
-        for at in range(len(reader.taken) - 1, len(plan) - 1, -1):
-            for other in range(reader.options[at] - 1, 0, -1):
-                pending.append([*reader.taken[:at], other])
+        cut = _pass_cut(outer, reader, plan, params, loop)
+        _push(pending, reader, plan, cut)
+        if cut is None:
+            out.append(got)
     outer.shared[key] = tuple(out)
     return out
+
+
+def _pass_cut(outer: "_Reader", reader: "_Reader", plan: list, params: dict, loop: Optional[ast.AST]) -> Optional[int]:
+    """3.2b on one pass way (R2; spec 7.6 v0.43.2): the pass reader's chain judged in the pass's call context -- its
+    def and the constants the call hands it, defaults included (the outer reader's context, copied) -- with every
+    name bound inside *loop* unknown (a pass's value differs from pass to pass).  The context's return is not one of
+    the chain's places: the passes are read once for every chain of the context, whichever return it takes."""
+    pruner: Optional[_Pruner] = outer.shared.get(_PRUNER)
+    if pruner is None or loop is None:
+        return None
+    context = outer.contexts.get(id(params))
+    if context is not None:
+        def_, constants, _returned_at, handed, _at = context
+        reader.contexts.setdefault(id(params), (def_, constants, None, handed, 0))
+    in_pass = copy.copy(pruner)
+    in_pass.unknown_in = loop
+    return _cut(in_pass, reader, plan, id(params))
 
 
 def _always(block: list, appends: set) -> bool:
@@ -1438,6 +1491,8 @@ def _cut_start(template: T.SqlTemplate, k: int) -> Optional[T.SqlTemplate]:
 #: bindings a chain skips, (c) the call's own reach conditions (early exits above it).  A measure narrows it to see
 #: each rule's effect; the reader's default is all three.
 PRUNE: frozenset = frozenset({"a", "b", "c"})
+#: The key under which renderings' shared store holds the call's _Pruner (a pass's ways are cut with it, R2).
+_PRUNER = "pruner"
 #: Which Name atoms keep one key across two tests (R294 / R295): "full" -- an identity test against None / True /
 #: False / Ellipsis, or names whose types are all immutable builtins; "mutable" -- the same but a name with no type
 #: kept (a measure of the type coverage's own cost); "off" -- every name (a measure of the whole rule's cost).
@@ -1452,8 +1507,11 @@ class _ChainEnv(Env):
     reach a read along the arms the chain has fixed (values_along, as Handed's rule reads them)."""
 
     def __init__(self, view: Any, arms: Sequence[ArmKey], handed: Optional[dict] = None,
-                 def_: Optional[DefKey] = None, took: Optional[dict] = None) -> None:  # fmt: skip
+                 def_: Optional[DefKey] = None, took: Optional[dict] = None,
+                 unknown_in: Optional[ast.AST] = None) -> None:  # fmt: skip
         self.view = view
+        #: A loop whose pass is judged (R2): every binding inside it is unknown, its value differing from pass to pass.
+        self.unknown_in = unknown_in
         self.arms = list(arms)
         #: A callee context's parameters, by name: the constants the call hands them (R299 1), and its def.
         self.handed = handed or {}
@@ -1471,6 +1529,8 @@ class _ChainEnv(Env):
         return other
 
     def value(self, key: Binding) -> object:
+        if self.unknown_in is not None and _bound_in(self.view, key, self.unknown_in):
+            return NOT_KNOWN
         if key in self.took and any(key == one for one in self.pins.values()):
             return Known(self.took[key], "an item the chain took")  # its own pass only: a test pinned to it
         try:
@@ -1580,6 +1640,8 @@ class _Pruner:
         self.name_types = name_types
         #: Why a literal was left keyless, counted over this call's chains (the measures read it).
         self.keyless: dict[str, int] = {}
+        #: Set on a copy judging one pass of a loop (R2): the names bound inside it are unknown (_ChainEnv).
+        self.unknown_in: Optional[ast.AST] = None
 
     def keyed(self, x: E.Expr) -> Optional[str]:
         """None where the test *x* is made of keyed atoms only, else why not: "a state atom" (an Attribute, a
@@ -1801,7 +1863,7 @@ class _Pruner:
                 if not _compound(written):
                     atoms[E.atom_key(expr)] = held
         env = _ChainEnv(self.view, [arm for _t, _v, arm, _k in literals if arm is not None], handed, def_,
-                        values.took if values is not None else None)  # fmt: skip
+                        values.took if values is not None else None, self.unknown_in)  # fmt: skip
         for (test, value, _arm, _keyed), origin in zip(literals, origins, strict=True):
             pins = self._pins(test, origin, values.reads) if values is not None and origin is not None else {}
             written = self.view.expr_of(test)
@@ -1913,7 +1975,7 @@ def renderings(
     notes: dict[str, None] = {}
     pending: list[list[int]] = [[]]
     runs = 0
-    shared: dict = {}  # what every run reads alike (a pass's texts), read once
+    shared: dict = {_PRUNER: pruner}  # what every run reads alike (a pass's texts), read once; the call's pruner
     while pending:
         plan = pending.pop()
         reader = _Reader(view, hooks, hops, plan=plan, shared=shared)
@@ -1995,7 +2057,7 @@ def cover(view: object, text: Span, hooks: Hooks, *, hops: int = RETURN_HOPS, ca
     reach: dict[tuple, list] = {}  # each choice's key -> the choices a run made before it met it
     found: dict[str, T.SqlTemplate] = {}
     notes: dict[str, None] = {}
-    shared: dict = {}
+    shared: dict = {_PRUNER: pruner}  # the call's pruner, for a pass's ways (R2)
     runs = 0
 
     def run(plan: list, forced: Optional[tuple]) -> tuple[_Reader, T.SqlTemplate, dict]:
