@@ -1448,3 +1448,60 @@ def test_an_exit_whose_every_way_skips_the_call_rules_out_its_test(shape: str) -
     # a raise before the return leaves the try with the call; the continue skips the call, and `x is None` (no name
     # the loop binds) takes the same arm in every pass: the call never runs with x None (R305 1)
     assert _texts(got) == ["SELECT 1"]
+
+
+def _cover(source: str, types: Optional[dict] = None):
+    view = _view(source)
+    hooks = Hooks(DefKey(M, "f"), name_types=_typed(view, types)) if types else Hooks(DefKey(M, "f"))
+    return rendering_module.cover(view, _executed(view), hooks)
+
+
+def test_the_cover_draws_each_independent_branch_taken_and_not_in_some_text() -> None:
+    ifs = "".join(f"\n            if a{n}:\n                sql += \" AND c{n}=1\"" for n in range(1, 11))
+    got = _cover(
+        f"""\
+        def f(cur, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10):
+            sql = "SELECT 1 FROM t WHERE x=1"{ifs}
+            cur.execute(sql)
+        """
+    )
+    texts = [T.reading(one).text for one in got.templates]
+    # past set-bound (1,024 chains), a covering read: each term appended in some text and missing from some other,
+    # every (choice, option) pair found, none cut; never complete (b1c)
+    assert not got.complete and got.why[0] == rendering_module.COVER and len(texts) <= rendering_module.COVER_CAP
+    for n in range(1, 11):
+        assert any(f" AND c{n}=1" in one for one in texts) and any(f" AND c{n}=1" not in one for one in texts)
+    assert got.covered > 0 and got.not_found == 0 and got.cut == 0
+
+
+def test_the_cover_finds_a_branch_feasible_only_beside_a_later_option_elsewhere() -> None:
+    got = _cover(
+        """\
+        def f(cur, a, b):
+            sql = "SELECT 1"
+            if a:
+                x = 1
+            else:
+                x = 2
+            if x == 2 and b:
+                sql += " AND y"
+            cur.execute(f"{sql} LIMIT {x}")
+        """,
+        {"x": ("builtins.int",)},
+    )
+    texts = sorted(T.reading(one).text for one in got.templates)
+    # " AND y" holds only with x = 2: the greedy pass pairs it with x = 1 and loses it, the targeted search finds it
+    # beside x = 2 (R309 3); no text joins it with x = 1
+    assert "SELECT 1 AND y LIMIT 2" in texts and "SELECT 1 AND y LIMIT 1" not in texts
+    assert any(one.endswith("LIMIT 1") for one in texts) and got.not_found == 0
+
+
+def test_a_cover_key_names_a_loop_counter_its_passes_left_at_zero_as_no_pass() -> None:
+    reader = rendering_module._Reader(None, Hooks(DefKey(M, "f")))
+    span = Span(M, 3, 4, 3, 9)
+    # a run that took a pass of loop 11 and came back holds it at 0 in its raw keys, one that did not lacks it: the
+    # cover's key is one for both (else a pair splits in two, one half met only where no chain is kept)
+    assert reader.stable(("augmented", "ret", span, 0, 7, ((11, 0), (13, 1)))) == reader.stable(
+        ("augmented", "ret", span, 0, 7, ((13, 1),))
+    )
+    assert reader.stable(("augmented", "ret", span, 0, 7, ((11, 0),)))[-1] == ()

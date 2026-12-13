@@ -55,6 +55,14 @@ EVERY_CAP = 512
 SET_BOUND = "set-bound"
 #: Beside SET_BOUND where the chains walked passed 8 x the bound, not the texts (R300 1: counted apart).
 RUNS_BOUND = "set-bound by the chains walked"
+#: How many texts the cover past set-bound draws per call at most (today's sqleval.COVER_CAP).
+COVER_CAP = 64
+#: How many chains the cover walks for one (choice, option) pair the greedy pass left, at most (R309 1, R310 1): a
+#: pair not found within it is counted per site, apart from those COVER_CAP cuts (spec v0.43.1) -- 512 would keep a
+#: helper called three times (1716's shape) whole, at five times the cost at 1716.
+COVER_SEARCH = 64
+#: Why a cover answers: some texts, each (choice, option) a feasible chain was found taking in at least one (b1c).
+COVER = "cover"
 ASSUMED = "assumed: "
 #: One of the options a choice point offers.
 _O = TypeVar("_O")
@@ -152,6 +160,15 @@ class _Reader:
     shared: dict = field(default_factory=dict)
     #: Per parameters' dict (by id), the calls that handed it, from the run's own function down.
     paths: dict = field(default_factory=dict)
+    #: The cover (b1c): the pairs to prefer -- each choice past the plan takes its first option not yet covered nor
+    #: lost; and a (choice, option) pair forced wherever its choice is met (the targeted search, R309 1).
+    cover_state: Optional["_CoverState"] = None
+    forced: Optional[tuple] = None
+    #: The id of the run's own parameters' dict (the top context), so a choice's key can name its context stably.
+    top_id: Optional[int] = None
+    #: Each choice met, as (its key with the context named by the calls that handed it, the option taken, how many):
+    #: what the cover counts across runs.
+    stable_picks: list = field(default_factory=list)
 
     # --- choosing: one chain per run, the driver walks every run (renderings) ---
 
@@ -162,12 +179,32 @@ class _Reader:
             remembered: int = self.memo[key]
             return options[remembered]
         at = len(self.taken)
-        picked = self.plan[at] if at < len(self.plan) else 0
+        stable = self.stable(key) if self.cover_state is not None or self.forced is not None else None
+        walked = len(options)
+        picked: int
+        if self.forced is not None and stable == self.forced[0] and self.forced[1] < len(options):
+            picked, walked = self.forced[1], 1  # the pair searched for: no other option of it walked
+        elif at < len(self.plan):
+            picked = self.plan[at]
+        elif self.cover_state is not None:
+            picked = next((i for i in range(len(options)) if self.cover_state.wants((stable, i))), 0)
+        else:
+            picked = 0
+        if stable is not None:
+            self.stable_picks.append((stable, picked, len(options)))
         self.taken.append(picked)
-        self.options.append(len(options))
+        self.options.append(walked)
         self.memo[key] = picked
         self.picks.append((key, options[picked], tuple(options)))
         return options[picked]
+
+    def stable(self, key: tuple) -> tuple:
+        """*key* with each call context's id (a parameters' dict) named by the calls that handed it -- the top one by
+        () -- and its passes without a loop back at 0 (pass_now's rule: a counter its passes left at 0 is no pass;
+        the raw key holds it or not by the run's history), so one choice has one key in every run."""
+        return tuple((self.paths[one] if one in self.paths else () if one == self.top_id else one)
+                     if isinstance(one, int) and not isinstance(one, bool) else
+                     tuple(pair for pair in one if pair[1]) if _passes_items(one) else one for one in key)  # fmt: skip
 
     def pass_now(self) -> tuple:
         """The passes on the path, a loop at its own pass left out: one pass's identity (3.2b within a pass)."""
@@ -1770,6 +1807,30 @@ class _Pruner:
         return below or None
 
 
+def _cut(pruner: "_Pruner", reader: _Reader, plan: list, top: int) -> Optional[int]:
+    """The first of the chain's prefixes whose constraints cannot all hold (3.2b): no execution realizes a chain
+    sharing it, so the chain is dropped and no other option past it is walked.  The prefixes *plan* holds held on the
+    run that pushed it."""
+    if not (reader.picks and PRUNE):
+        return None
+    return next((made for made in range(len(plan), len(reader.taken) + 1)
+                 if pruner.infeasible(reader, PRUNE, top, upto=made)), None)  # fmt: skip
+
+
+def _passes_items(part: object) -> bool:
+    """Whether a key's *part* is a passes tuple (chosen_write's: (loop id, passes back) pairs)."""
+    return (isinstance(part, tuple) and bool(part)
+            and all(isinstance(one, tuple) and len(one) == 2 and all(type(x) is int for x in one) for one in part))
+
+
+def _push(pending: list, reader: _Reader, plan: list, cut: Optional[int]) -> None:
+    """The run's choices past *plan*, up to *cut*: their other options, depth first."""
+    walked = len(reader.taken) if cut is None else cut
+    for at in range(walked - 1, len(plan) - 1, -1):
+        for other in range(reader.options[at] - 1, 0, -1):
+            pending.append([*reader.taken[:at], other])
+
+
 def renderings(
     view: object, text: Span, hooks: Hooks, *, hops: int = RETURN_HOPS, bound: int = EVERY_CAP
 ) -> Rendered:
@@ -1801,17 +1862,8 @@ def renderings(
         runs += 1
         if runs > bound * 8:  # every chain walked counts, a dropped one too
             return Rendered((), False, (SET_BOUND, RUNS_BOUND))
-        # the first of the chain's prefixes whose constraints cannot all hold (3.2b): no execution realizes a chain
-        # sharing it, so this chain is dropped and no other option past it is walked.  The prefixes the plan holds
-        # held on the run that pushed it.
-        cut: Optional[int] = None
-        if reader.picks and PRUNE:
-            cut = next((made for made in range(len(plan), len(reader.taken) + 1)
-                        if pruner.infeasible(reader, PRUNE, id(top), upto=made)), None)  # fmt: skip
-        walked = len(reader.taken) if cut is None else cut
-        for at in range(walked - 1, len(plan) - 1, -1):  # the choices past the plan, up to the cut: their other options
-            for other in range(reader.options[at] - 1, 0, -1):
-                pending.append([*reader.taken[:at], other])
+        cut = _cut(pruner, reader, plan, id(top))
+        _push(pending, reader, plan, cut)
         notes.update(dict.fromkeys(reader.noted))  # a dropped chain's notes too: an assumption that decided it
         if cut is not None:
             continue
@@ -1829,6 +1881,120 @@ def renderings(
         if len(found) > bound:
             return Rendered((), False, (SET_BOUND,))
     return Rendered(tuple(found.values()), True, tuple(notes), tuple(one for text, one in zero.items() if text not in found))
+
+
+@dataclass
+class _CoverState:
+    """What the cover's runs have found: the (choice, option) pairs a kept chain took, and those a greedy run took
+    and lost (the run dropped) -- left for the targeted search."""
+
+    covered: set = field(default_factory=set)
+    lost: set = field(default_factory=set)
+
+    def wants(self, pair: tuple) -> bool:
+        return pair not in self.covered and pair not in self.lost
+
+
+@dataclass(frozen=True)
+class Covered:
+    """What :func:`cover` answers past set-bound: some texts, never every one (``complete`` False), each (choice,
+    option) pair a feasible chain was found taking drawn in at least one; and the pairs counted three ways (R309 1):
+    covered, not found within COVER_SEARCH chains (which says nothing of their feasibility), cut by the cap."""
+
+    templates: tuple[T.SqlTemplate, ...]
+    why: tuple[str, ...]
+    covered: int = 0
+    not_found: int = 0
+    cut: int = 0
+    complete: bool = False
+
+
+def cover(view: object, text: Span, hooks: Hooks, *, hops: int = RETURN_HOPS, cap: int = COVER_CAP,
+          search: int = COVER_SEARCH, bound: int = EVERY_CAP) -> Covered:  # fmt: skip
+    """The covering read past set-bound (design 3.3, b1c; today's sqleval.cover): texts in which every (choice,
+    option) pair a feasible chain takes shows up at least once, not every combination, at most *cap* -- drawn only
+    from chains the same pruning keeps.  A greedy pass first: each choice takes its first option not yet covered
+    nor lost, a kept chain covering what it took, a dropped one losing what it took new.  Then, for each pair still
+    open, a targeted search: the pair forced wherever its choice is met, the other choices walked depth first with
+    the same pruning, up to *search* chains -- first from the choices a run made up to where it met that choice
+    (a chain known to reach it), then from the start.  Pairs are known as the runs meet their choices, in the order
+    met."""
+    expr = view.expr_of(text)  # type: ignore[attr-defined]
+    try:
+        call: Optional[StmtKey] = view.statement_of(text)  # type: ignore[attr-defined]
+    except ViewError:
+        call = None
+    pruner = _Pruner(view, hooks.run, call, hooks.name_types)
+    state = _CoverState()
+    met: dict[tuple, int] = {}  # each choice's key -> how many options, in the order met
+    reach: dict[tuple, list] = {}  # each choice's key -> the choices a run made before it met it
+    found: dict[str, T.SqlTemplate] = {}
+    notes: dict[str, None] = {}
+    shared: dict = {}
+    runs = 0
+
+    def run(plan: list, forced: Optional[tuple]) -> tuple[_Reader, T.SqlTemplate, dict]:
+        top: dict = {}
+        reader = _Reader(view, hooks, hops, plan=plan, shared=shared, cover_state=None if forced else state,
+                         forced=forced, top_id=id(top))  # fmt: skip
+        template = reader.text(expr, 0, top)
+        for at, (key, _picked, n) in enumerate(reader.stable_picks):  # one per choice met: taken's own order
+            met.setdefault(key, n)
+            reach.setdefault(key, list(reader.taken[:at]))
+        notes.update(dict.fromkeys(reader.noted))
+        return reader, template, top
+
+    def take(reader: _Reader, template: T.SqlTemplate) -> None:
+        state.covered.update((key, picked) for key, picked, _n in reader.stable_picks)
+        if len(found) < cap:
+            found.setdefault(T.reading(template).text, template)
+
+    try:
+        while len(found) < cap and runs < bound * 8:  # the greedy pass, while a run finds or loses a pair
+            before = (len(state.covered), len(state.lost))
+            reader, template, top = run([], None)
+            runs += 1
+            new = [(key, picked) for key, picked, _n in reader.stable_picks if (key, picked) not in state.covered]
+            if _cut(pruner, reader, [], id(top)) is None and not reader.zero_pass:
+                take(reader, template)
+            else:
+                state.lost.update(new)
+            if (len(state.covered), len(state.lost)) == before:
+                break
+        not_found = cut = 0
+        done: set = set()
+        while True:  # the targeted search, each pair still open, in the order its choice was met
+            open_ = [(key, option) for key, n in met.items() for option in range(n)
+                     if (key, option) not in state.covered and (key, option) not in done]
+            if not open_:
+                break
+            for pair in open_:
+                done.add(pair)
+                if pair in state.covered:
+                    continue
+                if len(found) >= cap:
+                    cut += 1
+                    continue
+                pending: list[list[int]] = [[], reach[pair[0]]] if reach.get(pair[0]) else [[]]
+                tries = 0
+                hit = False
+                while pending and tries < search:
+                    plan = pending.pop()
+                    reader, template, top = run(plan, pair)
+                    tries += 1
+                    dropped = _cut(pruner, reader, plan, id(top))
+                    _push(pending, reader, plan, dropped)
+                    if dropped is None and not reader.zero_pass and any(
+                            (key, picked) == pair for key, picked, _n in reader.stable_picks):  # fmt: skip
+                        take(reader, template)
+                        hit = True
+                        break
+                if not hit:
+                    not_found += 1
+    except Several as several:
+        return Covered((), (f"several: {several.args[0]}", f"several kind: {several.kind}"))
+    covered = sum(1 for key, n in met.items() for option in range(n) if (key, option) in state.covered)
+    return Covered(tuple(found.values()), (COVER, *notes), covered, not_found, cut)
 
 
 Result = Union[Rendered]
