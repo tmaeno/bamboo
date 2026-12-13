@@ -29,6 +29,7 @@ from bamboo.codemap.core.evaluator.domains import UNKNOWN
 from bamboo.codemap.core.evaluator.run import NOT_KNOWN, Env, Known, truth
 from bamboo.codemap.core.flowview import UNSET, Returned, ViewError
 from bamboo.codemap.core.keys import ArmKey, Binding, DefKey, SiteKey, Span, StmtKey
+from bamboo.codemap.core.reaching import swallowing_item
 
 #: How deep a callee's returned text is read (today's sqleval.RETURN_HOPS).
 RETURN_HOPS = 3
@@ -2208,13 +2209,14 @@ class _Pruner:
         return False
 
     def _cut_away_from(self, node: ast.AST, read: ast.AST) -> bool:
-        """Whether *node* sits in a try body or a with body that does not also hold *read*: there an exception (caught
-        by a handler, or suppressed by the manager) may cut the way before *node* and the read still run after the
-        statement.  Where the same body holds the read, a cut leaves the body and the read with it (3.2b (b))."""
+        """Whether *node* sits in a try body, or the body of a with whose manager may swallow (reaching's
+        swallowing_item, the one predicate), that does not also hold *read*: there an exception (caught by a handler,
+        or suppressed by the manager) may cut the way before *node* and the read still run after the statement.
+        Where the same body holds the read, a cut leaves the body and the read with it (3.2b (b))."""
         child, current = node, getattr(node, "parent", None)
         while current is not None and not isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
                                                                 ast.Module, ast.ClassDef)):  # fmt: skip
-            if isinstance(current, (ast.Try, ast.With, ast.AsyncWith)) and child in current.body:
+            if _catching(current) and child in current.body:  # type: ignore[attr-defined]
                 if not _within(read, current.body):
                     return True
             child, current = current, getattr(current, "parent", None)
@@ -2237,7 +2239,18 @@ class _Pruner:
         last = arm[-1]
         if isinstance(last, ast.Return):
             return True
-        return isinstance(last, ast.Raise) and not self._in_loop_or_guarded_body(last, (ast.Try, ast.With, ast.AsyncWith))
+        return isinstance(last, ast.Raise) and not self._in_catching(last)
+
+    def _in_catching(self, node: ast.AST) -> bool:
+        """Whether *node* sits in a try, or a with whose manager may swallow (reaching's swallowing_item): a raise
+        there may not leave the function."""
+        current = getattr(node, "parent", None)
+        while current is not None and not isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                                                                ast.Module, ast.ClassDef)):  # fmt: skip
+            if _catching(current):
+                return True
+            current = getattr(current, "parent", None)
+        return False
 
     def literals(self, stmt: StmtKey, rules: frozenset, exit_at: Optional[StmtKey] = None) -> list:
         """*stmt*'s guards as (test, value it runs on, the arm it fixes or None, keyed across tests), the usable ones
@@ -2520,6 +2533,14 @@ class _Pruner:
         return (below, position) if below else None
 
 
+def _catching(node: ast.AST) -> bool:
+    """A ``try``, or a ``with`` whose manager may swallow (core reaching's swallowing_item: the one predicate R313 4
+    asks both to read) -- where a raise in the body may not leave the statement."""
+    if isinstance(node, ast.Try):
+        return True
+    return isinstance(node, (ast.With, ast.AsyncWith)) and swallowing_item(node) is not None
+
+
 def _cut(pruner: "_Pruner", reader: _Reader, plan: list, top: int) -> Optional[int]:
     """The first of the chain's prefixes whose constraints cannot all hold (3.2b): no execution realizes a chain
     sharing it, so the chain is dropped and no other option past it is walked.  The prefixes *plan* holds held on the
@@ -2628,12 +2649,12 @@ def cover(view: object, text: Span, hooks: Hooks, *, hops: int = RETURN_HOPS, ca
           search: int = COVER_SEARCH, bound: int = EVERY_CAP) -> Covered:  # fmt: skip
     """The covering read past set-bound (design 3.3, b1c; today's sqleval.cover): texts in which each (choice,
     option) pair the bounded search finds a kept chain taking shows up at least once, the others counted (Covered;
-    spec v0.43.1) -- not every combination, at most *cap*, drawn only from chains the same pruning keeps.  A greedy pass first: each choice takes its first option not yet covered
-    nor lost, a kept chain covering what it took, a dropped one losing what it took new.  Then, for each pair still
-    open, a targeted search: the pair forced wherever its choice is met, the other choices walked depth first with
-    the same pruning, up to *search* chains -- first from the choices a run made up to where it met that choice
-    (a chain known to reach it), then from the start.  Pairs are known as the runs meet their choices, in the order
-    met."""
+    spec v0.43.1) -- not every combination, at most *cap*, drawn only from chains the same pruning keeps.  A greedy
+    pass first: each choice takes its first option not yet covered nor lost, a kept chain covering what it took, a
+    dropped one losing what it took new.  Then, for each pair still open, a targeted search: the pair forced
+    wherever its choice is met, the other choices walked depth first with the same pruning, up to *search* chains --
+    first from the choices a run made up to where it met that choice (a chain known to reach it), then from the
+    start.  Pairs are known as the runs meet their choices, in the order met."""
     expr = view.expr_of(text)  # type: ignore[attr-defined]
     try:
         call: Optional[StmtKey] = view.statement_of(text)  # type: ignore[attr-defined]

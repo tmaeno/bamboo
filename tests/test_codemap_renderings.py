@@ -495,7 +495,6 @@ def test_an_augmented_add_in_a_try_body_whose_handler_reaches_the_read_is_two_ch
     assert _texts(got) == ["SELECT a FROM t", "SELECT a FROM t{}"]  # "SELECT a FROM t" runs when g raises
 
 
-@pytest.mark.xfail(strict=True, reason="core reaching does not take a suppressing with's exit (R287 2): switch (1)")
 def test_a_with_whose_manager_suppresses_lets_the_earlier_binding_reach_the_read() -> None:
     _, got = _read(
         """\
@@ -2131,3 +2130,28 @@ def test_a_cut_end_reads_first_too() -> None:
     # a one-pass run ends with `first`'s alternative: where that lacks the tail, the cut is no text any run gives
     lacking = T.SqlTemplate((T.Literal("IN (", None), T.Repeat(later, first=((hole,),))))
     assert rendering_module._cut_end(lacking, 1) is None
+
+
+def test_statement_records_read_the_cover_where_the_renderings_are_set_bound() -> None:
+    from bamboo.codemap.panda import renderedtexts
+
+    class Reader(renderedtexts.TextsReader):
+        def __init__(self, answer: tuple) -> None:  # the readings stubbed: only records_texts' choice is read
+            self.answer = answer
+
+        def texts_at(self, func, call, module):  # type: ignore[no-untyped-def]
+            return self.answer
+
+        def cover_at(self, func, call, module):  # type: ignore[no-untyped-def]
+            return ["covering 1", "covering 2"], False, (rendering_module.COVER,)
+
+    drawn = Reader((["one", "two"], True, ()))
+    capped = Reader(([], False, (rendering_module.SET_BOUND,)))
+    other = Reader(([], False, ("a runner call with no text argument",)))
+    # switch (1): texts_at's texts where they are every one; past set-bound the cover's, never complete; any other
+    # incomplete answer as it is, labelled apart -- no cover (R314 3)
+    assert drawn.records_texts(None, None, None) == (["one", "two"], True, "rendered")  # type: ignore[arg-type]
+    assert capped.records_texts(None, None, None) == (  # type: ignore[arg-type]
+        ["covering 1", "covering 2"], False, "rendered covering"
+    )
+    assert other.records_texts(None, None, None) == ([], False, "rendered incomplete")  # type: ignore[arg-type]

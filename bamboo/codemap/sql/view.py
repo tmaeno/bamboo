@@ -171,9 +171,11 @@ def keys_changed(
       there, so v0.29's premise (i) is not needed for it.
     - A DB-API runner (*runners*, by name) changes the output binds its statements' ``RETURNING ... INTO`` names
       (:func:`sqltext.returning_into`, over every statement *statements_at* says the call runs), whatever the
-      database.  It must run no corpus code: every way of its CallSite closed, with no target; a corpus class's own
-      ``execute`` is corpus code.  v0.29's premise (ii) -- the runner changes no other key -- is an assumption (the
-      auditor's Q324: PanDA's WrappedCursor.execute writes the INTO binds).
+      database -- or any key where an INSERT / UPDATE / DELETE of them holds a hole where such a clause can sit
+      (:func:`sqltext.into_under_a_hole`; R288's fix (1)).  It must run no corpus code: every way of its CallSite
+      closed, with no target; a corpus class's own ``execute`` is corpus code.  v0.29's premise (ii) -- the runner
+      changes no other key -- is an assumption (the auditor's Q324: PanDA's WrappedCursor.execute writes the INTO
+      binds).
     - Anything else (``querySQL(S)``, the corpus's other functions, a runner whose statements are not all known):
       None, any key.
 
@@ -202,6 +204,8 @@ def keys_changed(
             held = statements_at(site.site)
             if held is None:
                 return None
+            if any(one.op in ("insert", "update", "delete") and sqltext.into_under_a_hole(one.text) for one in held):
+                return None  # a hole where a RETURNING ... INTO can sit: its binds unknown (R288, fix (1))
             return frozenset(key for statement in held for key in sqltext.returning_into(statement.text))
         own = all(
             not one.targets and one.closed is not None and one.closed.rule == "python:no-corpus-dunder"

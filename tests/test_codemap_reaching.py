@@ -751,3 +751,101 @@ def test_a_flow_read_again_is_kept_by_what_it_was_asked_and_only_for_that():
         assert killed == [two]
         answers.append(first)
     assert all(a is not b for a, b in zip(answers[0], answers[1], strict=True))
+
+
+_SUPPRESSING = """\
+import contextlib as c
+from contextlib import suppress as quiet
+
+
+def w1_imported_as(f):
+    x = 1  # w:a
+    with quiet(ValueError):
+        g()
+        x = 2  # w:b
+    use(x)  # r:x a b
+
+
+def w2_module_alias(f):
+    x = 1  # w:a
+    with c.suppress(ValueError):
+        g()
+        x = 2  # w:b
+    use(x)  # r:x a b
+
+
+def w3_no_argument_catches_nothing(f):
+    x = 1  # w:a
+    with quiet():
+        g()
+        x = 2  # w:b
+    use(x)  # r:x b
+
+
+def w4_an_enter_before_the_suppress_is_not_caught(f):
+    x = 1  # w:a
+    with open(f) as h, quiet(OSError):
+        x = 2  # w:b
+    use(x)  # r:x b
+
+
+def w5_an_enter_after_the_suppress_is_caught(f):
+    x = 1  # w:a
+    with quiet(OSError), open(f) as h:
+        x = 2  # w:b
+    use(x)  # r:x a b
+
+
+def w7_a_raise_the_suppress_may_not_catch_goes_outwards_too(f):
+    x = 1  # w:a
+    try:
+        with quiet(ValueError):
+            x = 2  # w:b
+            g()
+    except OSError:
+        use(x)  # r:x a b
+"""
+
+_NOT_IMPORTED = """\
+def w6_spelled_suppress_but_not_contextlibs(f):
+    x = 1  # w:a
+    with suppress(ValueError):
+        g()
+        x = 2  # w:b
+    use(x)  # r:x b
+"""
+
+
+def _reached(source: str) -> list[tuple[str, list[str], list[str]]]:
+    """Per marked read of *source*: (its function, the tags surviving_writes keeps, the tags the shape says reach)."""
+    tree = ast.parse(source)
+    pathcond.attach_parents(tree)
+    lines = source.splitlines()
+    out = []
+    for func in tree.body:
+        if not isinstance(func, ast.FunctionDef):
+            continue
+        tags: dict[int, str] = {}
+        sites = []
+        for at in range(func.lineno, func.end_lineno + 1):
+            marked = re.search(r"\bw:(\w+)", _comment(lines[at - 1]))
+            if marked:
+                site = _starting_at(func, at)
+                tags[id(site)] = marked.group(1)
+                sites.append(site)
+        for at in range(func.lineno, func.end_lineno + 1):
+            read = re.search(r"\br:\w+((?: \w+)+)", _comment(lines[at - 1]))
+            if read:
+                kept = pathcond.surviving_writes(sites, _starting_at(func, at), as_run=True)
+                out.append((func.name, sorted(tags[id(one)] for one in kept), sorted(read.group(1).split())))
+    return out
+
+
+@pytest.mark.parametrize("source", [_SUPPRESSING, _NOT_IMPORTED], ids=["imported", "not imported"])
+def test_a_with_whose_manager_may_swallow_lets_a_raise_go_on_past_it(source):
+    """R287 2 / R313 4: ``contextlib.suppress`` resolved by the module's imports (an alias of the function, of the
+    module), not by its spelling; with no argument it catches nothing; in a multi-item ``with`` the catch holds the
+    body and the __enter__ of the items after the suppress, not those before; and a raise it may not catch goes on
+    to the handlers around it too (R314: the write in its body reaches an outer ``except``)."""
+    for name, kept, truth in _reached(source):
+        assert kept == truth, name

@@ -15,6 +15,7 @@ from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.handed import Handed
 from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span
 from bamboo.codemap.core.view import Callers, Sites
+from bamboo.codemap.panda.renderedtexts import Built
 from bamboo.codemap.panda.sqlruns import (
     BindReader,
     StatementRun,
@@ -25,7 +26,7 @@ from bamboo.codemap.panda.sqlruns import (
     run_statements,
     statement_records,
 )
-from bamboo.codemap.panda.standin_sql import Build, Listed
+from bamboo.codemap.panda.standin_sql import Listed
 from bamboo.codemap.sql import keys as sql_keys
 from tests.codemap_roots import FIXTURE
 
@@ -77,16 +78,20 @@ def test_one_literal_reads_a_text_that_is_one_string_and_nothing_more():
 def test_the_records_name_each_text_once_and_say_how_the_call_was_read():
     view, _text = _view(_LITERALS)
     runs = [(func, call, M) for func, call in _calls(view)]
-    built = Build("SELECT a FROM t WHERE b=1", ((0, 15, None), (15, 25, None)), ())
+    pieces = ((0, 15, "literal", None), (15, 22, "literal", None), (22, 24, "hole", None))
+    built = Built("SELECT a FROM t WHERE {}", pieces, ())
 
     def texts_at(func, call, module):
-        return ([built], True) if call.lineno == 10 else ([], False)
+        return ([built], True, "rendered") if call.lineno == 10 else ([], False, "rendered incomplete")
 
     statements, records, counts = statement_records(view, runs, texts_at, lambda column: None)
-    assert counts == {"literal": 3, "stand-in": 1, "stand-in covering": 1}
+    assert counts == {"literal": 3, "rendered": 1, "rendered covering": 0, "rendered incomplete": 1}
     assert [len(one.statements) for one in records] == [1, 1, 2, 1, 0]
     assert len(statements) == 5
-    assert [one.source for one in records] == ["literal", "literal", "literal", "stand-in", "stand-in covering"]
+    assert [one.source for one in records] == ["literal", "literal", "literal", "rendered", "rendered incomplete"]
+    # a rendered text's stretches keep the kind the rendering gives: its hole is written as a hole (spec v0.43)
+    (rendered,) = [one for one in statements if one.text.endswith("WHERE {}")]
+    assert [piece.kind for piece in rendered.text_spans] == ["literal", "literal", "hole"]
     # Each run reads back from its JSON.
     for one in records:
         back = run_from_json(json.loads(json.dumps(run_json(one))))
@@ -461,7 +466,7 @@ def test_run_statements_names_a_calls_statements_only_where_its_run_is_read_whol
     run = _run(view)
     (key,) = run.statements
     record = _Statement(key)
-    partial = StatementRun(run.site, run.statements, run.via, False, "stand-in covering")
+    partial = StatementRun(run.site, run.statements, run.via, False, "rendered covering")
     assert run_statements([run], {key: record})(run.site) == [record]
     assert run_statements([partial], {key: record})(run.site) is None
     assert run_statements([run], {})(run.site) is None

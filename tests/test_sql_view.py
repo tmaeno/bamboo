@@ -6,6 +6,8 @@ from __future__ import annotations
 import ast
 import textwrap
 
+import pytest
+
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
 from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.flowview import FlowView
@@ -353,6 +355,66 @@ def test_returning_into_names_the_binds_the_runner_writes():
     insert = "INSERT INTO t (a) VALUES (:a) RETURNING PandaID, row_ID INTO :newPandaID, :newRowID"
     assert sqltext.returning_into(insert) == frozenset({":newPandaID", ":newRowID"})
     assert sqltext.returning_into("SELECT a FROM t WHERE b=:b") == frozenset()
+
+
+def test_a_hole_after_the_last_clause_may_hold_a_returning_into():
+    """R288's fix (1): a ``{}`` at parenthesis depth 0 after the start of the last clause keyword is where a
+    ``RETURNING ... INTO`` can sit -- a trailing whole condition, a column-name or bind-name hole in the last clause;
+    a hole before the last clause, or inside parentheses, is not."""
+    from bamboo.codemap.sql import text as sqltext
+
+    assert sqltext.into_under_a_hole("UPDATE {}.JEDI_Datasets SET {}=:{} WHERE vuid=:vuid AND {}")
+    assert sqltext.into_under_a_hole("UPDATE {}.JEDI_Tasks SET {}=:{} WHERE {}=:cr_{} AND status IN (:old___in)")
+    assert not sqltext.into_under_a_hole("INSERT INTO {}.t (a) VALUES (:a) RETURNING a INTO :a")
+    assert not sqltext.into_under_a_hole("UPDATE t SET {}=:x WHERE b=:b")
+    assert not sqltext.into_under_a_hole("INSERT INTO t (a, b) VALUES (:a, {})")
+    assert not sqltext.into_under_a_hole("DELETE FROM t WHERE a IN ({})")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "UPDATE t SET a=':(' WHERE b=:b AND {}",  # a parenthesis inside a quoted literal leaves the depth alone
+        "UPDATE t SET a=:a WHERE {} AND note='FROM x'",  # a keyword inside a quoted literal is no clause
+        "UPDATE t SET a=:a WHERE {}=:set",  # a bind named like a keyword is no clause
+        "UPDATE t SET a=:a WHERE b='{}'",  # a hole inside a quoted literal still counts: its value may close it
+        "UPDATE t SET a=:a WHERE note='x AND {}",  # a hole after a quote left open counts
+    ],
+    ids=["paren in a literal", "keyword in a literal", "bind named like a keyword", "hole in a literal",
+         "hole after an open quote"],
+)
+def test_a_hole_after_the_last_clause_is_read_past_quoted_text_and_binds(text):
+    """R314 1 / R316 1: quoted literals (and quoted identifiers) are skipped for depth and keywords, but a hole in one
+    (or after one left open) still counts; a word right after ``:`` or ``.`` is no keyword -- else a hole after the
+    last clause goes unread."""
+    from bamboo.codemap.sql import text as sqltext
+
+    assert sqltext.into_under_a_hole(text)
+    assert not sqltext.into_under_a_hole(text.replace("{}", "x=:x"))
+
+
+def test_keys_changed_says_any_key_where_a_hole_may_hold_a_returning_into():
+    """R288's fix (1), agreed at R291 (its three shapes, R313 5): a runner whose statement holds a hole where a
+    ``RETURNING ... INTO`` can sit answers None (any key) -- a trailing whole condition, a column / bind-name hole in
+    the last clause; a control with no hole there keeps its INTO binds, and so does a hole inside parentheses (a
+    precision control: ``VALUES ({})``)."""
+    from bamboo.codemap.core.callsites import CallSite, Closed, Outcome
+    from bamboo.codemap.core.keys import DefKey
+
+    driver = Outcome(closed=Closed("premise", "builtin_runs_no_corpus_code", "python:no-corpus-dunder"))
+    runner = {"node": "Attribute", "attr": "execute"}
+    sites = [
+        CallSite(SiteKey(Span(M, line, 0, line, 9), "call"), DefKey(M, "f"), (driver,), runner)
+        for line in (1, 2, 3, 4)
+    ]
+    held = {
+        sites[0].site: _statements("UPDATE {}.JEDI_Datasets SET {}=:{} WHERE vuid=:vuid AND {}"),
+        sites[1].site: _statements("UPDATE {}.JEDI_Tasks SET {}=:{} WHERE {}=:cr_{}"),
+        sites[2].site: _statements("UPDATE {}.t SET a=:a WHERE b=:b RETURNING c INTO :newC"),
+        sites[3].site: _statements("INSERT INTO t (a, b) VALUES (:a, {}) RETURNING a INTO :newA"),
+    }
+    changed = sql_view.keys_changed(sites, held.get)
+    assert [changed(one.site.span) for one in sites] == [None, None, frozenset({":newC"}), frozenset({":newA"})]
 
 
 def test_the_folds_tables_are_the_tables_read_not_a_writes_target():

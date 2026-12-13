@@ -95,6 +95,7 @@ from bamboo.codemap.panda import (
     putprints,
     putwrites,
     readback,
+    renderedtexts,
     rowgates,
     runnable,
     runs,
@@ -650,10 +651,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.defs.extend(callsites.def_json(one) for one in callsites.defs_in_order(index))
             # Each runner call's statements (spec 11.1 Statement) and its run record, on the definitions' index: the
             # 7.5 increment.  A text that is one literal is read through the core views; an assembled one through
-            # the texts stand-in (today's sql.every_rendering), the attribute of a column through SpecAttributor.
+            # the rebuilt renderings (core.evaluator.renderings by panda.renderedtexts; past set-bound, their cover:
+            # 7.6b's switch (1)), the attribute of a column through the stand-in's SpecAttributor.
             stand = standin_sql.SqlStandIns(index, attributor, value_resolver(self._calls), stamped)
+            flow_view = FlowView(index)
+            rendered = renderedtexts.TextsReader(flow_view, view.of(fragment).sites, self._calls.typed.receiver_classes)
             statements, statement_runs, statement_counts = sqlruns.statement_records(
-                FlowView(index), sqlruns.corpus_runs(self._modules, index, sql.executions), stand.texts_at,
+                flow_view, sqlruns.corpus_runs(self._modules, index, sql.executions), rendered.records_texts,
                 stand.attribute_of,
             )  # fmt: skip
             fragment.statements.extend(statement_json(one) for one in statements)

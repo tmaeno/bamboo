@@ -649,16 +649,19 @@ def one_literal(view: FlowView, site: SiteKey, call: ast.Call) -> Optional[list[
 def statement_records(
     view: FlowView,
     runs: Iterable[tuple[ast.AST, ast.Call, Module]],
-    texts_at: Callable[[ast.AST, ast.Call, Module], tuple[list[Any], bool]],
+    texts_at: Callable[[ast.AST, ast.Call, Module], tuple[list[Any], bool, str]],
     subject_of: Callable[[sql_keys.ColumnKey], Any],
 ) -> tuple[list[Statement], list[StatementRun], dict[str, int]]:
-    """Every statement each call of *runs* runs, read off its texts, and each call's run record.  *texts_at* is the
-    texts stand-in; a call whose texts are each one literal is read by :func:`one_literal` instead.  The counts say
-    how many calls went each way (the design's 36 of 751 on pin s, read syntactically)."""
+    """Every statement each call of *runs* runs, read off its texts, and each call's run record.  *texts_at* gives a
+    call's rendered texts (panda.renderedtexts' Built: each stretch ``(start, end, kind, span)``, its kind a literal
+    or a hole as the rendering says), whether they are every one, and the source written for them -- since 7.6b's
+    switch (1) the rebuilt renderings, past set-bound their cover (TextsReader.records_texts); a call whose texts
+    are each one literal is read by :func:`one_literal` instead.  The counts say how many calls went each way (the
+    design's 36 of 751 on pin s, read syntactically)."""
     digests = sql_keys.Digests()
     statements: dict[sql_keys.StatementKey, Statement] = {}
     records: list[StatementRun] = []
-    counts = {"literal": 0, "stand-in": 0, "stand-in covering": 0}
+    counts = {"literal": 0, "rendered": 0, "rendered covering": 0, "rendered incomplete": 0}
     for func, call, module in runs:
         site = SiteKey(span_of(module, call), "call")
         literal = one_literal(view, site, call)
@@ -668,12 +671,10 @@ def statement_records(
             for text, at, written in literal:
                 builds.append((text, (Piece(TextSpan(0, len(sql_keys.normalized(text))), "literal", at),), written))
         else:
-            drawn, complete = texts_at(func, call, module)
-            source = "stand-in" if complete else "stand-in covering"
+            drawn, complete, source = texts_at(func, call, module)
             for one in drawn:
                 pieces = tuple(
-                    Piece(_moved(one.reading, start, end), "literal" if span is not None else "hole", span)
-                    for start, end, span in one.pieces
+                    Piece(_moved(one.reading, start, end), kind, span) for start, end, kind, span in one.pieces
                 )
                 builds.append((one.reading, pieces, one.via))
         counts[source] += 1
@@ -715,7 +716,9 @@ def corpus_runs(
 
 def run_json(run: StatementRun, table: Optional[Any] = None) -> dict[str, Any]:
     """*run* as the dump writes it: the call, its statements, the statements each text passed through, and whether
-    they are every text the call runs (``source``: ``literal``, ``stand-in`` or ``stand-in covering``)."""
+    they are every text the call runs (``source``: ``literal``; ``rendered``, every text; ``rendered covering``,
+    the cover past set-bound; ``rendered incomplete``, any other answer short of every text, no cover -- before
+    7.6b's switch (1) ``stand-in`` / ``stand-in covering``, the texts stand-in's)."""
     from bamboo.codemap.core import keys as core_keys
 
     return {

@@ -1895,11 +1895,15 @@ def with_exits_are_read(fragment: MapFragment) -> GateResult:
     """(i) No context manager of the corpus swallows what its ``with`` body raised.
 
     The premise of the map's flow (:mod:`bamboo.codemap.panda.flow`, :mod:`~bamboo.codemap.core.reaching`): a
-    raise in a ``with`` body goes to the handlers around the ``with``, never on past it.  A manager that swallows
-    -- a ``contextmanager`` handler around its ``yield`` that does not raise again, an ``__exit__`` that may
-    return true, ``contextlib.suppress`` -- opens that way, and a reader asking whether one call can run two
-    statements would rule out one that ran.  None in PanDA when it was written (pin m: ``DBProxyPool.get``'s 420
-    ``with`` statements run a ``try`` / ``finally``, the transactions raise again).
+    raise in a ``with`` body goes to the handlers around the ``with``, never on past it -- but for a
+    ``contextlib.suppress`` with an argument, which core reaching reads as ``try: body except: pass`` (resolved by
+    import: :func:`~bamboo.codemap.core.reaching.swallowing_item`; a run read by its marks reads it as a handler not
+    entered, as an unmarked ``try``'s).  A manager that swallows -- a ``contextmanager`` handler around its
+    ``yield`` that does not raise again, an ``__exit__`` that may return true, ``contextlib.suppress`` -- opens that
+    way, and a reader asking whether one call can run two statements would rule out one that ran.  The list stays
+    as it was: every ``with ...suppress(...)`` by spelling, read or not, so the gate fails on pin j (srvcore/
+    oidc_utils.py 340) before and after core reaching reads it.  None in PanDA when it was written (pin m:
+    ``DBProxyPool.get``'s 420 ``with`` statements run a ``try`` / ``finally``, the transactions raise again).
     """
     failures = [f"{one.file}:{one.line} {one.name} ({one.kind})" for one in fragment.swallowing_managers]
     return GateResult(

@@ -105,11 +105,26 @@ class TextsReader:
         self.templates, self.zero_templates = list(found.templates), list(found.zero_passes)
         return built, found.complete, found.why
 
+    def records_texts(self, func: ast.AST, call: ast.Call, module: Module) -> tuple[list[Built], bool, str]:
+        """What sqlruns.statement_records reads at a runner call (switch (1), design_76b.md 4): the texts, whether they
+        are every one, and the source written for them -- texts_at's, "rendered", where they are every one; where
+        texts_at answers set-bound, cover_at's covering texts, never complete, "rendered covering" (the stand-in's
+        "stand-in covering" past EVERY_CAP before the switch); any other answer short of every text (no text
+        argument, several) as it is, "rendered incomplete": no cover (R314 3)."""
+        built, complete, why = self.texts_at(func, call, module)
+        if complete:
+            return built, True, "rendered"
+        if SET_BOUND in why:
+            covering, _complete, _why = self.cover_at(func, call, module)
+            return covering, False, "rendered covering"
+        return built, False, "rendered incomplete"
+
     def cover_at(self, func: ast.AST, call: ast.Call, module: Module) -> tuple[list[Built], bool, tuple[str, ...]]:
         """The covering texts of *call* past set-bound (b1c; switch (1) asks for them after texts_at answers
         set-bound): each (choice, option) pair the bounded search finds a kept chain taking in at least one, the
         others counted (renderings.Covered), at most COVER_CAP, never complete.  An f-string's head reads each
-        part's cover and runs them side by side, each part's every text in at least one."""
+        part's cover and runs them side by side, each part's every text in at least one (_head_cover: a joined text
+        combines parts the pruning never checked together)."""
         text = call.args[0] if call.args else None
         if text is None:
             return [], False, ("a runner call with no text argument",)

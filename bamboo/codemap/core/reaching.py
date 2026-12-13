@@ -67,11 +67,17 @@ is two answers, not "always eight".  ``finally`` runs on every way out --
 normal, raised, returned, broken -- and each continues where it was going.
 ``except ... as e`` unbinds ``e`` at the handler's end, as Python does.
 
-Not modelled: a ``with`` that swallows an exception, a call that never
-returns, a generator's suspension, ``global``/``nonlocal``.  The first is
-watched: the build lists each context manager of the corpus that may
-swallow (:func:`bamboo.codemap.panda.flow.swallowing_managers`), and the
+A ``with`` whose manager may swallow what its body raises -- ``contextlib.suppress``
+with an argument, resolved by the module's imports (:func:`swallowing_item`) --
+is read as ``try: body except: pass``: every raise in its body (and in the
+``__enter__`` of an item after the suppress) also goes on past the ``with``.
+A manager from outside the corpus is read as not swallowing (a premise); a
+corpus manager that may swallow is watched instead: the build lists each
+(:func:`bamboo.codemap.panda.flow.swallowing_managers`), and the
 ``with-exits-are-read`` gate fails on one.
+
+Not modelled: a call that never returns, a generator's suspension,
+``global``/``nonlocal``.
 """
 
 from __future__ import annotations
@@ -650,6 +656,50 @@ def catching_try(node: ast.AST, raised: Collection[ast.ExceptHandler]) -> Option
     return None
 
 
+def swallowing_item(node: ast.With | ast.AsyncWith) -> Optional[int]:
+    """The index of the first item of *node* whose manager may swallow what the body raises, or None: a call of
+    ``contextlib.suppress`` with at least one argument, resolved by the module's imports (``from contextlib import
+    suppress [as s]``, ``import contextlib [as c]``), not by its spelling.  Its arguments are not read: any one may
+    name what is raised, so the ``with`` may catch (never surely catches); ``suppress()`` with none catches nothing.
+    A manager from outside the corpus is read as not swallowing (a premise); a corpus one that may is the
+    ``with-exits-are-read`` gate's failure, so none is read here.  The one predicate core reaching and the renderings'
+    pruning read (R287 2, R313 4)."""
+    module: Optional[ast.AST] = node
+    while module is not None and not isinstance(module, ast.Module):
+        module = getattr(module, "parent", None)
+    names, modules = _suppress_names(module)
+    for index, item in enumerate(node.items):
+        call = item.context_expr
+        if not isinstance(call, ast.Call) or not call.args:
+            continue
+        func = call.func
+        if isinstance(func, ast.Name) and func.id in names:
+            return index
+        if isinstance(func, ast.Attribute) and func.attr == "suppress" and isinstance(func.value, ast.Name) and (
+            func.value.id in modules
+        ):  # fmt: skip
+            return index
+    return None
+
+
+def _suppress_names(module: Optional[ast.AST]) -> tuple[frozenset[str], frozenset[str]]:
+    """The names *module* binds to ``contextlib.suppress`` and to the ``contextlib`` module, read once (kept on it)."""
+    if module is None:
+        return frozenset(), frozenset()
+    held = getattr(module, "_reaching_suppress", None)
+    if held is None:
+        names: set[str] = set()
+        modules: set[str] = set()
+        for one in ast.walk(module):
+            if isinstance(one, ast.ImportFrom) and one.module == "contextlib" and not one.level:
+                names.update(alias.asname or alias.name for alias in one.names if alias.name == "suppress")
+            elif isinstance(one, ast.Import):
+                modules.update(alias.asname or alias.name for alias in one.names if alias.name == "contextlib")
+        held = (frozenset(names), frozenset(modules))
+        module._reaching_suppress = held  # type: ignore[attr-defined]
+    return held
+
+
 def catches_all(handler: ast.ExceptHandler) -> bool:
     """Whether *handler* catches every exception: a bare ``except``, or one naming ``Exception`` or
     ``BaseException`` (alone or in a tuple)."""
@@ -856,7 +906,19 @@ class _Flow:
     def _With(
         self, node: ast.With | ast.AsyncWith, state: Optional[int]
     ) -> Optional[int]:
-        return self._block(node.body, self._gen(state, node))
+        entered = self._gen(state, node)
+        first = swallowing_item(node)
+        if first is None:
+            return self._block(node.body, entered)
+        # ``try: body except: pass`` (R287 2): a raise in the body, or in the __enter__ of an item after the
+        # suppress, may go on past the ``with`` -- and may not (the manager catches some types only), so outwards too
+        swallowed = _Handlers(False, self.raised is None)
+        self._catchers.append(swallowed)
+        if first < len(node.items) - 1:
+            self._raise(_join(state, entered))  # a later item's __enter__: its targets bound or not yet
+        body = self._block(node.body, entered)
+        self._catchers.pop()
+        return _join(body, swallowed.state)
 
     _AsyncWith = _With
 

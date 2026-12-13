@@ -28,9 +28,14 @@ question is :func:`runs_after`, and the others are made of it.
   where no binding of it ran -- reading the name raises -- so a print's ways are counted from a binding of its
   logger (:func:`printed_before`, :func:`entry_print`); prints through one logger are those its bindings reach
   (:func:`logger_groups`), not those spelling it alike.
-* **Not read.**  A ``with`` whose manager swallows what its body raised, and a call that never returns.  The
-  first is watched: :func:`swallowing_managers` lists each such manager of the corpus into the dump, and the
-  ``with-exits-are-read`` gate fails on one (none in PanDA).
+* **A with whose manager may swallow.**  Core reaching reads one -- ``contextlib.suppress`` with an argument,
+  resolved by import (:func:`bamboo.codemap.core.reaching.swallowing_item`) -- as ``try: body except: pass``: a
+  raise in its body may go on past it.  A run read by its marks (raised handed) reads it as a handler not entered,
+  as an unmarked ``try``'s handlers: the same premise.  Every other manager that may swallow is watched:
+  :func:`swallowing_managers` lists each of the corpus into the dump (with every ``with ...suppress(...)``, by
+  spelling, read or not), and the ``with-exits-are-read`` gate fails on one (on pin j: srvcore/oidc_utils.py 340's
+  ``contextlib.suppress(OSError)``, around no SQL).
+* **Not read.**  A call that never returns.
 
 The statements asked of must be of one function, on a tree with parent links
 (:func:`bamboo.codemap.core.pathcond.attach_parents`).

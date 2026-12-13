@@ -496,6 +496,50 @@ def returning_into(text: str) -> frozenset[str]:
     return frozenset(re.findall(r":\w+", found.group(1))) if found is not None else frozenset()
 
 
+#: A clause keyword, read at parenthesis depth 0 by :func:`into_under_a_hole`.
+_CLAUSE = re.compile(r"\b(SET|WHERE|VALUES|SELECT|FROM|INTO|RETURNING|ORDER\s+BY|GROUP\s+BY|HAVING)\b", re.IGNORECASE)
+
+
+def into_under_a_hole(text: str) -> bool:
+    """Whether *text* holds a hole (``{}``) at parenthesis depth 0 after the start of its last clause keyword there --
+    where a ``RETURNING ... INTO`` can sit (it always comes last), so the binds a run writes may be more than
+    :func:`returning_into` reads off the known text (R288; fix (1), R291).  A column-name or bind-name hole there
+    (``{}=:cr_{}``) is as open as a whole condition.  Inside a quoted literal (``'...'``, ``''`` inside) or a quoted
+    identifier (``"..."``) no parenthesis or keyword is read, but a hole still counts, at the depth where the quote
+    opened -- its value can hold the closing quote; a hole after a quote left open counts too (R314 1, R316 1).  A
+    word right after ``:`` or ``.`` (a bind, a column) is no keyword.  The caller asks it of an INSERT / UPDATE /
+    DELETE."""
+    depth, last, hole_at = 0, 0, -1
+    at = 0
+    while at < len(text):
+        char = text[at]
+        if char in "'\"":
+            close = text.find(char, at + 1)
+            while char == "'" and close != -1 and text.startswith("''", close):
+                close = text.find(char, close + 2)
+            end = len(text) if close == -1 else close
+            if depth == 0 and "{}" in text[at + 1:end]:
+                hole_at = text.rindex("{}", at + 1, end)
+            at = end if close == -1 else close + 1
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif depth == 0 and text.startswith("{}", at):
+            hole_at = at
+            at += 2
+            continue
+        elif depth == 0 and (at == 0 or not (text[at - 1].isalnum() or text[at - 1] in "_:.")):
+            match = _CLAUSE.match(text, at)
+            if match is not None:
+                last = at
+                at = match.end()
+                continue
+        at += 1
+    return hole_at > last
+
+
 #: ``INSERT INTO <table>`` with nothing required after it.  ``_INSERT`` wants a
 #: column list and a ``VALUES`` list because it is answering which columns get
 #: which values; this answers only which kind of row is being made, and the
