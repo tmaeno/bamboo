@@ -240,9 +240,10 @@ class _Reader:
             return self.hole(node, "a constant that is no text")
         if isinstance(node, E.Template):
             return self.fstring(node, depth, params)
-        if isinstance(node, E.BinOp) and node.op == "Add" and (_numeric(node.left) or _numeric(node.right)):
+        if isinstance(node, E.BinOp) and node.op == "Add" and (self.numeric(node.left) or self.numeric(node.right)):
             # a number added: arithmetic, not text -- its sum where both are numbers written, else a value read at run
-            # time (today's sqleval adds numbers; `rownum<={nRanges + 1}` is "rownum<=9", never "...{}1")
+            # time (today's sqleval adds numbers; `rownum<={nRanges + 1}` is "rownum<=9", never "...{}1"; and
+            # `n - m + margin`, margin bound to numbers, is one value, never "{}200000": str + int raises)
             left, right = self.number(node.left, depth, params), self.number(node.right, depth, params)
             if left is not None and right is not None:
                 return self.literal(str(left + right), node.span)  # today's lit of the value, at the statement
@@ -301,6 +302,31 @@ class _Reader:
         if read_at is not None:
             self.reads.append((node.id, read_at, bindings[0], id(params), self.pass_now(), len(self.taken)))
         return self.bound(bindings[0], depth, params)
+
+    def numeric(self, node: E.Expr) -> bool:
+        """Whether *node* is a number, by its own shape: a number written, arithmetic text has no meaning for (``-``,
+        ``/``, ``//``, ``**``; a sign), a name mypy types int / float, or a name every binding of which binds a number
+        written -- read without a choice, so a ``+`` with it is a sum, not text (str + int raises)."""
+        if _numeric(node):
+            return True
+        if isinstance(node, E.BinOp) and node.op in ("Sub", "Div", "FloorDiv", "Pow"):
+            return True
+        if isinstance(node, E.UnaryOp) and node.op in ("USub", "UAdd"):
+            return self.numeric(node.operand)
+        if not isinstance(node, E.Name):
+            return False
+        types = self.hooks.name_types(node.span) if node.span is not None else None
+        if types and set(types) <= {"builtins.int", "builtins.float"}:
+            return True
+        bindings = list(node.bindings)
+        if not bindings:
+            return False
+        for binding in bindings:
+            value = self.view.value_of(binding)  # type: ignore[attr-defined]
+            got = self.view.constant_value(value) if isinstance(value, Span) else None  # type: ignore[attr-defined]
+            if not isinstance(got, (int, float)) or isinstance(got, bool):
+                return False
+        return True
 
     def number(self, node: E.Expr, depth: int, params: dict) -> Optional[Union[int, float]]:
         """The number *node* holds on this chain: a number written, or a name whose write (the one this chain reads

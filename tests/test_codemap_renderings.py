@@ -1496,6 +1496,29 @@ def test_the_cover_finds_a_branch_feasible_only_beside_a_later_option_elsewhere(
     assert any(one.endswith("LIMIT 1") for one in texts) and got.not_found == 0
 
 
+@pytest.mark.parametrize(
+    ("added", "binds"),
+    [
+        # task_complex 2946's shape: a difference plus a name bound to numbers in two branches
+        ("n - m + margin", "    if big:\n        margin = 200000\n    else:\n        margin = 0\n"),
+        ("-n + 1", ""),
+        ("n * 2 + total", "    total = 7\n"),
+    ],
+    ids=["arithmetic plus a name bound to numbers", "a sign", "a name bound to one number"],
+)
+def test_a_plus_beside_a_number_is_a_sum_not_text(added: str, binds: str) -> None:
+    _, got = _read(
+        f"""\
+def f(cur, x, n, m, big):
+{binds}    sql = "SELECT a FROM t WHERE ROWNUM <= {{1}} ORDER BY {{0}}"
+    cur.execute(sql.format(x, {added}))
+"""
+    )
+    # str + int raises, so a + beside arithmetic or a name every binding of which binds a number is a sum -- one value
+    # read at run time, never the number's digits run on to a hole ("<= {}200000", task_complex 2946 before)
+    assert _texts(got) == ["SELECT a FROM t WHERE ROWNUM <= {} ORDER BY {}"]
+
+
 def test_a_cover_key_names_a_loop_counter_its_passes_left_at_zero_as_no_pass() -> None:
     reader = rendering_module._Reader(None, Hooks(DefKey(M, "f")))
     span = Span(M, 3, 4, 3, 9)
