@@ -1528,3 +1528,77 @@ def test_a_cover_key_names_a_loop_counter_its_passes_left_at_zero_as_no_pass() -
         ("augmented", "ret", span, 0, 7, ((13, 1),))
     )
     assert reader.stable(("augmented", "ret", span, 0, 7, ((11, 0),)))[-1] == ()
+
+
+_GUARDED = """\
+def f(cur, task, dataset, mode, a, b, flag):
+    if {guard}:
+        return
+    sql = "SELECT x FROM t WHERE "
+    if task is not None:
+        sql += "task=:task "
+    if dataset is not None:
+        sql += "AND dataset=:dataset "
+    cur.execute(sql)
+"""
+_WHERE = "SELECT x FROM t WHERE "
+
+
+@pytest.mark.parametrize(
+    ("guard", "expected"),
+    [
+        # getFilesInDatasetWithID's shape: an exit on a conjunction of None tests rules out the chain skipping both
+        ("task is None and dataset is None",
+         ["task=:task ", "task=:task AND dataset=:dataset ", "AND dataset=:dataset "]),
+        ("not (task is not None or dataset is not None)",
+         ["task=:task ", "task=:task AND dataset=:dataset ", "AND dataset=:dataset "]),
+        ("task is None or dataset is None", ["task=:task AND dataset=:dataset "]),
+        # one test, as before: met both ways on the chain
+        ("task is None", ["task=:task ", "task=:task AND dataset=:dataset "]),
+        # a leaf the chain does not fix leaves the exit unknown: nothing ruled out by it
+        ("task is None and flag", ["", "task=:task ", "task=:task AND dataset=:dataset ", "AND dataset=:dataset "]),
+    ],
+    ids=["and", "not of or", "or", "one test", "a leaf not fixed"],
+)
+def test_an_exit_guard_made_of_atoms_is_judged_over_the_chains_atoms(guard: str, expected: list) -> None:
+    _, got = _read(_GUARDED.format(guard=guard))
+    # R4: the exit's literal (c) and the skipped writes' literals (b) are facts of one chain; an `and` / `or` over
+    # them is judged three-valued over those atoms, each leaf over its positive form (spec 7.6 3.2b as written)
+    assert _texts(got) == sorted(_WHERE + one for one in expected)
+
+
+def test_a_not_equal_leaf_meets_its_equal_atom_only_against_a_builtin_constant() -> None:
+    source = """\
+def f(cur, task, mode, a, b):
+    if {guard} and task is None:
+        return
+    sql = "SELECT x FROM t WHERE "
+    if {test}:
+        sql += "m=1 "
+    if task is not None:
+        sql += "AND task=:task "
+    cur.execute(sql)
+"""
+    # the names typed str, as mypy hands them (an untyped name is no atom: R294 / R295)
+    types = {"mode": ("builtins.str",), "a": ("builtins.str",), "b": ("builtins.str",)}
+    # against a str constant, `mode != "x"` is `not mode == "x"` (R293 4): the chain skipping both writes has
+    # mode == "x" false and task None, the exit true -- ruled out, and the premise noted
+    _, got = _read(source.format(guard='mode != "x"', test='mode == "x"'), types)
+    assert _WHERE not in _texts(got)
+    assert ASSUMED + "!= against a builtin constant is not ==" in got.why
+    # between two names `a != b` keeps its own key (a class may define __ne__): `a == b` false does not reach it
+    _, got = _read(source.format(guard="a != b", test="a == b"), types)
+    assert _WHERE in _texts(got)
+
+
+def test_a_plus_beside_a_name_bound_to_a_string_stays_a_join() -> None:
+    _, got = _read(
+        """\
+def f(cur, x):
+    suffix = " x"
+    sql = "SELECT a FROM t WHERE b = {}".format(x) + suffix
+    cur.execute(sql)
+"""
+    )
+    # numeric() reads a name every binding of which binds a numeric constant: a str one leaves the + a join (R333)
+    assert _texts(got) == ["SELECT a FROM t WHERE b = {} x"]

@@ -1169,6 +1169,28 @@ def _positive(x: E.Expr, value: bool) -> tuple[E.Expr, bool]:
     return x, value
 
 
+def _compound(x: E.Expr) -> bool:
+    """Whether *x*, under any number of `not`, is an `and` / `or`: a test judged over the chain's atoms (R4)."""
+    while isinstance(x, E.UnaryOp) and x.op == "Not":
+        x = x.operand
+    return isinstance(x, E.BoolOp)
+
+
+def _positive_leaves(x: E.Expr) -> tuple[E.Expr, bool]:
+    """*x* with each leaf of its `and` / `or` / `not` written over its positive form (:func:`_positive`, a negative
+    leaf as `not` of its positive one), so the leaves meet the chain's atoms keyed the same way (R4); and whether a
+    `!=` was written into `==` (only against a builtin constant: R293 4, noted where it decides)."""
+    if isinstance(x, E.BoolOp):
+        parts = [_positive_leaves(one) for one in x.values]
+        return E.BoolOp(x.op, tuple(one for one, _ne in parts), x.span), any(ne for _one, ne in parts)
+    if isinstance(x, E.UnaryOp) and x.op == "Not":
+        inner, ne = _positive_leaves(x.operand)
+        return E.UnaryOp("Not", inner, x.span), ne
+    expr, held = _positive(x, True)
+    ne = isinstance(x, E.Compare) and x.ops == ("NotEq",) and expr is not x
+    return (expr if held else E.UnaryOp("Not", expr, x.span)), ne
+
+
 def _decided(test: E.Expr, env: Env) -> object:
     """truth's answer, and one more: `x in N` / `x not in N` where N is known empty (R299 4: a display only read),
     whatever x holds -- Point does not decide a membership with an unknown side."""
@@ -1752,6 +1774,7 @@ class _Pruner:
                     origins.append(None)
         fixed: dict = {}  # each literal's test as written, for truth's atoms
         positive: dict = {}  # each literal over its positive form, for one test met both ways
+        atoms: dict = {}  # each keyed literal that is no `and` / `or`, over its positive form: a compound's leaves (R4)
         flipped_ne: set = set()  # the keys a `!=` was written into (R293 4: noted where it decides)
         for (test, value, _arm, keyed), origin in zip(literals, origins, strict=True):
             if not keyed and origin is None:
@@ -1775,11 +1798,25 @@ class _Pruner:
                 flipped_ne.add(key)
             if keyed:
                 fixed[E.atom_key(written)] = value
+                if not _compound(written):
+                    atoms[E.atom_key(expr)] = held
         env = _ChainEnv(self.view, [arm for _t, _v, arm, _k in literals if arm is not None], handed, def_,
                         values.took if values is not None else None)  # fmt: skip
         for (test, value, _arm, _keyed), origin in zip(literals, origins, strict=True):
             pins = self._pins(test, origin, values.reads) if values is not None and origin is not None else {}
-            answer = _decided(self.view.expr_of(test), env.pinned(pins) if pins else env)
+            written = self.view.expr_of(test)
+            if _compound(written):
+                # an `and` / `or` (an exit guard `if a is None and b is None: return`): judged three-valued over the
+                # chain's other literals' atoms, its leaves over their positive form -- the chain's facts, not a
+                # derived value (R4; spec 7.6 3.2b as written)
+                leaves, ne = _positive_leaves(written)
+                answer = truth(leaves, atoms, env.pinned(pins) if pins else env).value
+                if answer is not UNKNOWN and answer is not value:
+                    if ne:
+                        reader.noted.append(ASSUMED + "!= against a builtin constant is not ==")
+                    return True
+                continue
+            answer = _decided(written, env.pinned(pins) if pins else env)
             if answer is not UNKNOWN and answer is not value:
                 return True
         for one in disjunctions:
