@@ -1724,3 +1724,61 @@ def f(cur, attrs):
     # does (Env.reaching on the arm the None takes: `{}`), and `attr in {}` is false whatever attr holds
     # (JediFileSpec.columnNames' defaultVales)
     assert _texts(got) == [f"INSERT INTO t ({T.REPEAT_OPEN}{{}}{T.REPEAT_CLOSE}) VALUES (:a)"]
+
+
+def test_a_format_over_a_repeat_part_reads_it_as_a_hole_is_read() -> None:
+    _, got = _read(
+        """\
+def f(cur, ids, order):
+    sql = "SELECT a FROM t WHERE x IN ("
+    for i in ids:
+        sql += ":i,"
+    sql = sql[:-1] + ") ORDER BY {0}"
+    cur.execute(sql.format(order))
+"""
+    )
+    # spec 7.6 v0.43.2 (F4): the fields are read in the literal parts, the repeat part kept whole -- before, the whole
+    # format was one hole -- under the premise that its value holds no brace
+    assert _texts(got) == [f"SELECT a FROM t WHERE x IN ({T.REPEAT_OPEN}:i{T.REPEAT_CLOSE}) ORDER BY {{}}"]
+    assert got.why == (ASSUMED + "a format's text holds a repeat part whose value holds no brace",)
+
+
+def test_a_format_over_a_repeat_part_whose_text_holds_a_brace_is_a_hole() -> None:
+    _, got = _read(
+        """\
+def f(cur, ids, order):
+    sql = "SELECT a FROM t WHERE x IN ("
+    for i in ids:
+        sql += "{y},"
+    sql = sql[:-1] + ") ORDER BY {0}"
+    cur.execute(sql.format(order, y=1))
+"""
+    )
+    # the premise unmet: format reads the part's own `{y}` as a field, so the whole is a hole
+    assert _texts(got) == ["{}"]
+
+
+def test_a_filter_joined_from_a_set_rides_through_a_format() -> None:
+    _, got = _read(
+        """\
+def f(cur, ids, down, order):
+    skip = set()
+    for one in ids:
+        if one in down:
+            skip.add(one)
+    flt = ""
+    keys = []
+    if skip:
+        for k, _one in enumerate(sorted(skip)):
+            key = f":c_{k}"
+            keys.append(key)
+        flt = f"AND (c IS NULL OR c NOT IN ({','.join(keys)})) "
+    sql = "SELECT a FROM t WHERE x=:x "
+    sql += flt
+    sql += "ORDER BY {0}"
+    cur.execute(sql.format(order))
+"""
+    )
+    # task_complex 2946's constituent filter: before F4 its variant was one bare `{}`
+    assert "{}" not in _texts(got)
+    assert any("NOT IN (" in one for one in _texts(got))

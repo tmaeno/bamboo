@@ -823,11 +823,17 @@ class _Reader:
         text in place, the text between them keeping its part's place (``{{`` / ``}}`` one brace, cut there as today's
         pieces); a field with a spec, a conversion or an index or attribute after its name, a hole there; a field no
         argument fills, or a part that does not parse, the whole a hole.  A hole in the text is a value read at run
-        time and takes no field (today's reading, and Python's while the value holds no brace: noted as assumed)."""
+        time and takes no field (today's reading, and Python's while the value holds no brace: noted as assumed); a
+        repeat part the same (F4), unless its own text holds a brace -- then the whole is a hole."""
         named = named or {}
         written = self.text(template, depth, params)
-        if any(isinstance(part, T.Repeat) for part in written.parts):
-            return self.hole(template, "a format over a repeat part")
+        repeats = [part for part in written.parts if isinstance(part, T.Repeat)]
+        if any(_braced(part) for part in repeats):
+            return self.hole(template, "a format over a repeat part whose text holds a brace")
+        if repeats:
+            # spec 7.6 v0.43.2 (F4): a repeat part is read as a hole is -- the fields read in the literal parts only,
+            # the part kept whole -- while its value holds no brace (Python's format would read one as a field)
+            self.noted.append(ASSUMED + "a format's text holds a repeat part whose value holds no brace")
         if any(isinstance(part, T.Hole) for part in written.parts):
             self.noted.append(ASSUMED + "a format's text holds a hole whose value holds no brace")
         pieces: list[T.SqlTemplate] = []
@@ -1202,6 +1208,20 @@ def _bound_in(view: Any, binding: Binding, loop: ast.AST) -> bool:
     name)."""
     node = view._stmt(binding.stmt)
     return node is loop or _within(node, loop.body)  # type: ignore[attr-defined]
+
+
+def _braced(part: T.Repeat) -> bool:
+    """Whether a repeat part's own text holds a brace -- a literal of any alternative, its end or its joiner, nested
+    parts included -- so a format over it would read a field there (F4's premise unmet: the whole a hole)."""
+    if "{" in part.end + (part.joiner or "") or "}" in part.end + (part.joiner or ""):
+        return True
+    for alternative in part.alternatives:
+        for one in alternative:
+            if isinstance(one, T.Literal) and ("{" in one.text or "}" in one.text):
+                return True
+            if isinstance(one, T.Repeat) and _braced(one):
+                return True
+    return False
 
 
 def _compound(x: E.Expr) -> bool:
