@@ -107,9 +107,9 @@ class TextsReader:
 
     def cover_at(self, func: ast.AST, call: ast.Call, module: Module) -> tuple[list[Built], bool, tuple[str, ...]]:
         """The covering texts of *call* past set-bound (b1c; switch (1) asks for them after texts_at answers
-        set-bound): every (choice, option) pair a feasible chain takes in at least one, at most COVER_CAP, never
-        complete.  An f-string's head reads each part's cover and runs them side by side, each part's every text in
-        at least one."""
+        set-bound): each (choice, option) pair the bounded search finds a kept chain taking in at least one, the
+        others counted (renderings.Covered), at most COVER_CAP, never complete.  An f-string's head reads each
+        part's cover and runs them side by side, each part's every text in at least one."""
         text = call.args[0] if call.args else None
         if text is None:
             return [], False, ("a runner call with no text argument",)
@@ -132,7 +132,9 @@ class TextsReader:
 
     def _head_cover(self, parts: list, fstring: ast.JoinedStr, module: Module, hooks: Hooks) -> Covered:
         """An f-string head's parts, each part's cover side by side: the k-th text takes each part's k-th text (its
-        last past its end), so every part's every text is in one; at most COVER_CAP."""
+        last past its end), so every part's every text is in one; at most COVER_CAP.  A joined text combines choices
+        of different parts the pruning never checked together (R311 3): a cover's text is per pair, not per
+        execution, so this one is not drawn only from chains the pruning keeps, as each part's own texts are."""
         stmt = self.view.statement_of(span_of(module, fstring))
         carriers = (stmt,) if self.view.function_of(stmt) == hooks.run else ()
         columns: list[tuple[T.SqlTemplate, ...]] = []

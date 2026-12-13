@@ -1899,7 +1899,9 @@ class _CoverState:
 class Covered:
     """What :func:`cover` answers past set-bound: some texts, never every one (``complete`` False), each (choice,
     option) pair a feasible chain was found taking drawn in at least one; and the pairs counted three ways (R309 1):
-    covered, not found within COVER_SEARCH chains (which says nothing of their feasibility), cut by the cap."""
+    covered, not found within COVER_SEARCH chains (which says nothing of their feasibility), cut by the cap.  The
+    counts are the pairs of the choices met (R311 2): a choice reachable only behind an option never found is never
+    met, so it is in none of the three."""
 
     templates: tuple[T.SqlTemplate, ...]
     why: tuple[str, ...]
@@ -1911,9 +1913,9 @@ class Covered:
 
 def cover(view: object, text: Span, hooks: Hooks, *, hops: int = RETURN_HOPS, cap: int = COVER_CAP,
           search: int = COVER_SEARCH, bound: int = EVERY_CAP) -> Covered:  # fmt: skip
-    """The covering read past set-bound (design 3.3, b1c; today's sqleval.cover): texts in which every (choice,
-    option) pair a feasible chain takes shows up at least once, not every combination, at most *cap* -- drawn only
-    from chains the same pruning keeps.  A greedy pass first: each choice takes its first option not yet covered
+    """The covering read past set-bound (design 3.3, b1c; today's sqleval.cover): texts in which each (choice,
+    option) pair the bounded search finds a kept chain taking shows up at least once, the others counted (Covered;
+    spec v0.43.1) -- not every combination, at most *cap*, drawn only from chains the same pruning keeps.  A greedy pass first: each choice takes its first option not yet covered
     nor lost, a kept chain covering what it took, a dropped one losing what it took new.  Then, for each pair still
     open, a targeted search: the pair forced wherever its choice is met, the other choices walked depth first with
     the same pruning, up to *search* chains -- first from the choices a run made up to where it met that choice
