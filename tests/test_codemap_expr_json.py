@@ -301,3 +301,17 @@ def test_a_holes_after_fits_the_schema_and_an_empty_one_does_not():
     written["prefix"][1]["hole"]["after"] = ""
     assert list(validator.iter_errors(written))
 
+
+
+def test_a_template_s_suffix_is_written_only_where_it_has_parts():
+    """Spec 7.4 v0.44.7: ``suffix`` after the parts, written only where the logger writes one; an empty list is a
+    form the writer never writes, so the reader refuses it."""
+    held = E.Template("concat", (E.Literal("x"),), None, (), (E.Literal(" (mem usage "), E.Hole(None, written="{0}"),
+                                                              E.Literal(" MB)")))  # fmt: skip
+    written = E.to_json(held)
+    assert [one for one in written["suffix"] if "literal" in one] == [{"literal": " (mem usage "}, {"literal": " MB)"}]
+    assert E.from_json(written) == held
+    plain = E.to_json(E.Template("concat", (E.Literal("x"),)))
+    assert "suffix" not in plain and E.from_json(plain).suffix == ()
+    with pytest.raises(E.ExprFormError):
+        E.from_json({**plain, "suffix": []})

@@ -27,7 +27,7 @@ import json
 import re
 import string
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Optional, Protocol, Sequence, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
@@ -53,9 +53,11 @@ class _Conversion:
 
 
 def _conversions(text: str) -> Optional[list[_Conversion]]:
-    """*text*'s conversions as CPython's ``%`` parses them (Objects/unicodeobject.c, 3.11): ``%%`` is a literal; else
-    a key in parentheses, counted as CPython counts them (``%(a(b))s`` has the key ``a(b)``), flags ``-+ #0``, a width
-    (``*`` or digits), a precision (``.`` then ``*`` or digits, or none), one length letter ``hlL``, a type.  None
+    """*text*'s conversions as CPython's ``%`` parses them (Objects/unicodeobject.c, 3.11 -- the services' runtime
+    minor version is this rule's premise: a parser-level raise such as ``%5%`` may differ in another; R507): ``%%`` is
+    a literal; else a key in parentheses, counted as CPython counts them (``%(a(b))s`` has the key ``a(b)``), flags
+    ``-+ #0``, a width (``*`` or digits), a precision (``.`` then ``*`` or digits, or none), one length letter
+    ``hlL``, a type.  None
     where the parser raises whatever the operand: an incomplete format or key, a type it does not know -- ``%``
     after a key, a flag, a width or a precision included (R506 2)."""
     found: list[_Conversion] = []
@@ -387,6 +389,60 @@ class PrintSite:
             raise ValueError(f"not a print level: {self.level!r}")
         if self.key.template < 0:
             raise ValueError("a template's place is from 0")
+
+
+class LoggerTexts(Protocol):
+    """What :func:`filled` reads of a logger (panda.loggers.Logger has both): its prefix, None where not known, and
+    the suffixes a print through it may end with, None where no one form is known."""
+
+    @property
+    def prefix(self) -> Optional[E.Template]: ...
+
+    def suffixes(self) -> Optional[tuple[tuple[Part, ...], ...]]: ...
+
+
+def filled(template: E.Template, logger: Optional[LoggerTexts],
+           carried: Optional[Sequence[Sequence[Part]]]) -> list[E.Template]:  # fmt: skip
+    """A record's message parts with a logger's prefix and suffix around them (spec 7.4 / 11.3 v0.44.7; the auditor's
+    R508 / R509): one Template per suffix the logger may write, the one without first -- the logger's prefix parts
+    (one valueless hole where not known, D2) and each of its suffixes.  *logger* None: a logger not known -- a
+    PrintSite's ``unknown``, or a ``{parameter: i}`` a reader does not fill, or fills with a logger not known or
+    itself a parameter -- whose suffix may be none or any a chain carries (*carried*, the dump's
+    ``carried_suffixes``).  A suffix not known as one set of choices -- the logger's, or *carried* None -- is one
+    valueless hole: nothing or anything (R506 (a)).  The holes are keyed by their places (texts.hole_keys); the
+    readers match each Template the list holds."""
+    choices: Optional[tuple[tuple[Part, ...], ...]]
+    if logger is None:
+        prefix: tuple[Part, ...] = (E.Hole(None),)
+        choices = None if carried is None else ((), *(tuple(one) for one in carried))
+    else:
+        prefix = logger.prefix.parts if logger.prefix is not None else (E.Hole(None),)
+        choices = logger.suffixes()
+    if choices is None:
+        choices = ((E.Hole(None),),)
+    return [E.Template(template.style, template.parts, template.span, prefix, suffix)
+            for suffix in dict.fromkeys(choices)]  # fmt: skip
+
+
+def carried_json(carried: Optional[Sequence[Sequence[Part]]]) -> Optional[list[dict[str, Any]]]:
+    """*carried* as the dump's ``carried_suffixes`` holds it: each suffix a concat Template's JSON; None stays null."""
+    return None if carried is None else [E.to_json(E.Template("concat", tuple(one))) for one in carried]
+
+
+def carried_from_json(value: Any) -> Optional[tuple[tuple[Part, ...], ...]]:
+    """The *carried* :func:`carried_json` writes (``[]`` where the dump leaves the field out); raises ValueError on
+    another form."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError("carried_suffixes is a list or null")
+    read = []
+    for one in value:
+        template = E.from_json(one)
+        if not isinstance(template, E.Template) or template.style != "concat" or template.prefix or not template.parts:
+            raise ValueError("a carried suffix is a concat Template of parts")
+        read.append(template.parts)
+    return tuple(read)
 
 
 def reading(template: E.Template) -> str:

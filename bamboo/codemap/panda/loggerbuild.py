@@ -372,14 +372,23 @@ class LoggerBuilder:
     """Every Logger the corpus makes (spec 11.1 v0.44.4): one per maker call by the called name, its name, its prefix
     composed by the maker's form (a table maker's from the table; an in-corpus maker's read from its body by shape,
     failing closed), the loggers it wraps by :class:`WrapsWalk`, a wrapper's prefix after the prefix of the loggers
-    it wraps."""
+    it wraps; its suffix (v0.44.7): its own -- LogWrapper's memory figure by its seeMem, make_logger's by the premise
+    P -- then what it wraps appends.  :attr:`carried`, after build: the suffixes a chain may carry, for a
+    logger not known (a stand-in's wrapped one, a print's ``unknown``) -- None where two or more distinct ones can
+    be (R506 (a) / R508)."""
 
-    def __init__(self, flow: FlowView, sites: Sites, walk: WrapsWalk, loaded_elsewhere: Collection[str] = ()) -> None:
+    def __init__(self, flow: FlowView, sites: Sites, walk: WrapsWalk, loaded_elsewhere: Collection[str] = (),
+                 suffix_hits: Sequence[tuple[Module, int, str]] = (), profile_on: bool = False) -> None:  # fmt: skip
         """*loaded_elsewhere*: the corpus files loaded under a name not their import name (a WSGI script mod_wsgi
-        loads; R497): a ``__name__`` maker there names no logger the set can say."""
+        loads; R497): a ``__name__`` maker there names no logger the set can say.  *suffix_hits*: :func:`suffix_makers`
+        over the corpus and the walked-past files; *profile_on*: whether :func:`memory_profile_turns` found a form
+        that may turn the memory flag on (P does not hold)."""
         self.flow, self.sites, self.walk = flow, sites, walk
         self.loaded_elsewhere = frozenset(loaded_elsewhere)
+        self.suffix_hits, self.profile_on = tuple(suffix_hits), profile_on
         self._bodies: dict[DefKey, object] = {}
+        self._own_suffix: dict[SiteKey, tuple[frozenset, Optional[str]]] = {}
+        self.carried: Optional[tuple[tuple, ...]] = ()
 
     def build(self) -> list[L.Logger]:
         own: dict[SiteKey, tuple] = {}
@@ -399,7 +408,93 @@ class LoggerBuilder:
                 found[site.site] = logger
                 if parts is not None:
                     own[site.site] = parts
+                self._own_suffix[site.site] = self._own(x, kind)  # type: ignore[arg-type]
+        self.carried = self._carried(found)
+        if self.carried is not None and self._stacks(found):
+            self.carried = None  # a chain may append two suffixes: no one set of choices (R508)
         return [self._composed(key, found, own, frozenset()) for key in found]
+
+    # --- the suffix (v0.44.7) ---
+
+    def _own(self, call: E.Call, kind: str) -> tuple[frozenset, Optional[str]]:
+        """The suffixes a maker call's own methods may append, and why where some runs only: LogWrapper's memory
+        figure where its seeMem is true, both where it is not a constant or a spread may hand it (R510 1: a ``*``
+        also moves the 5th positional); make_logger's both where P does not hold."""
+        memory = L.MEMORY_SUFFIX
+        if kind == "LogWrapper":
+            if any(isinstance(one, E.Other) and one.ast_type == "Starred" for one in call.args) or any(
+                    one.arg is None for one in call.keywords):  # fmt: skip
+                return frozenset({(), memory}), "seeMem not constant"
+            given = self._argument(call, 4, "seeMem")
+            if given is None or isinstance(given, E.Constant) and not given.value:
+                return frozenset({()}), None
+            if isinstance(given, E.Constant):
+                return frozenset({memory}), None
+            return frozenset({(), memory}), "seeMem not constant"
+        if kind == "make_logger" and self.profile_on:
+            return frozenset({(), memory}), "memory profiling may be on"
+        return frozenset({()}), None
+
+    def _carried(self, found: dict[SiteKey, L.Logger]) -> Optional[tuple[tuple, ...]]:
+        """The suffixes the build's makers append, each once: their own where read; the memory figure for a census
+        hit outside a read maker call -- make_logger's flag only where P does not hold.  None where a hit cannot be
+        placed (a partial, a subclass, a reference handed on, a see_mem store, an alias called with seeMem)."""
+        sequences = {one for choices, _ in self._own_suffix.values() for one in choices if one}
+        read = {(key.span.module.path, key.span.line) for key in found}
+        for module, line, form in self.suffix_hits:
+            if form == "seeMem: the memory flag":
+                if self.profile_on:
+                    sequences.add(L.MEMORY_SUFFIX)  # make_logger's, read at its calls (_own)
+            elif form != "seeMem" or (module.path, line) not in read:
+                return None  # a maker the build does not read: what it appends and wraps is not known
+        return tuple(sorted(sequences, key=repr))
+
+    def _stacks(self, found: dict[SiteKey, L.Logger]) -> bool:
+        """Whether a maker appending a suffix of its own may wrap a logger that appends one too."""
+        for key, (choices, _) in self._own_suffix.items():
+            if any(choices):
+                wrapped, _why = self._wrapped_suffixes(found[key], found, frozenset({key}))
+                if wrapped is None or any(wrapped):
+                    return True
+        return False
+
+    def _suffixes(self, key: SiteKey, found: dict[SiteKey, L.Logger],
+                  reading: frozenset) -> tuple[Optional[frozenset], Optional[str]]:  # fmt: skip
+        """The suffixes a print through *key*'s logger may end with -- its own after each its wrapped ones may
+        append -- and why where some runs only; None where no one set is known."""
+        own, why = self._own_suffix.get(key, (frozenset({()}), None))
+        wrapped, wrapped_why = self._wrapped_suffixes(found[key], found, reading | {key})
+        if wrapped is None:
+            return None, None
+        return frozenset(mine + theirs for mine in own for theirs in wrapped), why or wrapped_why
+
+    def _wrapped_suffixes(self, logger: L.Logger, found: dict[SiteKey, L.Logger],
+                          reading: frozenset) -> tuple[Optional[frozenset], Optional[str]]:  # fmt: skip
+        stand_in = (None, None) if self.carried is None else (frozenset({(), *self.carried}), "wraps a stand-in")
+        if logger.why("wraps") is not None:
+            return stand_in
+        held: set = set() if logger.wraps else {()}
+        why = None
+        for wrapped in logger.wraps:
+            if wrapped not in found or wrapped in reading:
+                return stand_in
+            choices, reason = self._suffixes(wrapped, found, reading)
+            if choices is None:
+                return None, None
+            held |= choices
+            why = why or reason
+        return frozenset(held), why
+
+    def _suffix_field(self, key: SiteKey, found: dict[SiteKey, L.Logger]) -> tuple[Optional[E.Template], Optional[str]]:
+        choices, why = self._suffixes(key, found, frozenset())
+        if choices is None:
+            return None, L.SUFFIX_NOT_ONE
+        if len(choices) == 1:
+            return _template(next(iter(choices))), None
+        written = [one for one in choices if one]
+        if len(choices) == 2 and len(written) == 1:
+            return _template(written[0]), why or "wraps a stand-in"
+        return None, L.SUFFIX_NOT_ONE
 
     # --- one maker call ---
 
@@ -524,8 +619,8 @@ class LoggerBuilder:
 
     def _read_tagged(self, def_: DefKey) -> Optional[_TaggedBody]:
         """``method_name = <comment's expression>``, ``if tag is None: tag = <clock>``,
-        ``method_name += f"<a>{tag}<b>"`` and one ``LogWrapper(<logger>, method_name)``: the shape on the pins.
-        Anything else: None (fails closed)."""
+        ``method_name += f"<a>{tag}<b>"`` and one ``LogWrapper(<logger>, method_name)``, no keyword, so no memory
+        suffix: the shape on the pins.  Anything else: None (fails closed)."""
         try:
             node = self.flow.node_of(def_)
             params = [one.name for one in self.flow.params_of(def_)]
@@ -536,8 +631,9 @@ class LoggerBuilder:
         comment, tag = params[1], params[2]
         wrappers = [one for one in ast.walk(node)
                     if isinstance(one, ast.Call) and getattr(one.func, "id", "") == "LogWrapper"]  # fmt: skip
-        if len(wrappers) != 1 or len(wrappers[0].args) != 2 or not isinstance(wrappers[0].args[1], ast.Name):
-            return None
+        if len(wrappers) != 1 or len(wrappers[0].args) != 2 or wrappers[0].keywords \
+                or not isinstance(wrappers[0].args[1], ast.Name):  # fmt: skip
+            return None  # a keyword (seeMem among them) is not the shape: the body is not read
         inner = wrappers[0]
         held = inner.args[1].id  # type: ignore[attr-defined]
         assigned = [one for one in node.body if isinstance(one, ast.Assign) and len(one.targets) == 1
@@ -610,10 +706,12 @@ class LoggerBuilder:
     def _composed(self, key: SiteKey, found: dict[SiteKey, L.Logger], own: dict[SiteKey, tuple],
                   reading: frozenset) -> L.Logger:  # fmt: skip
         logger = found[key]
-        if logger.prefix is None or not logger.wraps and logger.why("wraps") is None:
-            return logger
-        prefix = _template((*self._wrapped(logger, found, own, reading | {key}), *own[key]))
-        return L.Logger(logger.key, logger.kind, logger.name, prefix, logger.wraps, logger.unread)
+        prefix = logger.prefix
+        if prefix is not None and (logger.wraps or logger.why("wraps") is not None):
+            prefix = _template((*self._wrapped(logger, found, own, reading | {key}), *own[key]))
+        suffix, why = self._suffix_field(key, found)
+        unread = (*logger.unread, *((("suffix", why),) if why else ()))
+        return L.Logger(logger.key, logger.kind, logger.name, prefix, logger.wraps, unread, suffix)
 
     def _wrapped(self, logger: L.Logger, found: dict[SiteKey, L.Logger], own: dict[SiteKey, tuple],
                  reading: frozenset) -> tuple:  # fmt: skip
@@ -720,6 +818,160 @@ def chosen_name_loads(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[Mod
             elif name == "exec" and _names_module(node.args[1:]):
                 found.append((module, node.lineno, "exec with __name__"))
     return found
+
+
+#: The module whose flag turns LogWrapper's memory suffix on for make_logger's Loggers, and its two names.
+PROFILE_MODULE = "pandacommon/pandalogger/logger_utils.py"
+PROFILE_CALL = "enable_memory_profiling"
+PROFILE_FLAG = "with_memory_profile"
+
+
+def memory_profile_turns(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[Module, int, str]]:
+    """The census of every form that may turn make_logger's memory flag on, over *trees* by file and line (the premise
+    P, R505 2): a call of enable_memory_profiling by its name or an alias it is imported under, an import of it
+    under another name, a reference to it not called there, getattr naming it or the flag; a store to the flag --
+    an attribute store, setattr naming it, a subscript store or an update keyed by it (a module's __dict__,
+    globals(), vars()); in logger_utils itself a function other than enable_memory_profiling declaring the flag
+    global, or a module-level store after the first.
+    By spelling, failing closed: a hit need not turn the flag on; no hit is what P says."""
+    found: list[tuple[Module, int, str]] = []
+    for module, tree in trees:
+        own = module.path.endswith(PROFILE_MODULE)
+        aliases = {PROFILE_CALL}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for one in node.names:
+                    if one.name == PROFILE_CALL and one.asname not in (None, PROFILE_CALL):
+                        aliases.add(one.asname)
+                        found.append((module, node.lineno, f"imported as {one.asname}"))
+        stores_at_top = 0
+        called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Name, ast.Attribute)) and _spelled(node) in aliases \
+                    and isinstance(node.ctx, ast.Load) and id(node) not in called:  # fmt: skip
+                found.append((module, node.lineno, "reference"))  # handed on: called under another spelling
+            if isinstance(node, ast.Call):
+                name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+                if name in aliases:
+                    found.append((module, node.lineno, "call"))
+                elif name in ("getattr", "setattr") and len(node.args) >= 2:
+                    key = node.args[1]
+                    if isinstance(key, ast.Constant) and key.value in (PROFILE_CALL, PROFILE_FLAG):
+                        found.append((module, node.lineno, name))
+                elif name == "update" and any(one.arg == PROFILE_FLAG for one in node.keywords):
+                    found.append((module, node.lineno, "update"))
+                elif name == "update" and any(
+                        isinstance(arg, ast.Dict) and any(isinstance(k, ast.Constant) and k.value == PROFILE_FLAG
+                                                          for k in arg.keys)
+                        for arg in node.args):  # fmt: skip
+                    found.append((module, node.lineno, "update"))
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    if isinstance(target, ast.Attribute) and target.attr == PROFILE_FLAG:
+                        found.append((module, node.lineno, "attribute store"))
+                    elif isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) \
+                            and target.slice.value == PROFILE_FLAG:  # fmt: skip
+                        found.append((module, node.lineno, "subscript store"))
+            if own and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name != PROFILE_CALL:
+                if any(isinstance(one, ast.Global) and PROFILE_FLAG in one.names for one in ast.walk(node)):
+                    found.append((module, node.lineno, "global in another function"))
+        if own:
+            for node in getattr(tree, "body", ()):
+                if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and any(
+                        isinstance(t, ast.Name) and t.id == PROFILE_FLAG
+                        for t in (node.targets if isinstance(node, ast.Assign) else [node.target])):
+                    stores_at_top += 1
+                    if stores_at_top > 1 or not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                                                 and node.value.value is False):
+                        found.append((module, node.lineno, "module-level store"))
+    return found
+
+
+#: The maker whose methods may write the memory suffix, and its flag.
+SUFFIX_MAKER = "LogWrapper"
+SUFFIX_ATTR = "see_mem"
+#: Where a reference to the maker makes no Logger: a type test's argument, an annotation.
+_TYPE_TESTS = ("isinstance", "issubclass")
+
+
+def suffix_makers(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[Module, int, str]]:
+    """The census of every form that may make a Logger writing the memory suffix, over *trees* by file and line (the
+    auditor's R506; the premise (b) rests on it: every such LogWrapper is made in code the map reads).  By spelling,
+    the maker's name or an alias it is imported or bound under: a call handing seeMem (by keyword or as the 5th
+    positional) anything but a false constant ("seeMem"); functools.partial of it ("partial"); a class deriving from it
+    ("subclass"); a reference handed on otherwise -- an argument, a container, a return -- ("handed on"); a store to
+    ``see_mem`` by attribute, setattr or a subscript keyed by it ("see_mem store").  A type test's argument and an
+    annotation make no Logger; the maker's own class keeps its flag (its ``__init__``'s store is not counted).  A
+    call handing seeMem the memory flag itself (make_logger's, in :data:`PROFILE_MODULE`) is "seeMem: the memory
+    flag": the premise P governs it (:func:`memory_profile_turns`)."""
+    found: list[tuple[Module, int, str]] = []
+    for module, tree in trees:
+        names = {SUFFIX_MAKER}
+        own = {id(one) for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == SUFFIX_MAKER
+               for one in ast.walk(node)}  # fmt: skip
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                names.update(one.asname for one in node.names if one.name == SUFFIX_MAKER and one.asname)
+            elif isinstance(node, ast.Assign) and _spells(node.value, names):
+                names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        placed: set[int] = set()  # the references read where they stand
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                callee = _spelled(node.func)
+                if _spells(node.func, names):
+                    placed.add(id(node.func))
+                    handed = [one.value for one in node.keywords if one.arg == "seeMem"] + node.args[4:5]
+                    if any(one.arg is None for one in node.keywords) or any(
+                            isinstance(one, ast.Starred) for one in node.args):  # fmt: skip
+                        handed.append(ast.Name("spread"))
+                    if any(not (isinstance(one, ast.Constant) and not one.value) for one in handed):
+                        flag = module.path.endswith(PROFILE_MODULE) and all(
+                            isinstance(one, ast.Name) and one.id == PROFILE_FLAG for one in handed)  # fmt: skip
+                        found.append((module, node.lineno, "seeMem: the memory flag" if flag else "seeMem"))
+                elif callee == "partial" and node.args and _spells(node.args[0], names):
+                    placed.add(id(node.args[0]))
+                    found.append((module, node.lineno, "partial"))
+                elif callee in _TYPE_TESTS:
+                    placed.update(id(one) for one in ast.walk(node) if _spells(one, names))
+                elif callee == "setattr" and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) \
+                        and node.args[1].value == SUFFIX_ATTR:
+                    found.append((module, node.lineno, "see_mem store"))
+            elif isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    if _spells(base, names):
+                        placed.add(id(base))
+                        found.append((module, node.lineno, "subclass"))
+            elif isinstance(node, (ast.arg, ast.AnnAssign, ast.FunctionDef, ast.AsyncFunctionDef)):
+                for held in (getattr(node, "annotation", None), getattr(node, "returns", None)):
+                    if held is not None:
+                        placed.update(id(one) for one in ast.walk(held))
+            elif isinstance(node, ast.Assign):
+                if _spells(node.value, names):
+                    placed.add(id(node.value))  # an alias: its calls are read by the alias's name
+                for target in node.targets if id(node) not in own else ():
+                    if isinstance(target, ast.Attribute) and target.attr == SUFFIX_ATTR or (
+                            isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+                            and target.slice.value == SUFFIX_ATTR):  # fmt: skip
+                        found.append((module, node.lineno, "see_mem store"))
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute) \
+                    and node.target.attr == SUFFIX_ATTR and id(node) not in own:
+                found.append((module, node.lineno, "see_mem store"))
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Name, ast.Attribute)) and _spells(node, names) \
+                    and isinstance(node.ctx, ast.Load) and id(node) not in placed:  # fmt: skip
+                found.append((module, node.lineno, "handed on"))
+    return found
+
+
+def _spelled(x: ast.AST) -> Optional[str]:
+    return x.attr if isinstance(x, ast.Attribute) else x.id if isinstance(x, ast.Name) else None
+
+
+def _spells(x: ast.AST, names: Collection[str]) -> bool:
+    """Whether *x* is a load of one of *names*, bare or as an attribute (``LogWrapper.LogWrapper``)."""
+    return isinstance(x, (ast.Name, ast.Attribute)) and _spelled(x) in names
 
 
 def counts(found: Sequence[L.Logger]) -> dict[str, int]:

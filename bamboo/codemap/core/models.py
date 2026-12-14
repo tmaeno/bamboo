@@ -7643,6 +7643,10 @@ class MapFragment(BaseModel):
     #: The PrintSite records (spec 11.1 PrintSite, v0.44; M1 step 3): one per (log call, logger, message template), as
     #: JSON; read through bamboo.codemap.core.prints (print_site_from_json).
     print_sites: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The suffixes a chain of loggers may carry (spec 11.1 v0.44.7; M1 step 3): each a concat Template's JSON, for a
+    #: logger not known (core.prints.filled's *carried*); null where no one set is known (R506 (a)), left out where
+    #: none.  Read through bamboo.codemap.core.prints (carried_from_json).
+    carried_suffixes: Optional[list[dict[str, Any]]] = Field(default_factory=list, exclude_if=lambda value: value == [])
     print_calls: dict[str, list[int]] = Field(
         default_factory=dict,
         description=(

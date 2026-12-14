@@ -17,8 +17,10 @@ record per (log call, logger, message template) (D1).
   ``+=``'s, or a plain hole of the same name: ``msg = msg + x``, ``f"{msg} x"``) read along its bindings in turn; a
   binding that reaches its own read -- a message grown in a loop, by data flow -- one hole (the name's Expr), as
   any binding with no value read.  Several give several records.
-- Its prefix: the Logger's prefix parts, in order (a hole's place is the Logger's at every print of it); one valueless
-  hole where the prefix is not known -- a Logger whose prefix is null, a parameter, or ``unknown`` (D2).
+- Its prefix and suffix by :func:`core.prints.filled` (v0.44.7): the Logger's prefix parts, in order (a hole's place
+  is the Logger's at every print of it), one valueless hole where not known (D2); one record per suffix the Logger
+  may write, the one without first -- for ``unknown`` none or any a chain carries (R508).  A ``{parameter: i}``
+  record holds one valueless prefix hole and no suffix: a reader fills both per caller with filled.
 """
 
 from __future__ import annotations
@@ -69,8 +71,9 @@ class PrintBuilder:
     """Every PrintSite of one build, on its views, the 2c walk and the build's Loggers by key.  *noted* counts the
     (site, logger) pairs and messages given no record, and the messages read as grown, by why."""
 
-    def __init__(self, flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Mapping[SiteKey, L.Logger]) -> None:
-        self.flow, self.sites, self.walk, self.loggers = flow, sites, walk, loggers
+    def __init__(self, flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Mapping[SiteKey, L.Logger],
+                 carried: Optional[Sequence[Sequence[P.Part]]] = ()) -> None:  # fmt: skip
+        self.flow, self.sites, self.walk, self.loggers, self.carried = flow, sites, walk, loggers, carried
         self.noted: dict[str, int] = {}
 
     def _note(self, why: str) -> None:
@@ -96,12 +99,20 @@ class PrintBuilder:
                 for logger in self._loggers(read.receiver, scope):
                     if not self._prints(read, logger):
                         continue
-                    prefix = self._prefix(logger)
-                    for place, template in enumerate(templates):
-                        held = E.Template(template.style, template.parts, template.span, prefix)
+                    records = [held for template in templates for held in self._held(template, logger, read.method)]
+                    for place, held in enumerate(records):
                         key = P.PrintKey(site.site, logger, place)
                         found.append(P.PrintSite(key, scope, read.level, held))  # type: ignore[arg-type]
         return found
+
+    def _held(self, template: E.Template, logger: Logger, method: str) -> list[E.Template]:
+        """The records' Templates for one message through *logger*: filled with its prefix and each suffix; a
+        parameter's one, with a valueless prefix hole and no suffix, a reader fills per caller; the builtin print's
+        one, no suffix -- it goes through no logger, so no logger's suffix follows its line."""
+        if isinstance(logger, int) or method == "print":
+            return [E.Template(template.style, template.parts, template.span, (E.Hole(None),))]
+        made = self.loggers.get(logger) if isinstance(logger, SiteKey) else None
+        return P.filled(template, made, self.carried)
 
     # --- the call ---
 
@@ -168,13 +179,6 @@ class PrintBuilder:
         if reached.reasons or not found:
             found.append(None)
         return found
-
-    def _prefix(self, logger: Logger) -> tuple[Union[E.Literal, E.Hole], ...]:
-        if isinstance(logger, SiteKey):
-            made = self.loggers.get(logger)
-            if made is not None and made.prefix is not None:
-                return made.prefix.parts
-        return (E.Hole(None),)
 
     # --- the message (D6) ---
 
@@ -305,10 +309,12 @@ def _names(x: object, name: str) -> Iterator[E.Name]:
 
 
 def build(flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Sequence[L.Logger],
-          noted: Optional[dict[str, int]] = None) -> list[P.PrintSite]:  # fmt: skip
+          noted: Optional[dict[str, int]] = None,
+          carried: Optional[Sequence[Sequence[P.Part]]] = ()) -> list[P.PrintSite]:  # fmt: skip
     """Every PrintSite of one build (M1 step 3); *noted*, where given, gets the builder's counts of what it gave no
-    record and read as grown (:attr:`PrintBuilder.noted`)."""
-    builder = PrintBuilder(flow, sites, walk, L.by_key(loggers))
+    record and read as grown (:attr:`PrintBuilder.noted`); *carried*: the suffixes a chain may carry
+    (LoggerBuilder.carried; None where not one set)."""
+    builder = PrintBuilder(flow, sites, walk, L.by_key(loggers), carried)
     found = builder.build()
     if noted is not None:
         noted.update(builder.noted)
@@ -335,7 +341,9 @@ def counts(found: Sequence[P.PrintSite], noted: Optional[Mapping[str, int]] = No
         add(f"style {one.template.style}")
         if len(one.template.parts) == 1 and isinstance(one.template.parts[0], E.Hole):
             add("message one hole")
-        sequence = [*one.template.prefix, *one.template.parts]
+        if one.template.suffix:
+            add("suffix not known" if one.template.suffix == (E.Hole(None),) else "suffix written")
+        sequence = [*one.template.prefix, *one.template.parts, *one.template.suffix]
         pairs = list(zip(sequence, sequence[1:], strict=False))
         if any(isinstance(a, E.Hole) and isinstance(b, E.Hole) for a, b in pairs):
             add("R484 adjacent holes")

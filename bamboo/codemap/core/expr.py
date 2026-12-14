@@ -213,12 +213,14 @@ class Hole:
 class Template:
     """A text built of parts (7.4).  7.6a builds an f-string's (*style* ``fstring``); ``%``, ``.format`` and
     concatenation stay BinOp / Call until 7.6b.  *prefix* (7.4): what a logger writes before the message, for a print
-    record's Template (M1); empty for a Template the builder reads off an expression."""
+    record's Template (M1); empty for a Template the builder reads off an expression.  *suffix* (7.4, v0.44.7): what
+    the logger writes after the message (LogWrapper's memory figure); empty where it writes nothing."""
 
     style: str
     parts: tuple[Union[Literal, Hole], ...]
     span: Optional[Span] = None
     prefix: tuple[Union[Literal, Hole], ...] = ()
+    suffix: tuple[Union[Literal, Hole], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -468,9 +470,10 @@ _CONSTANT_PYTHON: dict[str, type] = {
 
 def to_json(x: Expr) -> dict[str, Any]:
     """*x* in the full JSON form (the schema's ``Expr``; spec 7.2, 7.2.1 v0.44).  A Name writes ``bindings`` and, where
-    there is exactly one, ``binding``; a Template writes ``prefix`` (empty for one read off an expression) and each
-    hole's ``value``, ``format``, ``conversion`` and ``spec``.  Raises :class:`ExprFormError` for a Call with no site:
-    only a node a reader builds lacks one, and 7.2 gives a table fact's reader-built Call the maker call's site."""
+    there is exactly one, ``binding``; a Template writes ``prefix`` (empty for one read off an expression), ``suffix``
+    only where it has parts, and each hole's ``value``, ``format``, ``conversion`` and ``spec``.  Raises
+    :class:`ExprFormError` for a Call with no site: only a node a reader builds lacks one, and 7.2 gives a table
+    fact's reader-built Call the maker call's site."""
     return _write(x, "", atom=False)
 
 
@@ -545,6 +548,8 @@ def _write(x: Expr, path: str, atom: bool) -> dict[str, Any]:
             parts=[_part_json(one, f"{here}.parts[{i}]: ", atom) for i, one in enumerate(x.parts)],
             prefix=[_part_json(one, f"{here}.prefix[{i}]: ", atom) for i, one in enumerate(x.prefix)],
         )
+        if x.suffix:
+            out["suffix"] = [_part_json(one, f"{here}.suffix[{i}]: ", atom) for i, one in enumerate(x.suffix)]
     elif isinstance(x, Other):
         out.update(ast_type=x.ast_type, text=x.text)
     else:  # pragma: no cover -- Expr is closed
@@ -605,7 +610,7 @@ _FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "NamedExpr": (frozenset({"node", "span", "target", "value"}), frozenset()),
     "Container": (frozenset({"node", "span", "kind", "elts"}), frozenset({"keys"})),
     "IfExp": (frozenset({"node", "span", "test", "body", "orelse"}), frozenset()),
-    "Template": (frozenset({"node", "span", "style", "parts", "prefix"}), frozenset()),
+    "Template": (frozenset({"node", "span", "style", "parts", "prefix"}), frozenset({"suffix"})),
     "Other": (frozenset({"node", "span", "ast_type", "text"}), frozenset()),
 }
 
@@ -719,7 +724,15 @@ def _read(value: Any, path: str, slice_ok: bool, atom: bool) -> Expr:
             _part_from(one, f"{here}.prefix[{i}]: ", None, atom)
             for i, one in enumerate(_list(value["prefix"], f"{here}.prefix"))
         )
-        return Template(style, parts, span, prefix)
+        suffix: tuple[Union[Literal, Hole], ...] = ()
+        if "suffix" in value:
+            suffix = tuple(
+                _part_from(one, f"{here}.suffix[{i}]: ", None, atom)
+                for i, one in enumerate(_list(value["suffix"], f"{here}.suffix"))
+            )
+            if not suffix:
+                raise ExprFormError(f"{here}.suffix: written only where it has parts")
+        return Template(style, parts, span, prefix, suffix)
     return Other(_text(value["ast_type"], f"{here}.ast_type"), _text(value["text"], f"{here}.text"), span)
 
 

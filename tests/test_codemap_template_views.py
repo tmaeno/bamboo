@@ -242,7 +242,7 @@ _INT = re.compile(T._INTEGER_HOLE)
 
 def _every_split(template: E.Template, line: str) -> list[dict[int, object]]:
     """Every split of *line* the template allows, read by brute force (not by the regexes): per hole, by its place in
-    the prefix-then-parts sequence, its (start, end) or "absent" (an optional hole that printed nothing)."""
+    the prefix-parts-suffix sequence, its (start, end) or "absent" (an optional hole that printed nothing)."""
     sequence = T._sequence(template)
     found: list[dict[int, object]] = []
 
@@ -270,12 +270,7 @@ def _every_split(template: E.Template, line: str) -> list[dict[int, object]]:
 
 
 def _keys(template: E.Template) -> dict[int, T.HoleKey]:
-    keys, counts = {}, {True: 0, False: 0}
-    for i, (in_prefix, part) in enumerate(T._sequence(template)):
-        if isinstance(part, E.Hole):
-            keys[i] = T.HoleKey(OWNER, in_prefix, counts[in_prefix])
-            counts[in_prefix] += 1
-    return keys
+    return T.hole_keys(template, OWNER)
 
 
 def test_a_sole_hole_is_placed_alike_by_every_split_of_the_line():
@@ -328,3 +323,35 @@ def test_an_ordinary_record_line_is_sole_in_every_hole():
     assert found is not None
     assert T.sole_holes(_ARCHIVE, "archiveJob < PandaID=12 > status=running n=5", OWNER) == set(found)
     assert T.sole_holes(_ARCHIVE, "no such line", OWNER) == frozenset()
+
+
+# --- the suffix (spec 7.4 v0.44.7): what the logger writes after the message --------------------------------------
+
+_MEMORY = (E.Literal(" (mem usage "), E.Hole(None, written="{0}"), E.Literal(" MB)"))
+
+
+def test_a_suffix_is_read_after_the_message_and_its_holes_keyed_apart():
+    """LogWrapper's memory figure after the message (seeMem): the suffix's hole is keyed in_suffix, numbered from 0
+    within the suffix; the message's holes keep their numbers; the suffix's hole is the last, so it runs to the end."""
+    held = E.Template("fstring", (E.Literal("got "), E.Hole(E.Name("n")), E.Literal(" rows")), None,
+                      (E.Literal("PandaID="), E.Hole(E.Name("job")), E.Literal(" ")), _MEMORY)  # fmt: skip
+    line = "PandaID=12 got 3 rows (mem usage 512 MB)"
+    assert T.match(held, line, OWNER) == {
+        T.HoleKey(OWNER, True, 0): "12",
+        T.HoleKey(OWNER, False, 0): "3",
+        T.HoleKey(OWNER, False, 0, True): "512",
+    }
+    assert T.sole_holes(held, line, OWNER) == set(T.hole_keys(held, OWNER).values())
+    assert T.match(held, "PandaID=12 got 3 rows", OWNER) is None  # the suffix is not optional in its record
+    assert T.literals(held) == ["PandaID=", " ", "got ", " rows", " (mem usage ", " MB)"]
+    with pytest.raises(ValueError):
+        T.HoleKey(OWNER, True, 0, True)
+
+
+def test_a_message_ending_in_a_hole_before_the_suffix_keeps_its_sole_capture():
+    """The record with the suffix: the message's last hole stops at the suffix's literal, so it is sole where the
+    literal occurs once; a line with the literal twice is not."""
+    held = E.Template("fstring", (E.Literal("done "), E.Hole(E.Name("x"))), None, (), _MEMORY)
+    assert T.sole_holes(held, "done abc (mem usage 7 MB)", OWNER) == {
+        T.HoleKey(OWNER, False, 0), T.HoleKey(OWNER, False, 0, True)}  # fmt: skip
+    assert T.HoleKey(OWNER, False, 0) not in T.sole_holes(held, "done a (mem usage 1 MB) (mem usage 7 MB)", OWNER)

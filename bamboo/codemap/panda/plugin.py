@@ -674,8 +674,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # the loading premise of a `__name__` maker's names (R496 / R497 / R501): the census of chosen-name loads
             # over the corpus and the walked-past files (a hit in either makes every `__name__` maker unknown: the file
             # it loads is not read), and the WSGI scripts mod_wsgi loads under a name of its own.
+            past_trees = declared_mod.walked_past(self._calls.types)
             corpus_loads = loggerbuild.chosen_name_loads(index.trees.items())
-            past_loads = loggerbuild.chosen_name_loads(declared_mod.walked_past(self._calls.types))
+            past_loads = loggerbuild.chosen_name_loads(past_trees)
             wsgi = {one.entry for one in deploy.service_processes(self._source_root, self._modules, self._deployment)
                     if one.name == "httpd"}  # fmt: skip
             elsewhere = loggerbuild.loaded_elsewhere(corpus_loads, past_loads, [m.path for m in index.trees], wsgi)
@@ -684,13 +685,27 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         [(m.path, line, form) for m, line, form in past_loads], sorted(wsgi))  # fmt: skip
             related = loggerbuild.related_of(self._calls.typed, index)
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related)
-            made_loggers = loggerbuild.LoggerBuilder(flow_view, view.of(fragment).sites, wraps_walk, elsewhere).build()
+            # the suffix (v0.44.7): the censuses its premises rest on, over the corpus and the walked-past files --
+            # every maker that may write the memory figure (R506 (b)) and every form that may turn make_logger's
+            # flag on (P)
+            read_trees = [*index.trees.items(), *past_trees]
+            suffix_hits = loggerbuild.suffix_makers(read_trees)
+            profile_turns = loggerbuild.memory_profile_turns(read_trees)
+            logger.info("PandaCodeMapPlugin: suffix makers %s; memory profiling turned on at %s",
+                        [(m.path, line, form) for m, line, form in suffix_hits],
+                        [(m.path, line, form) for m, line, form in profile_turns])  # fmt: skip
+            logger_builder = loggerbuild.LoggerBuilder(flow_view, view.of(fragment).sites, wraps_walk, elsewhere,
+                                                       suffix_hits, bool(profile_turns))  # fmt: skip
+            made_loggers = logger_builder.build()
             fragment.loggers.extend(panda_loggers.logger_json(one) for one in made_loggers)
-            logger.info("PandaCodeMapPlugin: %d logger(s); %s", len(made_loggers), loggerbuild.counts(made_loggers))
+            fragment.carried_suffixes = core_prints.carried_json(logger_builder.carried)
+            logger.info("PandaCodeMapPlugin: %d logger(s); %s; carried suffixes %s", len(made_loggers),
+                        loggerbuild.counts(made_loggers), fragment.carried_suffixes)  # fmt: skip
             # One PrintSite per (log call, logger, message template) (spec 11.1 v0.44, M1 step 3): the receiver by the
             # same walk, the print's own function stopping it at its parameters.
             print_notes: dict[str, int] = {}
-            made_prints = printbuild.build(flow_view, view.of(fragment).sites, wraps_walk, made_loggers, print_notes)
+            made_prints = printbuild.build(flow_view, view.of(fragment).sites, wraps_walk, made_loggers, print_notes,
+                                           logger_builder.carried)  # fmt: skip
             fragment.print_sites.extend(core_prints.print_site_json(one) for one in made_prints)
             logger.info("PandaCodeMapPlugin: %d print site(s); %s", len(made_prints),
                         printbuild.counts(made_prints, print_notes))  # fmt: skip

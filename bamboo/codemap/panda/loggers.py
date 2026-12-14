@@ -25,7 +25,7 @@ calling function's name) + (" <token>" or " :")``; create_tagged_logger a LogWra
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any, Iterable, Mapping, NamedTuple, Optional
+from typing import Any, Iterable, Mapping, NamedTuple, Optional, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
@@ -140,8 +140,22 @@ UNREAD: dict[str, tuple[str, ...]] = {
     "name": ("through wraps", "no name argument", "loaded under another name"),
     "prefix": ("maker body not read", "keyword mark", "spread arguments"),
     "wraps": ("depth", "caller unresolved", "walked past", "outside", "no caller"),
+    "suffix": ("seeMem not constant", "memory profiling may be on", "wraps a stand-in", "not one form"),
 }
+#: The suffix's reasons where it is written on some runs only: the field holds what is written when it is, and a
+#: print gets a record without it and one with it (D1; the auditor's R505 / R506 (b)).  "not one form": the field is
+#: null, and a print's suffix is one valueless hole (R506 (a)).
+SUFFIX_MAYBE = ("seeMem not constant", "memory profiling may be on", "wraps a stand-in")
+SUFFIX_NOT_ONE = "not one form"
 _FIELDS = {"key", "kind", "name", "prefix", "wraps", "unread"}
+_OPTIONAL = {"suffix"}
+
+#: LogWrapper's memory figure, written after the message where its seeMem is true (panda-common 41295a0 and
+#: d02ea2d: ``msg += self.getMemoryUsage()``, ``" (mem usage {0} MB)".format(ru_maxrss // 1024)``) -- a table fact,
+#: its hole any text as 7.4's integer rule reads ``{0}`` (the spec, not the value's type).
+MEMORY_SUFFIX: tuple[Union[E.Literal, E.Hole], ...] = (
+    E.Literal(" (mem usage "), E.Hole(None, written="{0}"), E.Literal(" MB)"))
+NO_SUFFIX = E.Template("concat", ())
 
 
 @dataclass(frozen=True)
@@ -156,6 +170,10 @@ class Logger:
       ``unread["prefix"]``;
     - *wraps*: the Loggers the maker may wrap, by key, in order (empty for a maker that wraps none); where not every
       path was followed, ``unread["wraps"]`` says why and the list is a stand-in;
+    - *suffix* (v0.44.7): what the logger writes after a message -- a Template, style ``concat``, its parts only (none
+      for most); its own, then what it wraps appends (the outer appends before it hands the message on, the wrapped
+      one last; the auditor's R510).  ``unread["suffix"]``, where set, says it is written on some runs only
+      (:data:`SUFFIX_MAYBE`) or, the field null, that no one form is known (:data:`SUFFIX_NOT_ONE`);
     - *unread*: per field, why it is null or (wraps) a stand-in, from :data:`UNREAD` -- one field's reason never
       explains another's null."""
 
@@ -165,6 +183,7 @@ class Logger:
     prefix: Optional[E.Template]
     wraps: tuple[SiteKey, ...] = ()
     unread: tuple[tuple[str, str], ...] = ()
+    suffix: Optional[E.Template] = NO_SUFFIX
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -176,6 +195,12 @@ class Logger:
             raise ValueError("a null name or prefix has its reason, a known one none")
         if self.prefix is not None and (self.prefix.style != "concat" or self.prefix.prefix):
             raise ValueError("a Logger's prefix is a concat Template of parts only")
+        if self.suffix is not None and (self.suffix.style != "concat" or self.suffix.prefix or self.suffix.suffix):
+            raise ValueError("a Logger's suffix is a concat Template of parts only")
+        if (self.suffix is None) != (said.get("suffix") == SUFFIX_NOT_ONE):
+            raise ValueError("a null suffix is 'not one form', and only it")
+        if said.get("suffix") in SUFFIX_MAYBE and (self.suffix is None or not self.suffix.parts):
+            raise ValueError("a suffix written on some runs only holds what is written")
         if len(set(self.wraps)) != len(self.wraps):
             raise ValueError("a Logger wraps each logger once")
         object.__setattr__(self, "unread", tuple(sorted(said.items())))  # one order, so equal records compare equal
@@ -183,6 +208,15 @@ class Logger:
     def why(self, field: str) -> Optional[str]:
         """The reason *field* is null (or wraps a stand-in), None where it is not."""
         return dict(self.unread).get(field)
+
+    def suffixes(self) -> Optional[tuple[tuple[Union[E.Literal, E.Hole], ...], ...]]:
+        """The suffixes a print through this logger may end with (core.prints.filled reads it): one, or none and the
+        one written on some runs, or None where no one form is known."""
+        if self.suffix is None:
+            return None
+        if self.why("suffix") in SUFFIX_MAYBE:
+            return ((), self.suffix.parts)
+        return (self.suffix.parts,)
 
 
 def logger_json(logger: Logger) -> dict[str, Any]:
@@ -195,13 +229,15 @@ def logger_json(logger: Logger) -> dict[str, Any]:
         "prefix": None if logger.prefix is None else E.to_json(logger.prefix),
         "wraps": [K.to_json(one) for one in logger.wraps],
         "unread": dict(logger.unread),
+        **({} if logger.suffix is not None and not logger.suffix.parts else
+           {"suffix": None if logger.suffix is None else E.to_json(logger.suffix)}),
     }
 
 
 def logger_from_json(value: Any) -> Logger:
     """The Logger *value* writes (the inverse of :func:`logger_json`).  Raises ValueError (KeyFormError,
     ExprFormError) on a form it does not write: a dump the reader refuses is not read on."""
-    if not isinstance(value, dict) or set(value) != _FIELDS:
+    if not isinstance(value, dict) or not _FIELDS <= set(value) <= _FIELDS | _OPTIONAL:
         raise ValueError(f"not a Logger's fields: {sorted(value) if isinstance(value, dict) else type(value).__name__}")
     if not isinstance(value["kind"], str) or not isinstance(value["wraps"], list):
         raise ValueError("a Logger's kind is a string and its wraps a list")
@@ -219,7 +255,13 @@ def logger_from_json(value: Any) -> Logger:
         raise ValueError("a Logger's prefix is a Template")
     assert isinstance(key, SiteKey)
     name = None if value["name"] is None else E.from_json(value["name"])
-    return Logger(key, value["kind"], name, prefix, tuple(wraps), tuple(unread.items()))
+    suffix: Optional[E.Template] = NO_SUFFIX
+    if "suffix" in value:
+        read = None if value["suffix"] is None else E.from_json(value["suffix"])
+        if read is not None and (not isinstance(read, E.Template) or not read.parts):
+            raise ValueError("a Logger's suffix is a Template with parts, written only where it has them, or null")
+        suffix = read
+    return Logger(key, value["kind"], name, prefix, tuple(wraps), tuple(unread.items()), suffix)
 
 
 #: How many wrappers deep :func:`logger_names` reads a chain (today's ``_WRAP_DEPTH``); past it, unknown.

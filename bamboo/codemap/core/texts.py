@@ -214,18 +214,25 @@ def _cut_end(out: list[str], pieces: list[Piece], end: str, before: int, first: 
 # --- spec 7.4's views on a log Template (M1 step 1; design 2.10 section 2) -----------------------------------------
 #
 # A print record's Template is core.expr's (style fstring / percent / format / concat), its ``prefix`` the logger's
-# mark before the message (7.4).  The views read prefix then parts as one sequence, the line's message region: the part
-# of a record's line after the line form's head (time, logger, level), which the caller cuts.
+# mark before the message and its ``suffix`` what the logger writes after it (7.4, v0.44.7).  The views read prefix,
+# parts and suffix as one sequence, the line's message region: the part of a record's line after the line form's head
+# (time, logger, level), which the caller cuts.
 
 
 @dataclass(frozen=True, slots=True)
 class HoleKey:
-    """One hole of one record (spec 7.4 v0.44): *template* the print record's PrintKey or a mark's Span, *in_prefix*
-    whether the hole is in the logger's prefix, *index* its place among the prefix's or the parts' holes, from 0."""
+    """One hole of one record (spec 7.4 v0.44, v0.44.7): *template* the print record's PrintKey or a mark's Span,
+    *in_prefix* whether the hole is in the logger's prefix, *index* its place among the prefix's, the parts' or the
+    suffix's holes, from 0, *in_suffix* whether it is in the logger's suffix (never with *in_prefix*)."""
 
     template: object
     in_prefix: bool
     index: int
+    in_suffix: bool = False
+
+    def __post_init__(self) -> None:
+        if self.in_prefix and self.in_suffix:
+            raise ValueError("a hole is in the prefix, the message or the suffix: one of them")
 
 
 #: A hole's format that prints only an integer: ``%d`` / ``%i`` / ``%u`` with flags, a width and a precision, or a
@@ -240,8 +247,25 @@ _SPEC_REST = re.compile(r"(?P<sign>[-+ ])?#?(?P<zero>0)?\d*(?P<group>[,_])?d")
 _INTEGER_HOLE = r"\s*[-+]?\s*\d+\s*"
 
 
-def _sequence(template: E.Template) -> list[tuple[bool, Union[E.Literal, E.Hole]]]:
-    return [(True, one) for one in template.prefix] + [(False, one) for one in template.parts]
+#: Where a part of a print record's Template sits: the logger's prefix, the message, the logger's suffix.
+PREFIX, MESSAGE, SUFFIX = "prefix", "message", "suffix"
+
+
+def _sequence(template: E.Template) -> list[tuple[str, Union[E.Literal, E.Hole]]]:
+    """*template*'s parts in the order a line holds them, each with its place: prefix, message, suffix."""
+    return ([(PREFIX, one) for one in template.prefix] + [(MESSAGE, one) for one in template.parts]
+            + [(SUFFIX, one) for one in template.suffix])  # fmt: skip
+
+
+def hole_keys(template: E.Template, owner: object) -> dict[int, HoleKey]:
+    """Each hole's HoleKey by its place in :func:`_sequence`: numbered within its place, from 0."""
+    keys: dict[int, HoleKey] = {}
+    counts = {PREFIX: 0, MESSAGE: 0, SUFFIX: 0}
+    for i, (place, part) in enumerate(_sequence(template)):
+        if isinstance(part, E.Hole):
+            keys[i] = HoleKey(owner, place == PREFIX, counts[place], place == SUFFIX)
+            counts[place] += 1
+    return keys
 
 
 def _integer(hole: E.Hole) -> bool:
@@ -311,19 +335,14 @@ def _compiled(pattern: str) -> re.Pattern[str]:
 
 def match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleKey, str]]:
     """*line*'s message region read by *template*: each hole's text by its :class:`HoleKey` (*owner* the record's
-    PrintKey or a mark's Span), or None where it does not match whole.  Prefix holes and parts holes are numbered
-    apart, each from 0.  A hole with *after* gives its value without the after-text, and "" where the line has none
-    (no mark): a reader strips nothing (R483 2).  Where two splits print the line the first one is read:
+    PrintKey or a mark's Span), or None where it does not match whole.  Prefix, parts and suffix holes are
+    numbered apart, each from 0.  A hole with *after* gives its value without the after-text, and "" where the line
+    has none (no mark): a reader strips nothing (R483 2).  Where two splits print the line the first one is read:
     :func:`sole_holes` says which captures are the line's only split, the ones a reader may tie or group on."""
     found = _compiled(template_regex(template)).fullmatch(line)
     if found is None:
         return None
-    keys = []
-    counts = {True: 0, False: 0}
-    for in_prefix, part in _sequence(template):
-        if isinstance(part, E.Hole):
-            keys.append(HoleKey(owner, in_prefix, counts[in_prefix]))
-            counts[in_prefix] += 1
+    keys = list(hole_keys(template, owner).values())
     return dict(zip(keys, (one if one is not None else "" for one in found.groups()), strict=True))
 
 
@@ -370,11 +389,7 @@ def sole_holes(template: E.Template, line: str, owner: object) -> frozenset[Hole
         for group, i in enumerate(holes, start=1):
             low, high = least.span(group), greatest.span(group)
             placed.setdefault(i, set()).add(low if low == high else ("loose", low, high))
-    keys, counts = {}, {True: 0, False: 0}
-    for i, (in_prefix, part) in enumerate(sequence):
-        if isinstance(part, E.Hole):
-            keys[i] = HoleKey(owner, in_prefix, counts[in_prefix])
-            counts[in_prefix] += 1
+    keys = hole_keys(template, owner)
     return frozenset(keys[i] for i, ways in placed.items() if len(ways) == 1 and not _loose(next(iter(ways))))
 
 
@@ -425,7 +440,7 @@ _NUMERIC = frozenset("0123456789+- \t\n\r\f\v")
 _DIGITS_BLANK = frozenset("0123456789 \t\n\r\f\v")
 
 
-def _end(sequence: list[tuple[bool, Union[E.Literal, E.Hole]]], head: bool) -> str:
+def _end(sequence: list[tuple[str, Union[E.Literal, E.Hole]]], head: bool) -> str:
     """The literal text before the first hole (*head*) or after the last."""
     parts = [part for _, part in sequence]
     if not head:
