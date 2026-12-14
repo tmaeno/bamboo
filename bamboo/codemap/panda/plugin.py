@@ -110,6 +110,7 @@ from bamboo.codemap.panda import (
     timing,
     transactions,
     turncarry,
+    unreadbuild,
     wakers,
     wholewrites,
 )
@@ -709,6 +710,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.print_sites.extend(core_prints.print_site_json(one) for one in made_prints)
             logger.info("PandaCodeMapPlugin: %d print site(s); %s", len(made_prints),
                         printbuild.counts(made_prints, print_notes))  # fmt: skip
+            # The corpus writers no PrintSite reads (spec 11.1 v0.44.7, M1 step 3 part 3): step 5's unread_writers_of
+            # counts them per log file.
+            made_unread = unreadbuild.build(flow_view, view.of(fragment).sites, wraps_walk, made_loggers,
+                                            self._calls.typed)  # fmt: skip
+            fragment.unread_writers.extend(core_prints.unread_writer_json(one) for one in made_unread)
+            logger.info("PandaCodeMapPlugin: %d unread writer(s); %s", len(made_unread),
+                        unreadbuild.counts(made_unread))  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

@@ -445,6 +445,77 @@ def carried_from_json(value: Any) -> Optional[tuple[tuple[Part, ...], ...]]:
     return tuple(read)
 
 
+# --- the corpus writers no PrintSite reads (spec 11.1 v0.44.7; M1 step 3 part 3) --------------------------------------
+
+#: The forms of an UnreadWriter (the auditor's R503 / R505 / R506 / R511): a closed list.
+UNREAD_FORMS = ("method-outside-list", "stream-write", "handed-out", "level-reference", "traceback-appended",
+                "message-by-keyword", "file-write")  # fmt: skip
+#: The forms that write through a Logger, so the record names it (``unknown`` where the walk ties none).
+LOGGER_FORMS = ("method-outside-list", "handed-out", "level-reference", "traceback-appended", "message-by-keyword")
+#: The forms that write into a target the record names: a stream's Expr, a file's path or file object's Expr.
+TARGET_FORMS = ("stream-write", "file-write")
+
+
+@dataclass(frozen=True)
+class UnreadWriter:
+    """A corpus writer no PrintSite reads (spec 11.1 v0.44.7): where it is -- a call's *site*, or the Span of a
+    reference or a store that is no call (level-reference, handed-out by a store) --, its *form* (:data:`UNREAD_FORMS`),
+    the *logger* it writes through for :data:`LOGGER_FORMS` (a Logger's key, the function's own parameter's place
+    ``{parameter: i}``, or None: ``unknown``), and the *target* it writes into for :data:`TARGET_FORMS` (an Expr,
+    None where not read).  Step 5's unread_writers_of counts it for the files its logger or target gives."""
+
+    site: Union[SiteKey, Span]
+    form: str
+    logger: Union[SiteKey, int, None] = None
+    target: Optional[E.Expr] = None
+
+    def __post_init__(self) -> None:
+        if self.form not in UNREAD_FORMS:
+            raise ValueError(f"not an unread writer's form: {self.form!r}")
+        if self.logger is not None and self.form not in LOGGER_FORMS:
+            raise ValueError(f"{self.form} writes through no logger")
+        if self.target is not None and self.form not in TARGET_FORMS:
+            raise ValueError(f"{self.form} names no target")
+
+
+def unread_writer_json(writer: UnreadWriter) -> dict[str, Any]:
+    """*writer* as the dump's ``unread_writers`` holds it: ``site`` a SiteKey's or a Span's JSON, ``logger`` where the
+    form writes through one, ``target`` where it writes into one."""
+    out: dict[str, Any] = {"site": K.to_json(writer.site), "form": writer.form}
+    if writer.form in LOGGER_FORMS:
+        logger = writer.logger
+        out["logger"] = (UNKNOWN_LOGGER if logger is None else
+                         {"parameter": logger} if isinstance(logger, int) else K.to_json(logger))  # fmt: skip
+    if writer.form in TARGET_FORMS:
+        out["target"] = None if writer.target is None else E.to_json(writer.target)
+    return out
+
+
+def unread_writer_from_json(value: Any) -> UnreadWriter:
+    """The UnreadWriter *value* writes (the inverse of :func:`unread_writer_json`); raises ValueError on another
+    form."""
+    if not isinstance(value, dict) or not {"site", "form"} <= set(value) <= {"site", "form", "logger", "target"}:
+        raise ValueError("not an unread writer's fields")
+    form = value["form"]
+    if form not in UNREAD_FORMS or ("logger" in value) != (form in LOGGER_FORMS) or (
+            "target" in value) != (form in TARGET_FORMS):  # fmt: skip
+        raise ValueError(f"an unread writer of form {form!r} has its own fields")
+    held = value["site"]
+    site = K.from_json(held, "SiteKey" if isinstance(held, dict) and "kind" in held else "Span")
+    logger: Union[SiteKey, int, None] = None
+    if "logger" in value and value["logger"] != UNKNOWN_LOGGER:
+        named = value["logger"]
+        if isinstance(named, dict) and set(named) == {"parameter"} and isinstance(named["parameter"], int):
+            logger = named["parameter"]
+        else:
+            read = K.from_json(named, "SiteKey")
+            assert isinstance(read, SiteKey)
+            logger = read
+    target = E.from_json(value["target"]) if value.get("target") is not None else None
+    assert isinstance(site, (SiteKey, Span))
+    return UnreadWriter(site, form, logger, target)
+
+
 def reading(template: E.Template) -> str:
     """A template's reading (7.4 ``reading(t)``): its parts' literals, each hole as ``{}`` (its prefix left out: one
     logger's, alike across the site's records)."""

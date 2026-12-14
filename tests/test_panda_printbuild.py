@@ -212,6 +212,7 @@ def test_the_levels_of_log_and_print(built):
     (printed,) = _at(found, 'print("plain", 3)')
     assert printed.level == "print" and printed.key.logger is None
     assert _parts(printed.template.parts) == ["plain ", ("hole", "3", None)]
+    assert printed.template.prefix == () and printed.template.suffix == ()  # no logger: the message alone (R510 4)
 
 
 def test_print_s_keywords_say_where_or_join_or_leave_one_hole(built):

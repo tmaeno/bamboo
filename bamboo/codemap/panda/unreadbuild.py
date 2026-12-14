@@ -1,0 +1,354 @@
+"""The corpus writers no PrintSite reads (M1 step 3 part 3; spec 11.1 v0.44.7 UnreadWriter; the auditor's R503, R505,
+R506 and R511), found through the build's views -- callees by their CallSite outcomes, receivers and arguments by the
+2c walk, targets by expr_of:
+
+- method-outside-list: a call of a name that writes unread on an outside maker's class (loggers.WRITER_NAMES), or
+  of a name the class's table does not hold on a receiver mypy names a logger class -- a library may add a writing
+  method to the class at run time (logging.Logger gains warning_once in this test suite's own process) -- on a
+  receiver the walk ties to such a Logger (by its class's table, loggers.METHODS_OF_KIND: a name the table holds as
+  read or as writing nothing is not counted), to the function's own parameter, or to none (logger unknown, R511 2).
+  MsgWrapper is corpus code: its methods are read where they are.
+- message-by-keyword: a level call handing no positional message (R506 4).
+- traceback-appended: exception(), exc_info= or stack_info= -- its line gains a traceback no template reads; the
+  PrintSite stands beside it.
+- level-reference: a level method of a Logger the walk ties, read and not called -- an attribute, or getattr naming
+  a level or a name not constant (R512 1).
+- stream-write: sys.stdout / sys.stderr (and __stdout__ / __stderr__) .write / .writelines, os.write to fd 1 or 2,
+  traceback's print_*, pprint's pprint / pp and faulthandler's -- to stderr or stdout; a file= or stream= other than
+  those makes it a file-write into what it names (R511 1).
+- file-write: open and its kin (os.fdopen, zipfile.ZipFile among them, R512 2) with a write mode or one not
+  constant, os.open, os.write to another fd, Path's write_text / write_bytes / touch / open with a write mode,
+  shutil's copy / copy2 / copyfile / move, os's rename / replace / link / symlink.  The target is the path's (or the
+  file object's) Expr; step 5 decides the files.
+- handed-out: a Logger given to a callee that is no corpus def -- as an argument, by keyword or inside a container
+  display -- unless the callee is a builtin that writes nothing through it or a maker (what a wrapper wraps is read
+  through its wraps); or stored as an attribute of an object mypy gives no corpus class.  A value counts where
+  mypy's classes allow a logger: one it names a logger class counts as each maker or own parameter the walk reaches,
+  or unknown where none; one it gives object or no class counts as each maker the walk reaches through the callers.
+
+A call is counted in one form.  A callee with a corpus target is read where it is: not counted.
+"""
+
+from __future__ import annotations
+
+import ast
+from typing import Iterable, Mapping, Optional, Sequence, Union
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core import prints as P
+from bamboo.codemap.core import types_mypy as TM
+from bamboo.codemap.core.callsites import CallSite
+from bamboo.codemap.core.corpus import span_of
+from bamboo.codemap.core.flowview import FlowView, ViewError
+from bamboo.codemap.core.keys import DefKey, Module, OutsideType, SiteKey, Span
+from bamboo.codemap.core.view import Sites
+from bamboo.codemap.panda import loggers as L
+from bamboo.codemap.panda.loggerbuild import WrapsWalk, maker_kind
+from bamboo.codemap.panda.printbuild import LEVEL_OF
+
+Logger = Union[SiteKey, int, None]
+_LEVELS = frozenset({*LEVEL_OF, "log"})
+#: The streams a write names, by spelling: what they are on a service process.
+_STREAMS = ("sys.stdout", "sys.stderr", "sys.__stdout__", "sys.__stderr__")
+#: Writers to a stream by default, by their last name: the keyword that names another target, the default stream.
+_STREAM_WRITERS = {
+    **dict.fromkeys(("print_exc", "print_exception", "print_stack", "print_tb", "print_last"), ("file", "sys.stderr")),
+    "pprint": ("stream", "sys.stdout"),
+    "pp": ("stream", "sys.stdout"),
+    **dict.fromkeys(("enable", "dump_traceback", "dump_traceback_later", "register"), ("file", "sys.stderr")),
+}  # fmt: skip
+#: The module each of those belongs to, where spelled with it.
+_STREAM_MODULES = {"print_exc": "traceback", "print_exception": "traceback", "print_stack": "traceback",
+                   "print_tb": "traceback", "print_last": "traceback", "pprint": "pprint", "pp": "pprint",
+                   "enable": "faulthandler", "dump_traceback": "faulthandler", "dump_traceback_later": "faulthandler",
+                   "register": "faulthandler"}  # fmt: skip
+#: The calls that open a file, by spelling, and the place of their mode (1: the second positional).
+_OPENS = {"open": 1, "io.open": 1, "gzip.open": 1, "bz2.open": 1, "lzma.open": 1, "codecs.open": 1,
+          "tarfile.open": 1, "os.fdopen": 1, "zipfile.ZipFile": 1}
+#: The calls that write a file named by an argument, by spelling, and that argument's place.
+_PATH_WRITES = {"os.open": 0, "shutil.copy": 1, "shutil.copy2": 1, "shutil.copyfile": 1, "shutil.move": 1,
+                "os.rename": 1, "os.replace": 1, "os.link": 1, "os.symlink": 1}  # fmt: skip
+#: Path's methods that write the file they hold.
+_PATH_METHODS = ("write_text", "write_bytes", "touch")
+#: Builtins that write nothing through an argument handed them (a closed table: the rest count).
+_NO_WRITE_CALLEES = frozenset({"isinstance", "issubclass", "id", "str", "repr", "type", "getattr", "hasattr", "len",
+                               "hash", "vars", "dir", "callable", "print", "format", "bool"})  # fmt: skip
+#: The outside classes whose objects write through a logger's handlers when handed on (mypy's names, by their last
+#: part), and object: a value mypy gives one of these, or no class, may be a logger.
+_LOGGER_CLASSES = ("Logger", "LoggerAdapter", "RootLogger", "LogWrapper")
+_ANY_CLASS = "builtins.object"
+
+
+def _dotted(x: E.Expr) -> Optional[str]:
+    """A callee's spelling as a dotted name, where it is names and attributes only."""
+    if isinstance(x, E.Name):
+        return x.id
+    if isinstance(x, E.Attribute):
+        head = _dotted(x.value)
+        return None if head is None else f"{head}.{x.attr}"
+    return None
+
+
+def _keyword(call: E.Call, name: str) -> Optional[E.Expr]:
+    return next((one.value for one in call.keywords if one.arg == name), None)
+
+
+def _writes(mode: Optional[E.Expr]) -> bool:
+    """Whether an open mode may write: not a constant str, or one holding w, a, x or +."""
+    if mode is None:
+        return False
+    if isinstance(mode, E.Constant) and isinstance(mode.value, str):
+        return any(one in mode.value for one in "wax+")
+    return True
+
+
+def _stream(name: str) -> E.Expr:
+    """A reader-built Expr of a stream by its dotted name (span null)."""
+    head, _, attr = name.rpartition(".")
+    return E.Attribute(E.Name(head), attr)
+
+
+class UnreadBuilder:
+    """Every UnreadWriter of one build, on its views, the 2c walk and the build's Loggers by key."""
+
+    def __init__(self, flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Mapping[SiteKey, L.Logger],
+                 typed: Optional[TM.Types] = None) -> None:  # fmt: skip
+        """*typed*: mypy's reading of the corpus (classes of a value at a span); None reads every value as one mypy
+        gives no class."""
+        self.flow, self.sites, self.walk, self.loggers, self.typed = flow, sites, walk, loggers, typed
+        self.found: list[P.UnreadWriter] = []
+
+    def build(self) -> list[P.UnreadWriter]:
+        called: set[Span] = set()
+        for scope in self.sites.scopes():
+            for site in self.sites.calls_from(scope):
+                if site.site.kind != "call":
+                    continue
+                try:
+                    x = self.flow.expr_of(site.site.span)
+                except ViewError:
+                    continue
+                if isinstance(x, E.Call):
+                    if x.func.span is not None:  # type: ignore[union-attr]
+                        called.add(x.func.span)  # type: ignore[union-attr]
+                    self._call(site, x, scope)
+        for module, tree in self.flow.index.trees.items():
+            self._read_on(module, tree, called)
+        return self.found
+
+    def _add(self, site: Union[SiteKey, Span], form: str, logger: Logger = None,
+             target: Optional[E.Expr] = None) -> None:  # fmt: skip
+        self.found.append(P.UnreadWriter(site, form, logger, target))
+
+    # --- one call ---
+
+    def _call(self, site: CallSite, x: E.Call, scope: object) -> None:
+        func = x.func
+        own = scope if isinstance(scope, DefKey) else None
+        if isinstance(func, E.Attribute) and func.attr in _LEVELS:
+            positional = x.args[1:] if func.attr == "log" else x.args
+            keywords = {one.arg for one in x.keywords}
+            if not positional:
+                for logger in self._receiver(func.value, own):
+                    self._add(site.site, "message-by-keyword", logger)
+            elif func.attr == "exception" or keywords & {"exc_info", "stack_info"}:
+                for logger in self._receiver(func.value, own):
+                    self._add(site.site, "traceback-appended", logger)
+            return
+        if isinstance(func, E.Attribute) and (func.attr in L.WRITER_NAMES or self._unlisted(func)):
+            self._method(site, func, own)
+            return
+        if any(one.targets for one in site.outcomes):
+            return  # a corpus callee: read where it is
+        if self._target(site, x):
+            return
+        if isinstance(func, E.Name) and func.id == "getattr" and len(x.args) >= 2:
+            named = x.args[1]
+            if not isinstance(named, E.Constant) or named.value in _LEVELS:
+                for logger in self._tied_value(getattr(x.args[0], "span", None)):
+                    self._add(site.site, "level-reference", logger)
+        if isinstance(func, E.Name) and func.id in _NO_WRITE_CALLEES or maker_kind(x) is not None:
+            return
+        for one in (*x.args, *(keyword.value for keyword in x.keywords)):
+            for held in (one.elts if isinstance(one, E.Container) else (one,)):
+                for logger in self._handed(held, own):
+                    self._add(site.site, "handed-out", logger)
+
+    def _method(self, site: CallSite, func: E.Attribute, own: Optional[DefKey]) -> None:
+        """A name that may write unread: per Logger the receiver may be, unless its class's table holds the name as
+        read or as writing nothing (a name it does not hold may be added at run time: counted); for the function's
+        own parameter or a receiver the walk does not tie, counted."""
+        for logger in self._receiver(func.value, own):
+            if isinstance(logger, SiteKey):
+                made = self.loggers.get(logger)
+                table = L.METHODS_OF_KIND.get(made.kind) if made is not None else None
+                if made is not None and (table is None or table.get(func.attr) in (L.READ, L.NO_WRITE)):
+                    continue  # corpus code read where it is, or a method the class holds that writes nothing unread
+            self._add(site.site, "method-outside-list", logger)
+
+    def _unlisted(self, func: E.Attribute) -> bool:
+        """Whether mypy names the receiver a logger class whose table does not hold the method's name."""
+        if func.attr in _LEVELS:
+            return False
+        classes = self._classes(getattr(func.value, "span", None))
+        if not isinstance(classes, tuple):
+            return False
+        for one in classes:
+            if self._logger_class(one):
+                assert isinstance(one, OutsideType)
+                table = L.LOGWRAPPER_METHODS if one.fqname.endswith(".LogWrapper") else L.STDLIB_METHODS
+                if func.attr not in table:
+                    return True
+        return False
+
+    def _target(self, site: CallSite, x: E.Call) -> bool:
+        """A stream-write or a file-write at an outside call, by its callee's spelling (a method of any receiver by
+        its name); whether it was one."""
+        dotted = _dotted(x.func) or ""
+        head, _, last = dotted.rpartition(".")
+        if isinstance(x.func, E.Attribute):
+            last = x.func.attr
+        if dotted in {f"{stream}.{name}" for stream in _STREAMS for name in ("write", "writelines")}:
+            assert isinstance(x.func, E.Attribute)
+            self._add(site.site, "stream-write", target=x.func.value)
+            return True
+        if dotted == "os.write":
+            fd = x.args[0] if x.args else None
+            constant = isinstance(fd, E.Constant) and fd.value in (1, 2)
+            self._add(site.site, "stream-write" if constant else "file-write", target=fd)
+            return True
+        if last in _STREAM_WRITERS and head in ("", _STREAM_MODULES[last]):
+            keyword, default = _STREAM_WRITERS[last]
+            given = _keyword(x, keyword)
+            if given is None:
+                self._add(site.site, "stream-write", target=_stream(default))
+            else:
+                named = _dotted(given)
+                self._add(site.site, "stream-write" if named in _STREAMS else "file-write", target=given)
+            return True
+        if dotted in _OPENS:
+            place = _OPENS[dotted]
+            mode = x.args[place] if len(x.args) > place else _keyword(x, "mode")
+            if _writes(mode if mode is not None else None):
+                self._add(site.site, "file-write", target=x.args[0] if x.args else _keyword(x, "file"))
+            return True
+        if dotted in _PATH_WRITES:
+            place = _PATH_WRITES[dotted]
+            self._add(site.site, "file-write", target=x.args[place] if len(x.args) > place else None)
+            return True
+        if isinstance(x.func, E.Attribute) and dotted not in _OPENS:
+            if last in _PATH_METHODS or (last == "open" and _writes(x.args[0] if x.args else _keyword(x, "mode"))):
+                self._add(site.site, "file-write", target=x.func.value)
+                return True
+        return False
+
+    # --- reads that are no call: a level method referenced, a Logger stored on an outside object ---
+
+    def _read_on(self, module: Module, tree: ast.AST, called: set[Span]) -> None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in _LEVELS and isinstance(node.ctx, ast.Load):
+                span = span_of(module, node)
+                if span in called:
+                    continue
+                for logger in self._tied_value(span_of(module, node.value)):
+                    self._add(span, "level-reference", logger)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if not isinstance(target, ast.Attribute) or self._corpus_holder(module, target.value):
+                        continue
+                    value = span_of(module, node.value)
+                    for logger in self._handed(self._expr(value), self.walk._def_around(value)):
+                        self._add(span_of(module, target), "handed-out", logger)
+
+    def _corpus_holder(self, module: Module, holder: ast.expr) -> bool:
+        """Whether an attribute's object is the method's own (self / cls) or one mypy gives a corpus class (an
+        instance or the class itself)."""
+        if isinstance(holder, ast.Name) and holder.id in ("self", "cls"):
+            return True
+        classes = self._classes(span_of(module, holder))
+        return isinstance(classes, tuple) and bool(classes) and all(
+            isinstance(one.cls if isinstance(one, TM.ClassObject) else one, DefKey) for one in classes)  # fmt: skip
+
+    def _expr(self, span: Span) -> Optional[E.Expr]:
+        try:
+            return self.flow.expr_of(span)
+        except ViewError:
+            return None
+
+    # --- the loggers a value may be ---
+
+    def _classes(self, span: Optional[Span]) -> TM.Receivers:
+        if span is None or self.typed is None:
+            return TM.NOT_CHECKED
+        return self.typed.receiver_classes(span)
+
+    def _receiver(self, x: Optional[E.Expr], own: Optional[DefKey]) -> list[Logger]:
+        """The Loggers a receiver may be: none where mypy gives it classes none of which is a logger class or object
+        (a corpus class's methods are read where they are); else each maker or own parameter the walk reaches, or
+        unknown where none is reached (R511 2)."""
+        classes = self._classes(getattr(x, "span", None))
+        if isinstance(classes, tuple) and not any(
+                self._logger_class(one) or isinstance(one, OutsideType) and one.fqname == _ANY_CLASS
+                for one in classes):  # fmt: skip
+            return []
+        return self._tied(x, own, untied=True)
+
+    def _handed(self, x: Optional[E.Expr], own: Optional[DefKey]) -> list[Logger]:
+        """The Loggers a value handed out may be: none where mypy gives it classes none of which is a logger class or
+        object; where it names a logger class, each maker or own parameter the walk reaches, or unknown where none;
+        where it gives object or no class, each maker the walk reaches, through the callers."""
+        span = getattr(x, "span", None)
+        classes = self._classes(span)
+        named = isinstance(classes, tuple) and any(self._logger_class(one) for one in classes)
+        anything = not isinstance(classes, tuple) or any(
+            isinstance(one, OutsideType) and one.fqname == _ANY_CLASS for one in classes)  # fmt: skip
+        if named:
+            return self._tied(x, own, untied=True)
+        if anything and span is not None:
+            return list(self.walk.of(span).makers)
+        return []
+
+    @staticmethod
+    def _logger_class(one: TM.Receiver) -> bool:
+        """Whether mypy names a logger class: an outside class whose last name is one of :data:`_LOGGER_CLASSES`."""
+        return isinstance(one, OutsideType) and one.fqname.rpartition(".")[2] in _LOGGER_CLASSES
+
+    def _tied(self, x: Optional[E.Expr], own: Optional[DefKey], *, untied: bool) -> list[Logger]:
+        """The Loggers *x* may be, by the walk stopping at *own*'s parameters: each maker reached, each parameter
+        reached; ``[None]`` where none is reached and *untied* asks for it."""
+        span = getattr(x, "span", None)
+        found: list[Logger] = []
+        if span is not None:
+            reached = self.walk.of(span, stop=own)
+            found = [*reached.makers, *reached.handed]
+        if not found and untied:
+            return [None]
+        return found
+
+    def _tied_value(self, span: Optional[Span]) -> list[Logger]:
+        """The makers a receiver's value may come from, the walk followed through the callers (no stop): a
+        reference counts only where a Logger is reached."""
+        return [] if span is None else list(self.walk.of(span).makers)
+
+
+def build(flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Sequence[L.Logger],
+          typed: Optional[TM.Types] = None) -> list[P.UnreadWriter]:  # fmt: skip
+    """Every UnreadWriter of one build (M1 step 3 part 3); *typed*: mypy's reading."""
+    return UnreadBuilder(flow, sites, walk, L.by_key(loggers), typed).build()
+
+
+def counts(found: Iterable[P.UnreadWriter]) -> dict[str, int]:
+    """What the build log says of the UnreadWriters: by form, by the logger's kind, and a target constant or not."""
+    said: dict[str, int] = {}
+    for one in found:
+        keys = [f"form {one.form}"]
+        if one.form in P.LOGGER_FORMS:
+            kind = ("Logger" if isinstance(one.logger, SiteKey) else
+                    "parameter" if isinstance(one.logger, int) else "unknown")  # fmt: skip
+            keys.append(f"{one.form} logger {kind}")
+        if one.form in P.TARGET_FORMS:
+            keys.append(f"{one.form} target {'constant' if isinstance(one.target, E.Constant) else 'not constant'}")
+        for key in keys:
+            said[key] = said.get(key, 0) + 1
+    return dict(sorted(said.items()))

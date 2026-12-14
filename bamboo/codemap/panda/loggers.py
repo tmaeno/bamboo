@@ -129,6 +129,40 @@ def premises(name: str) -> list[str]:
 KIND_STDLIB = "stdlib"
 KINDS = (KIND_STDLIB, *MAKERS)
 
+
+# --- what each method of an outside maker's class does (M1 step 3 part 3; the auditor's R511) ---------------------
+
+#: "read": a PrintSite reads the call; "writes": it writes a line no PrintSite reads (an UnreadWriter of form
+#: method-outside-list); "none": it writes nothing.  A name the class lacks raises AttributeError: it writes nothing.
+READ, WRITES, NO_WRITE = "read", "writes", "none"
+#: panda-common 41295a0's LogWrapper (make_logger's and create_tagged_logger's Loggers are LogWrappers).  sendMsg
+#: writes to the panda.mon child getHttpLogger names, through panda.mon's handlers -- it propagates (R505 5, R511 3)
+#: -- not to the receiver's files: step 5 counts it for panda.mon's chain.
+LOGWRAPPER_METHODS: dict[str, str] = {
+    **dict.fromkeys(("debug", "info", "error", "warning", "critical"), READ),
+    "sendMsg": WRITES,
+    **dict.fromkeys(("keepMsg", "dumpToString", "getMemoryUsage"), NO_WRITE),
+}
+#: Python 3.11's logging.Logger, its 24 methods: the level methods and log read; _log, callHandlers and handle write a
+#: record unread; makeRecord makes one and writes nothing (the handle that writes it is counted); the rest configure.
+#: addHandler and removeHandler stay step 5's followed premise.
+STDLIB_METHODS: dict[str, str] = {
+    **dict.fromkeys(("critical", "debug", "error", "exception", "fatal", "info", "log", "warn", "warning"), READ),
+    **dict.fromkeys(("_log", "callHandlers", "handle"), WRITES),
+    **dict.fromkeys(("addFilter", "addHandler", "filter", "findCaller", "getChild", "getEffectiveLevel",
+                     "hasHandlers", "isEnabledFor", "makeRecord", "removeFilter", "removeHandler", "setLevel"),
+                    NO_WRITE),
+}  # fmt: skip
+#: Each kind's table; MsgWrapper is corpus code, its methods read where they are (no table).
+METHODS_OF_KIND: dict[str, dict[str, str]] = {
+    "LogWrapper": LOGWRAPPER_METHODS, "make_logger": LOGWRAPPER_METHODS, "create_tagged_logger": LOGWRAPPER_METHODS,
+    KIND_STDLIB: STDLIB_METHODS, "getLogger": STDLIB_METHODS, "setup_logger": STDLIB_METHODS,
+}  # fmt: skip
+#: The names that write unread on some outside class: a call of one on a receiver the walk does not tie is an
+#: UnreadWriter with logger unknown (R511 2).
+WRITER_NAMES = frozenset(name for table in (LOGWRAPPER_METHODS, STDLIB_METHODS)
+                         for name, what in table.items() if what == WRITES)  # fmt: skip
+
 #: Why a Logger's field is null or, for wraps, why its list is a stand-in -- per field, a closed list of record keys
 #: (the reader renders them; R482 2b).  name: a wrapper's lines carry the names of the loggers it wraps (read through
 #: wraps), or a maker handed no name.  prefix: an in-corpus maker's body has not the shape the builder reads (it fails

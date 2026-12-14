@@ -166,7 +166,8 @@ def test_a_stand_in_wrapper_and_an_unknown_logger_take_both_choices_of_what_a_ch
     (handed,) = _records(found, _SOURCE, 'log.error("handed")')
     assert handed.key.logger == 0 and handed.template.suffix == () and handed.template.prefix == (E.Hole(None),)
     (printed,) = _records(found, _SOURCE, 'print("count", n)')  # the builtin print: no logger, so no suffix
-    assert printed.key.logger is None and printed.level == "print" and printed.template.suffix == ()
+    assert printed.key.logger is None and printed.level == "print"
+    assert printed.template.prefix == () and printed.template.suffix == ()
 
 
 def test_a_print_through_a_logger_that_writes_the_suffix_has_it_and_one_written_on_some_runs_has_two(built):

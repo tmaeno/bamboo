@@ -387,6 +387,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "other records keys (read through core.prints)"
     ),
     "carried_suffixes": "the suffixes a chain of loggers may carry (spec 11.1 v0.44.7): read with print_sites",
+    "unread_writers": (
+        "the corpus writers no PrintSite reads (spec 11.1 v0.44.7 UnreadWriter): compared across pins with the "
+        "PrintSites once step 9 gives the records keys (read through core.prints)"
+    ),
     "swallowing_managers": "a check of the flow's premise over the corpus -- see SwallowingManager",
     "managers_read": _REPORT,
     "process_starts": (

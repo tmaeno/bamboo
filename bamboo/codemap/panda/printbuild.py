@@ -21,6 +21,8 @@ record per (log call, logger, message template) (D1).
   is the Logger's at every print of it), one valueless hole where not known (D2); one record per suffix the Logger
   may write, the one without first -- for ``unknown`` none or any a chain carries (R508).  A ``{parameter: i}``
   record holds one valueless prefix hole and no suffix: a reader fills both per caller with filled.
+- The builtin print goes through no logger: its record's prefix and suffix are () (R510 4); its PrintKey's logger
+  stays ``unknown``.
 """
 
 from __future__ import annotations
@@ -108,8 +110,10 @@ class PrintBuilder:
     def _held(self, template: E.Template, logger: Logger, method: str) -> list[E.Template]:
         """The records' Templates for one message through *logger*: filled with its prefix and each suffix; a
         parameter's one, with a valueless prefix hole and no suffix, a reader fills per caller; the builtin print's
-        one, no suffix -- it goes through no logger, so no logger's suffix follows its line."""
-        if isinstance(logger, int) or method == "print":
+        one with neither -- it goes through no logger, so its line is the message alone (the auditor's R510 4)."""
+        if method == "print":
+            return [E.Template(template.style, template.parts, template.span)]
+        if isinstance(logger, int):
             return [E.Template(template.style, template.parts, template.span, (E.Hole(None),))]
         made = self.loggers.get(logger) if isinstance(logger, SiteKey) else None
         return P.filled(template, made, self.carried)

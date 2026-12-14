@@ -7647,6 +7647,9 @@ class MapFragment(BaseModel):
     #: logger not known (core.prints.filled's *carried*); null where no one set is known (R506 (a)), left out where
     #: none.  Read through bamboo.codemap.core.prints (carried_from_json).
     carried_suffixes: Optional[list[dict[str, Any]]] = Field(default_factory=list, exclude_if=lambda value: value == [])
+    #: The corpus writers no PrintSite reads (spec 11.1 UnreadWriter, v0.44.7; M1 step 3 part 3): one per site and
+    #: form, as JSON; read through bamboo.codemap.core.prints (unread_writer_from_json).
+    unread_writers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     print_calls: dict[str, list[int]] = Field(
         default_factory=dict,
         description=(
