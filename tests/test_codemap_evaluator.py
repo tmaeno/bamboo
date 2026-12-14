@@ -313,11 +313,15 @@ def test_a_mapping_is_read_only_by_a_decided_key():
 
 
 def test_any_other_subscript_stays_unread_with_its_reason():
-    """A subscript of anything but a Mapping is unknown as before (A3), its Reason the unread shape alone: what
-    reading its value met is not kept."""
-    verdict = evaluate(_x("t[0]"), _Values({"t": ("a",)}))
-    assert verdict.value is UNKNOWN
-    assert verdict.why[0].rule == "not-known" and verdict.why[0].shape == "Subscript" and verdict.why[0].used == ()
+    """A subscript of anything but a Mapping, or a known list / tuple by a known int (M1 step 2, R464), is unknown as
+    before (A3), its Reason the unread shape alone: what reading its value met is not kept.  R464 narrowed A3: a known
+    tuple by a known int is now read."""
+    assert evaluate(_x("t[0]"), _Values({"t": ("a",)})).value == "a"
+    for text, values in (("t[0]", {"t": "ab"}), ("t[i]", {"t": ("a",)})):
+        verdict = evaluate(_x(text), _Values(values))
+        assert verdict.value is UNKNOWN, text
+        assert verdict.why[0].rule == "not-known" and verdict.why[0].shape == "Subscript", text
+        assert verdict.why[0].used == (), text
 
 
 def test_a_mapping_refuses_equal_keys_and_other_kinds():

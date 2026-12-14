@@ -156,6 +156,9 @@ _SIGNS: dict[str, Callable[[Any], Any]] = {"USub": lambda a: -a, "UAdd": lambda 
 _MATCHES: dict[str, Callable[[str, str], Any]] = {"re.search": re.search, "re.match": re.match,
                                                    "re.fullmatch": re.fullmatch}  # fmt: skip
 _AFFIXES = ("startswith", "endswith")
+#: A known str's methods read as Python gives them on known arguments (M1 step 2, R464): split(sep=None, maxsplit=-1)
+#: and strip / lstrip / rstrip(chars=None).  Where Python raises (``split("")``), no value.
+_STR_METHODS = {"split": 2, "strip": 1, "lstrip": 1, "rstrip": 1}
 _KINDS = {"list": list, "tuple": tuple, "set": frozenset}
 
 
@@ -285,10 +288,20 @@ def _keyed(key: AttributeKey, env: Env, leaf: _Leaf) -> object:
 
 def _subscript(x: E.Subscript, env: Env, leaf: _Leaf) -> object:
     """``m[k]`` where *m* is a Mapping an Env handed (spec v0.43.4): the value its decided key *k* holds; a key not
-    decided or not held is unknown.  Any other subscript is unread, as before: what reading its value met is dropped,
-    so its Reason is the one it had."""
+    decided or not held is unknown.  ``s[i]`` where *s* is a known list or tuple and *i* a known int (negative too):
+    the item Python gives, no value where it raises IndexError (M1 step 2, R464).  Any other subscript is unread, as
+    before: what reading its value met is dropped, so its Reason is the one it had."""
     apart = _Leaf()
     container = _value(x.value, env, apart)
+    if isinstance(container, (list, tuple)):
+        index = _value(x.index, env, apart)
+        if isinstance(index, int) and not isinstance(index, bool):
+            leaf.merge(apart)
+            leaf.operated = True
+            try:
+                return D.point_value(container[index])
+            except IndexError:
+                return UNKNOWN
     if not isinstance(container, D.Mapping):
         leaf.unread.append("Subscript")
         return UNKNOWN
@@ -333,9 +346,22 @@ def _others_in(x: object) -> list[str]:
 
 def _library(x: E.Call, name: str, env: Env, leaf: _Leaf) -> object:
     """Today's library tests on known strings: re.search / match / fullmatch (True where it matches, None where not),
-    startswith / endswith, and re.sub's string where its pattern does not match."""
+    startswith / endswith, and re.sub's string where its pattern does not match; and a known str's split / strip /
+    lstrip / rstrip on known arguments, as Python gives them (M1 step 2, R464: Python's own result, no value where it
+    raises; a keyword or an argument not known is unknown)."""
     if x.keywords:
         return UNKNOWN
+    func = x.func
+    if isinstance(func, E.Attribute) and func.attr in _STR_METHODS and len(x.args) <= _STR_METHODS[func.attr]:
+        receiver = _value(func.value, env, leaf)
+        args = [_value(one, env, leaf) for one in x.args]
+        if not isinstance(receiver, str) or not all(_str_argument(func.attr, i, one) for i, one in enumerate(args)):
+            return UNKNOWN
+        leaf.operated = True
+        try:
+            return getattr(receiver, func.attr)(*args)
+        except (ValueError, TypeError):
+            return UNKNOWN
     matcher = _MATCHES.get(name)
     if matcher is not None or name == "re.sub":
         count = 3 if name == "re.sub" else 2
@@ -352,7 +378,6 @@ def _library(x: E.Call, name: str, env: Env, leaf: _Leaf) -> object:
         if matcher is None:
             return string if found is None else UNKNOWN
         return D.MATCH if found is not None else None  # (ix): a Match, not True
-    func = x.func
     if isinstance(func, E.Attribute) and func.attr in _AFFIXES and len(x.args) == 1:
         receiver, affix = _value(func.value, env, leaf), _value(x.args[0], env, leaf)
         if not isinstance(receiver, str):
@@ -362,6 +387,14 @@ def _library(x: E.Call, name: str, env: Env, leaf: _Leaf) -> object:
             leaf.operated = True
             return receiver.startswith(affix) if func.attr == "startswith" else receiver.endswith(affix)
     return UNKNOWN
+
+
+def _str_argument(method: str, position: int, value: object) -> bool:
+    """Whether *value* is a known argument of a str method at *position*: a str or None, or for split's maxsplit an
+    int (not a bool)."""
+    if method == "split" and position == 1:
+        return isinstance(value, int) and not isinstance(value, bool)
+    return value is None or isinstance(value, str)
 
 
 # --- the mouths ----------------------------------------------------------------------------------------------------
