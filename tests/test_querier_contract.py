@@ -1,0 +1,266 @@
+"""The output contract's module (bamboo.querier.contract): ids, the import limit, display.
+
+The contract is handoff/auditor/spec-output-contract.md (revision 0.10, sections 4 and 5); the querier's design B.13.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from bamboo.codemap.core import keys as K
+from bamboo.codemap.sql import keys as SK
+from bamboo.querier import contract as C
+from bamboo.scripts.panda.fieldtest import record as R
+
+ROOT = Path(__file__).resolve().parents[1]
+FIELDTEST = ROOT / "bamboo" / "scripts" / "panda" / "fieldtest"
+
+CORPUS = K.Corpus("python", "pkg")
+MODULE = K.Module(CORPUS, "pkg/things/mod.py")
+SPAN = K.Span(MODULE, 12, 4, 12, 30)
+DEF = K.DefKey(MODULE, "Thing.run", 0)
+SITE = K.SiteKey(SPAN, "call")
+ATTR = K.AttributeKey(DEF, "state")
+TABLE = SK.TableKey("things")
+COLUMN = SK.ColumnKey(TABLE, "state")
+STATEMENT = SK.StatementKey(SITE, SK.digest("update things set state = :s"))
+COND = SK.CondKey(STATEMENT, (0, 1))
+
+
+def _j(key) -> dict:
+    if isinstance(key, (SK.TableKey, SK.ColumnKey, SK.StatementKey, SK.CondKey)):
+        return SK.to_json(key)
+    return K.to_json(key)
+
+
+# --- the canonical form and the ids --------------------------------------------------------------------------------
+
+ASKS = [
+    {"kind": "log", "strings": ["a", "b"], "machines": ["m1"], "from": "2026-12-01T00:00:00Z"},
+    {"rows": {"table": "things", "key": [{"column": "id", "value": 7}]}, "at": None, "flag": True, "x": 1.5},
+    {"text": "caf\u00e9 \u2192 done", "nested": {"b": [3, 2, 1], "a": {"z": None}}},
+    {},
+]
+
+
+@pytest.mark.parametrize("ask", ASKS)
+def test_the_canonical_form_is_the_harness_key_of(ask):
+    """The one check independent of the shared code: record.py's key_of, as the harness writes it (section 4)."""
+    assert C.canonical(ask) == R.key_of(ask)
+    assert C.ask_id(ask) == hashlib.blake2b(R.key_of(ask).encode("utf-8"), digest_size=16).hexdigest()
+
+
+def test_the_ids_are_hex_of_their_lengths():
+    question = {"kind": "late", "subject": "thing", "observed": "ready", "key": "42"}
+    assert len(C.question_id(question)) == 32 and int(C.question_id(question), 16) >= 0
+    assert len(C.ask_id(ASKS[0])) == 32
+    step = {"question": "q0", "claim": "HELD", "about": {}, "evidence": {}}
+    assert len(C.step_ids([step])[0]) == 16
+
+
+def test_a_question_id_does_not_hang_on_field_order():
+    one = {"kind": "late", "subject": "thing", "observed": "ready", "key": "42"}
+    other = dict(reversed(list(one.items())))
+    assert C.question_id(one) == C.question_id(other)
+    assert C.question_id(one) != C.question_id({**one, "key": "43"})
+
+
+def _step(about: dict, evidence: dict) -> dict:
+    return {"question": "q0", "claim": "WROTE", "about": about, "evidence": evidence}
+
+
+def test_equal_steps_are_numbered_by_their_evidence_not_their_order():
+    first = _step({"a": 1}, {"records": [{"at": "1"}]})
+    second = _step({"a": 1}, {"records": [{"at": "2"}]})
+    third = _step({"a": 1}, {"records": [{"at": "3"}]})
+    other = _step({"a": 2}, {"records": []})
+    made = [first, second, third, other]
+    turned_order = [third, other, second, first]
+    ids = dict(zip(map(json.dumps, made), C.step_ids(made), strict=True))
+    turned = dict(zip(map(json.dumps, turned_order), C.step_ids(turned_order), strict=True))
+    assert ids == turned
+    base = ids[json.dumps(first)]
+    assert (ids[json.dumps(second)], ids[json.dumps(third)]) == (f"{base}-2", f"{base}-3")
+    assert "-" not in ids[json.dumps(other)]
+
+
+def test_steps_equal_in_all_four_keep_their_make_order():
+    """The one corner where ids hang on the make order: steps equal in question, claim, about and evidence.  DRIVER
+    merges such duplicates (R419), so a run does not meet it; the fallback is the make order."""
+    one = {**_step({"a": 1}, {"records": []}), "mark": "read"}
+    two = {**_step({"a": 1}, {"records": []}), "mark": "inferred"}
+    first, second = C.step_ids([one, two])
+    assert second == f"{first}-2"
+    assert C.step_ids([two, one]) == [first, f"{first}-2"]  # the -2 goes to whichever came second
+
+
+def test_a_step_id_moves_with_its_about_and_not_with_other_fields():
+    one = _step({"a": 1}, {"records": []})
+    assert C.step_ids([one]) == C.step_ids([{**one, "mark": "read", "evidence": {"records": [{"at": "9"}]}}])
+    assert C.step_ids([one]) != C.step_ids([_step({"a": 2}, {"records": []})])
+
+
+def test_another_revision_is_refused():
+    C.check_contract({"version": 5, "contract": "0.9"})
+    for bad in ({"version": 4, "contract": "0.9"}, {"version": 5, "contract": "0.8"}, {"version": 5}):
+        with pytest.raises(C.ContractMismatch):
+            C.check_contract(bad)
+    with pytest.raises(C.ContractMismatch):
+        C.out_lines({**_result(), "contract": "0.10"})
+
+
+# --- the import limit (section 5) ----------------------------------------------------------------------------------
+
+ALLOWED = {"bamboo.querier", "bamboo.querier.contract"}
+
+
+#: Calls that import a module named by a string: ``importlib.import_module``, ``import_module``, ``__import__``.
+_IMPORT_CALLS = {"import_module", "__import__"}
+
+
+def _querier_imports(path: Path) -> set[str]:
+    """The querier modules *path* imports, at any depth of its tree, beyond the contract module: by an import
+    statement, or by an import call (:data:`_IMPORT_CALLS`) whose first argument is a string literal.  The limit: a
+    module named by a value built at run time is not seen."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+        if isinstance(node, ast.Import):
+            found |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            found |= {node.module} | {f"{node.module}.{alias.name}" for alias in node.names}
+        elif isinstance(node, ast.Call) and node.args:
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            first = node.args[0]
+            if name in _IMPORT_CALLS and isinstance(first, ast.Constant) and isinstance(first.value, str):
+                found.add(first.value)
+    return {
+        name
+        for name in found
+        if (name == "bamboo.querier" or name.startswith("bamboo.querier."))
+        and name not in ALLOWED
+        and not name.startswith("bamboo.querier.contract.")  # a name from the module: `from ...contract import x`
+    }
+
+
+def test_the_harness_scripts_import_only_the_contract_module():
+    """Every .py under the harness's scripts in the repo (7 today; a later one is in without a contract change)."""
+    scripts = sorted(FIELDTEST.rglob("*.py"))
+    assert {p.name for p in scripts} >= {"__init__.py", "census.py", "fetch.py", "record.py", "rows.py",
+                                         "rowsask.py", "run.py"}  # fmt: skip
+    assert {p.relative_to(ROOT).as_posix(): _querier_imports(p) for p in scripts if _querier_imports(p)} == {}
+
+
+def test_the_import_check_finds_a_planted_import(tmp_path):
+    cases = {
+        "import bamboo.querier.contract\n": set(),
+        "from bamboo.querier import contract\n": set(),
+        "from bamboo.querier.contract import ask_id\n": set(),
+        "import bamboo.querier.parts\n": {"bamboo.querier.parts"},
+        "from bamboo.querier import parts\n": {"bamboo.querier.parts"},
+        "def f():\n    from bamboo.querier.hop import x\n": {"bamboo.querier.hop", "bamboo.querier.hop.x"},
+        "import importlib\nm = importlib.import_module('bamboo.querier.parts')\n": {"bamboo.querier.parts"},
+        "from importlib import import_module\nimport_module('bamboo.querier.hop')\n": {"bamboo.querier.hop"},
+        "m = __import__('bamboo.querier.parts')\n": {"bamboo.querier.parts"},
+        "import importlib\nimportlib.import_module('bamboo.querier.contract')\n": set(),
+    }
+    for n, (text, flagged) in enumerate(cases.items()):
+        path = tmp_path / f"s{n}.py"
+        path.write_text(text)
+        assert _querier_imports(path) == flagged, text
+
+
+def _loaded(code: str) -> set[str]:
+    """The ``bamboo.querier`` modules a fresh interpreter holds after *code*."""
+    env = {k: v for k, v in os.environ.items() if k != "BAMBOO_TREE"}
+    env["PYTHONPATH"] = str(ROOT)
+    probe = code + "\nimport sys; print(sorted(m for m in sys.modules if m.split('.')[:2] == ['bamboo', 'querier']))"
+    out = subprocess.run([sys.executable, "-B", "-c", probe], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return set(json.loads(out.stdout.strip().replace("'", '"')))
+
+
+def test_the_module_loads_no_other_querier_module():
+    assert _loaded("import bamboo.querier.contract") == ALLOWED
+    # the planted control: a second querier module is seen
+    assert _loaded("import bamboo.querier.contract, bamboo.querier.parts") == ALLOWED | {"bamboo.querier.parts"}
+
+
+# --- display -------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", [SPAN, DEF, SITE, ATTR, K.ArmKey(SPAN, "handler", 1), K.Binding(SPAN, "x"),
+                                 K.OutsideType("lib.Thing"), K.Exit("raise", stmt=SPAN)])  # fmt: skip
+def test_a_core_key_shows_as_the_map_shows_it(key):
+    assert C.key_text(_j(key)) == K.display(key, "short")
+
+
+@pytest.mark.parametrize("key", [TABLE, COLUMN, STATEMENT, COND])
+def test_a_sql_key_shows_as_the_map_shows_it(key):
+    assert C.key_text(_j(key)) == SK.display(key, "short")
+
+
+def test_what_is_not_a_key_is_not_shown_as_one():
+    assert C.key_text({"lo": "t1", "hi": "t2"}) is None
+    assert C.key_text({"name": "Not.A.Table"}) is None  # a TableKey's fields, refused by the map's reader
+    assert C.key_text("things") is None
+
+
+def test_times_and_windows():
+    assert C.value_text({"lo": "t1", "hi": "t1"}) == "t1"
+    assert C.value_text({"from": {"lo": "t1", "hi": "t2"}, "to": None}) == "t1..t2->open"
+    assert C.value_text({"from": {"lo": "t1", "hi": "t1"}, "to": {"lo": "t3", "hi": "t3"}}) == "t1->t3"
+
+
+def _result() -> dict:
+    stop = {"part": "PLACE", "form": "line-unplaced"}
+    steps = [
+        {"id": "a" * 16, "question": "q0", "claim": "HELD", "mark": "read", "rests_on": [], "unknown": None,
+         "about": {"attribute": _j(ATTR), "value": "ready", "span": {"from": {"lo": "t1", "hi": "t1"}, "to": None},
+                   "open": []}},
+        {"id": "b" * 16, "question": "q0", "claim": "WROTE", "mark": "inferred", "rests_on": ["a" * 16],
+         "unknown": None, "about": {"attribute": _j(ATTR), "value": "ready", "writer": _j(SITE),
+                                    "at": {"lo": "t0", "hi": "t1"}, "run": None}},
+        {"id": "c" * 16, "question": "q0", "claim": "CALLED", "mark": "unknown", "rests_on": [],
+         "unknown": {"asks": [], "stop": stop},
+         "about": {"call": _j(SITE), "callee": _j(DEF), "mode": "inline", "run": None}},
+    ]  # fmt: skip
+    return {
+        "version": 5, "contract": "0.9",
+        "question": {"kind": "late", "subject": "thing", "observed": "ready", "key": "42"},
+        "hops": [], "steps": steps, "possibilities": [], "next": [],
+        "outcome": {"kind": "end", "step": "b" * 16, "code": {"part": "DRIVER", "form": "final-value"},
+                    "hand_used": False},
+    }  # fmt: skip
+
+
+def test_out_txt_is_made_from_the_result_alone():
+    lines = C.out_lines(_result())
+    assert lines[0] == "question late thing 42 observed ready"
+    held = f"{'a' * 16} [q0] HELD (read) attribute=run.state value=\"ready\" span=t1->open open=[]"
+    assert lines[1] == held
+    assert lines[3].endswith("-- waits: PLACE/line-unplaced")
+    assert "mod.py:12 call" in lines[2] and "callee=Thing.run" in lines[3]
+    assert lines[4] == f"END DRIVER/final-value at {'b' * 16}"
+    # the chain: the outcome's step and what it rests on, not the stop on its side
+    assert [line.split()[0] for line in lines[5:]] == ["a" * 16, "b" * 16]
+
+
+def test_a_code_with_a_reason():
+    assert C.code_text({"part": "DRIVER", "form": "terminal", "reason": "outside"}) == "DRIVER/terminal (outside)"
+
+
+@pytest.mark.xfail(strict=True, reason="AtomKey / WriteValue hold an Expr: the map's JSON-to-Expr reader is to come "
+                   "(R417); until then the four Expr fields (TOOK derived[].key, CAN-MOVE writes and by.leaf, BLOCKED "
+                   "leaf) show as JSON")  # fmt: skip
+def test_an_expr_field_shows_as_its_source():
+    atom = {"node": "Compare", "left": {"node": "Name", "id": "x"}, "ops": [">"],
+            "comparators": [{"node": "Constant", "value": 1}]}  # fmt: skip
+    assert C.value_text({"kind": "runtime", "value": atom, "attr": None}) == "{kind=runtime, value=x > 1, attr=null}"
