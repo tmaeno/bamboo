@@ -2,15 +2,16 @@
 
 The rules are the sibling spec's (handoff/auditor/spec-output-contract.md, revision 0.10; the querier's design B.13).
 This is the one querier module a harness script may import (the contract's section 5): it imports the standard
-library and the map's key modules (core's and sql's) only, never another querier module, so a harness script that
-imports it loads no part.  The ids live here, not in ANSWER, because the harness makes the same ids from the same
-forms (the contract's section 4); the id rule does not change within a revision of the contract.
+library and the map's key modules (core's and sql's) and core's expr only, never another querier module, so a
+harness script that imports it loads no part.  The ids live here, not in ANSWER, because the harness makes the same
+ids from the same forms (the contract's section 4); the id rule does not change within a revision of the contract.
 
 ``out.txt`` is made from ``result.json`` alone, by :func:`out_lines`; the words live only here.  A key is shown by the
 map's ``display(key, "short")``, core's or sql's; its kind is told by its fields, which are distinct for every kind of
 key (no field -> kind table: the schema checks which kinds a field may hold).  The limit: any object with a key's exact
-field set shows as that key -- a value that is ``{"name": ...}`` shows as a TableKey.  An Expr (AtomKey, WriteValue's
-value) shows as JSON until the map has a reader from JSON to Expr (R417).
+field set shows as that key -- a value that is ``{"name": ...}`` shows as a TableKey.  An Expr shows as its source, the
+map's ``render``: a node with its span is the full form (WriteValue's value), read by core's ``from_json``; a node with
+none is an AtomKey, read by ``atom_key_from_json`` (R417, R461).  A form the reader refuses shows as JSON.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import hashlib
 import json
 from typing import Any, Mapping, Optional, Sequence
 
+from bamboo.codemap.core import expr as core_expr
 from bamboo.codemap.core import keys as core_keys
 from bamboo.codemap.sql import keys as sql_keys
 
@@ -127,12 +129,28 @@ def key_text(value: Any) -> Optional[str]:
     return None
 
 
+def expr_text(value: Any) -> Optional[str]:
+    """*value*'s source where it is an Expr node: the full form (with its span) or an AtomKey (no span); None for
+    anything else, and for a form the map's reader refuses."""
+    if not isinstance(value, dict) or "node" not in value:
+        return None
+    try:
+        read = core_expr.from_json(value) if "span" in value else core_expr.atom_key_from_json(value)
+    except core_expr.ExprFormError:
+        return None
+    return core_expr.render(read)
+
+
 def value_text(value: Any) -> str:
-    """*value* for a person: a key by its display, a Bound as ``lo..hi`` (one time when equal), a Window as
-    ``from->to`` (``open`` while not closed), a list and an object by their parts, anything else as JSON."""
+    """*value* for a person: a key by its display, an Expr by its source, a Bound as ``lo..hi`` (one time when equal),
+    a Window as ``from->to`` (``open`` while not closed), a list and an object by their parts, anything else as
+    JSON."""
     key = key_text(value)
     if key is not None:
         return key
+    source = expr_text(value)
+    if source is not None:
+        return source
     if isinstance(value, dict):
         if set(value) == {"lo", "hi"}:
             return str(value["lo"]) if value["lo"] == value["hi"] else f"{value['lo']}..{value['hi']}"
