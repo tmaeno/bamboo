@@ -7640,6 +7640,9 @@ class MapFragment(BaseModel):
     #: The Logger records (spec 11.1 Logger, v0.44.4; M1 step 2c): one per call of a logger maker, as JSON; read
     #: through bamboo.codemap.panda.loggers (logger_from_json, logger_names).
     loggers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The PrintSite records (spec 11.1 PrintSite, v0.44; M1 step 3): one per (log call, logger, message template), as
+    #: JSON; read through bamboo.codemap.core.prints (print_site_from_json).
+    print_sites: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     print_calls: dict[str, list[int]] = Field(
         default_factory=dict,
         description=(

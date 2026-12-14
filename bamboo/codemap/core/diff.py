@@ -382,6 +382,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the Logger records (spec 11.1), keyed by the maker call's SiteKey: compared across pins with the other "
         "records once step 9 gives them keys (read through panda.loggers)"
     ),
+    "print_sites": (
+        "the PrintSite records (spec 11.1), keyed by PrintKey: compared across pins by reading once step 9 gives the "
+        "other records keys (read through core.prints)"
+    ),
     "swallowing_managers": "a check of the flow's premise over the corpus -- see SwallowingManager",
     "managers_read": _REPORT,
     "process_starts": (

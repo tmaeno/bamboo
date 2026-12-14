@@ -35,6 +35,7 @@ from bamboo.codemap.core import (
 )
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import declared as declared_mod
+from bamboo.codemap.core import prints as core_prints
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.base import CodeMapPlugin
 from bamboo.codemap.core.excluded import Excluder
@@ -91,6 +92,7 @@ from bamboo.codemap.panda import (
     objects,
     offrow,
     orderdraw,
+    printbuild,
     processes,
     promotion,
     putprints,
@@ -669,20 +671,29 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # One Logger per call of a logger maker (spec 11.1 v0.44.4, M1 step 2c): what each wraps by the walk over
             # the CallSite records and the views (self's stores through the classes' orders, mypy's), its prefix by
             # the maker's form.
-            # the loading premise of a `__name__` maker's names (R496 / R497): the census of chosen-name loads over
-            # the corpus (a hit makes every `__name__` maker unknown: the file it loads is not read) and the walked-past
-            # files (counted); and the WSGI scripts mod_wsgi loads under a name of its own.
+            # the loading premise of a `__name__` maker's names (R496 / R497 / R501): the census of chosen-name loads
+            # over the corpus and the walked-past files (a hit in either makes every `__name__` maker unknown: the file
+            # it loads is not read), and the WSGI scripts mod_wsgi loads under a name of its own.
             corpus_loads = loggerbuild.chosen_name_loads(index.trees.items())
             past_loads = loggerbuild.chosen_name_loads(declared_mod.walked_past(self._calls.types))
             wsgi = {one.entry for one in deploy.service_processes(self._source_root, self._modules, self._deployment)
                     if one.name == "httpd"}  # fmt: skip
-            elsewhere = {module.path for module in index.trees} if corpus_loads else wsgi
+            elsewhere = loggerbuild.loaded_elsewhere(corpus_loads, past_loads, [m.path for m in index.trees], wsgi)
             logger.info("PandaCodeMapPlugin: chosen-name loads: corpus %s, walked past %s; WSGI scripts %s",
                         [(m.path, line, form) for m, line, form in corpus_loads],
                         [(m.path, line, form) for m, line, form in past_loads], sorted(wsgi))  # fmt: skip
-            made_loggers = loggerbuild.build(flow_view, view.of(fragment).sites, self._calls.typed, index, elsewhere)
+            related = loggerbuild.related_of(self._calls.typed, index)
+            wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related)
+            made_loggers = loggerbuild.LoggerBuilder(flow_view, view.of(fragment).sites, wraps_walk, elsewhere).build()
             fragment.loggers.extend(panda_loggers.logger_json(one) for one in made_loggers)
             logger.info("PandaCodeMapPlugin: %d logger(s); %s", len(made_loggers), loggerbuild.counts(made_loggers))
+            # One PrintSite per (log call, logger, message template) (spec 11.1 v0.44, M1 step 3): the receiver by the
+            # same walk, the print's own function stopping it at its parameters.
+            print_notes: dict[str, int] = {}
+            made_prints = printbuild.build(flow_view, view.of(fragment).sites, wraps_walk, made_loggers, print_notes)
+            fragment.print_sites.extend(core_prints.print_site_json(one) for one in made_prints)
+            logger.info("PandaCodeMapPlugin: %d print site(s); %s", len(made_prints),
+                        printbuild.counts(made_prints, print_notes))  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

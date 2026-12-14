@@ -1,0 +1,460 @@
+"""The log call's message as a Template (spec 7.4; M1 step 3a, design 2.11 section 1.1 N3): what a PrintSite's
+``template`` holds before its logger's prefix is put in front.
+
+The Expr builder reads only an f-string as a Template (7.6a): ``%``, ``.format`` and a concatenation stay BinOp and
+Call there, so every record that holds an Expr keeps its form.  :func:`message_template` reads those three off the
+Expr for a log call's message alone:
+
+- an f-string: its parts, style ``fstring``;
+- a str constant: one literal, style ``concat`` (a concatenation of one part);
+- ``"text" % args``: style ``percent``, each conversion one hole whose ``written`` is the conversion as written
+  (``%5.2f``, ``%(name)s``; the integer rule reads it, R461), its value the argument it takes -- a tuple display's
+  item, none for any other operand (it may be a tuple) or a mapping key; ``%%`` a literal ``%``; a log call's
+  arguments after a str message (logging's ``msg % args``) are read as that tuple;
+- ``"text".format(...)``: style ``format``, each field one hole whose ``written`` is the field as written
+  (``{0:>5}``, ``{name!r}``), its value the argument it names (automatic numbering as Python's);
+- ``a + b + ...`` where some operand is a str constant or an f-string: style ``concat``, each str constant a literal,
+  each f-string its parts, any other operand one hole;
+- anything else, or a text Python's own parser refuses: one hole whose value is the Expr (style ``concat``).
+
+A hole whose argument is not read (a ``*`` spread, a field with an attribute or an index, a mapping not a display, a
+width ``*``) has no value: it reads any text, as 7.4's valueless hole.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import string
+from dataclasses import dataclass
+from typing import Any, Optional, Sequence, Union
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core import keys as K
+from bamboo.codemap.core.keys import Scope, SiteKey, Span
+
+Part = Union[E.Literal, E.Hole]
+
+#: A ``%`` conversion's types (CPython's PyUnicode_Format); ``%`` alone right after a ``%`` is the literal percent.
+_PERCENT_TYPES = frozenset("diouxXeEfFgGcrsa")
+
+
+@dataclass(frozen=True)
+class _Conversion:
+    """One ``%`` conversion of a text as CPython's parser reads it: where it starts and ends, its mapping key (None
+    where it has none), whether its width and its precision are ``*``, and its type (``%`` for ``%%``)."""
+
+    start: int
+    end: int
+    key: Optional[str]
+    star_width: bool
+    star_precision: bool
+    type: str
+
+
+def _conversions(text: str) -> Optional[list[_Conversion]]:
+    """*text*'s conversions as CPython's ``%`` parses them (Objects/unicodeobject.c, 3.11): ``%%`` is a literal; else
+    a key in parentheses, counted as CPython counts them (``%(a(b))s`` has the key ``a(b)``), flags ``-+ #0``, a width
+    (``*`` or digits), a precision (``.`` then ``*`` or digits, or none), one length letter ``hlL``, a type.  None
+    where the parser raises whatever the operand: an incomplete format or key, a type it does not know -- ``%``
+    after a key, a flag, a width or a precision included (R506 2)."""
+    found: list[_Conversion] = []
+    at, n = 0, len(text)
+    while True:
+        start = text.find("%", at)
+        if start < 0:
+            return found
+        k = start + 1
+        if k < n and text[k] == "%":
+            found.append(_Conversion(start, k + 1, None, False, False, "%"))
+            at = k + 1
+            continue
+        key = None
+        if k < n and text[k] == "(":
+            depth, k = 1, k + 1
+            while depth and k < n:
+                depth += {"(": 1, ")": -1}.get(text[k], 0)
+                k += 1
+            if depth:
+                return None  # incomplete format key
+            key = text[start + 2 : k - 1]
+        while k < n and text[k] in "-+ #0":
+            k += 1
+        star_width = k < n and text[k] == "*"
+        if star_width:
+            k += 1
+        while not star_width and k < n and text[k] in "0123456789":
+            k += 1
+        star_precision = False
+        if k < n and text[k] == ".":
+            k += 1
+            star_precision = k < n and text[k] == "*"
+            if star_precision:
+                k += 1
+            while not star_precision and k < n and text[k] in "0123456789":
+                k += 1
+        if k < n and text[k] in "hlL":
+            k += 1
+        if k >= n or text[k] not in _PERCENT_TYPES:
+            return None  # incomplete format / unsupported format character
+        found.append(_Conversion(start, k + 1, key, star_width, star_precision, text[k]))
+        at = k + 1
+
+
+def message_template(x: E.Expr, args: Sequence[E.Expr] = ()) -> Optional[E.Template]:
+    """The message *x* of a log call as a Template, read as the module says; None where Python raises on the text and
+    what it is handed -- the call prints no line, so no record (the auditor's R502 4).  *args*: what the call passes
+    after the message -- stdlib logging prints ``msg % args`` where there are any (LogRecord.getMessage: one non-empty
+    mapping is the operand itself), so a str message with them is read as style ``percent`` on them; another message
+    with them is one hole (the querier's 1c6ff4ed 1), and so is any message where every one of them is a spread: they
+    may hand nothing, and logging then prints the message as written (R506 1)."""
+    if args:
+        if all(_spread(one) for one in args):
+            return E.Template("concat", (E.Hole(x),), x.span)  # they may hand nothing: the message unformatted, or not
+        if isinstance(x, E.Constant) and isinstance(x.value, str):
+            if any(_spread(one) for one in args):
+                return _percent_template(x.value, _Operand(None, None), x.span)
+            if len(args) == 1:
+                return _percent_template(x.value, _lazy_one(args[0]), x.span)
+            return _percent_template(x.value, _Operand(list(args), False), x.span)
+        return E.Template("concat", (E.Hole(x),), x.span)
+    if isinstance(x, E.Template) and x.style == "fstring":
+        return E.Template("fstring", x.parts, x.span)
+    if isinstance(x, E.Constant) and isinstance(x.value, str):
+        return E.Template("concat", _joined((E.Literal(x.value),)), x.span)
+    if isinstance(x, E.BinOp) and x.op == "Mod" and isinstance(x.left, E.Constant) and isinstance(x.left.value, str):
+        return _percent_template(x.left.value, _operand(x.right), x.span)
+    if isinstance(x, E.Call) and _is_format(x):
+        parts = _format(x)
+        return None if parts is None else E.Template("format", parts, x.span)
+    if isinstance(x, E.BinOp) and x.op == "Add":
+        operands = _added(x)
+        if any(_texty(one) for one in operands):
+            return E.Template("concat", _joined(part for one in operands for part in _concat_part(one)), x.span)
+    return E.Template("concat", (E.Hole(x),), x.span)
+
+
+def _spread(x: E.Expr) -> bool:
+    return isinstance(x, E.Other) and x.ast_type == "Starred"
+
+
+# --- %: printf-style ---
+
+
+@dataclass(frozen=True)
+class _Operand:
+    """A ``%``'s right operand as the text reads it: *items*, the values it hands by position where their number is
+    known (a tuple display's items; any other single value as one), else None; *mapping*: whether Python's ``%``
+    takes it as a mapping -- any object it can index that is neither a tuple nor a str (CPython's PyUnicode_Format:
+    a dict, but a list too, so ``'x' % [1]`` prints ``x``) -- True, False, or None where not known."""
+
+    items: Optional[list[E.Expr]]
+    mapping: Optional[bool]
+
+
+def _operand(right: E.Expr) -> _Operand:
+    """``text % right``'s operand: a tuple display by its items (not known where one is a spread); a dict or list
+    display a mapping taken whole by an unkeyed conversion; a set display or a str / number constant one value;
+    anything else not known (``'%s' % t`` prints ``t[0]`` where t is a one-item tuple and t otherwise, so its hole
+    has no value rather than one that may be wrong: the querier's 1c6ff4ed 2)."""
+    if isinstance(right, E.Container):
+        if right.kind == "tuple":
+            if any(_spread(one) for one in right.elts):
+                return _Operand(None, None)
+            return _Operand(list(right.elts), False)
+        return _Operand([right], right.kind in ("dict", "list"))
+    if isinstance(right, E.Constant):
+        return _Operand([right], False)
+    return _Operand(None, None)
+
+
+def _lazy_one(one: E.Expr) -> _Operand:
+    """logging's operand for one argument: the argument itself where it is a non-empty mapping, else a one-item
+    tuple of it.  A non-empty dict display is a mapping; another display or a constant is not; anything else may be
+    either -- one item that may be a mapping."""
+    if isinstance(one, E.Container) and one.kind == "dict" and one.elts:
+        return _Operand([one], True)
+    if isinstance(one, (E.Container, E.Constant)):
+        return _Operand([one], False)
+    return _Operand([one], None)
+
+
+def _percent_template(text: str, operand: _Operand, span: Optional[Span]) -> Optional[E.Template]:
+    parts = _percent(text, operand)
+    return None if parts is None else E.Template("percent", parts, span)
+
+
+def _percent(text: str, operand: _Operand) -> Optional[tuple[Part, ...]]:
+    """*text* % *operand*: literals and one hole per conversion; None where Python raises whatever the values are --
+    a text its parser refuses; a key with an operand that is not a mapping; with a mapping, unkeyed conversions that
+    take more than one argument or come after a keyed one; a number of arguments other than the conversions take
+    where both are known (R502 4).  A raise that hangs on a value (a key missing, ``%d`` of a str) keeps the record,
+    as does an operand that may or may not be a mapping."""
+    conversions = _conversions(text)
+    if conversions is None:
+        return None  # the parser refuses the text: Python raises
+    takers = [one for one in conversions if one.type != "%"]
+    keyed = [one for one in takers if one.key is not None]
+    unkeyed = [one for one in takers if one.key is None]
+    wanted = sum(_takes(one) for one in takers)
+    if any(one.star_width or one.star_precision for one in keyed):
+        return None  # a * takes a positional argument a mapping does not hand: not enough arguments
+    items: Optional[list[E.Expr]] = None
+    if operand.mapping is False:
+        if keyed or operand.items is None or wanted != len(operand.items):
+            return None  # format requires a mapping / not enough arguments / not all arguments converted
+        items = operand.items
+    elif operand.mapping is True:
+        first_key = min((one.start for one in keyed), default=len(text))
+        if sum(_takes(one) for one in unkeyed) > 1 or any(one.start > first_key for one in unkeyed):
+            return None  # not enough arguments
+        if unkeyed and not keyed:
+            items = operand.items  # the operand itself, taken whole
+    elif operand.items is not None and not keyed:
+        if wanted > len(operand.items):
+            return None  # one item, or one mapping: either way too few
+        if wanted == len(operand.items):
+            items = operand.items
+    parts: list[Part] = []
+    at, taken = 0, 0
+    for one in conversions:
+        parts.append(E.Literal(text[at : one.start]))
+        at = one.end
+        if one.type == "%":
+            parts.append(E.Literal("%"))
+            continue
+        taken += _takes(one) - 1  # a * width or precision takes an argument of its own first
+        value = items[taken] if items is not None and taken < len(items) else None
+        taken += 1
+        parts.append(E.Hole(value, written=text[one.start : one.end]))
+    parts.append(E.Literal(text[at:]))
+    return _joined(parts)
+
+
+def _takes(one: _Conversion) -> int:
+    """How many arguments a conversion takes: one, and one more for each ``*``."""
+    return 1 + int(one.star_width) + int(one.star_precision)
+
+
+# --- str.format ---
+
+
+def _is_format(x: E.Call) -> bool:
+    func = x.func
+    return (isinstance(func, E.Attribute) and func.attr == "format" and isinstance(func.value, E.Constant)
+            and isinstance(func.value.value, str))  # fmt: skip
+
+
+def _format(x: E.Call) -> Optional[tuple[Part, ...]]:
+    """``"text".format(...)``: literals and one hole per field; None where Python raises -- a text the parser refuses,
+    automatic and manual numbering mixed, a position past the arguments or a name no keyword gives where no spread
+    may supply it (R502 4).  A field's argument is its name up to the first ``.`` or ``[`` (``{.attr}`` and ``{}``
+    are numbered automatically); a field in a format spec takes its argument too, after the field it sits in."""
+    assert isinstance(x.func, E.Attribute) and isinstance(x.func.value, E.Constant)
+    text = x.func.value.value
+    assert isinstance(text, str)
+    formatter = string.Formatter()
+    try:
+        fields = list(formatter.parse(text))
+    except ValueError:
+        return None
+    spread = any(_spread(one) for one in x.args)
+    spread_named = any(one.arg is None for one in x.keywords)
+    named = {one.arg: one.value for one in x.keywords if one.arg is not None}
+    numbering: list[str] = []  # "auto" / "manual", as met
+    auto = [0]
+
+    def argument(field: str) -> Optional[tuple[Optional[E.Expr], bool]]:
+        """(the value, whether the field is the argument itself) for *field*; None where Python raises."""
+        head = re.split(r"[.\[]", field, maxsplit=1)[0]
+        whole = head == field
+        if head == "":
+            numbering.append("auto")
+            index = auto[0]
+            auto[0] += 1
+        elif head.isdigit():
+            numbering.append("manual")
+            index = int(head)
+        else:
+            if head not in named:
+                return None if not spread_named else (None, whole)
+            return named[head], whole
+        if "auto" in numbering and "manual" in numbering:
+            return None
+        if spread:
+            return None, whole
+        if index >= len(x.args):
+            return None
+        return x.args[index], whole
+
+    parts: list[Part] = []
+    for literal, field, spec, conversion in fields:
+        parts.append(E.Literal(literal))
+        if field is None:
+            continue
+        found = argument(field)
+        if found is None:
+            return None
+        value, whole = found
+        try:
+            nested = [inner for _text, inner, _spec, _conversion in formatter.parse(spec or "") if inner is not None]
+        except ValueError:
+            return None
+        if any(argument(inner) is None for inner in nested):
+            return None
+        written = "{" + field + (f"!{conversion}" if conversion else "") + (f":{spec}" if spec else "") + "}"
+        parts.append(E.Hole(value if whole else None, written=written))
+    return _joined(parts)
+
+
+# --- concatenation ---
+
+
+def _added(x: E.Expr) -> list[E.Expr]:
+    """The operands of a ``+`` chain, left to right."""
+    if isinstance(x, E.BinOp) and x.op == "Add":
+        return [*_added(x.left), *_added(x.right)]
+    return [x]
+
+
+def _texty(x: E.Expr) -> bool:
+    return (isinstance(x, E.Constant) and isinstance(x.value, str)) or (
+        isinstance(x, E.Template) and x.style == "fstring"
+    )
+
+
+def _concat_part(x: E.Expr) -> tuple[Part, ...]:
+    if isinstance(x, E.Constant) and isinstance(x.value, str):
+        return (E.Literal(x.value),)
+    if isinstance(x, E.Template) and x.style == "fstring":
+        return x.parts
+    return (E.Hole(x),)
+
+
+def _joined(parts) -> tuple[Part, ...]:  # type: ignore[no-untyped-def]
+    """*parts* with adjacent literals joined and empty ones dropped."""
+    out: list[Part] = []
+    for one in parts:
+        if isinstance(one, E.Literal):
+            if not one.text:
+                continue
+            if out and isinstance(out[-1], E.Literal):
+                out[-1] = E.Literal(out[-1].text + one.text)
+                continue
+        out.append(one)
+    return tuple(out)
+
+
+# --- the PrintSite record (spec 11.1 v0.44; M1 step 3d) -------------------------------------------------------------
+
+#: A PrintSite's level: the stdlib level the method writes at, ``print`` for the builtin print(), ``unknown`` where
+#: ``log(level, ...)``'s level is no constant (N2).
+LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "print", "unknown")
+#: A PrintKey's logger when no Logger is known: the logger is ``unknown`` (N4).
+UNKNOWN_LOGGER = "unknown"
+
+
+@dataclass(frozen=True)
+class PrintKey:
+    """One PrintSite record's key (spec 11.1 v0.44, D1): the call's *site*, the *logger* it prints through -- a
+    Logger's key (its maker call's SiteKey), the print function's own parameter by its place (``{parameter: i}``:
+    its index in FlowView.params_of, ``self`` counted; a reader fills it per caller, reading arguments_at by that
+    parameter's name), or None (``unknown``) -- and *template*, the message's place among the site's templates for
+    that logger, in :func:`template_order`."""
+
+    site: SiteKey
+    logger: Union[SiteKey, int, None]
+    template: int
+
+
+@dataclass(frozen=True)
+class PrintSite:
+    """A line a log call may print (spec 11.1 v0.44; design 2.11 section 1.1): one record per (site, logger,
+    template) (D1).  *template* is the message's Template with the logger's prefix in its ``prefix`` -- the Logger's
+    prefix parts, in their order, so a prefix hole's place is the Logger's mark hole's place at every print of that
+    Logger (readers compare a mark's captures across prints by it); ``()`` where the logger marks nothing; one
+    valueless hole where the prefix is not known (D2: a Logger whose prefix is null, a logger handed in, or one not
+    known).  Readers tie a line to a row, or group lines into runs, only on the captures :func:`texts.sole_holes`
+    signs (spec 7.4 v0.44.5)."""
+
+    key: PrintKey
+    scope: Scope
+    level: str
+    template: E.Template
+
+    def __post_init__(self) -> None:
+        if self.level not in LEVELS:
+            raise ValueError(f"not a print level: {self.level!r}")
+        if self.key.template < 0:
+            raise ValueError("a template's place is from 0")
+
+
+def reading(template: E.Template) -> str:
+    """A template's reading (7.4 ``reading(t)``): its parts' literals, each hole as ``{}`` (its prefix left out: one
+    logger's, alike across the site's records)."""
+    return "".join(one.text if isinstance(one, E.Literal) else "{}" for one in template.parts)
+
+
+def template_order(templates: Sequence[E.Template]) -> list[E.Template]:
+    """*templates* in D1's order (spec 11.1): by reading, then the first hole value's Span, then the canonical JSON of
+    the parts (to_json, keys sorted) -- stable across builds of one pin; across pins, pair by reading."""
+
+    def first_hole(template: E.Template) -> tuple:
+        for one in template.parts:
+            span: Optional[Span] = getattr(one.value, "span", None) if isinstance(one, E.Hole) else None
+            if span is not None:
+                return (span.module.path, span.line, span.col)
+        return ()
+
+    def canonical(template: E.Template) -> str:
+        return json.dumps(E.to_json(E.Template(template.style, template.parts)), sort_keys=True)
+
+    return sorted(dict.fromkeys(templates), key=lambda one: (reading(one), first_hole(one), canonical(one)))
+
+
+def print_site_json(site: PrintSite) -> dict[str, Any]:
+    """*site* as the dump's ``print_sites`` holds it (spec 11.1): its key, and site / scope / level / template /
+    logger beside it."""
+    logger: object = UNKNOWN_LOGGER
+    if isinstance(site.key.logger, SiteKey):
+        logger = K.to_json(site.key.logger)
+    elif isinstance(site.key.logger, int):
+        logger = {"parameter": site.key.logger}
+    return {
+        "key": {"site": K.to_json(site.key.site), "logger": logger, "template": site.key.template},
+        "site": K.to_json(site.key.site),
+        "scope": K.to_json(site.scope),
+        "level": site.level,
+        "template": E.to_json(site.template),
+        "logger": logger,
+    }
+
+
+def print_site_from_json(value: Any) -> PrintSite:
+    """The PrintSite *value* writes (the inverse of :func:`print_site_json`); raises ValueError on another form."""
+    if not isinstance(value, dict) or set(value) != {"key", "site", "scope", "level", "template", "logger"}:
+        raise ValueError("not a PrintSite's fields")
+    key = value["key"]
+    if not isinstance(key, dict) or set(key) != {"site", "logger", "template"} or key["site"] != value["site"]:
+        raise ValueError("a PrintSite's key names its site")
+    if key["logger"] != value["logger"] or not isinstance(key["template"], int) or isinstance(key["template"], bool):
+        raise ValueError("a PrintSite's key names its logger and a template's place")
+    site = K.from_json(key["site"], "SiteKey")
+    held = key["logger"]
+    logger: Union[SiteKey, int, None]
+    if held == UNKNOWN_LOGGER:
+        logger = None
+    elif isinstance(held, dict) and set(held) == {"parameter"} and isinstance(held["parameter"], int):
+        logger = held["parameter"]
+    else:
+        read = K.from_json(held, "SiteKey")
+        assert isinstance(read, SiteKey)
+        logger = read
+    template = E.from_json(value["template"])
+    if not isinstance(template, E.Template):
+        raise ValueError("a PrintSite's template is a Template")
+    assert isinstance(site, SiteKey)
+    scope = K.from_json(value["scope"], "Scope")
+    if not isinstance(value["level"], str):
+        raise ValueError("a PrintSite's level is a string")
+    return PrintSite(PrintKey(site, logger, key["template"]), scope, value["level"], template)  # type: ignore[arg-type]

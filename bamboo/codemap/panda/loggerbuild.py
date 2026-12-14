@@ -50,10 +50,14 @@ class Reached:
 
     makers: list[SiteKey] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
+    #: The stop function's own parameters the value is, by their place (a print's logger handed in: PrintSite's
+    #: ``{parameter: i}``); empty without a stop.
+    handed: list[int] = field(default_factory=list)
 
     def add(self, other: Reached) -> None:
         self.makers.extend(one for one in other.makers if one not in self.makers)
         self.reasons.extend(one for one in other.reasons if one not in self.reasons)
+        self.handed.extend(one for one in other.handed if one not in self.handed)
 
     def stop(self, reason: str) -> Reached:
         if reason not in self.reasons:
@@ -86,11 +90,18 @@ class WrapsWalk:
         walked_past: Callable[[Module], bool] = lambda module: False,
     ) -> None:
         self.flow, self.sites, self.related, self.walked_past = flow, sites, related, walked_past
+        self._stop: Optional[DefKey] = None
         self._by_span = {call.site.span: call for scope in sites.scopes() for call in sites.calls_from(scope)}
 
-    def of(self, value: Span) -> Reached:
-        """The makers of the logger the expression at *value* holds."""
-        return self._value(value, 0, frozenset())
+    def of(self, value: Span, stop: Optional[DefKey] = None) -> Reached:
+        """The makers of the logger the expression at *value* holds.  *stop*: a function whose own parameters end the
+        walk, each as its place in :attr:`Reached.handed` (a print's logger handed in by its callers, PrintSite's
+        ``{parameter: i}``, which a reader fills per caller)."""
+        self._stop = stop
+        try:
+            return self._value(value, 0, frozenset())
+        finally:
+            self._stop = None
 
     # --- one expression ---
 
@@ -162,6 +173,9 @@ class WrapsWalk:
         if isinstance(value, Span):
             return self._value(value, depth, seen)
         if value.kind == "parameter":
+            if self._stop is not None and self._def_at(binding.stmt) == self._stop:
+                names = [one.name for one in self.flow.params_of(self._stop)]
+                return Reached(handed=[names.index(binding.name)]) if binding.name in names else Reached().stop(OUTSIDE)
             return self._parameter(binding, depth, seen)
         return Reached().stop(OUTSIDE)  # an import, a loop's target, an unpacked or augmented name
 
@@ -733,3 +747,11 @@ def _names_module(handed: Sequence[ast.expr]) -> bool:
     """Whether a dict display among *handed* (exec's globals or locals) names ``__name__``."""
     return any(isinstance(key, ast.Constant) and key.value == "__name__"
                for one in handed if isinstance(one, ast.Dict) for key in one.keys)  # fmt: skip
+
+
+def loaded_elsewhere(corpus_loads: Sequence[object], past_loads: Sequence[object], corpus: Iterable[str],
+                     wsgi: Iterable[str]) -> set[str]:  # fmt: skip
+    """The corpus files whose ``__name__`` is not their import name, ``__main__`` or ``__mp_main__``: every one where
+    the census finds a chosen-name load in the corpus or in a file it walks past (pandacommon's: library code that
+    runs in the services; the file it loads is not read, R501), else the WSGI scripts mod_wsgi loads (R497)."""
+    return set(corpus) if corpus_loads or past_loads else set(wsgi)

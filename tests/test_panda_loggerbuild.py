@@ -475,3 +475,14 @@ def test_the_builder_s_env_never_has_a_list_read_by_index():
     assert held.value is UNKNOWN and held.why[0].shape == "declined: Subscript (str, int)"
     verdict = evaluate(read, B._Bound(bound, ["a", "b"]))
     assert verdict.value is UNKNOWN and verdict.why[0].shape == "declined: a value of no Point kind (list)"
+
+
+def test_a_chosen_name_load_in_the_corpus_or_a_walked_past_file_makes_every_module_loaded_elsewhere():
+    """R501: a walked-past file is library code the services run (pandacommon's), so its chosen-name load may load a
+    corpus module under another name, as a corpus one may; without either, only the WSGI scripts."""
+    corpus, wsgi = ["pkg/a.py", "pkg/b.py"], ["pkg/server.py"]
+    hit = [(MODULE, 3, "spec_from_file_location")]
+    assert B.loaded_elsewhere([], [], corpus, wsgi) == {"pkg/server.py"}
+    assert B.loaded_elsewhere(hit, [], corpus, wsgi) == set(corpus)
+    assert B.loaded_elsewhere([], hit, corpus, wsgi) == set(corpus)  # a walked-past hit
+
