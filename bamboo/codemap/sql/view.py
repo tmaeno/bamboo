@@ -487,8 +487,8 @@ def fold_conditions(statements: Sequence["Statement"], lines: BindLines, complet
     - the entries every statement holds;
     - each statement's remainder beyond them, a remainder holding another one dropped ("A or (A and B) is A");
     - one remainder shape left: its entries;
-    - several, every one non-empty, and *complete* (every statement the call runs, not a covering set past the
-      texts stand-in's cap): one more entry, their disjunction;
+    - several, every one non-empty, and *complete* (every statement the call runs: not the cover past the
+      renderings' set-bound, nor any other answer short of every text): one more entry, their disjunction;
     - an empty remainder makes the disjunction free, and nothing is added for it."""
     rendered: list[list[tuple[str, Statement, Cond]]] = [
         [(_render(entry, statement, lines), statement, entry) for entry in conditions_of(statement)]

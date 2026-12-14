@@ -70,8 +70,8 @@ def test_one_literal_reads_a_text_that_is_one_string_and_nothing_more():
         ["SELECT 1 FROM dual"],
         ["SELECT PandaID FROM jobsActive4 WHERE jobStatus=:st"],
         ["SELECT 2 FROM dual", "SELECT 3 FROM dual"],
-        None,  # assembled: the texts stand-in's
-        None,  # a parameter: the texts stand-in's
+        None,  # assembled: the rebuilt renderings'
+        None,  # a parameter: the rebuilt renderings'
     ]
 
 

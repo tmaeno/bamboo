@@ -2,15 +2,18 @@
 map's design x13_cx/p224/design.md c913c940: Q3 and the P1 addition Q4).  Each reads today's code in place of a spec
 part not built yet, and goes when that part lands, behind the same call:
 
-- :meth:`SqlStandIns.texts_at` -- the texts a call runs, each with the stretches it was assembled from and the
-  statements that carried each: today's ``sql.every_rendering`` (or the covering ``sql.executions`` past its cap).
-  Replaced by the evaluator (spec 7.6).  A text that is one literal is not read here: the sql layer reads it through
-  the core views (:func:`one_literal`).
 - :meth:`SqlStandIns.attribute_of` -- the attribute a column holds: today's ``SpecAttributor``.  Replaced by spec
   1.4's ``SpecColumn`` / ``attribute_of``.
-- the values one expression states went with switch (2) (spec v0.43.4): the bind reader's settle is panda.settle's
-  ``point_settle``, Point over the settle Env (``panda.settle.bind_reader`` builds the reader); today's
-  ``values.handed`` over the resolver is no longer read here.
+- :class:`InLists` -- panda's IN-list hand-in: today's ``sql.in_lists``.  Replaced by panda's own reading of its
+  helper.
+
+Two stand-ins went with 7.6b's switches (spec 7.6):
+
+- the texts a call runs, with the trim (switch (3)).  Since switch (1) the statement records read the rebuilt
+  renderings (``panda.renderedtexts``), and a text that is one literal through the core views
+  (``sqlruns.one_literal``);
+- the values one expression states, with switch (2) (spec v0.43.4).  The bind reader's settle is panda.settle's
+  ``point_settle``, Point over the settle Env; ``panda.settle.bind_reader`` builds the reader.
 
 None of what these give is put in the statement record (spec v0.25 / v0.26): the record holds places in its text.
 """
@@ -21,43 +24,14 @@ import ast
 from typing import Any, NamedTuple, Optional, Union
 
 from bamboo.codemap.core.corpus import DefIndex, span_of
-from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, Span, StmtKey
+from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, Span
 from bamboo.codemap.panda import sql
 from bamboo.codemap.panda.attribution import SpecAttributor
 from bamboo.codemap.sql.keys import ColumnKey
 
 
-class Build(NamedTuple):
-    """One text a call runs, as the texts stand-in reads it."""
-
-    #: The text as the SQL reading takes it (``sql.Execution.reading``).
-    reading: str
-    #: ``(start, end, span)``: each stretch of *reading* and where the Python source wrote it
-    #: (None for a parameter's entry or a hole).
-    pieces: tuple[tuple[int, int, Optional[Span]], ...]
-    #: The statements of the run's function that carried a stretch on its way to the run.
-    via: tuple[StmtKey, ...]
-
-
-_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Module)
-
-
-def _enclosing(node: ast.AST) -> Optional[ast.AST]:
-    current = getattr(node, "parent", None)
-    while current is not None and not isinstance(current, _SCOPES):
-        current = getattr(current, "parent", None)
-    return current
-
-
-def _statement(node: ast.AST) -> Optional[ast.stmt]:
-    current: Optional[ast.AST] = node
-    while current is not None and not isinstance(current, ast.stmt):
-        current = getattr(current, "parent", None)
-    return current if isinstance(current, ast.stmt) else None
-
-
 class SqlStandIns:
-    """The two stand-ins over one build's corpus: see the module."""
+    """The column stand-in over one build's corpus: see the module."""
 
     def __init__(
         self,
@@ -85,39 +59,6 @@ class SqlStandIns:
         if attribute is None or len(owners) != 1:
             return None
         return AttributeKey(owners[0], attribute)
-
-    # --- the texts a call runs (the evaluator's, 7.6) ---
-
-    def texts_at(self, func: ast.AST, call: ast.Call, module: Module) -> tuple[list[Build], bool]:
-        """The texts the call runs, and whether they are every one (today's ``sql.every_rendering``) or, past its cap,
-        the covering set (``sql.executions``)."""
-        drawn = sql.every_rendering(func, call.lineno)  # type: ignore[arg-type]
-        if drawn is not None:
-            return [
-                self._build(sql.reading_text(one.text, one.holes), one.text, one.pieces, func, module) for one in drawn
-            ], True
-        runs = [one for one in sql.executions(func) if one.call is call]  # type: ignore[arg-type]
-        return [self._build(one.reading, one.sql, one.pieces, func, module) for one in runs], False
-
-    def _build(self, reading: str, text: str, pieces: tuple, func: ast.AST, module: Module) -> Build:
-        found: list[tuple[int, int, Optional[Span]]] = []
-        via: dict[StmtKey, None] = {}
-        cursor = 0
-        for start, end, way in pieces:
-            stretch = text[start:end]
-            at = start if reading == text else reading.find(stretch, cursor)
-            written = way[0] if way else None
-            span = span_of(module, written) if isinstance(written, ast.AST) and hasattr(written, "lineno") else None
-            if at >= 0:
-                found.append((at, at + len(stretch), span))
-                cursor = at + len(stretch)
-            for step in way:
-                if not isinstance(step, ast.AST) or not hasattr(step, "lineno"):
-                    continue
-                statement = _statement(step)
-                if statement is not None and _enclosing(statement) is func:
-                    via[span_of(module, statement)] = None
-        return Build(reading, tuple(found), tuple(via))
 
 
 _Func = Union[ast.FunctionDef, ast.AsyncFunctionDef]

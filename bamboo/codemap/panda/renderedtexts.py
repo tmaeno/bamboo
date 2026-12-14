@@ -9,8 +9,9 @@ about PanDA's code, and the texts a runner call runs in the shape the statement 
   its ``",".join(...)`` as its own; each a literal at the statement that builds it.
 - A call's targets: the CallSite records' (``Sites.found``), with each target's ``via``.
 
-Nothing here is read by the build until 7.6b's switch (1); the differential check reads :meth:`TextsReader.texts_at`
-against today's ``SqlStandIns.texts_at``.
+The build reads it since 7.6b's switch (1): the statement records take :meth:`TextsReader.records_texts`.  Until
+the trim (switch (3)) the differential check read :meth:`TextsReader.texts_at` against today's
+``SqlStandIns.texts_at``, which the trim removed.
 """
 
 from __future__ import annotations
@@ -49,8 +50,8 @@ _SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
 
 
 class Built(NamedTuple):
-    """One text a call runs, in today's ``standin_sql.Build`` shape plus each stretch's kind, and why each hole is
-    one."""
+    """One text a call runs, in the shape of the texts stand-in's ``Build`` (gone at the trim) plus each stretch's
+    kind, and why each hole is one."""
 
     reading: str
     pieces: tuple[tuple[int, int, str, Optional[Span]], ...]

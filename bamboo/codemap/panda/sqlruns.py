@@ -5,11 +5,12 @@
   :class:`~bamboo.codemap.sql.statement.Statement`, and the call's run record: its statements, the statements of its
   function each text's pieces passed through on their way to the call (the arms a text is built on), and whether the
   texts are every one the call runs.  A text that is one literal -- the statement argument a string, or a name whose
-  reaching writes are each one -- is read through the core views; the rest through the texts stand-in.
+  reaching writes are each one -- is read through the core views; the rest through the rebuilt renderings
+  (``panda.renderedtexts``, since 7.6b's switch (1)).
 - **Read time** (:class:`BindReader`): what fills a bind of one statement, for the per-call fold -- the writes
   reaching the call along the statement's arms (``values_along``), a bare local followed to its binding and a
-  parameter to every call's argument (``arguments_at``), and today's evaluation of what they end at (the evaluation
-  stand-in).  None of it is put in the record.
+  parameter to every call's argument (``arguments_at``), and the settle of what they end at (panda.settle's
+  ``point_settle``, since 7.6b's switch (2)).  None of it is put in the record.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ _BLANKS = re.compile(r"\s+")
 
 
 class StatementRun:
-    """One call's run record: what the texts stand-in (or the core views, for a literal) says the call runs."""
+    """One call's run record: what the rebuilt renderings (or the core views, for a literal) say the call runs."""
 
     def __init__(
         self, site: SiteKey, statements: list[sql_keys.StatementKey], via: dict, complete: bool, source: str
@@ -76,7 +77,7 @@ _Guard = tuple[Span, DefKey, tuple[Caller, ...]]
 
 
 class _Handed:
-    """The views end here: the expression is the stand-in's to value."""
+    """The views end here: the expression is the settle's to value."""
 
 
 _HANDED = _Handed()
@@ -267,20 +268,22 @@ class BindReader:
         guards: tuple[_Guard, ...] = (),
         call: Optional[_AtCall] = None,
     ) -> Optional[list[str]]:
-        """What *node* (at *at*) holds, as far as the rebuilt views reach it, the stand-in valuing what they end at
+        """What *node* (at *at*) holds, as far as the rebuilt views reach it, the settle valuing what they end at
         (Q4; the auditor's Q304 and Q322):
 
         - a bare local: each binding reaching it, followed and joined (today's union), unknown where one is unknown --
           a binding's value followed on, a parameter to its callers' arguments (:meth:`_parameter`), an unpacked
           target to the element its steps name (spec v0.27, core's ``PointStandIns.display_element``); a
-          binding the views end at otherwise (a loop target, a handler's name) hands the name to the stand-in;
+          binding the views end at otherwise (a loop target, a handler's name) hands the name to the settle;
         - inside a callee whose returns are valued for one call (*call*), a parameter of that callee: what that call
           hands it (:meth:`_at_call`, the shared parts' 2.5), not what every caller does; steps still to take (a
           parameter returned as it is to a target unpacking the call) go with the walk to that end and to nothing
           else;
-        - a call: the stand-in's where it settles it (a constant, a mapping, the clock); else, where the CallSite
-          records place it, each return of each callee (``returns_of``) valued in the callee and joined;
-        - anything else: the stand-in's, where it stands.
+        - a call: the settle's where Point reads the call itself (today's library tests on known strings: re.search /
+          match / fullmatch, re.sub, startswith / endswith); else, where the CallSite records place it, each return
+          of each callee (``returns_of``) valued in the callee and joined.  A method returning a fresh dict gives a
+          Mapping, which the settle spells as nothing; it gives a value under a subscript, below;
+        - anything else: the settle's (a subscript of a Mapping by a decided key among them).
 
         A binding and a callee are followed once along one walk, so a function handing its own parameter on to
         itself, or returning its own call, ends."""
@@ -630,7 +633,7 @@ def _moved(reading: str, start: int, end: int) -> TextSpan:
 def one_literal(view: FlowView, site: SiteKey, call: ast.Call) -> Optional[list[tuple[str, Span, tuple[StmtKey, ...]]]]:
     """The texts the call runs where each is one literal, with the literal's place and the statement writing it: the
     statement argument a string, or a bare name whose reaching writes are each a string (``sql = "SELECT ..."``).
-    None where any is more -- assembled, a parameter, a call: the texts stand-in's."""
+    None where any is more -- assembled, a parameter, a call: the rebuilt renderings'."""
     argument = call.args[0] if call.args else None
     if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
         return [(argument.value, span_of(site.span.module, argument), ())]
