@@ -7,8 +7,10 @@ own ast (:meth:`~bamboo.codemap.core.flowview.FlowView.expr_of`) and read by the
   :class:`NamedExpr`, :class:`Container`, :class:`IfExp`, :class:`Template` and :class:`Other`.  Each holds its
   ``span``; a node a reader builds holds None (v0.3).
 - **Keys where known** (7.1): a Name holds every binding of its scope that reaches the read (``bindings``, v0.35;
-  ``binding`` is the one where there is exactly one); ``ref`` and an Attribute's ``key`` stay None in 7.6a (8.5's
-  resolved table is not built); a Call holds its SiteKey.
+  ``binding`` is the one where there is exactly one); a Call holds its SiteKey.  An Attribute's ``key`` and a Name's
+  ``ref`` (where its scope binds no binding) are filled where the builder is handed *keys_of* and it names one
+  (switch (2): a declared constant's AttributeKey, by what declares it); else None, as in 7.6a (8.5's resolved table
+  is not built).
 - **Nothing is folded**: ``-1`` stays a UnaryOp on a Constant, as the source writes it (the querier's point: ORIGIN
   reads an expression's kind).
 - **Other** holds what 7.2 does not read -- a comprehension, a generator, a lambda, an await, a yield, a starred
@@ -223,24 +225,30 @@ NODES = (Name, Attribute, Constant, Compare, BoolOp, UnaryOp, BinOp, Call, Subsc
 
 class Builder:
     """Builds Expr from a view's ast: *span_of* places a node, *bindings_of* gives a Name read's reaching bindings
-    (the view's reads, 8.3), *walrus_of* a ``:=``'s Binding."""
+    (the view's reads, 8.3), *walrus_of* a ``:=``'s Binding, and *keys_of* (optional) an attribute's or a free name's
+    AttributeKey where it names one."""
 
     def __init__(
         self,
         span_of: Callable[[ast.AST], Optional[Span]],
         bindings_of: Callable[[ast.Name], tuple[Binding, ...]],
         walrus_of: Callable[[ast.NamedExpr], Binding],
+        keys_of: Optional[Callable[[ast.AST], Optional[AttributeKey]]] = None,
     ) -> None:
         self.span_of = span_of
         self.bindings_of = bindings_of
         self.walrus_of = walrus_of
+        self.keys_of = keys_of
 
     def build(self, node: ast.AST) -> Expr:
         span = self.span_of(node)
         if isinstance(node, ast.Name):
-            return Name(node.id, self.bindings_of(node), None, span)
+            bindings = self.bindings_of(node)
+            ref = self.keys_of(node) if self.keys_of is not None and not bindings else None
+            return Name(node.id, bindings, ref, span)
         if isinstance(node, ast.Attribute):
-            return Attribute(self.build(node.value), node.attr, None, span)
+            key = self.keys_of(node) if self.keys_of is not None else None
+            return Attribute(self.build(node.value), node.attr, key, span)
         if isinstance(node, ast.Constant):
             kind = next((name for type_, name in _CONSTANT_TYPES if isinstance(node.value, type_)), None)
             if kind is None:

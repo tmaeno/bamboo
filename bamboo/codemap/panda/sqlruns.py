@@ -96,14 +96,16 @@ class _AtCall:
 
 
 class BindReader:
-    """What fills a bind of a statement one call runs, read over the rebuilt views, the evaluation stand-in valuing
-    what they end at (Q4; the auditor's Q304 boundary).
+    """What fills a bind of a statement one call runs, read over the rebuilt views, the settle valuing what they end
+    at (Q4; the auditor's Q304 boundary).
 
-    *settle*: the stand-in -- ``(expression, the function holding it) -> [values.Handed]``.  *callers*: the calls
-    into a definition and whether they are every one (``Sites.callers_of``, the shared parts' 2.1).  *handed*: the
-    constants a route hands and what they rule out (the shared parts' 2.2), read whole since the measure step: for
-    the parameters a read's place tests, through a binding again on the route.  The answer is the values, or ``None``
-    where one way in is not known (today's ``known``: the rest would read as every value)."""
+    *settle*: ``(expression, the function holding it) -> [values.Handed]`` -- since switch (2), panda.settle's
+    ``point_settle``, Point over the settle Env on a view keyed by the same supplies (``panda.settle.bind_reader``
+    builds the reader so).  *callers*: the calls into a definition and whether they are every one
+    (``Sites.callers_of``, the shared parts' 2.1).  *handed*: the constants a route hands and what they rule out (the
+    shared parts' 2.2), read whole since the measure step: for the parameters a read's place tests, through a binding
+    again on the route.  The answer is the values, or ``None`` where one way in is not known (today's ``known``: the
+    rest would read as every value)."""
 
     def __init__(
         self,

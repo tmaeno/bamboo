@@ -21,6 +21,8 @@ from bamboo.codemap.core.evaluator import (
     evaluate,
     truth,
 )
+from bamboo.codemap.core.evaluator import domains as D
+from bamboo.codemap.core.evaluator.run import EnvKey
 from bamboo.codemap.core.keys import Binding, Module, Span
 from tests.codemap_roots import FIXTURE
 
@@ -45,8 +47,8 @@ class _Values(Env):
         self.values = {_binding(name): Known(value, f"token:{name}") for name, value in (values or {}).items()}
         self.calls = calls or {}
 
-    def value(self, key: Binding) -> object:
-        return self.values.get(key, NOT_KNOWN)
+    def value(self, key: EnvKey) -> object:
+        return self.values.get(key, NOT_KNOWN) if isinstance(key, Binding) else NOT_KNOWN
 
     def call(self, name: str):  # type: ignore[no-untyped-def]
         return self.calls.get(name)
@@ -290,3 +292,36 @@ def test_an_envs_own_error_is_raised_by_its_source():
     assert verdict.why[0].detail == "env.value: RuntimeError"
     own = truth(_x("boom(1)"), None, _Values(calls={"boom": lambda v: 1 // 0}))
     assert own.why[0].detail == "ZeroDivisionError"
+
+
+def test_a_mapping_is_read_only_by_a_decided_key():
+    """Spec v0.43.4: a Mapping an Env hands is read by a subscript with a decided key, nested too; a missing key and
+    an undecided key are unknown; nothing else decides on it -- ``==``, ``in``, its truth, ``len``, ``is``."""
+    inner = D.mapping([("doing", "aborting"), ("done", "toabort")])
+    mapping = D.mapping([("kill", inner), ("n", 1)])
+    env = _Values({"m": mapping, "k": "kill"})
+    assert evaluate(_x("m['kill']['done']"), env).value == "toabort"
+    assert evaluate(_x("m[k]['doing']"), env).value == "aborting"
+    assert evaluate(_x("m['n'] == 1"), env).value is True  # a value read out decides as its own kind
+    assert evaluate(_x("m['missing']"), env).value is UNKNOWN
+    assert evaluate(_x("m[u]"), env).value is UNKNOWN  # u is not known: the key is not decided
+    for text in ("m == m", "m != 1", "'kill' in m", "m is None", "m is not None", "len(m)", "m['kill'] == m['kill']",
+                 "m[('kill',)]"):  # fmt: skip
+        assert evaluate(_x(text), env).value is UNKNOWN, text
+    assert truth(_x("m"), None, env).value is UNKNOWN
+    assert truth(_x("not m['kill']"), None, env).value is UNKNOWN
+
+
+def test_any_other_subscript_stays_unread_with_its_reason():
+    """A subscript of anything but a Mapping is unknown as before (A3), its Reason the unread shape alone: what
+    reading its value met is not kept."""
+    verdict = evaluate(_x("t[0]"), _Values({"t": ("a",)}))
+    assert verdict.value is UNKNOWN
+    assert verdict.why[0].rule == "not-known" and verdict.why[0].shape == "Subscript" and verdict.why[0].used == ()
+
+
+def test_a_mapping_refuses_equal_keys_and_other_kinds():
+    assert D.mapping([(1, "a"), (True, "b")]) is None  # Python keeps one: the display read as written would differ
+    assert D.mapping([(("k",), "a")]) is None
+    assert D.mapping([("k", ["a"])]) is None  # a list itself is no value kind; its Shape is
+    assert D.mapping([("k", D.Shape("list", 1))]) is not None

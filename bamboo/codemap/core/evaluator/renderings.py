@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional, Sequence, TypeVar, Union
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import texts as T
 from bamboo.codemap.core.evaluator.domains import UNKNOWN
-from bamboo.codemap.core.evaluator.run import NOT_KNOWN, Env, Known, truth
+from bamboo.codemap.core.evaluator.run import NOT_KNOWN, Env, EnvKey, Known, truth
 from bamboo.codemap.core.flowview import UNSET, Returned, ViewError
 from bamboo.codemap.core.keys import ArmKey, Binding, DefKey, SiteKey, Span, StmtKey
 from bamboo.codemap.core.reaching import swallowing_item
@@ -2027,7 +2027,9 @@ class _ChainEnv(Env):
         other.unknown_in = loop
         return other
 
-    def value(self, key: Binding) -> object:
+    def value(self, key: EnvKey) -> object:
+        if not isinstance(key, Binding):
+            return NOT_KNOWN  # a chain knows bindings only (spec v0.43.3)
         if self.unknown_in is not None and _bound_in(self.view, key, self.unknown_in):
             return NOT_KNOWN
         if key in self.took and any(key == one for one in self.pins.values()):
@@ -2117,7 +2119,9 @@ class _HandedOnly(Env):
         self.view = view
         self.handed = handed
 
-    def value(self, key: Binding) -> object:
+    def value(self, key: EnvKey) -> object:
+        if not isinstance(key, Binding):
+            return NOT_KNOWN  # parameters only (spec v0.43.3)
         try:
             value = self.view.value_of(key)
         except ViewError:

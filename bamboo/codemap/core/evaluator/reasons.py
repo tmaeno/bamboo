@@ -4,10 +4,10 @@ reader renders them)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Union
 
 from bamboo.codemap.core.expr import Expr
-from bamboo.codemap.core.keys import Binding
+from bamboo.codemap.core.keys import AttributeKey, Binding
 
 #: The rule names (spec 7.6's list; adding one is a spec change).  Point uses constant, env-value, env-call,
 #: python-op, other-shape, not-known and raised.
@@ -37,9 +37,10 @@ RULES = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class Used:
-    """One Env value a leaf read: its key and the reader's token, returned unread."""
+    """One Env value a leaf read: its key (a binding, or an attribute by what declares it) and the reader's token,
+    returned unread."""
 
-    key: Binding
+    key: Union[Binding, AttributeKey]
     token: object
 
 

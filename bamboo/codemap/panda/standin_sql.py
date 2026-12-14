@@ -8,9 +8,9 @@ part not built yet, and goes when that part lands, behind the same call:
   the core views (:func:`one_literal`).
 - :meth:`SqlStandIns.attribute_of` -- the attribute a column holds: today's ``SpecAttributor``.  Replaced by spec
   1.4's ``SpecColumn`` / ``attribute_of``.
-- :meth:`SqlStandIns.settle` -- the values one expression states: today's ``values.handed`` over the resolver,
-  without the callers (*calls* ``None``) -- a parameter's callers are the rebuilt views' (``arguments_at``).  Replaced
-  by the evaluator (spec 7.6).
+- the values one expression states went with switch (2) (spec v0.43.4): the bind reader's settle is panda.settle's
+  ``point_settle``, Point over the settle Env (``panda.settle.bind_reader`` builds the reader); today's
+  ``values.handed`` over the resolver is no longer read here.
 
 None of what these give is put in the statement record (spec v0.25 / v0.26): the record holds places in its text.
 """
@@ -18,9 +18,8 @@ None of what these give is put in the statement record (spec v0.25 / v0.26): the
 from __future__ import annotations
 
 import ast
-from typing import Any, Callable, NamedTuple, Optional, Union
+from typing import Any, NamedTuple, Optional, Union
 
-from bamboo.codemap.core import values
 from bamboo.codemap.core.corpus import DefIndex, span_of
 from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, Span, StmtKey
 from bamboo.codemap.panda import sql
@@ -58,18 +57,15 @@ def _statement(node: ast.AST) -> Optional[ast.stmt]:
 
 
 class SqlStandIns:
-    """The three stand-ins over one build's corpus: see the module."""
+    """The two stand-ins over one build's corpus: see the module."""
 
     def __init__(
         self,
         index: DefIndex,
         attributor: SpecAttributor,
-        resolve: Callable[..., Any],
-        attributes: Optional[Callable[[str, ast.AST, ast.Attribute], Optional[list[str]]]] = None,
     ) -> None:
         self.index = index
         self.attributor = attributor
-        self._settle = values.handed(resolve, None, attributes)
         self._classes: dict[str, list[DefKey]] = {}
         for key in index.records:
             if isinstance(key, DefKey) and "." not in key.qualname:
@@ -122,13 +118,6 @@ class SqlStandIns:
                 if statement is not None and _enclosing(statement) is func:
                     via[span_of(module, statement)] = None
         return Build(reading, tuple(found), tuple(via))
-
-    # --- the values one expression states (the evaluator's, 7.6) ---
-
-    def settle(self, expression: ast.expr, func: ast.AST, file: str) -> list[values.Handed]:
-        """What *expression* states where *func* evaluates it: today's ``values.handed`` over the resolver, with no
-        callers -- a parameter's values are the rebuilt ``arguments_at``'s."""
-        return list(self._settle(expression, func, file) or [])
 
 
 _Func = Union[ast.FunctionDef, ast.AsyncFunctionDef]

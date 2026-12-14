@@ -65,7 +65,6 @@ from bamboo.codemap.core.pathcond import (
     functions_with_owner,
     qualified_name,
 )
-from bamboo.codemap.core.values import resolver as value_resolver
 from bamboo.codemap.panda import (
     aftermade,
     callreturns,
@@ -653,7 +652,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # 7.5 increment.  A text that is one literal is read through the core views; an assembled one through
             # the rebuilt renderings (core.evaluator.renderings by panda.renderedtexts; past set-bound, their cover:
             # 7.6b's switch (1)), the attribute of a column through the stand-in's SpecAttributor.
-            stand = standin_sql.SqlStandIns(index, attributor, value_resolver(self._calls), stamped)
+            stand = standin_sql.SqlStandIns(index, attributor)
             flow_view = FlowView(index)
             rendered = renderedtexts.TextsReader(flow_view, view.of(fragment).sites, self._calls.typed.receiver_classes)
             statements, statement_runs, statement_counts = sqlruns.statement_records(

@@ -51,6 +51,7 @@ from bamboo.codemap.core.expr import Builder as ExprBuilder
 from bamboo.codemap.core.expr import Expr
 from bamboo.codemap.core.keys import (
     ArmKey,
+    AttributeKey,
     Binding,
     ClassBody,
     Corpus,
@@ -274,8 +275,12 @@ class FlowView:
         index: DefIndex,
         mapping_keys: Optional[Callable[[Span, Span], Optional[dict[object, Optional[Span]]]]] = None,
         keys_changed: Optional[Callable[[Span], Optional[frozenset[object]]]] = None,
+        attribute_keys: Optional[Callable[[Module, ast.AST], Optional[AttributeKey]]] = None,
     ) -> None:
         self.index = index
+        #: An attribute's or a free name's AttributeKey by what declares it (switch (2), spec v0.43.3: the reader's
+        #: hand-in, panda.settle's ``Supplies.key_of``); None: expr_of fills no key, as in 7.6a.
+        self.attribute_keys = attribute_keys
         #: The keys (and each key's value, where said) a mapping an update hands holds, beyond a dict display's: the
         #: reader's hand-in, by the update statement's Span and the mapping's (spec v0.28: panda's in-list placeholders,
         #: ``var_map.update(names_map)`` of ``get_sql_IN_bind_variables``); None where it does not say.
@@ -301,7 +306,12 @@ class FlowView:
         #: each scope's binders (_binders), walked once: a view does not change under its readers (the auditor's Q388
         #: reason), and values_along / _reads asked them per write (the querier's s #980 profile)
         self._binders_at_scope: dict[ast.AST, list[tuple[ast.AST, str]]] = {}
-        self._expr_builder = ExprBuilder(self._span, self._read_bindings, self._walrus_binding)
+        self._expr_builder = ExprBuilder(
+            self._span,
+            self._read_bindings,
+            self._walrus_binding,
+            (lambda node: attribute_keys(self._span(node).module, node)) if attribute_keys is not None else None,
+        )
         for module, tree in index.trees.items():
             attach_parents(tree)
             self._module_of[id(tree)] = module

@@ -9,6 +9,7 @@ import pytest
 
 from bamboo.codemap.core import texts as T
 from bamboo.codemap.core.corpus import read_modules
+from bamboo.codemap.core.evaluator import NOT_KNOWN
 from bamboo.codemap.core.evaluator import renderings as rendering_module
 from bamboo.codemap.core.evaluator.renderings import (
     ASSUMED,
@@ -18,7 +19,7 @@ from bamboo.codemap.core.evaluator.renderings import (
     renderings,
 )
 from bamboo.codemap.core.flowview import FlowView
-from bamboo.codemap.core.keys import DefKey, Module, Span
+from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, Span
 from tests.codemap_roots import FIXTURE
 
 M = Module(FIXTURE, "pkg/m.py")
@@ -2155,3 +2156,19 @@ def test_statement_records_read_the_cover_where_the_renderings_are_set_bound() -
         ["covering 1", "covering 2"], False, "rendered covering"
     )
     assert other.records_texts(None, None, None) == ([], False, "rendered incomplete")  # type: ignore[arg-type]
+
+
+def test_the_renderings_envs_answer_not_known_for_an_attribute_key() -> None:
+    """Spec v0.43.3 (7.6, Env): a chain's Env and the handed-only Env supply bindings only.  Asked an AttributeKey
+    they answer NOT_KNOWN and raise nothing -- the chain's in a pass of a loop too, where it first asks whether the
+    key is bound in the loop.  Fails on 28bed15e: both read the key's ``stmt``."""
+    view = _view("""
+        def f(a):
+            for x in a:
+                pass
+        """)
+    asked = AttributeKey(M, "ST_done")
+    loop = ast.parse("for x in a:\n    pass\n").body[0]
+    assert rendering_module._ChainEnv(view, []).value(asked) is NOT_KNOWN
+    assert rendering_module._ChainEnv(view, [], unknown_in=loop).value(asked) is NOT_KNOWN
+    assert rendering_module._HandedOnly(view, {"a": 1}).value(asked) is NOT_KNOWN

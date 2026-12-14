@@ -15,8 +15,9 @@ Today's evaluate.py read over Expr, with the design's corrections, each a named 
   equal to nothing Point reads (today's read it as True, so ``re.search(p, s) == True`` was decided True).
 
 What today's evaluator leaves unknown stays unknown (the design's A3): an IfExp, a NamedExpr, a Template, a Slice, a
-Subscript, an Attribute (no key in 7.6a), a dict display.  An atom holding Other is unknown (rule other-shape; 7.1
-read at the atom).  Nothing raises: an inner error is unknown with rule ``raised`` and its type (decision 9).
+Subscript (but a Mapping's, by a decided key: spec v0.43.4), an Attribute (no key in 7.6a), a dict display.  An atom
+holding Other is unknown (rule other-shape; 7.1 read at the atom).  Nothing raises: an inner error is unknown with
+rule ``raised`` and its type (decision 9).
 
 Decision 9 has two halves, and the readers keep the second: a raised Reason's *detail* names an Env's own error
 by its source ("env.value: TypeError", "env.reaching: ...", "env.call: ...") -- the reader's bug -- apart from an
@@ -31,13 +32,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.evaluator import domains as D
 from bamboo.codemap.core.evaluator.domains import UNKNOWN
 from bamboo.codemap.core.evaluator.reasons import Reason, Used, Verdict
-from bamboo.codemap.core.keys import Binding
+from bamboo.codemap.core.keys import AttributeKey, Binding
+
+#: What :meth:`Env.value` is asked by (spec 7.6, Env): a binding, or an attribute by what declares it.
+EnvKey = Union[Binding, AttributeKey]
 
 
 class _EnvError(Exception):
@@ -75,14 +79,15 @@ class Env:
     """What a reader knows at one decision (spec 7.6, Env).  This one knows nothing; a reader extends it.
 
     - :meth:`value`: a :class:`Known` (the binding's value -- a settled value, a :class:`~.domains.Shape`,
-      NOT_NONE, MATCH -- and its token) or NOT_KNOWN; anything else is read as not known.
+      NOT_NONE, MATCH -- and its token) or NOT_KNOWN; anything else is read as not known.  A key an Env does not
+      supply -- an AttributeKey asked of an Env built for bindings -- is NOT_KNOWN, never an error (spec v0.43.3).
     - :meth:`reaching`: the bindings that reach *this* read on the reader's run, narrowed by what it knows (v0.35;
       Handed: ``values_along(arms taken, the read's statement)`` with ``name.bindings``), or None to leave
       ``name.bindings``.  Empty: the read does not run on this run -- unknown, never a value.
     - :meth:`call`: a function the reader reads as pure, by the call's spelling, or None.
     """
 
-    def value(self, key: Binding) -> object:
+    def value(self, key: EnvKey) -> object:
         return NOT_KNOWN
 
     def reaching(self, name: E.Name) -> Optional[Sequence[Binding]]:
@@ -108,6 +113,16 @@ class _Leaf:
         self.raised: Optional[str] = None
         self.called = False
         self.operated = False
+
+    def merge(self, other: _Leaf) -> None:
+        """Take what *other* (a part read apart) met."""
+        self.used.extend(other.used)
+        self.missing.extend(other.missing)
+        self.others.extend(other.others)
+        self.unread.extend(other.unread)
+        self.raised = self.raised or other.raised
+        self.called = self.called or other.called
+        self.operated = self.operated or other.operated
 
     def reason(self, key: E.Expr, value: object) -> Reason:
         missing = tuple(self.missing)
@@ -154,6 +169,8 @@ def _value(x: E.Expr, env: Env, leaf: _Leaf) -> object:
         return x.value
     if isinstance(x, E.Name):
         return _name(x, env, leaf)
+    if isinstance(x, E.Attribute) and x.key is not None:
+        return _keyed(x.key, env, leaf)  # spec v0.43.3: the Env's value for the attribute, by what declares it
     if isinstance(x, E.Compare):
         leaf.operated = True
         left = _value(x.left, env, leaf)
@@ -201,6 +218,8 @@ def _value(x: E.Expr, env: Env, leaf: _Leaf) -> object:
             return UNKNOWN
     if isinstance(x, E.Call):
         return _call(x, env, leaf)
+    if isinstance(x, E.Subscript) and not isinstance(x.index, E.Slice):
+        return _subscript(x, env, leaf)
     if isinstance(x, E.Container):
         if x.kind == "dict":
             leaf.unread.append("dict display")
@@ -224,6 +243,8 @@ def _name(x: E.Name, env: Env, leaf: _Leaf) -> object:
         raise _EnvError("env.reaching", error) from error
     bindings = tuple(x.bindings) if narrowed is None else tuple(narrowed)
     if not bindings:
+        if not x.bindings and isinstance(x.ref, AttributeKey):
+            return _keyed(x.ref, env, leaf)  # a free name its module declares (spec v0.43.3)
         leaf.missing.append(E.atom_key(x))
         return UNKNOWN
     found: list[tuple[Binding, Known]] = []
@@ -243,6 +264,36 @@ def _name(x: E.Name, env: Env, leaf: _Leaf) -> object:
         return UNKNOWN
     leaf.used.extend(Used(binding, one.token) for binding, one in found)
     return first
+
+
+def _keyed(key: AttributeKey, env: Env, leaf: _Leaf) -> object:
+    """An attribute's value by its key: the Env's Known (its token returned in Reason.used), else unknown."""
+    try:
+        held = env.value(key)
+    except Exception as error:  # noqa: BLE001 -- the reader's Env, counted apart
+        raise _EnvError("env.value", error) from error
+    if held is NOT_KNOWN or not isinstance(held, Known):
+        leaf.missing.append(key)
+        return UNKNOWN
+    value = D.point_value(held.value)
+    if value is UNKNOWN:
+        leaf.missing.append(key)
+        return UNKNOWN
+    leaf.used.append(Used(key, held.token))
+    return value
+
+
+def _subscript(x: E.Subscript, env: Env, leaf: _Leaf) -> object:
+    """``m[k]`` where *m* is a Mapping an Env handed (spec v0.43.4): the value its decided key *k* holds; a key not
+    decided or not held is unknown.  Any other subscript is unread, as before: what reading its value met is dropped,
+    so its Reason is the one it had."""
+    apart = _Leaf()
+    container = _value(x.value, env, apart)
+    if not isinstance(container, D.Mapping):
+        leaf.unread.append("Subscript")
+        return UNKNOWN
+    leaf.merge(apart)
+    return D.point_value(container.get(_value(x.index, env, leaf)))
 
 
 def _call(x: E.Call, env: Env, leaf: _Leaf) -> object:

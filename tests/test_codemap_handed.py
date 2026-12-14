@@ -15,7 +15,7 @@ from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
 from bamboo.codemap.core.flowview import ValueStop, ViewError
-from bamboo.codemap.core.keys import Binding, DefKey, Module, Span
+from bamboo.codemap.core.keys import AttributeKey, Binding, DefKey, Module, Span
 from tests.codemap_roots import FIXTURE, fixture_roots
 
 PACKAGE = "pkg"
@@ -667,4 +667,21 @@ def test_a_list_or_set_display_handed_is_its_shape_for_identity_and_type_only(tm
     assert not ruled("dnone", 54)
     # fails on 23f921e5: a binding again to a list display decides `is not None`, so its else arm is out
     assert ruled("lagain", 66) and not ruled("lagain", 64)
+    assert not handed.raised
+
+
+def test_an_env_built_for_bindings_answers_not_known_for_an_attribute_key(tmp_path):
+    """Spec v0.43.3 (7.6, Env): an Env answers not_known for a key it does not supply.  HandedEnv and its
+    parameters-only form are built for bindings; asked an AttributeKey -- what Point asks once an attribute carries
+    its key (switch (2)) -- they answer NOT_KNOWN and raise nothing.  Fails on 28bed15e, where both read the key's
+    ``stmt`` (AttributeError).  The base Env says the same, and a binding is answered as before."""
+    flow, sites, handed = _setup(tmp_path, _SHAPE_SOURCE)
+    dnone = _key("dnone")
+    env = handed.binding_env(dnone, _one_route(flow, sites, "dnone"))
+    asked = AttributeKey(dnone.module, "ST_done")
+    assert Env().value(asked) is NOT_KNOWN
+    assert env.value(asked) is NOT_KNOWN
+    assert env.params_only().value(asked) is NOT_KNOWN
+    own = Binding(flow._span(flow.node_of(dnone)), "criteria")
+    assert env.value(own) is NOT_KNOWN  # its own kind of key, read as in the display test above
     assert not handed.raised

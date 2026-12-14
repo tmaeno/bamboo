@@ -41,6 +41,7 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.calls import Displayed
 from bamboo.codemap.core.decisions import PointStandIns
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
+from bamboo.codemap.core.evaluator.run import EnvKey
 from bamboo.codemap.core.flowview import (
     UNSET,
     Arg,
@@ -437,7 +438,9 @@ class HandedEnv(Env):
         """Whether *binding* is a parameter's own (the def's statement binds it)."""
         return binding.stmt == self.own.stmt and binding.name in self.handed.params(self.def_)
 
-    def value(self, key: Binding) -> object:
+    def value(self, key: EnvKey) -> object:
+        if not isinstance(key, Binding):
+            return NOT_KNOWN  # bindings only: any other key is not this Env's to supply (spec v0.43.3)
         found = self._values.get(key)
         if found is None:
             if self._own(key):
@@ -495,8 +498,8 @@ class HandedEnv(Env):
 class _ParamsOnly(HandedEnv):
     """A HandedEnv knowing only the parameters' own bindings, and narrowing nothing."""
 
-    def value(self, key: Binding) -> object:
-        return super().value(key) if self._own(key) else NOT_KNOWN
+    def value(self, key: EnvKey) -> object:
+        return super().value(key) if isinstance(key, Binding) and self._own(key) else NOT_KNOWN
 
     def reaching(self, name: E.Name) -> Optional[list[Binding]]:
         return None

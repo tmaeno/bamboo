@@ -8,7 +8,6 @@ import json
 import textwrap
 
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
-from bamboo.codemap.core import values
 from bamboo.codemap.core.callsites import CallSite, Outcome, Target
 from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.flowview import FlowView
@@ -16,6 +15,7 @@ from bamboo.codemap.core.handed import Handed
 from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span
 from bamboo.codemap.core.view import Callers, Sites
 from bamboo.codemap.panda.renderedtexts import Built
+from bamboo.codemap.panda.settle import point_settle
 from bamboo.codemap.panda.sqlruns import (
     BindReader,
     StatementRun,
@@ -135,10 +135,10 @@ def _into(view: FlowView, listed, target_of=None):
 
 
 def _reader(view: FlowView, callers=None, in_lists=None) -> BindReader:
-    handed = values.handed(values.resolver(None), None, None)
+    # the switch's settle (switch (2)): Point over the settle Env; these views carry no keys, so no supply is read
     return BindReader(
         view,
-        lambda node, func: list(handed(node, func, "pkg/m.py") or []),
+        point_settle(view, None, None),
         _into(view, callers or (lambda def_: [])),
         in_lists or (lambda at: {}),
     )
