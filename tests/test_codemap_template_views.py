@@ -233,3 +233,98 @@ def test_an_optional_integer_hole_at_the_start_is_not_read_as_digits_there():
     assert T.may_overlap(optional, other) is not False
     for template in (optional, other):
         assert re.fullmatch(T.template_regex(template), "x then", re.S)
+
+
+# --- the sole split (sole_holes; the querier's 2f8384d3, the auditor's R484) ---
+
+_INT = re.compile(T._INTEGER_HOLE)
+
+
+def _every_split(template: E.Template, line: str) -> list[dict[int, object]]:
+    """Every split of *line* the template allows, read by brute force (not by the regexes): per hole, by its place in
+    the prefix-then-parts sequence, its (start, end) or "absent" (an optional hole that printed nothing)."""
+    sequence = T._sequence(template)
+    found: list[dict[int, object]] = []
+
+    def walk(k: int, at: int, got: dict[int, object]) -> None:
+        if k == len(sequence):
+            if at == len(line):
+                found.append(dict(got))
+            return
+        part = sequence[k][1]
+        if isinstance(part, E.Literal):
+            if line.startswith(part.text, at):
+                walk(k + 1, at + len(part.text), got)
+            return
+        if part.after is not None:
+            walk(k + 1, at, {**got, k: "absent"})
+        for end in range(at, len(line) + 1):
+            if T._integer(part) and not _INT.fullmatch(line[at:end]):
+                continue
+            after = part.after or ""
+            if line.startswith(after, end):
+                walk(k + 1, end + len(after), {**got, k: (at, end)})
+
+    walk(0, 0, {})
+    return found
+
+
+def _keys(template: E.Template) -> dict[int, T.HoleKey]:
+    keys, counts = {}, {True: 0, False: 0}
+    for i, (in_prefix, part) in enumerate(T._sequence(template)):
+        if isinstance(part, E.Hole):
+            keys[i] = T.HoleKey(OWNER, in_prefix, counts[in_prefix])
+            counts[in_prefix] += 1
+    return keys
+
+
+def test_a_sole_hole_is_placed_alike_by_every_split_of_the_line():
+    """Soundness, against a brute force of every split: over every template of up to three parts drawn from literals,
+    any-text holes, integer holes and optional marks, and every line of up to five characters it matches, each hole
+    sole_holes signs is placed at one span (or absent) by every split.  It also signs most of the holes that are."""
+    pieces = [E.Literal("a"), E.Literal(" "), E.Literal("a "), E.Literal("1"), _hole(), _hole("%d"),
+              E.Hole(E.Name("v"), after=" ")]  # fmt: skip
+    pairs = signed = unique_total = 0
+    for size in range(1, 4):
+        for parts in itertools.product(pieces, repeat=size):
+            if not any(isinstance(one, E.Hole) for one in parts):
+                continue
+            template = E.Template("percent", tuple(parts))
+            keys = _keys(template)
+            for length in range(0, 6):
+                for chars in itertools.product("a 1", repeat=length):
+                    line = "".join(chars)
+                    splits = _every_split(template, line)
+                    said = T.sole_holes(template, line, OWNER)
+                    if not splits:
+                        assert said == frozenset(), (parts, line)
+                        continue
+                    pairs += 1
+                    unique = {keys[i] for i in keys if len({str(one[i]) for one in splits}) == 1}
+                    assert said <= unique, (parts, line, sorted(said - unique, key=str))
+                    signed += len(said)
+                    unique_total += len(unique)
+    assert pairs > 10_000 and signed > 0.6 * unique_total
+
+
+def test_the_querier_s_three_shapes_get_no_sign_where_the_split_is_not_one():
+    """2f8384d3: adjacent holes; a literal that may occur inside a hole's value; the optional mark before a hole."""
+    adjacent = E.Template("fstring", (E.Literal("x="), E.Hole(E.Name("a")), E.Hole(E.Name("b"))))
+    assert T.sole_holes(adjacent, "x=12", OWNER) == frozenset()
+    inner = E.Template("fstring", (E.Hole(E.Name("a")), E.Literal("="), E.Hole(E.Name("b"))))
+    assert T.sole_holes(inner, "k=v=w", OWNER) == frozenset()
+    assert T.sole_holes(inner, "k=v", OWNER) == {T.HoleKey(OWNER, False, 0), T.HoleKey(OWNER, False, 1)}
+    marked = _optional((E.Hole(E.Name("y")), E.Literal(" end")))
+    assert T.sole_holes(marked, "abc 7 end", OWNER) == frozenset()  # mark "abc" with 7, or no mark with "abc 7"
+    # one split only: no mark and "7" (a mark "7" would print "7 " then the message, "7  end")
+    assert T.sole_holes(marked, "7 end", OWNER) == {T.HoleKey(OWNER, True, 0), T.HoleKey(OWNER, False, 0)}
+    assert T.match(marked, "7 end", OWNER) == {T.HoleKey(OWNER, True, 0): "", T.HoleKey(OWNER, False, 0): "7"}
+    after_literal = _optional((E.Literal("done "), E.Hole(E.Name("y"))))
+    assert T.sole_holes(after_literal, "abc done 7", OWNER) == {T.HoleKey(OWNER, True, 0), T.HoleKey(OWNER, False, 0)}
+
+
+def test_an_ordinary_record_line_is_sole_in_every_hole():
+    found = T.match(_ARCHIVE, "archiveJob < PandaID=12 > status=running n=5", OWNER)
+    assert found is not None
+    assert T.sole_holes(_ARCHIVE, "archiveJob < PandaID=12 > status=running n=5", OWNER) == set(found)
+    assert T.sole_holes(_ARCHIVE, "no such line", OWNER) == frozenset()

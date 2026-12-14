@@ -21,6 +21,7 @@ carriers one stretch, as today's runs of one way) and the run's statements that 
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -312,7 +313,8 @@ def match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleK
     """*line*'s message region read by *template*: each hole's text by its :class:`HoleKey` (*owner* the record's
     PrintKey or a mark's Span), or None where it does not match whole.  Prefix holes and parts holes are numbered
     apart, each from 0.  A hole with *after* gives its value without the after-text, and "" where the line has none
-    (no mark): a reader strips nothing (R483 2)."""
+    (no mark): a reader strips nothing (R483 2).  Where two splits print the line the first one is read:
+    :func:`sole_holes` says which captures are the line's only split, the ones a reader may tie or group on."""
     found = _compiled(template_regex(template)).fullmatch(line)
     if found is None:
         return None
@@ -323,6 +325,61 @@ def match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleK
             keys.append(HoleKey(owner, in_prefix, counts[in_prefix]))
             counts[in_prefix] += 1
     return dict(zip(keys, (one if one is not None else "" for one in found.groups()), strict=True))
+
+
+def sole_holes(template: E.Template, line: str, owner: object) -> frozenset[HoleKey]:
+    """The holes whose capture in *line* is the only one *template* allows (the querier's 2f8384d3, the auditor's
+    R484; spec 7.4 v0.44.5): a reader ties a line to a row, or groups lines, only on these.  Empty where the line does
+    not match.
+
+    Shown, not guessed.  Every hole is read as any text: the splits that reading allows hold every split the holes
+    allow (an integer hole's digits included).  For such holes the literals' placements form a lattice -- two splits'
+    placements taken least by least, or greatest by greatest, place each literal where it occurs and in order, so they
+    are splits too -- and the least (lazy) and the greatest (greedy) split bound every split: a hole both place at one
+    span, every split places there.  So no line exists where lazy and greedy agree and another split differs, and no
+    test can plant one; a brute force over every split of short lines checks it (tests).  An optional hole (*after*)
+    is read in each of its two ways, absent and present (its after-text then a literal): it is sole only where every
+    way that matches places it alike -- absent in all, or at one span in all -- and so is every other hole.  A hole
+    not shown sole may still be (an integer hole the relaxation widens, a way that matches only in the relaxation)."""
+    if _compiled(template_regex(template)).fullmatch(line) is None:
+        return frozenset()
+    sequence = _sequence(template)
+    optional = [i for i, (_, part) in enumerate(sequence) if isinstance(part, E.Hole) and part.after is not None]
+    placed: dict[int, set] = {}
+    for present in itertools.product((False, True), repeat=len(optional)):
+        shown = dict(zip(optional, present, strict=True))
+        holes: list[int] = []
+        lazy, greedy = [], []
+        for i, (_, part) in enumerate(sequence):
+            if isinstance(part, E.Literal):
+                lazy.append(re.escape(part.text))
+                greedy.append(re.escape(part.text))
+            elif shown.get(i, True):
+                holes.append(i)
+                after = re.escape(part.after) if part.after is not None else ""
+                lazy.append("(.*?)" + after)
+                greedy.append("(.*)" + after)
+        least = _compiled("".join(lazy)).fullmatch(line)
+        if least is None:
+            continue
+        greatest = _compiled("".join(greedy)).fullmatch(line)
+        assert greatest is not None  # one pattern, two orders of trying
+        for i in optional:
+            if not shown[i]:
+                placed.setdefault(i, set()).add("absent")
+        for group, i in enumerate(holes, start=1):
+            low, high = least.span(group), greatest.span(group)
+            placed.setdefault(i, set()).add(low if low == high else ("loose", low, high))
+    keys, counts = {}, {True: 0, False: 0}
+    for i, (in_prefix, part) in enumerate(sequence):
+        if isinstance(part, E.Hole):
+            keys[i] = HoleKey(owner, in_prefix, counts[in_prefix])
+            counts[in_prefix] += 1
+    return frozenset(keys[i] for i, ways in placed.items() if len(ways) == 1 and not _loose(next(iter(ways))))
+
+
+def _loose(way: object) -> bool:
+    return isinstance(way, tuple) and len(way) == 3 and way[0] == "loose"
 
 
 def may_overlap(first: E.Template, second: E.Template) -> Optional[bool]:
