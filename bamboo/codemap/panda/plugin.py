@@ -685,7 +685,14 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         [(m.path, line, form) for m, line, form in corpus_loads],
                         [(m.path, line, form) for m, line, form in past_loads], sorted(wsgi))  # fmt: skip
             related = loggerbuild.related_of(self._calls.typed, index)
-            wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related)
+            # a corpus module's global stored from another file (JEDI's OraDBProxy._logger): read as one more binding
+            # of it by the walk (the auditor's R512 / R514)
+            module_stores = loggerbuild.module_stores(
+                [*index.trees.items(), *past_trees], [m.path for m in index.trees], list(index.trees))
+            logger.info("PandaCodeMapPlugin: module globals stored from another file: %s",
+                        [(one.module.path, one.line, one.form, one.target, one.name, one.value is not None)
+                         for one in module_stores])  # fmt: skip
+            wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores)
             # the suffix (v0.44.7): the censuses its premises rest on, over the corpus and the walked-past files --
             # every maker that may write the memory figure (R506 (b)) and every form that may turn make_logger's
             # flag on (P)
@@ -713,7 +720,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # The corpus writers no PrintSite reads (spec 11.1 v0.44.7, M1 step 3 part 3): step 5's unread_writers_of
             # counts them per log file.
             made_unread = unreadbuild.build(flow_view, view.of(fragment).sites, wraps_walk, made_loggers,
-                                            self._calls.typed)  # fmt: skip
+                                            self._calls.typed, module_stores)  # fmt: skip
             fragment.unread_writers.extend(core_prints.unread_writer_json(one) for one in made_unread)
             logger.info("PandaCodeMapPlugin: %d unread writer(s); %s", len(made_unread),
                         unreadbuild.counts(made_unread))  # fmt: skip

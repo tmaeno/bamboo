@@ -4324,6 +4324,32 @@ def _checked_statements(body: list[ast.stmt], checking: bool = False):
             yield from _checked_statements(node.body, checking)
 
 
+def imports_of(file: str, tree: Optional[ast.AST]) -> dict[str, tuple[str, str]]:
+    """``{local name: (module, attribute)}`` for every import in *tree*, the file *file* (:meth:`Types.imports`'s
+    reading, shared with the logger walk's census of module-global stores): ``import a.b as m`` binds m to (a.b, ""),
+    ``import a.b`` binds a to (a, ""), ``from a import b`` binds b to (a, b); a relative import is resolved against
+    the file's own package."""
+    found: dict[str, tuple[str, str]] = {}
+    package = file[: -len(".py")].split("/")[:-1] if file.endswith(".py") else []
+    for node in walk(tree) if tree is not None else ():
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    found[alias.asname] = (alias.name, "")
+                else:
+                    head = alias.name.split(".")[0]
+                    found.setdefault(head, (head, ""))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package[: len(package) - (node.level - 1)] if node.level > 1 else package
+                module = ".".join([*base, *([node.module] if node.module else [])])
+            else:
+                module = node.module or ""
+            for alias in node.names:
+                found[alias.asname or alias.name] = (module, alias.name)
+    return found
+
+
 class Types:
     """What class the code *declares* a receiver to be.
 
@@ -4610,25 +4636,7 @@ class Types:
         """
         if file in self._imports:
             return self._imports[file]
-        found: dict[str, tuple[str, str]] = {}
-        tree = self.tree(file)
-        package = file[: -len(".py")].split("/")[:-1] if file.endswith(".py") else []
-        for node in walk(tree) if tree is not None else ():
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.asname:
-                        found[alias.asname] = (alias.name, "")
-                    else:
-                        head = alias.name.split(".")[0]
-                        found.setdefault(head, (head, ""))
-            elif isinstance(node, ast.ImportFrom):
-                if node.level:
-                    base = package[: len(package) - (node.level - 1)] if node.level > 1 else package
-                    module = ".".join([*base, *([node.module] if node.module else [])])
-                else:
-                    module = node.module or ""
-                for alias in node.names:
-                    found[alias.asname or alias.name] = (module, alias.name)
+        found = imports_of(file, self.tree(file))
         self._imports[file] = found
         return found
 

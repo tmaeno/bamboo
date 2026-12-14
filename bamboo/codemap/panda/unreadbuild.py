@@ -22,7 +22,8 @@ R506 and R511), found through the build's views -- callees by their CallSite out
   file object's) Expr; step 5 decides the files.
 - handed-out: a Logger given to a callee that is no corpus def -- as an argument, by keyword or inside a container
   display -- unless the callee is a builtin that writes nothing through it or a maker (what a wrapper wraps is read
-  through its wraps); or stored as an attribute of an object mypy gives no corpus class.  A value counts where
+  through its wraps); or stored as an attribute of an object mypy gives no corpus class, unless the store is one the
+  2c walk reads as a binding of a corpus module's global (loggerbuild.module_stores; R512).  A value counts where
   mypy's classes allow a logger: one it names a logger class counts as each maker or own parameter the walk reaches,
   or unknown where none; one it gives object or no class counts as each maker the walk reaches through the callers.
 
@@ -43,7 +44,7 @@ from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import DefKey, Module, OutsideType, SiteKey, Span
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import loggers as L
-from bamboo.codemap.panda.loggerbuild import WrapsWalk, maker_kind
+from bamboo.codemap.panda.loggerbuild import ModuleStore, WrapsWalk, maker_kind
 from bamboo.codemap.panda.printbuild import LEVEL_OF
 
 Logger = Union[SiteKey, int, None]
@@ -112,10 +113,13 @@ class UnreadBuilder:
     """Every UnreadWriter of one build, on its views, the 2c walk and the build's Loggers by key."""
 
     def __init__(self, flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Mapping[SiteKey, L.Logger],
-                 typed: Optional[TM.Types] = None) -> None:  # fmt: skip
+                 typed: Optional[TM.Types] = None, stores: Sequence[ModuleStore] = ()) -> None:  # fmt: skip
         """*typed*: mypy's reading of the corpus (classes of a value at a span); None reads every value as one mypy
-        gives no class."""
+        gives no class.  *stores*: the module-global stores the walk reads (their values are bindings, not handed
+        out)."""
         self.flow, self.sites, self.walk, self.loggers, self.typed = flow, sites, walk, loggers, typed
+        self._read_stores = {(one.module.path, one.line) for one in stores
+                             if one.name is not None and one.value is not None}  # fmt: skip
         self.found: list[P.UnreadWriter] = []
 
     def build(self) -> list[P.UnreadWriter]:
@@ -253,6 +257,8 @@ class UnreadBuilder:
                 for logger in self._tied_value(span_of(module, node.value)):
                     self._add(span, "level-reference", logger)
             elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                if (module.path, node.lineno) in self._read_stores:
+                    continue  # a corpus module's global the walk reads this store into
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for target in targets:
                     if not isinstance(target, ast.Attribute) or self._corpus_holder(module, target.value):
@@ -333,9 +339,10 @@ class UnreadBuilder:
 
 
 def build(flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Sequence[L.Logger],
-          typed: Optional[TM.Types] = None) -> list[P.UnreadWriter]:  # fmt: skip
-    """Every UnreadWriter of one build (M1 step 3 part 3); *typed*: mypy's reading."""
-    return UnreadBuilder(flow, sites, walk, L.by_key(loggers), typed).build()
+          typed: Optional[TM.Types] = None, stores: Sequence[ModuleStore] = ()) -> list[P.UnreadWriter]:  # fmt: skip
+    """Every UnreadWriter of one build (M1 step 3 part 3); *typed*: mypy's reading; *stores*: the module-global
+    stores the walk reads."""
+    return UnreadBuilder(flow, sites, walk, L.by_key(loggers), typed, stores).build()
 
 
 def counts(found: Iterable[P.UnreadWriter]) -> dict[str, int]:
