@@ -180,8 +180,18 @@ _PYTHON: dict[str, Callable[[Any, Any], Any]] = {
 }
 
 
+class Refused(Exception):
+    """Python's own error comparing a pair Point holds (``"a" < 1``, ``1 in "a"``): the comparison raises where the code
+    runs.  :func:`compare` raises it so that its caller names the type in the Reason (decision 9, R469)."""
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(type(cause).__name__)
+        self.detail = type(cause).__name__
+
+
 def compare(op: str, left: object, right: object) -> object:
-    """``left op right`` (one pair of a comparison chain): True / False / UNKNOWN."""
+    """``left op right`` (one pair of a comparison chain): True / False / UNKNOWN; :class:`Refused` where Python raises
+    comparing the pair."""
     if left is UNKNOWN or right is UNKNOWN or isinstance(left, Mapping) or isinstance(right, Mapping):
         return UNKNOWN  # a Mapping decides nothing compared, ``in`` or ``is`` (v0.43.4)
     if op in ("Is", "IsNot"):
@@ -196,8 +206,8 @@ def compare(op: str, left: object, right: object) -> object:
         return _with_shape(op, left, right)
     try:
         return _PYTHON[op](left, right)
-    except Exception:  # noqa: BLE001
-        return UNKNOWN
+    except Exception as error:  # noqa: BLE001 -- the caller names its type (R469)
+        raise Refused(error) from error
 
 
 def _identical(left: object, right: object) -> object:

@@ -1,6 +1,7 @@
 """Point's str methods and known-sequence subscript (M1 step 2, R464): split / strip / lstrip / rstrip on a known str
 with known arguments, and a known list / tuple read by a known int, as Python gives them -- checked against Python's
-own results on a grid (the oracle is Python, not Point), with the raising cases giving no value."""
+own results on a grid (the oracle is Python, not Point), with the raising cases unknown (their rule raised:
+test_codemap_evaluator_raised, R469)."""
 
 from __future__ import annotations
 
@@ -31,7 +32,9 @@ class _Values(Env):
 
 
 def _x(text: str) -> E.Expr:
-    builder = E.Builder(lambda node: None, lambda node: (_BOUND,) if node.id == "s" else (), lambda node: None)
+    builder = E.Builder(
+        lambda node: None, lambda node: (_BOUND,) if node.id == "s" else (), lambda node: Binding(_BOUND.stmt, "w")
+    )
     return builder.build(ast.parse(text, mode="eval").body)
 
 
@@ -56,7 +59,7 @@ def _args(*given: object) -> tuple[str, tuple[object, ...]]:
 
 def test_split_and_its_items_are_pythons_own_on_the_grid():
     """R464 2: s.split(sep, maxsplit) and its items by every index from -4 to 3, against Python's: equal where Python
-    gives a value, no value where it raises IndexError."""
+    gives a value, unknown where it raises IndexError."""
     checked = 0
     for text, sep, maxsplit in itertools.product(_STRINGS, _SEPS, _MAXSPLITS):
         if sep is None and maxsplit is not None:
@@ -87,7 +90,7 @@ def test_the_comment_a_tagged_logger_is_handed_gives_its_method_name():
 
 
 def test_where_python_raises_or_an_argument_is_not_known_there_is_no_value():
-    """R464 1: split("") raises ValueError, an index out of range IndexError -- no value; a keyword, an argument not
+    """R464 1: split("") raises ValueError, an index out of range IndexError -- unknown; a keyword, an argument not
     known, a receiver not a str, a bool index, a maxsplit not an int: unknown."""
     assert _point('s.split("")', "a b") is UNKNOWN
     assert _point("s.split()[9]", "a b") is UNKNOWN

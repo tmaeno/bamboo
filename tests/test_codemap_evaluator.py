@@ -315,13 +315,15 @@ def test_a_mapping_is_read_only_by_a_decided_key():
 def test_any_other_subscript_stays_unread_with_its_reason():
     """A subscript of anything but a Mapping, or a known list / tuple by a known int (M1 step 2, R464), is unknown as
     before (A3), its Reason the unread shape alone: what reading its value met is not kept.  R464 narrowed A3: a known
-    tuple by a known int is now read."""
+    tuple by a known int is now read.  A known container and index Point does not read name the form (R471 B); a
+    tuple by an index not known keeps what reading met, the index's missing key and the tuple's use (R472 7, R473)."""
     assert evaluate(_x("t[0]"), _Values({"t": ("a",)})).value == "a"
-    for text, values in (("t[0]", {"t": "ab"}), ("t[i]", {"t": ("a",)})):
-        verdict = evaluate(_x(text), _Values(values))
-        assert verdict.value is UNKNOWN, text
-        assert verdict.why[0].rule == "not-known" and verdict.why[0].shape == "Subscript", text
-        assert verdict.why[0].used == (), text
+    declined = evaluate(_x("t[0]"), _Values({"t": "ab"}))
+    assert declined.value is UNKNOWN and declined.why[0].shape == "declined: Subscript (str, int)"
+    assert declined.why[0].rule == "not-known" and declined.why[0].used == ()
+    kept = evaluate(_x("t[i]"), _Values({"t": ("a",)}))
+    assert kept.value is UNKNOWN and (kept.why[0].rule, kept.why[0].shape) == ("not-known", "Subscript")
+    assert kept.why[0].missing == (_binding("i"),) and [one.key for one in kept.why[0].used] == [_binding("t")]
 
 
 def test_a_mapping_refuses_equal_keys_and_other_kinds():
