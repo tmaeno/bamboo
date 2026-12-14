@@ -12,9 +12,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.sql import keys as SK
 from bamboo.querier import contract as C
@@ -257,10 +259,35 @@ def test_a_code_with_a_reason():
     assert C.code_text({"part": "DRIVER", "form": "terminal", "reason": "outside"}) == "DRIVER/terminal (outside)"
 
 
-@pytest.mark.xfail(strict=True, reason="AtomKey / WriteValue hold an Expr: the map's JSON-to-Expr reader is to come "
-                   "(R417); until then the four Expr fields (TOOK derived[].key, CAN-MOVE writes and by.leaf, BLOCKED "
-                   "leaf) show as JSON")  # fmt: skip
-def test_an_expr_field_shows_as_its_source():
-    atom = {"node": "Compare", "left": {"node": "Name", "id": "x"}, "ops": [">"],
-            "comparators": [{"node": "Constant", "value": 1}]}  # fmt: skip
-    assert C.value_text({"kind": "runtime", "value": atom, "attr": None}) == "{kind=runtime, value=x > 1, attr=null}"
+def _built(source: str) -> E.Expr:
+    """*source* as the map's Builder makes it: spans in MODULE, a Name bound once at SPAN."""
+
+    def span_of(node: Any) -> K.Span:
+        return K.Span(MODULE, node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)
+
+    builder = E.Builder(span_of, lambda name: (K.Binding(SPAN, name.id),), lambda walrus: K.Binding(SPAN, "w"))
+    return builder.build(ast.parse(source, mode="eval").body)
+
+
+@pytest.mark.parametrize("source", ["x > 1", "f(x, k=2) in {'a', 'b'}"])
+def test_an_expr_field_shows_as_its_source(source):
+    """R417, R461: the three AtomKey fields (TOOK derived[].key, CAN-MOVE by.leaf, BLOCKED leaf) read by
+    atom_key_from_json, WriteValue's value (CAN-MOVE writes.value) by from_json; each shows as the map's render."""
+    built = _built(source)
+    atom, full, shown = E.atom_key_json(built), E.to_json(built), E.render(built)
+    assert "span" not in atom and "span" in full
+    assert C.value_text([{"key": atom, "value": 1}]) == f"[{{key={shown}, value=1}}]"
+    assert C.value_text({"leaf": atom, "verdict": False}) == f"{{leaf={shown}, verdict=false}}"
+    assert C.value_text(atom) == shown
+    writes = {"kind": "runtime", "value": full, "attr": None}
+    assert C.value_text(writes) == f'{{kind="runtime", value={shown}, attr=null}}'
+
+
+def test_a_form_the_reader_refuses_shows_as_json():
+    """The old bare form (no span, no bindings) and a full node missing a field are refused, so not shown as source."""
+    bare = {"node": "Name", "id": "x"}
+    assert C.expr_text(bare) is None
+    assert C.value_text(bare) == '{node="Name", id="x"}'
+    full = E.to_json(_built("x"))
+    del full["bindings"]
+    assert C.expr_text(full) is None
