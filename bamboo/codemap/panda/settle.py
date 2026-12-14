@@ -31,13 +31,19 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import types_mypy as TM
 from bamboo.codemap.core import values
 from bamboo.codemap.core.corpus import span_of
-from bamboo.codemap.core.declared import Declared, loads_read_only, mapping_of
+from bamboo.codemap.core.declared import (
+    Declared,
+    Forwarder,
+    loads_read_only,
+    mapping_of,
+    stored_by_name,
+)
 from bamboo.codemap.core.evaluator import domains as D
 from bamboo.codemap.core.evaluator.run import NOT_KNOWN, Env, EnvKey, Known, evaluate
 from bamboo.codemap.core.flowview import FlowView, ViewError
@@ -112,13 +118,20 @@ class Stamps:
     def token(self) -> str:
         census = self.declared.census()
         unseen = ", ".join(f"{kind} {count}" for kind, count in sorted(census.unseen.items()))
-        return f"stamped (typed census: no other store on a stamped object; ASSUMED: {unseen or 'none'})"
+        # The stores walk the census's trees, so the census's boundary is this token's too (R436 1).
+        return (
+            f"stamped (typed census: no other store on a stamped object; ASSUMED: {unseen or 'none'}; "
+            f"{census.boundary()})"
+        )
 
     def _unbroken(self, owned: tuple[str, ast.ClassDef], attribute: str) -> bool:
         classes = {(where, cls.name) for where, cls in self.calls.objects_of(owned)}
         bases = {(where, cls.name) for one in self.calls.objects_of(owned) for where, cls in self.calls.types.mro(*one)}
         stamped = classes | bases
+        walked = {module for module, _tree in self.declared.census().walked}
         for module, node, receiver in self.stores().get(attribute, ()):
+            if module in walked:
+                return False  # a walked-past file has no mypy types: its receiver's classes are not known (R438 2)
             func = _enclosing(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             if module.path == factories.FACTORY[0] and func is not None and func.name == "_stamp":
                 continue  # the factory's own stamp
@@ -136,12 +149,15 @@ class Stamps:
         return True
 
     def stores(self) -> dict[str, list[tuple[Module, ast.AST, ast.AST]]]:
-        """Every store to an attribute of a stamped name: (module, the storing node, its receiver)."""
+        """Every store to an attribute of a stamped name: (module, the storing node, its receiver) -- in the build's
+        index and in the pin's files the corpus walks past (the census's ``walked``, R438 2)."""
         if self._stores is None:
             self._stores = {}
-            for module, tree in self.calls.index.trees.items():
+            census = self.declared.census()
+            forwards = census.forwards
+            for module, tree in [*self.calls.index.trees.items(), *census.walked]:
                 for node in ast.walk(tree):
-                    for receiver, attribute in _stamped_stores(node, self.stamped):
+                    for receiver, attribute in _stamped_stores(node, self.stamped, forwards):
                         self._stores.setdefault(attribute, []).append((module, node, receiver))
         return self._stores
 
@@ -460,9 +476,15 @@ def _enclosing(node: ast.AST, kinds: tuple[type, ...]) -> Optional[Any]:
     return current
 
 
-def _stamped_stores(node: ast.AST, stamped: dict[str, str]) -> list[tuple[ast.AST, str]]:
+def _stamped_stores(
+    node: ast.AST, stamped: dict[str, str], forwards: Optional[Mapping[str, Forwarder]] = None
+) -> list[tuple[ast.AST, str]]:
     """The (receiver, attribute) pairs *node* stores to a stamped name: any target form, augmented, ``del``,
-    ``setattr`` / ``delattr`` with the literal name."""
+    ``setattr`` / ``delattr``, ``__setattr__`` / ``__delattr__`` (bound or through a class) or a call of one of
+    *forwards* with the literal name (core.declared's :func:`~bamboo.codemap.core.declared.stored_by_name`, R430 4).
+    A forwarder's call whose receiver is not placed (not a bound call) counts with the call itself as its receiver,
+    whose classes are not known, so the stamp is refused.  A computed name is no store here: the declared census
+    names it ASSUMED in the token."""
     targets: list[ast.AST] = []
     if isinstance(node, ast.Assign):
         targets = list(node.targets)
@@ -481,15 +503,11 @@ def _stamped_stores(node: ast.AST, stamped: dict[str, str]) -> list[tuple[ast.AS
             targets.append(one.value)
         elif isinstance(one, ast.Attribute) and one.attr in stamped:
             found.append((one.value, one.attr))
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in ("setattr", "delattr")
-        and len(node.args) >= 2
-        and isinstance(node.args[1], ast.Constant)
-        and node.args[1].value in stamped
-    ):
-        found.append((node.args[0], node.args[1].value))
+    placed = stored_by_name(node, forwards) if isinstance(node, ast.Call) else None
+    if placed is not None and isinstance(placed.name, ast.Constant) and placed.name.value in stamped:
+        receiver = placed.receiver if placed.receiver is not None or placed.kind != "forwarder" else node
+        if receiver is not None:
+            found.append((receiver, placed.name.value))
     return found
 
 

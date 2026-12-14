@@ -532,6 +532,13 @@ PACKAGE_FILES: dict[str, frozenset[str]] = {
     ),
 }
 
+#: Test code the corpus leaves out (:func:`bamboo.codemap.core.calls.is_test_module`) that does run, by package:
+#: what the census's boundary says of it (core.declared, R439).  pandaserver/test/ holds hand-run scripts, some
+#: writing job columns (boostPrio.py, setPriority.py); the decision of 2026-10-14 leaves them out.
+TEST_CODE_RUN: dict[str, str] = {
+    "pandaserver": "pandaserver/test/'s hand-run scripts left out by the 2026-10-14 decision",
+}
+
 #: The dunders each operator calls: what ``a * b`` is, where a class of the corpus defines one.
 #: A comparison's dunders: ``a < b`` runs ``a.__lt__(b)``, then ``b.__gt__(a)`` where that gives nothing back.
 COMPARE_DUNDERS: dict[type, tuple[str, str]] = {

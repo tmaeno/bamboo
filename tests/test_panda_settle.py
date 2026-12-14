@@ -231,3 +231,69 @@ def test_the_switch_lands_in_a_bind_reader_built_on_a_keyed_view(tmp_path):
         pass
     else:
         raise AssertionError("an unkeyed view was taken")
+
+
+def test_a_dunder_store_or_delete_by_name_is_a_stamped_store():
+    """R430 4: the stamp census sees a store or delete by name in every form ``setattr`` / ``delattr`` and the dunders
+    take -- through a class or bound -- with the receiver each form names; a computed name is no store here (the
+    census names it, ASSUMED)."""
+    stamped = {"status": "a stamp"}
+    forms = (
+        ('setattr(job, "status", 1)', "job"),
+        ('delattr(job, "status")', "job"),
+        ('object.__setattr__(job, "status", 1)', "job"),
+        ('job.__setattr__("status", 1)', "job"),
+        ('job.__delattr__("status")', "job"),
+        ('type(job).__delattr__(job, "status")', "job"),
+    )
+    for text, receiver in forms:
+        found = S._stamped_stores(ast.parse(text, mode="eval").body, stamped)
+        assert [(ast.unparse(one), name) for one, name in found] == [(receiver, "status")], text
+    for text in ('job.__setattr__(name, 1)', 'object.__setattr__(job, name, 1)', 'job.__setattr__("other", 1)'):
+        assert S._stamped_stores(ast.parse(text, mode="eval").body, stamped) == [], text
+
+
+def test_a_forwarders_call_with_a_stamped_name_is_a_stamped_store():
+    """R430 4: :func:`~bamboo.codemap.core.declared.forwarders` finds SpecBase's form (a method storing by name with its
+    parameter), and no dunder (ConBridge's ``__getattribute__``); its call with a stamped name -- bound, by position or
+    keyword, or through the class -- is a store on the object; a plain function's call counts with the call itself as
+    its receiver (classes not known: the stamp is refused)."""
+    from bamboo.codemap.core.declared import Forwarder, forwarders
+
+    tree = ast.parse(
+        "class Spec:\n    def _orig(self, name, value):\n        super().__setattr__(name, value)\n"
+        "    def __getattribute__(self, name):\n        setattr(self, name, 1)\n"
+    )
+    forwards = forwarders([tree])
+    assert forwards == {"_orig": Forwarder(1, "name", True, 3)}
+    stamped = {"status": "a stamp"}
+    for text in ('job._orig("status", 1)', 'job._orig(name="status", value=1)', 'Spec._orig(job, "status", 1)'):
+        found = S._stamped_stores(ast.parse(text, mode="eval").body, stamped, forwards)
+        assert [(ast.unparse(one), name) for one, name in found] == [("job", "status")], text
+    call = ast.parse('_orig(job, "status", 1)', mode="eval").body
+    assert S._stamped_stores(call, stamped, forwards) == [(call, "status")]
+    assert S._stamped_stores(ast.parse('job._orig("other", 1)', mode="eval").body, stamped, forwards) == []
+
+
+def test_two_forwarders_of_one_name_that_disagree_make_its_calls_a_name_not_known():
+    """R436 4: two functions of one name forwarding at different places make the name ambiguous: its calls give a
+    store whose name is not known (named ASSUMED by the census), never one read at the other's position."""
+    from bamboo.codemap.core.declared import (
+        AMBIGUOUS,
+        StoreByName,
+        forwarders,
+        stored_by_name,
+    )
+
+    tree = ast.parse(
+        "class A:\n    def _put(self, name, value):\n        setattr(self, name, value)\n"
+        "class B:\n    def _put(self, value, name):\n        setattr(self, name, value)\n"
+        "class C:\n    def _set(self, name, value):\n        setattr(self, name, value)\n"
+        "class D:\n    def _set(self, name, value):\n        setattr(self, name, value)\n"
+    )
+    forwards = forwarders([tree])
+    assert forwards["_put"] == AMBIGUOUS
+    assert forwards["_set"] != AMBIGUOUS  # two that agree stay one forwarder
+    call = ast.parse('job._put("status", 1)', mode="eval").body
+    assert stored_by_name(call, forwards) == StoreByName("forwarder", None, None)
+    assert S._stamped_stores(call, {"status": "a stamp"}, forwards) == []

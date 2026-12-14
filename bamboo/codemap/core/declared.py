@@ -20,7 +20,8 @@ the token.
   premise's token where the census passes, else NOT_KNOWN.
 - The census, over the whole corpus, built once:
   - no store to an attribute of the name anywhere but its declaration: any target form, augmented, ``del``,
-    ``setattr`` / ``delattr`` with the literal name, a ``self.<name>`` store in a method;
+    ``setattr`` / ``delattr`` or ``__setattr__`` / ``__delattr__`` (bound or through a class) with the literal name
+    (:func:`stored_by_name`, R430 4), a ``self.<name>`` store in a method;
   - for a module name, no ``global <name>``;
   - for a value that can change in place (a list's or set's Shape, a Mapping), every load of the name that may be
     this one reads it without changing it or letting it out (:func:`load_read_only`, a whitelist: R364 4).  A load
@@ -29,8 +30,12 @@ the token.
     instance's ``obj.name``, a name in a module with a ``*`` import); a load resolving elsewhere, or a local's, does
     not count.  A load handing the value whole to a name or attribute in a module or class body (a re-export,
     ``enum_x = other.enum_x``) passes where every load of that alias is read-only in turn, one level.
-  It counts the forms it cannot see -- ``setattr`` / ``delattr`` with a computed name, ``__dict__``, ``vars(``,
-  ``globals(``, ``exec(``, ``eval(`` -- and names them ASSUMED in every token.
+  It counts the forms it cannot see -- ``setattr`` / ``delattr`` with a computed name, ``__setattr__`` /
+  ``__delattr__`` with a computed name, a store by name taken as a value (bound to a name, passed on: its calls are
+  not seen), ``__dict__``, ``vars(``, ``globals(``, ``exec(``, ``eval(`` -- and names them ASSUMED in every token.
+  The census also reads the pin's files the corpus walks past (a package read in part), for their stores only
+  (:func:`walked_past`, R438).  Every token ends with what it still does not see, as one premise (R436 1): a store in
+  code outside the pin or in a test module, and a load changing a value in place in a walked-past file.
 
 The whitelist (:func:`load_read_only`, shared with panda.settle's local census): from the load up, subscripts and
 ``.get(k)`` down to settled values, or it ends in a comparison, a test, a ``for`` over it, ``.keys()``, ``.items()``
@@ -47,7 +52,18 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol, Sequence
+from pathlib import Path
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Iterable,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Sequence,
+)
 
 from bamboo.codemap.core.evaluator import domains as D
 from bamboo.codemap.core.evaluator.run import NOT_KNOWN, Known
@@ -601,7 +617,11 @@ class _Census:
         self.loads: dict[str, list[tuple[Module, ast.AST]]] = {}
         self.unseen: Counter[str] = Counter()
         self._refused: dict[tuple[str, object], int] = {}
+        self._called: set[int] = set()  # the funcs of the stores by name met so far (R430 4)
         trees = declared.calls.index.trees
+        #: The pin's files the corpus walks past, read for their stores only (R438): their loads are not resolved.
+        self.walked = walked_past(declared.calls.types)
+        self.forwards = forwarders([*trees.values(), *(tree for _module, tree in self.walked)])
         names: set[str] = set()
         for tree in trees.values():
             for holder in (tree, *(one for one in ast.walk(tree) if isinstance(one, ast.ClassDef))):
@@ -615,30 +635,44 @@ class _Census:
         for module, tree in trees.items():
             for node in ast.walk(tree):
                 self._read(module, node)
+        for _module, tree in self.walked:
+            for node in ast.walk(tree):
+                self._read_stores(node)
 
     def _read(self, module: Module, node: ast.AST) -> None:
-        for target in _stored(node):
-            if isinstance(target, ast.Attribute):
-                self.stored[target.attr] += 1
         if isinstance(node, ast.Global):
             self.globals.update(node.names)
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in self._names:
             self.loads.setdefault(node.id, []).append((module, node))
-        if isinstance(node, ast.Attribute):
-            if node.attr == "__dict__":
-                self.unseen["__dict__"] += 1
-            if isinstance(node.ctx, ast.Load) and node.attr in self._names:
-                self.loads.setdefault(node.attr, []).append((module, node))
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in self._names:
+            self.loads.setdefault(node.attr, []).append((module, node))
+        self._read_stores(node)
+
+    def _read_stores(self, node: ast.AST) -> None:
+        """The stores *node* makes, every form, and the forms unseen -- all a walked-past file is read for (R438)."""
+        for target in _stored(node):
+            if isinstance(target, ast.Attribute):
+                self.stored[target.attr] += 1
+        if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+            self.unseen["__dict__"] += 1
+        # A store by name loaded but not called there -- bound to a name, passed on -- runs where the census does not
+        # see it.  ast.walk reaches a call before its func, so the funcs called are known by then.
+        taken = (isinstance(node, ast.Name) and node.id in STORES_BY_NAME) or (
+            isinstance(node, ast.Attribute) and node.attr in (*STORES_BY_NAME, *DUNDER_STORES_BY_NAME)
+        )
+        if taken and isinstance(getattr(node, "ctx", None), ast.Load) and id(node) not in self._called:
+            self.unseen[TAKEN_AS_VALUE] += 1
         if not isinstance(node, ast.Call):
             return
         func = node.func
         called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-        if called in ("setattr", "delattr") and len(node.args) >= 2:
-            literal = node.args[1]
-            if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
-                self.stored[literal.value] += 1
+        placed = stored_by_name(node, self.forwards)
+        if placed is not None:
+            self._called.add(id(func))
+            if isinstance(placed.name, ast.Constant) and isinstance(placed.name.value, str):
+                self.stored[placed.name.value] += 1
             else:
-                self.unseen["setattr / delattr with a computed name"] += 1
+                self.unseen[COMPUTED[placed.kind]] += 1
         if called in ("vars", "globals", "exec", "eval"):
             self.unseen[f"{called}("] += 1
 
@@ -685,7 +719,161 @@ class _Census:
             readers = sorted(self.declared.readers.items())
             handed = "; ".join(f"{module}.{name} {why}" for (module, name), why in readers)
             read_only = f"; every load read-only: builtins{'; ' + handed if handed else ''}"
-        return f"{premise} (census: no other store by name{read_only}; ASSUMED: {unseen or 'none'})"
+        return f"{premise} (census: no other store by name{read_only}; ASSUMED: {unseen or 'none'}; {self.boundary()})"
+
+    def boundary(self) -> str:
+        """The census's boundary, one premise in every token (R436 1, R438 1): what it still does not see -- a store,
+        of any form, in code outside the pin or in a test module (walked past: not run in the deployment, with the
+        test code that does run named by :data:`~bamboo.codemap.core.callfacts.TEST_CODE_RUN`); and,
+        in the pin's files the corpus walks past (:func:`~bamboo.codemap.core.calls.left_out`: the packages of this
+        corpus read in part), a load changing a value in place, since their loads are not resolved -- their stores are
+        read (:func:`walked_past`)."""
+        from bamboo.codemap.core.callfacts import PACKAGE_FILES, TEST_CODE_RUN
+
+        roots = set(self.declared.calls.types.roots)
+        parts = sorted(set(PACKAGE_FILES) & roots)
+        walked = f" (read in part: {', '.join(parts)})" if parts else ""
+        notes = "".join(f"; {TEST_CODE_RUN[package]}" for package in sorted(set(TEST_CODE_RUN) & roots))
+        return (
+            f"{BOUNDARY_PREMISE} code outside the pin, and test modules (not run in the deployment{notes}); no load "
+            f"changing a value in place in the pin's files the corpus walks past{walked}, whose stores are read"
+        )
+
+
+#: The calls that store or delete an attribute by name (R430 4): the builtins, ``(object, name[, value])``, and the
+#: dunders with the arity they take bound -- ``obj.__setattr__(name, value)`` -- one less than through a class --
+#: ``object.__setattr__(obj, name, value)``.
+STORES_BY_NAME = ("setattr", "delattr")
+DUNDER_STORES_BY_NAME = {"__setattr__": 2, "__delattr__": 1}
+#: The census's unseen forms of a store by name, named in every token (ASSUMED, spec v0.43.3), by the form's kind.
+COMPUTED = {
+    "builtin": "setattr / delattr with a computed name",
+    "dunder": "__setattr__ / __delattr__ with a computed name",
+    "forwarder": "a store by name through a forwarder with a computed name",
+}
+TAKEN_AS_VALUE = "a store by name taken as a value"
+#: The census's boundary, the head of the premise every token ends with (:meth:`_Census.boundary`, R436 1).
+BOUNDARY_PREMISE = "no store, of any form, in a file the census does not read:"
+
+
+def walked_past(types: Any) -> list[tuple[Module, ast.Module]]:
+    """The pin's files the corpus walks past (:func:`~bamboo.codemap.core.calls.left_out`: a package the corpus reads
+    in part), test modules left out as the corpus leaves them, each as (Module, tree): the census reads their stores
+    (R438).  The build's index holds none of them, so their loads resolve nowhere, and mypy gives them no types."""
+    from bamboo.codemap.core.calls import is_test_module, left_out, parsed
+
+    found: list[tuple[Module, ast.Module]] = []
+    for package, root in sorted(types.roots.items()):
+        for path in sorted(Path(root).rglob("*.py")):
+            rel = f"{package}/{path.relative_to(root).as_posix()}"
+            if left_out(rel) and not is_test_module(rel):
+                held = parsed(path)
+                if held is not None:
+                    found.append((Module(types.corpus_of(rel), rel), held[1]))
+    return found
+
+
+class Forwarder(NamedTuple):
+    """A function that stores by name with one of its own parameters as the name (SpecBase's ``_orig_setattr(self,
+    name, value)`` running ``super().__setattr__(name, value)``): the parameter's position and name, whether the
+    function is a method, which a bound call hands one argument less, and its positional parameters' count."""
+
+    position: int
+    parameter: str
+    method: bool
+    arity: int
+
+
+class StoreByName(NamedTuple):
+    """A call that stores or deletes an attribute by name: its form's kind (builtin, dunder, forwarder), its receiver
+    and its name argument -- None where the arguments do not place them."""
+
+    kind: str
+    receiver: Optional[ast.expr]
+    name: Optional[ast.expr]
+
+
+#: A forwarder name two functions forward under in different ways (R436 4): its calls give a name not known.
+AMBIGUOUS = Forwarder(-1, "", False, -1)
+
+
+def forwarders(trees: Iterable[ast.AST]) -> dict[str, Forwarder]:
+    """The forwarders in *trees*, by the function's name (R430 4).  Read one hop: a function forwarding to a forwarder
+    is not one itself -- its call is counted where it is, with a computed name, ASSUMED.  By name, so a call of another
+    function of the same name counts too, as a store.  Two forwarders of one name that disagree (position, parameter,
+    method or arity) make the name :data:`AMBIGUOUS`: its calls give a store whose name is not known, named ASSUMED,
+    never one read at the other's position (R436 4).  A dunder is no forwarder: the language runs it (ConBridge's
+    ``__getattribute__`` storing a method by the name read), and a call of it by name runs another class's
+    (``object.__getattribute__(self, "x")``); the store inside it is counted where it is."""
+    found: dict[str, Forwarder] = {}
+    for tree in trees:
+        methods = {
+            id(one)
+            for holder in ast.walk(tree)
+            if isinstance(holder, ast.ClassDef)
+            for one in holder.body
+            if isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and not any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in one.decorator_list)
+        }
+        for func in ast.walk(tree):
+            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or (
+                func.name.startswith("__") and func.name.endswith("__")
+            ):
+                continue
+            parameters = [one.arg for one in (*func.args.posonlyargs, *func.args.args)]
+            for call in ast.walk(func):
+                placed = stored_by_name(call) if isinstance(call, ast.Call) else None
+                if placed is not None and isinstance(placed.name, ast.Name) and placed.name.id in parameters:
+                    position = parameters.index(placed.name.id)
+                    one = Forwarder(position, placed.name.id, id(func) in methods, len(parameters))
+                    found[func.name] = one if found.get(func.name, one) == one else AMBIGUOUS
+                    break
+    return found
+
+
+def stored_by_name(node: ast.Call, forwards: Optional[Mapping[str, Forwarder]] = None) -> Optional[StoreByName]:
+    """For a call that stores or deletes an attribute by name, its form, receiver and name argument; None for any
+    other call.
+
+    ``setattr`` / ``delattr`` (a name, or an attribute such as ``builtins.setattr``) take ``(object, name[, value])``.
+    ``__setattr__`` / ``__delattr__`` take ``(name[, value])`` bound (``obj.__setattr__``, ``super().__setattr__``) and
+    ``(object, name[, value])`` through a class (``object.__setattr__``, ``type(obj).__delattr__``).  A call of one of
+    *forwards* (:func:`forwarders`) hands the name at the forwarder's parameter -- one place less through a bound
+    method, ``obj._orig_setattr("x", v)``, told from a call through the class by handing fewer arguments than the
+    method's positional parameters -- or by keyword; its receiver is the bound call's object.  Arguments that place no
+    name -- a starred argument, another arity -- give a store by name whose name is not known."""
+    func = node.func
+    called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+    starred = any(isinstance(one, ast.Starred) for one in node.args)
+    if called in STORES_BY_NAME:
+        if len(node.args) >= 2 and not starred:
+            return StoreByName("builtin", node.args[0], node.args[1])
+        return StoreByName("builtin", None, None)
+    if isinstance(func, ast.Attribute) and called in DUNDER_STORES_BY_NAME:
+        bound = DUNDER_STORES_BY_NAME[called]
+        if not starred and len(node.args) == bound:
+            return StoreByName("dunder", func.value, node.args[0])
+        if not starred and len(node.args) == bound + 1:
+            return StoreByName("dunder", node.args[0], node.args[1])
+        return StoreByName("dunder", None, None)
+    forward = forwards.get(called) if forwards and called is not None else None
+    if forward is None:
+        return None
+    if forward == AMBIGUOUS:
+        return StoreByName("forwarder", None, None)
+    bound_call = forward.method and isinstance(func, ast.Attribute) and len(node.args) < forward.arity
+    position = forward.position - 1 if bound_call else forward.position
+    through_class = forward.method and isinstance(func, ast.Attribute) and not bound_call and bool(node.args)
+    if isinstance(func, ast.Attribute) and bound_call:
+        receiver: Optional[ast.expr] = func.value
+    else:
+        receiver = node.args[0] if through_class and not starred else None
+    by_keyword = [one.value for one in node.keywords if one.arg == forward.parameter]
+    if by_keyword:
+        return StoreByName("forwarder", receiver, by_keyword[0])
+    if not starred and 0 <= position < len(node.args):
+        return StoreByName("forwarder", receiver, node.args[position])
+    return StoreByName("forwarder", receiver, None)
 
 
 def _stored(node: ast.AST) -> list[ast.expr]:

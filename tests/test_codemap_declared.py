@@ -267,8 +267,17 @@ def test_a_load_letting_a_list_out_refuses_it_and_a_read_only_reexport_passes(tm
     assert _supplied(_declared(root, grown), "NAMES", "read") is NOT_KNOWN
 
 
+#: The census's boundary in a fixture corpus (no package read in part): the end of every token (R436 1).
+_BOUNDARY = (
+    "no store, of any form, in a file the census does not read: code outside the pin, and test modules (not run in "
+    "the deployment); no load changing a value in place in the pin's files the corpus walks past, whose stores are "
+    "read"
+)
+
+
 def _token() -> str:
-    return "declared constant (census: no other store by name; every load read-only: builtins; ASSUMED: none)"
+    head = "declared constant (census: no other store by name; every load read-only: builtins; ASSUMED: none"
+    return f"{head}; {_BOUNDARY})"
 
 
 def test_a_closure_local_or_class_name_is_not_the_modules(tmp_path):
@@ -424,3 +433,152 @@ def test_a_binary_operation_needs_its_other_operand_of_a_builtin_type(tmp_path):
     rebound = "A = ['a']\nB = ['b']\n\ndef read():\n    return len(A + B), len(A)\n"
     rebound += "\ndef reset(m):\n    m.B = object()\n"
     assert _supplied(_declared(root, rebound), "A", "read") is NOT_KNOWN  # B's type is not sure once B is stored
+
+
+def test_a_dunder_store_or_delete_with_the_literal_name_is_a_store_by_name(tmp_path):
+    """R430 4: ``__setattr__`` / ``__delattr__`` called through a class (``object.__setattr__(obj, "ST", v)``) or bound
+    (``obj.__setattr__("ST", v)``, ``obj.__delattr__("ST")``) store or delete by name, as ``setattr`` / ``delattr`` do:
+    each refuses the supply."""
+    stores = (
+        'object.__setattr__(obj, "ST", 7)',
+        'obj.__setattr__("ST", 7)',
+        'obj.__delattr__("ST")',
+        'type(obj).__delattr__(obj, "ST")',
+        'setattr(obj, "ST", 7)',
+    )
+    for index, store in enumerate(stores):
+        root = tmp_path / str(index)
+        root.mkdir()
+        declared = _declared(root, _BASE + f"\n    def write(obj):\n        {store}\n")
+        assert _supplied(declared, "Base.ST", "read") is NOT_KNOWN, store
+
+
+def test_a_computed_name_or_a_store_by_name_taken_as_a_value_is_named_in_the_token(tmp_path):
+    """R430 4: a dunder with a computed name (bound, through a class, or through ``super()``), and ``setattr`` /
+    ``__setattr__`` taken as a value (bound to a name, passed on) are forms the census does not see through: the
+    supply stands, and its token names each form with its count (ASSUMED, spec v0.43.3).  A method defining
+    ``__setattr__`` is no load."""
+    source = _BASE + """
+    def write(obj, name):
+        object.__setattr__(obj, name, 7)
+        obj.__delattr__(name)
+
+    class Spec:
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+
+    def alias(obj):
+        store = object.__setattr__
+        return store, list(map(setattr, [obj], ["x"], [1]))
+"""
+    held = _supplied(_declared(tmp_path, source), "Base.ST", "read")
+    assert isinstance(held, Known) and held.value == 6
+    token = str(held.token)
+    assert "__setattr__ / __delattr__ with a computed name 3" in token, token
+    assert "a store by name taken as a value 2" in token, token
+
+
+def test_a_forwarders_call_with_the_literal_name_is_a_store_and_a_computed_one_is_assumed(tmp_path):
+    """R430 4: a function storing by name with its own parameter as the name (SpecBase's ``_orig_setattr``) is a
+    forwarder: its bound call with the literal name, by position or by keyword, is a store by name and refuses the
+    supply; a computed name is named ASSUMED, beside the forwarder's own computed dunder."""
+    forwarder = """
+    class Spec:
+        def _orig(self, name, value):
+            super().__setattr__(name, value)
+"""
+    for index, call in enumerate(('obj._orig("ST", 7)', 'obj._orig(name="ST", value=7)')):
+        root = tmp_path / str(index)
+        root.mkdir()
+        declared = _declared(root, _BASE + forwarder + f"\n    def write(obj):\n        {call}\n")
+        assert _supplied(declared, "Base.ST", "read") is NOT_KNOWN, call
+    root = tmp_path / "computed"
+    root.mkdir()
+    source = _BASE + forwarder + "\n    def write(obj, name):\n        obj._orig(name, 7)\n"
+    held = _supplied(_declared(root, source), "Base.ST", "read")
+    assert isinstance(held, Known) and held.value == 6
+    token = str(held.token)
+    assert "a store by name through a forwarder with a computed name 1" in token, token
+    assert "__setattr__ / __delattr__ with a computed name 1" in token, token
+
+
+def _part_corpus(tmp_path: Path, walked: str, test: str = "") -> Declared:
+    """A corpus reading pandacommon in part (calls.left_out): pandautils/base.py is read, plugin_factory.py is walked
+    past, with *walked* as its body; *test* goes to a test module the corpus leaves out."""
+    root = tmp_path / "pandacommon"
+    (root / "pandautils").mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "pandautils" / "__init__.py").write_text("")
+    (root / "pandautils" / "base.py").write_text(textwrap.dedent(_BASE))
+    (root / "pandautils" / "plugin_factory.py").write_text(textwrap.dedent(walked))
+    if test:
+        (root / "tests").mkdir()
+        (root / "tests" / "test_base.py").write_text(textwrap.dedent(test))
+    return Declared(calls_mod.Calls(calls_mod.Types(fixture_roots({"pandacommon": root}), {})))
+
+
+def _base_supply(declared: Declared) -> object:
+    tree = declared.calls.types.tree("pandacommon/pandautils/base.py")
+    assert tree is not None
+    func = next(one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef) and one.name == "read")
+    load = next(one for one in ast.walk(func) if isinstance(one, ast.Attribute) and ast.unparse(one) == "Base.ST")
+    key = declared.key_of(Module(FIXTURE, "pandacommon/pandautils/base.py"), load)
+    assert key is not None
+    return declared.value(key)
+
+
+def test_a_walked_past_files_store_refuses_a_supply_and_a_test_modules_does_not(tmp_path):
+    """R438: the census reads the pin's files the corpus walks past for their stores, so a literal store there refuses
+    a declared supply; a test module stays unread (the deployment does not run it); every token ends with what the
+    census still does not see, naming the package read in part."""
+    clean = _part_corpus(tmp_path / "clean", "def make(inst, value):\n    inst.OTHER = value\n")
+    held = _base_supply(clean)
+    clause = clean.census().boundary()
+    assert clause == (
+        "no store, of any form, in a file the census does not read: code outside the pin, and test modules (not run "
+        "in the deployment); no load changing a value in place in the pin's files the corpus walks past (read in "
+        "part: pandacommon), whose stores are read"
+    )
+    assert isinstance(held, Known) and held.value == 6 and str(held.token).endswith(f"; {clause})")
+    assert [module.path for module, _tree in clean.census().walked] == ["pandacommon/pandautils/plugin_factory.py"]
+    tested = _part_corpus(tmp_path / "tested", "x = 1\n", test="def test_it(inst):\n    inst.ST = 2\n")
+    assert isinstance(_base_supply(tested), Known)  # a test module's store is not read
+    stored = _part_corpus(tmp_path / "stored", "def make(inst, value):\n    inst.ST = value\n")
+    assert _base_supply(stored) is NOT_KNOWN
+    assert stored.census().stored["ST"] == 1
+    by_name = _part_corpus(tmp_path / "by_name", "def make(inst, value):\n    setattr(inst, 'ST', value)\n")
+    assert _base_supply(by_name) is NOT_KNOWN
+
+
+def test_a_stamped_names_store_in_a_walked_past_file_refuses_the_stamp(tmp_path):
+    """R438 2: a walked-past file has no mypy types, so a store of a stamped name there refuses the stamp (its
+    receiver's classes are not known); a stamped name with no store keeps it.  The stamp token ends with the census's
+    boundary."""
+    from bamboo.codemap.panda import settle as S
+
+    declared = _part_corpus(tmp_path, "def make(inst, value):\n    inst.ST = value\n")
+    stamps = S.Stamps(declared.calls, declared)
+    stamps.stamped = {"ST": "a stamp", "NAMES": "a stamp"}
+    stamps._stores = None
+    tree = declared.calls.types.tree("pandacommon/pandautils/base.py")
+    assert tree is not None
+    base = next(one for one in ast.walk(tree) if isinstance(one, ast.ClassDef) and one.name == "Base")
+    owned = ("pandacommon/pandautils/base.py", base)
+    assert [module.path for module, _node, _receiver in stamps.stores()["ST"]] == [
+        "pandacommon/pandautils/plugin_factory.py"
+    ]
+    assert stamps._unbroken(owned, "ST") is False
+    assert stamps._unbroken(owned, "NAMES") is True  # the control: no store, the stamp stands
+    assert stamps.token().endswith(f"; {declared.census().boundary()})")
+
+
+def test_the_boundary_names_the_test_code_that_does_run(tmp_path):
+    """R439: test code the corpus leaves out but that runs (callfacts.TEST_CODE_RUN: pandaserver/test/'s hand-run
+    scripts) is named in the boundary where its package is in the corpus; elsewhere the clause has no note."""
+    root = tmp_path / "pandaserver"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text("X = 1\n")
+    server = Declared(calls_mod.Calls(calls_mod.Types(fixture_roots({"pandaserver": root}), {})))
+    assert "test modules (not run in the deployment; pandaserver/test/'s hand-run scripts left out by the 2026-10-14 " \
+        "decision)" in server.census().boundary()
