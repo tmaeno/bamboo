@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:bamboo:codemap:spec-keys-callsite",
- "title": "Keys, CallSite, expressions and the evaluator's entry of the rebuilt code map (draft v0.44.1, auditor 2026-12-05)",
+ "title": "Keys, CallSite, expressions and the evaluator's entry of the rebuilt code map (draft v0.44.4, auditor 2026-12-05)",
  "description": "Keys are JSON objects; readers turn them into frozen, hashable values with core's keys module and never parse display() or node_id() strings. Positions: line 1-based; col / end_col 0-based UTF-8 byte offsets as Python's ast gives them (end exclusive). A dump may write a Module as an index into its modules table; core expands it before readers see it. v0.3: readers read the dump and the map's published views only (spec 0.7); what is added to the boundary names a basis element (spec 0.8). v0.4: Corpus has no version (the dump's stamp holds it); SQL keys are statement-based. v0.5: views are computed at read time; the dump holds the resolved table.",
  "$defs": {
   "Corpus": {
@@ -1055,6 +1055,11 @@
            "type": "null"
           }
          ]
+        },
+        "after": {
+         "type": "string",
+         "minLength": 1,
+         "description": "where set, the hole stands for nothing, or its value followed by this text (7.4 v0.44.4)"
         }
        },
        "additionalProperties": false
@@ -2534,5 +2539,5 @@
    "additionalProperties": false
   }
  },
- "x-version": "0.44.1"
+ "x-version": "0.44.4"
 }

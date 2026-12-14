@@ -1,0 +1,275 @@
+"""The logger makers' facts (M1 step 2; design x13_cx/p228/M1/design_m1.md 2.11, section 1.2 and D4; spec 11.1 v0.44
+``Logger``): per maker, by the name a call of it spells (today's rule), where it is defined, the arguments it takes
+the wrapped logger and its mark from, how the mark sits before a line, what a None or absent mark writes, and whether
+it opens a PandaLogger file.
+
+- **In the corpus** (create_tagged_logger, MsgWrapper): the prefix form and the time stamp are read from the maker's
+  body by the Logger builder; the row here gives only the arguments and the mark's kinds, which the builder needs to
+  find them.
+- **Outside the corpus** (pandacommon/pandalogger, which the corpus walks past -- callfacts.PACKAGE_FILES): the
+  prefix form, the time stamp of a None mark, and that a wrapper's lines carry the name of the logger it wraps are
+  library facts the map does not read.  Each is a premise of panda-common at the stamp's content-matched commit range
+  (spec 1.5 v0.44: d02ea2d..41295a0 on the pins), named by :data:`TABLE_PREMISE`.
+- **Two copies until M9** (D4): core/callfacts.LOGGER_MAKERS stays for today's readers (trace, rundef, runs,
+  runnable, recognizers/logfile, sqlwrite); a test asserts the two agree on what both say.  M9 removes trace's readers
+  with today's records, then moves the panda readers here and drops callfacts' copy.
+
+Read on pin s (walk notes x13_cx/p228/M1/step2/walk.md): LogWrapper writes ``prefix + " " + msg`` when the prefix is
+not "", the time (``datetime.datetime.now(...).isoformat("/")``) for a None prefix; MsgWrapper ``token + " " + msg``,
+``f"<{naive_utcnow().isoformat('/')}>"`` for a None or absent token; make_logger a LogWrapper of ``(method_name or the
+calling function's name) + (" <token>" or " :")``; create_tagged_logger a LogWrapper of ``comment``'s method name plus
+``f" < {tag} >"``, the time for a None tag; PandaLogger().getLogger(name) and setup_logger(name) open
+``<logdir>/panda-<name>.log`` and mark nothing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping, Optional
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core import keys as K
+from bamboo.codemap.core.keys import SiteKey
+
+#: A mark's kinds when a maker is handed none, or None: the time the logger is made, or no mark (callfacts' spelling).
+STAMP, NO_MARK = "stamp", ""
+
+#: Where a maker's facts come from.
+CORPUS, TABLE = "corpus", "table"
+
+#: How a maker writes its mark before a line.
+FORM_PREFIX = "mark + ' ' + message, nothing when the mark is ''"  # LogWrapper
+FORM_TOKEN = "mark + ' ' + message"  # MsgWrapper
+FORM_METHOD_TOKEN = "(method or the calling function's name) + (' <token>' or ' :') + ' ' + message"  # make_logger
+FORM_BODY = "read from the maker's body"  # create_tagged_logger
+FORM_NONE = "no mark"  # getLogger, setup_logger
+
+#: The premise a table maker's facts rest on (spec 1.5 v0.44): the library at the stamp's panda-common range.
+TABLE_PREMISE = "panda-common's {name} at the stamp's content-matched commit range: {fact}"
+
+
+@dataclass(frozen=True)
+class MarkArgument:
+    """Where a maker takes one mark argument: by *position* or by *keyword*."""
+
+    position: int
+    keyword: str
+
+
+@dataclass(frozen=True)
+class MakerFacts:
+    """One logger maker's facts (see the module): *where* it is defined (:data:`CORPUS` with its *path*, or
+    :data:`TABLE`), the position of the logger it wraps (None where its body names it, or it opens a file), its
+    *marks* in order, how its mark sits before a line (*form*), what an *absent* or a *none* mark writes
+    (:data:`STAMP` / :data:`NO_MARK`), whether it *opens* a PandaLogger file of the name it is handed first, and
+    for a table maker the *clock* its stamp calls (a dotted name: the reader builds that Call, spec 7.2 v0.44).
+    *falls_back*: whether a maker handed None as its logger prints through a default one -- False where it prints
+    nothing (it calls the handed logger, which raises on None): a table fact for a table maker, a premise of
+    panda-common's range; None for an in-corpus maker, whose body the builder reads (the shape it reads has no default:
+    a body not read is unknown); what :func:`logger_names` rests a wrapper's names on (the auditor's R487)."""
+
+    where: str
+    path: str
+    logger: Optional[int]
+    marks: tuple[MarkArgument, ...]
+    form: str
+    absent: str
+    none: str
+    opens: bool = False
+    clock: Optional[str] = None
+    falls_back: Optional[bool] = False
+
+
+#: The makers, by the name a call of them spells.
+MAKERS: dict[str, MakerFacts] = {
+    "LogWrapper": MakerFacts(
+        TABLE, "pandacommon/pandalogger/LogWrapper.py", 0, (MarkArgument(1, "prefix"),), FORM_PREFIX, NO_MARK, STAMP,
+        clock="datetime.datetime.now",
+    ),
+    "MsgWrapper": MakerFacts(
+        CORPUS, "pandajedi/jedicore/MsgWrapper.py", 0, (MarkArgument(1, "token"),), FORM_TOKEN, STAMP, STAMP,
+        falls_back=None,
+    ),
+    "make_logger": MakerFacts(
+        TABLE, "pandacommon/pandalogger/logger_utils.py", 0,
+        (MarkArgument(1, "token"), MarkArgument(2, "method_name")), FORM_METHOD_TOKEN, NO_MARK, NO_MARK,
+    ),
+    "create_tagged_logger": MakerFacts(
+        CORPUS, "pandaserver/taskbuffer/db_proxy_mods/base_module.py", None, (MarkArgument(1, "tag"),), FORM_BODY,
+        STAMP, STAMP, falls_back=None,
+    ),
+    "getLogger": MakerFacts(
+        TABLE, "pandacommon/pandalogger/PandaLogger.py", None, (), FORM_NONE, NO_MARK, NO_MARK, True,
+    ),
+    "setup_logger": MakerFacts(
+        TABLE, "pandacommon/pandalogger/logger_utils.py", None, (), FORM_NONE, NO_MARK, NO_MARK, True,
+    ),
+}  # fmt: skip
+
+
+def premises(name: str) -> list[str]:
+    """The premises a table maker's Logger rests on, named (an in-corpus maker's facts are read, so none)."""
+    facts = MAKERS[name]
+    if facts.where != TABLE:
+        return []
+    said = [TABLE_PREMISE.format(name=name, fact=f"its prefix is written as {facts.form}")]
+    if facts.none == STAMP or facts.absent == STAMP:
+        said.append(TABLE_PREMISE.format(name=name, fact=f"a None mark writes the time ({facts.clock}(...))"))
+    if facts.logger is not None:
+        said.append(TABLE_PREMISE.format(name=name, fact="its lines carry the name of the logger it wraps"))
+        if facts.falls_back is False:
+            said.append(TABLE_PREMISE.format(name=name, fact="handed None as its logger, it prints nothing"))
+    return said
+
+
+# --- the Logger record (spec 11.1 v0.44.4; M1 step 2b, the auditor's R482) ----------------------------------------
+
+#: A Logger's kind: the standard library's getLogger, or a maker of the table by its name.
+KIND_STDLIB = "stdlib"
+KINDS = (KIND_STDLIB, *MAKERS)
+
+#: Why a Logger's field is null or, for wraps, why its list is a stand-in -- per field, a closed list of record keys
+#: (the reader renders them; R482 2b).  name: a wrapper's lines carry the names of the loggers it wraps (read through
+#: wraps), or a maker handed no name.  prefix: an in-corpus maker's body has not the shape the builder reads (it fails
+#: closed), or the mark comes by keyword or by a spread the builder does not place.  wraps: not every path from the
+#: wrapped logger's value was followed -- the walk's depth, a call whose callees are not resolved, a value from a file
+#: the corpus walks past or from outside it, a parameter no call hands -- so the list may lack a maker (a stand-in, as
+#: log_files_of's ``partly``: no reader filters on it or rests an absence on it).
+UNREAD: dict[str, tuple[str, ...]] = {
+    "name": ("through wraps", "no name argument"),
+    "prefix": ("maker body not read", "keyword mark", "spread arguments"),
+    "wraps": ("depth", "caller unresolved", "walked past", "outside", "no caller"),
+}
+_FIELDS = {"key", "kind", "name", "prefix", "wraps", "unread"}
+
+
+@dataclass(frozen=True)
+class Logger:
+    """One logger the corpus makes, by the call that makes it (spec 11.1 v0.44.4):
+
+    - *key*: that call's SiteKey (a LoggerKey); *kind*: :data:`KIND_STDLIB` or the maker's name;
+    - *name*: the name a maker that names a logger itself is handed (``getLogger("X")``), as an Expr; None for a
+      wrapper (``unread["name"]`` "through wraps": its lines carry the names of the loggers it wraps);
+    - *prefix*: what the logger writes before a message -- a Template, style ``concat``, its parts only: a wrapper's
+      mark after the prefix of the logger it wraps, no parts for a maker that marks nothing -- or None, why in
+      ``unread["prefix"]``;
+    - *wraps*: the Loggers the maker may wrap, by key, in order (empty for a maker that wraps none); where not every
+      path was followed, ``unread["wraps"]`` says why and the list is a stand-in;
+    - *unread*: per field, why it is null or (wraps) a stand-in, from :data:`UNREAD` -- one field's reason never
+      explains another's null."""
+
+    key: SiteKey
+    kind: str
+    name: Optional[E.Expr]
+    prefix: Optional[E.Template]
+    wraps: tuple[SiteKey, ...] = ()
+    unread: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.kind not in KINDS:
+            raise ValueError(f"not a logger kind: {self.kind!r}")
+        said = dict(self.unread)
+        if len(said) != len(self.unread) or any(reason not in UNREAD.get(field, ()) for field, reason in said.items()):
+            raise ValueError(f"unread is one reason per field, each of UNREAD: {self.unread!r}")
+        if (self.name is None) != ("name" in said) or (self.prefix is None) != ("prefix" in said):
+            raise ValueError("a null name or prefix has its reason, a known one none")
+        if self.prefix is not None and (self.prefix.style != "concat" or self.prefix.prefix):
+            raise ValueError("a Logger's prefix is a concat Template of parts only")
+        if len(set(self.wraps)) != len(self.wraps):
+            raise ValueError("a Logger wraps each logger once")
+        object.__setattr__(self, "unread", tuple(sorted(said.items())))  # one order, so equal records compare equal
+
+    def why(self, field: str) -> Optional[str]:
+        """The reason *field* is null (or wraps a stand-in), None where it is not."""
+        return dict(self.unread).get(field)
+
+
+def logger_json(logger: Logger) -> dict[str, Any]:
+    """*logger* as the dump's ``loggers`` holds it: keys and Exprs in their JSON forms (spec 2.2, 7.2.1), ``unread`` an
+    object from field to reason."""
+    return {
+        "key": K.to_json(logger.key),
+        "kind": logger.kind,
+        "name": None if logger.name is None else E.to_json(logger.name),
+        "prefix": None if logger.prefix is None else E.to_json(logger.prefix),
+        "wraps": [K.to_json(one) for one in logger.wraps],
+        "unread": dict(logger.unread),
+    }
+
+
+def logger_from_json(value: Any) -> Logger:
+    """The Logger *value* writes (the inverse of :func:`logger_json`).  Raises ValueError (KeyFormError,
+    ExprFormError) on a form it does not write: a dump the reader refuses is not read on."""
+    if not isinstance(value, dict) or set(value) != _FIELDS:
+        raise ValueError(f"not a Logger's fields: {sorted(value) if isinstance(value, dict) else type(value).__name__}")
+    if not isinstance(value["kind"], str) or not isinstance(value["wraps"], list):
+        raise ValueError("a Logger's kind is a string and its wraps a list")
+    unread = value["unread"]
+    if not isinstance(unread, dict) or not all(isinstance(one, str) for one in [*unread, *unread.values()]):
+        raise ValueError("a Logger's unread is an object of strings")
+    key = K.from_json(value["key"], "SiteKey")
+    wraps: list[SiteKey] = []
+    for one in value["wraps"]:
+        wrapped = K.from_json(one, "SiteKey")
+        assert isinstance(wrapped, SiteKey)  # from_json reads the kind it is asked for, or raises
+        wraps.append(wrapped)
+    prefix = None if value["prefix"] is None else E.from_json(value["prefix"])
+    if prefix is not None and not isinstance(prefix, E.Template):
+        raise ValueError("a Logger's prefix is a Template")
+    assert isinstance(key, SiteKey)
+    name = None if value["name"] is None else E.from_json(value["name"])
+    return Logger(key, value["kind"], name, prefix, tuple(wraps), tuple(unread.items()))
+
+
+#: How many wrappers deep :func:`logger_names` reads a chain (today's ``_WRAP_DEPTH``); past it, unknown.
+NAMES_DEPTH = 3
+
+
+def logger_names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int = NAMES_DEPTH) -> Optional[frozenset[str]]:
+    """The names the lines of the Logger at *key* may carry (the auditor's R485; spec 11.3 v0.44.4), the one view of
+    them -- no reader derives a wrapper's names itself.  A maker that names its logger with a constant gives that
+    name; a wrapper the union over its whole ``wraps``, through wrappers of wrappers (a wrapper's lines carry the
+    names of the loggers it wraps).  None -- unknown, which filters nothing -- where anywhere in the chain a name is
+    null (any reason) or no constant str, a ``wraps`` is a stand-in, a wrapper's maker may print through a default
+    logger when handed None (:attr:`MakerFacts.falls_back`: not False, or an in-corpus maker whose body was not read --
+    a path of the walk that ended at None would then print, R487), a key has no Logger, the chain comes back to a
+    Logger it is reading (a cycle), or it is deeper than *depth* wrappers.  A wrapper whose complete ``wraps`` is
+    empty gives the empty set: every path ended at None, and its maker prints nothing then."""
+    return _names(key, loggers, depth, frozenset())
+
+
+def _names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int, reading: frozenset) -> Optional[frozenset[str]]:
+    logger = loggers.get(key)
+    if logger is None or key in reading:
+        return None
+    if logger.name is not None:
+        named = logger.name
+        return frozenset((named.value,)) if isinstance(named, E.Constant) and isinstance(named.value, str) else None
+    if logger.why("name") != "through wraps" or logger.why("wraps") is not None or depth <= 0:
+        return None
+    if not _prints_nothing_on_none(logger):
+        return None
+    found: set[str] = set()
+    for wrapped in logger.wraps:
+        names = _names(wrapped, loggers, depth - 1, reading | {key})
+        if names is None:
+            return None
+        found |= names
+    return frozenset(found)
+
+
+def by_key(loggers: Iterable[Logger]) -> dict[SiteKey, Logger]:
+    """The Loggers by their keys, as :func:`logger_names` reads them (a dump's ``loggers`` read back)."""
+    return {one.key: one for one in loggers}
+
+
+def _prints_nothing_on_none(logger: Logger) -> bool:
+    """Whether the wrapper *logger*'s maker prints nothing when handed None as its logger: a table maker's fact; for an
+    in-corpus maker, its body read (a body not read, its prefix null for it, is unknown: fails closed)."""
+    facts = MAKERS.get(logger.kind)
+    if facts is None:
+        return False
+    if facts.falls_back is None:
+        return logger.why("prefix") != "maker body not read"
+    return facts.falls_back is False
+

@@ -191,12 +191,15 @@ class Hole:
     """A template's hole (7.4 ``{hole: {value, format, conversion, spec}}``, v0.44): an f-string hole's *conversion*
     (``r`` / ``s`` / ``a``) and *spec* (a Template: it can hold holes) as written, and *format* the two spelled as the
     source spells them (``!r:>5``).  *written*: a %- or .format-style hole's conversion as written (``%d``, ``{:>5}``),
-    with conversion and spec None (M1); None for an f-string hole."""
+    with conversion and spec None (M1); None for an f-string hole.  *after*: where set, the hole stands for nothing,
+    or its value followed by *after* -- LogWrapper's mark, which may be "" (no mark, no blank) or a text and the blank
+    it writes after it (the auditor's R482 2 / R483 2); JSON writes it only where set."""
 
     value: Optional[Expr]
     conversion: Optional[str] = None
     spec: Optional[Template] = None
     written: Optional[str] = None
+    after: Optional[str] = None
 
     @property
     def format(self) -> str:
@@ -412,7 +415,8 @@ def _key_of(value: object) -> object:
         return Keyword(value.arg, atom_key(value.value))
     if isinstance(value, Hole):
         spec = cast(Template, atom_key(value.spec)) if value.spec is not None else None
-        return Hole(atom_key(value.value) if value.value is not None else None, value.conversion, spec, value.written)
+        held = atom_key(value.value) if value.value is not None else None
+        return Hole(held, value.conversion, spec, value.written, value.after)
     if isinstance(value, NODES):
         return atom_key(value)
     return value
@@ -551,14 +555,15 @@ def _write(x: Expr, path: str, atom: bool) -> dict[str, Any]:
 def _part_json(part: Union[Literal, Hole], path: str, atom: bool) -> dict[str, Any]:
     if isinstance(part, Literal):
         return {"literal": part.text}
-    return {
-        "hole": {
-            "value": _write(part.value, f"{path}hole.value: ", atom) if part.value is not None else None,
-            "format": part.format,
-            "conversion": part.conversion,
-            "spec": _write(part.spec, f"{path}hole.spec: ", atom) if part.spec is not None else None,
-        }
+    hole = {
+        "value": _write(part.value, f"{path}hole.value: ", atom) if part.value is not None else None,
+        "format": part.format,
+        "conversion": part.conversion,
+        "spec": _write(part.spec, f"{path}hole.spec: ", atom) if part.spec is not None else None,
     }
+    if part.after is not None:
+        hole["after"] = part.after  # only where set: every other hole's JSON is as before (R483 2)
+    return {"hole": hole}
 
 
 def _constant_json(value: ConstantValue, kind: str) -> object:
@@ -729,9 +734,12 @@ def _part_from(value: Any, path: str, style: Optional[str], atom: bool) -> Union
         got = sorted(value) if isinstance(value, dict) else repr(value)
         raise ExprFormError(f"{path}a part is {{literal}} or {{hole}}, got {got}")
     hole = value["hole"]
-    if not isinstance(hole, dict) or set(hole) != {"value", "format", "conversion", "spec"}:
+    if not isinstance(hole, dict) or set(hole) - {"after"} != {"value", "format", "conversion", "spec"}:
         got = sorted(hole) if isinstance(hole, dict) else type(hole).__name__
-        raise ExprFormError(f"{path}hole: the fields are value, format, conversion, spec; got {got}")
+        raise ExprFormError(f"{path}hole: the fields are value, format, conversion, spec (and after); got {got}")
+    after = hole.get("after")
+    if "after" in hole and (not isinstance(after, str) or not after):
+        raise ExprFormError(f"{path}hole.after: a text, written only where set; got {after!r}")
     held = _read(hole["value"], f"{path}hole.value: ", False, atom) if hole["value"] is not None else None
     conversion = hole["conversion"]
     if conversion is not None and conversion not in _CONVERSIONS:
@@ -741,11 +749,11 @@ def _part_from(value: Any, path: str, style: Optional[str], atom: bool) -> Union
         raise ExprFormError(f"{path}hole.spec: a spec is a Template")
     written = _text(hole["format"], f"{path}hole.format")
     if conversion is not None or spec is not None or not written:
-        made = Hole(held, conversion, spec)
+        made = Hole(held, conversion, spec, None, after)
     elif style == "fstring":
         raise ExprFormError(f"{path}hole: an f-string hole's format {written!r} spells no conversion or spec")
     else:
-        made = Hole(held, None, None, written)
+        made = Hole(held, None, None, written, after)
     if made.format != written:
         spelled = made.format
         raise ExprFormError(f"{path}hole.format {written!r} is not the spelling of conversion and spec ({spelled!r})")

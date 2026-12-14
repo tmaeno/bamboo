@@ -49,8 +49,11 @@ class Reason:
     """Why one leaf (an atom, by its key: 7.2.2) has its value.
 
     *missing*: the keys whose values were not known (the bindings of a Name; a Name no binding reaches is itself the
-    key).  *shape*: a form Point does not read (Other's ast type, or a 7.2 node it leaves unknown).  *detail*: the
-    type of an inner error (rule ``raised``)."""
+    key).  *shape*: what kept the value unknown besides the missing keys -- a form Point does not read (Other's ast
+    type, a 7.2 node it leaves unknown, "Subscript" where asking for the container or index can decide it), a form it
+    declines on known values ("declined: BinOp Add (str, str)"), an error Python meets only if it reaches it ("raises
+    if reached: TypeError"), or "bindings differ" (R469-R474; :mod:`.run` says when).  *detail*: the type of an inner
+    error (rule ``raised``), certain on the known values."""
 
     leaf: Expr
     value: object  # True / False / UNKNOWN

@@ -171,3 +171,65 @@ def test_a_grouped_or_star_filled_or_equal_aligned_spec_is_read_as_python_prints
         template = E.Template("format", (E.Hole(E.Name("v"), written="{:" + spec + "}"), E.Literal(" rows")))
         assert T.match(template, format(value, spec) + " rows", OWNER) is not None, spec
     assert T.may_overlap(_parts(_hole("{:,d}"), " rows"), _literal("1,234 rows")) is True
+
+
+# --- the optional mark (Hole.after; the auditor's R482 2, R483 2) ---
+
+
+def _logwrapper_line(mark: str, message: str) -> str:
+    """A line's message region as LogWrapper writes it: ``prefix + " " + message`` where the prefix is not "", the
+    message alone where it is (pandacommon's LogWrapper.info)."""
+    return mark + " " + message if mark != "" else message
+
+
+def _optional(parts: tuple, style: str = "concat") -> E.Template:
+    return E.Template(style, parts, None, (E.Hole(E.Name("mark"), after=" "),))
+
+
+@pytest.mark.parametrize("mark", ["", "abc", "abc ", "a b", " lead", "PandaID=7"])
+def test_an_optional_mark_matches_every_line_logwrapper_writes_and_match_gives_its_value(mark):
+    """R483 2: a mark "" (no blank), a text, a text ending in its own blank -- each line matches, and match gives the
+    mark without the blank LogWrapper adds, "" for none: a reader strips nothing."""
+    template = _optional((E.Literal("done"),))
+    found = T.match(template, _logwrapper_line(mark, "done"), OWNER)
+    assert found == {T.HoleKey(OWNER, True, 0): mark}
+
+
+def test_an_optional_mark_before_a_message_that_begins_with_a_hole_splits_by_the_first_way_that_matches():
+    """The ambiguity of adjacent holes, stated (template_regex's docstring): every line matches, and the captures
+    print the line again; where two splits print it, the one read may not be the one written."""
+    template = _optional((E.Hole(E.Name("y")), E.Literal(" end")))
+    for mark, value in (("", "7"), ("abc", "7"), ("abc", "x y"), ("", "abc 7")):
+        line = _logwrapper_line(mark, value + " end")
+        found = T.match(template, line, OWNER)
+        assert found is not None, line
+        read_mark, read_value = found[T.HoleKey(OWNER, True, 0)], found[T.HoleKey(OWNER, False, 0)]
+        assert _logwrapper_line(read_mark, read_value + " end") == line
+    found = T.match(template, "abc 7 end", OWNER)
+    # though a mark "" and a value "abc 7" print it too
+    assert found == {T.HoleKey(OWNER, True, 0): "abc", T.HoleKey(OWNER, False, 0): "7"}
+
+
+def test_an_optional_hole_round_trips_in_json_and_every_other_hole_writes_as_before():
+    template = _optional((E.Literal("done"),))
+    written = E.to_json(template)
+    assert written["prefix"][0]["hole"]["after"] == " "
+    assert E.from_json(written) == template
+    plain = E.to_json(_ARCHIVE)
+    assert all("after" not in part["hole"] for part in plain["prefix"] + plain["parts"] if "hole" in part)
+    for bad in ("", 3):
+        broken = E.to_json(template)
+        broken["prefix"][0]["hole"]["after"] = bad
+        with pytest.raises(E.ExprFormError):
+            E.from_json(broken)
+
+
+def test_an_optional_integer_hole_at_the_start_is_not_read_as_digits_there():
+    """may_overlap: an optional hole may print nothing, so a literal letter at the other's anchored start does not
+    make the two disjoint."""
+    mark = E.Hole(E.Name("n"), written="%d", after=" ")
+    optional = E.Template("percent", (E.Literal("x"), _hole("%s")), None, (mark,))
+    other = E.Template("percent", (E.Literal("x"), _hole("%s")))
+    assert T.may_overlap(optional, other) is not False
+    for template in (optional, other):
+        assert re.fullmatch(T.template_regex(template), "x then", re.S)

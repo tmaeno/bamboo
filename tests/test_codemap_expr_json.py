@@ -30,10 +30,10 @@ from tests.codemap_roots import FIXTURE, fixture_roots
 PACKAGE = "pkg"
 MODULE = Module(FIXTURE, f"{PACKAGE}/m.py")
 
-#: The live keys schema, spec v0.44.1 (handoff/auditor/spec-keys-callsite.schema.json, fixed 2026-12-14): a pinned
+#: The live keys schema, spec v0.44.4 (handoff/auditor/spec-keys-callsite.schema.json, fixed 2026-12-14): a pinned
 #: copy, not a skip-if-missing (R437 7).  A new schema version replaces the file and this hash together.
 SCHEMA = Path(__file__).parent / "fixtures" / "spec-keys-callsite.schema.json"
-SCHEMA_SHA256 = "ea299d5581b058afacf538c80fb01096b241be97bd6e6f99484a0fe41563186d"
+SCHEMA_SHA256 = "db799d2ccc16ba9d39dc48f8923c98c3f324b04d09f3ef65b02563efa2f20df9"
 
 _SOURCE = """\
 D = 1
@@ -109,8 +109,9 @@ def _through_text(x: E.Expr) -> E.Expr:
     return E.from_json(json.loads(json.dumps(E.to_json(x))))
 
 
-def test_the_pinned_schema_is_the_live_v0441_file():
-    """R429 1 / R437 7: the copy the tests validate against is the auditor's live file at v0.44.1."""
+def test_the_pinned_schema_is_the_live_v0444_file():
+    """R429 1 / R437 7: the copy the tests validate against is the auditor's live file at v0.44.4 (v0.44.1 until the
+    hole's optional ``after``, R489)."""
     assert hashlib.sha256(SCHEMA.read_bytes()).hexdigest() == SCHEMA_SHA256
 
 
@@ -288,3 +289,15 @@ def test_the_atom_key_reads_back_as_atom_keys_expr_and_refuses_a_span_or_site(tm
     sited["site"] = {"span": {"module": {"corpus": {"system": "x", "distribution": "y"}, "path": "p"}}}
     with pytest.raises(E.ExprFormError, match=r"extra \['site'\]"):
         E.atom_key_from_json(sited)
+
+
+def test_a_holes_after_fits_the_schema_and_an_empty_one_does_not():
+    """v0.44.4 (R482 / R483): a log Template's hole may carry a non-empty ``after`` (LogWrapper's optional mark); every
+    other hole writes none."""
+    prefix = (E.Literal("method < "), E.Hole(E.Name("mark"), after=" "))
+    written = E.to_json(E.Template("concat", (E.Literal("done"),), None, prefix))
+    validator = _validator("Expr")
+    assert not list(validator.iter_errors(written))
+    written["prefix"][1]["hole"]["after"] = ""
+    assert list(validator.iter_errors(written))
+

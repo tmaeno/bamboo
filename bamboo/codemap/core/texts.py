@@ -280,17 +280,21 @@ def template_regex(template: E.Template) -> str:
     """A regular expression a record's message region matches whole (``re.fullmatch``, ``re.S``) where *template*
     can print it: each literal as written, each hole a group -- an integer-format hole blanks, a sign and digits, any
     other any text, the last hole greedy to the end (it takes a record's continuation lines, as today's capture does).
-    Sound: a text the template prints always matches; a match need not be one it prints."""
+    A hole with *after* (LogWrapper's mark that may be "": R483 2) is optional with its after-text, the value grouped
+    inside: ``(?:(.*?) )?`` -- nothing, or the value and the blank.
+    Sound: a text the template prints always matches; a match need not be one it prints.  Two holes side by side split
+    their text by the first way that matches (the usual ambiguity of adjacent holes): with the optional mark before a
+    message that begins with a hole, ``abc 7 end`` reads as mark ``abc`` though a mark "" and a value ``abc 7`` print
+    it too."""
     sequence = _sequence(template)
     last = max((i for i, (_, part) in enumerate(sequence) if isinstance(part, E.Hole)), default=-1)
     out = []
     for i, (_, part) in enumerate(sequence):
         if isinstance(part, E.Literal):
             out.append(re.escape(part.text))
-        elif _integer(part):
-            out.append(f"({_INTEGER_HOLE})")
-        else:
-            out.append("(.*)" if i == last else "(.*?)")
+            continue
+        group = f"({_INTEGER_HOLE})" if _integer(part) else ("(.*)" if i == last else "(.*?)")
+        out.append(group if part.after is None else f"(?:{group}{re.escape(part.after)})?")
     return "".join(out)
 
 
@@ -307,7 +311,8 @@ def _compiled(pattern: str) -> re.Pattern[str]:
 def match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleKey, str]]:
     """*line*'s message region read by *template*: each hole's text by its :class:`HoleKey` (*owner* the record's
     PrintKey or a mark's Span), or None where it does not match whole.  Prefix holes and parts holes are numbered
-    apart, each from 0."""
+    apart, each from 0.  A hole with *after* gives its value without the after-text, and "" where the line has none
+    (no mark): a reader strips nothing (R483 2)."""
     found = _compiled(template_regex(template)).fullmatch(line)
     if found is None:
         return None
@@ -317,7 +322,7 @@ def match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleK
         if isinstance(part, E.Hole):
             keys.append(HoleKey(owner, in_prefix, counts[in_prefix]))
             counts[in_prefix] += 1
-    return dict(zip(keys, found.groups(), strict=True))
+    return dict(zip(keys, (one if one is not None else "" for one in found.groups()), strict=True))
 
 
 def may_overlap(first: E.Template, second: E.Template) -> Optional[bool]:
@@ -347,11 +352,16 @@ def may_overlap(first: E.Template, second: E.Template) -> Optional[bool]:
         return False
     for this, that_head, that_tail in ((one, head_two, tail_two), (two, head_one, tail_one)):
         first_part, last_part = this[0][1], this[-1][1]
-        if isinstance(first_part, E.Hole) and _integer(first_part) and that_head and that_head[0] not in _NUMERIC:
+        # an optional hole (after) may print nothing, so its digits may not stand at the end: not read
+        if _fixed_integer(first_part) and that_head and that_head[0] not in _NUMERIC:
             return False
-        if isinstance(last_part, E.Hole) and _integer(last_part) and that_tail and that_tail[-1] not in _DIGITS_BLANK:
+        if _fixed_integer(last_part) and that_tail and that_tail[-1] not in _DIGITS_BLANK:
             return False
     return None
+
+
+def _fixed_integer(part: Union[E.Literal, E.Hole]) -> bool:
+    return isinstance(part, E.Hole) and part.after is None and _integer(part)
 
 
 _NUMERIC = frozenset("0123456789+- \t\n\r\f\v")
