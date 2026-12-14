@@ -19,6 +19,13 @@ own ast (:meth:`~bamboo.codemap.core.flowview.FlowView.expr_of`) and read by the
 - :func:`render` gives Python's source for display, as ``ast.unparse`` gives it (it unparses the node it rebuilds);
   no reader parses it (0.2).  :func:`atom_key` is an expression without its spans (7.2.2), :func:`atoms` the atoms
   ``and`` / ``or`` / ``not`` join.
+- :func:`to_json` / :func:`from_json` (spec 7.2.1 v0.44, R429; M1 step 1) write and read the full JSON form, the
+  schema's ``Expr``; :func:`atom_key_json` / :func:`atom_key_from_json` write and read 7.2.2's AtomKey (no span, no
+  site).  ``from_json`` refuses an
+  unknown node, a missing or extra field and a value of the wrong kind, naming the node (:class:`ExprFormError`), and
+  never builds an Other; equality is on objects.  **Two JSON forms coexist:** CallSite.callee's narrow subset
+  (:func:`bamboo.codemap.core.callsites.expr_json`: Name / Attribute / Other) and this full form; ``from_json`` reads
+  the full form only, and the callee's readers keep the subset's dict (R429 3).
 """
 
 from __future__ import annotations
@@ -181,15 +188,20 @@ class Literal:
 
 @dataclass(frozen=True, slots=True)
 class Hole:
-    """A template's hole (7.4 ``{hole: {value, format}}``): *conversion* (``r`` / ``s`` / ``a``) and *spec* as written,
-    *format* the two spelled as the source spells them (``!r:>5``)."""
+    """A template's hole (7.4 ``{hole: {value, format, conversion, spec}}``, v0.44): an f-string hole's *conversion*
+    (``r`` / ``s`` / ``a``) and *spec* (a Template: it can hold holes) as written, and *format* the two spelled as the
+    source spells them (``!r:>5``).  *written*: a %- or .format-style hole's conversion as written (``%d``, ``{:>5}``),
+    with conversion and spec None (M1); None for an f-string hole."""
 
     value: Optional[Expr]
     conversion: Optional[str] = None
     spec: Optional[Template] = None
+    written: Optional[str] = None
 
     @property
     def format(self) -> str:
+        if self.written is not None:
+            return self.written
         conversion = f"!{self.conversion}" if self.conversion else ""
         return conversion + (f":{_spec_text(self.spec)}" if self.spec is not None else "")
 
@@ -197,11 +209,13 @@ class Hole:
 @dataclass(frozen=True, slots=True)
 class Template:
     """A text built of parts (7.4).  7.6a builds an f-string's (*style* ``fstring``); ``%``, ``.format`` and
-    concatenation stay BinOp / Call until 7.6b."""
+    concatenation stay BinOp / Call until 7.6b.  *prefix* (7.4): what a logger writes before the message, for a print
+    record's Template (M1); empty for a Template the builder reads off an expression."""
 
     style: str
     parts: tuple[Union[Literal, Hole], ...]
     span: Optional[Span] = None
+    prefix: tuple[Union[Literal, Hole], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,7 +412,7 @@ def _key_of(value: object) -> object:
         return Keyword(value.arg, atom_key(value.value))
     if isinstance(value, Hole):
         spec = cast(Template, atom_key(value.spec)) if value.spec is not None else None
-        return Hole(atom_key(value.value) if value.value is not None else None, value.conversion, spec)
+        return Hole(atom_key(value.value) if value.value is not None else None, value.conversion, spec, value.written)
     if isinstance(value, NODES):
         return atom_key(value)
     return value
@@ -428,3 +442,359 @@ def _atom_nodes(x: Expr) -> list[Expr]:
     if isinstance(x, UnaryOp) and x.op == "Not":
         return _atom_nodes(x.operand)
     return [x]
+
+
+# --- the JSON form (spec 7.2.1 v0.44, R429; M1 step 1) ----------------------------------------------------------------
+
+
+class ExprFormError(ValueError):
+    """A JSON form :func:`from_json` refuses, or an Expr :func:`to_json` cannot write -- naming the node by its path
+    (R429 2)."""
+
+
+#: The Template styles an Expr's Template has (7.4); ``sql`` is :class:`bamboo.codemap.core.texts.SqlTemplate`, no
+#: Expr node, so it is neither written nor read here.
+TEMPLATE_STYLES = ("fstring", "percent", "format", "concat")
+CONTAINER_KINDS = ("list", "tuple", "set", "dict")
+_CONVERSIONS = ("r", "s", "a")
+_CONSTANT_PYTHON: dict[str, type] = {
+    "str": str, "int": int, "float": float, "bool": bool, "none": type(None),
+}  # fmt: skip
+
+
+def to_json(x: Expr) -> dict[str, Any]:
+    """*x* in the full JSON form (the schema's ``Expr``; spec 7.2, 7.2.1 v0.44).  A Name writes ``bindings`` and, where
+    there is exactly one, ``binding``; a Template writes ``prefix`` (empty for one read off an expression) and each
+    hole's ``value``, ``format``, ``conversion`` and ``spec``.  Raises :class:`ExprFormError` for a Call with no site:
+    only a node a reader builds lacks one, and 7.2 gives a table fact's reader-built Call the maker call's site."""
+    return _write(x, "", atom=False)
+
+
+def atom_key_json(x: Expr) -> dict[str, Any]:
+    """7.2.2's AtomKey: *x*'s :func:`atom_key` in the JSON form, every node's span and a Call's site left out."""
+    return _write(atom_key(x), "", atom=True)
+
+
+def _write(x: Expr, path: str, atom: bool) -> dict[str, Any]:
+    from bamboo.codemap.core import keys as K
+
+    name = type(x).__name__
+    here = f"{path}{name}"
+    out: dict[str, Any] = {"node": name}
+    if not atom:
+        out["span"] = K.to_json(x.span) if x.span is not None else None
+
+    def sub(value: Expr, field: str) -> dict[str, Any]:
+        return _write(value, f"{here}.{field}: ", atom)
+
+    if isinstance(x, Name):
+        out["id"] = x.id
+        out["bindings"] = [K.to_json(one) for one in x.bindings]
+        if len(x.bindings) == 1:
+            out["binding"] = K.to_json(x.bindings[0])
+        out["ref"] = K.to_json(x.ref) if x.ref is not None else None
+    elif isinstance(x, Attribute):
+        out.update(value=sub(x.value, "value"), attr=x.attr, key=K.to_json(x.key) if x.key is not None else None)
+    elif isinstance(x, Constant):
+        out.update(value=_constant_json(x.value, x.type), type=x.type)
+    elif isinstance(x, Compare):
+        out.update(
+            left=sub(x.left, "left"),
+            ops=list(x.ops),
+            comparators=[sub(one, f"comparators[{i}]") for i, one in enumerate(x.comparators)],
+        )
+    elif isinstance(x, BoolOp):
+        out.update(op=x.op, values=[sub(one, f"values[{i}]") for i, one in enumerate(x.values)])
+    elif isinstance(x, UnaryOp):
+        out.update(op=x.op, operand=sub(x.operand, "operand"))
+    elif isinstance(x, BinOp):
+        out.update(op=x.op, left=sub(x.left, "left"), right=sub(x.right, "right"))
+    elif isinstance(x, Call):
+        out.update(
+            func=sub(x.func, "func"),
+            args=[sub(one, f"args[{i}]") for i, one in enumerate(x.args)],
+            keywords=[{"arg": one.arg, "value": sub(one.value, f"keywords[{i}]")} for i, one in enumerate(x.keywords)],
+        )
+        if not atom:
+            if x.site is None:
+                raise ExprFormError(f"{here}: a Call with no site is not written (7.2.1 v0.44)")
+            out["site"] = K.to_json(x.site)
+    elif isinstance(x, Subscript):
+        out.update(value=sub(x.value, "value"), index=sub(x.index, "index"))
+    elif isinstance(x, Slice):
+        out.update(
+            lower=sub(x.lower, "lower") if x.lower is not None else None,
+            upper=sub(x.upper, "upper") if x.upper is not None else None,
+            step=sub(x.step, "step") if x.step is not None else None,
+        )
+    elif isinstance(x, NamedExpr):
+        out.update(target=K.to_json(x.target), value=sub(x.value, "value"))
+    elif isinstance(x, Container):
+        out.update(kind=x.kind, elts=[sub(one, f"elts[{i}]") for i, one in enumerate(x.elts)])
+        if x.keys is not None:
+            out["keys"] = [sub(one, f"keys[{i}]") if one is not None else None for i, one in enumerate(x.keys)]
+    elif isinstance(x, IfExp):
+        out.update(test=sub(x.test, "test"), body=sub(x.body, "body"), orelse=sub(x.orelse, "orelse"))
+    elif isinstance(x, Template):
+        out.update(
+            style=x.style,
+            parts=[_part_json(one, f"{here}.parts[{i}]: ", atom) for i, one in enumerate(x.parts)],
+            prefix=[_part_json(one, f"{here}.prefix[{i}]: ", atom) for i, one in enumerate(x.prefix)],
+        )
+    elif isinstance(x, Other):
+        out.update(ast_type=x.ast_type, text=x.text)
+    else:  # pragma: no cover -- Expr is closed
+        raise ExprFormError(f"{here}: not an Expr node")
+    return out
+
+
+def _part_json(part: Union[Literal, Hole], path: str, atom: bool) -> dict[str, Any]:
+    if isinstance(part, Literal):
+        return {"literal": part.text}
+    return {
+        "hole": {
+            "value": _write(part.value, f"{path}hole.value: ", atom) if part.value is not None else None,
+            "format": part.format,
+            "conversion": part.conversion,
+            "spec": _write(part.spec, f"{path}hole.spec: ", atom) if part.spec is not None else None,
+        }
+    }
+
+
+def _constant_json(value: ConstantValue, kind: str) -> object:
+    """7.2: bytes as their display string (``repr``), the Ellipsis as ``"..."``; the rest as JSON holds them."""
+    if kind == "bytes":
+        return repr(value)
+    if kind == "ellipsis":
+        return "..."
+    return value
+
+
+def from_json(value: Any) -> Expr:
+    """The Expr *value* writes in the full JSON form (:func:`to_json`'s).  Refuses, with :class:`ExprFormError` naming
+    the node by its path: an unknown node, a missing or extra field, a value of the wrong kind, a Name's ``binding``
+    that is not its one binding, a hole's ``format`` that does not spell its ``conversion`` and ``spec``, a Slice
+    outside a Subscript's index.  Never builds an Other for what it does not know (R429 2)."""
+    return _read(value, "", slice_ok=False, atom=False)
+
+
+def atom_key_from_json(value: Any) -> Expr:
+    """7.2.2's AtomKey read back (the inverse of :func:`atom_key_json`): :func:`atom_key`'s Expr, every span and a
+    Call's site None.  The same refusals as :func:`from_json`, and a span or a site present is an extra field: an
+    AtomKey has neither (R417 3: the querier's AtomKey fields)."""
+    return _read(value, "", slice_ok=False, atom=True)
+
+
+#: Each node's fields: required, and optional (the schema's).
+_FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "Name": (frozenset({"node", "span", "id", "bindings"}), frozenset({"binding", "ref"})),
+    "Attribute": (frozenset({"node", "span", "value", "attr"}), frozenset({"key"})),
+    "Constant": (frozenset({"node", "span", "value", "type"}), frozenset()),
+    "Compare": (frozenset({"node", "span", "left", "ops", "comparators"}), frozenset()),
+    "BoolOp": (frozenset({"node", "span", "op", "values"}), frozenset()),
+    "UnaryOp": (frozenset({"node", "span", "op", "operand"}), frozenset()),
+    "BinOp": (frozenset({"node", "span", "op", "left", "right"}), frozenset()),
+    "Call": (frozenset({"node", "span", "func", "args", "keywords", "site"}), frozenset()),
+    "Subscript": (frozenset({"node", "span", "value", "index"}), frozenset()),
+    "Slice": (frozenset({"node", "span", "lower", "upper", "step"}), frozenset()),
+    "NamedExpr": (frozenset({"node", "span", "target", "value"}), frozenset()),
+    "Container": (frozenset({"node", "span", "kind", "elts"}), frozenset({"keys"})),
+    "IfExp": (frozenset({"node", "span", "test", "body", "orelse"}), frozenset()),
+    "Template": (frozenset({"node", "span", "style", "parts", "prefix"}), frozenset()),
+    "Other": (frozenset({"node", "span", "ast_type", "text"}), frozenset()),
+}
+
+
+def _read(value: Any, path: str, slice_ok: bool, atom: bool) -> Expr:
+    if not isinstance(value, dict) or "node" not in value:
+        raise ExprFormError(f"{path or 'the value'}: not an Expr node (no 'node' field)")
+    name = value["node"]
+    here = f"{path}{name}"
+    if name not in _FIELDS:
+        raise ExprFormError(f"{here}: unknown node {name!r}")
+    if name == "Slice" and not slice_ok:
+        raise ExprFormError(f"{here}: a Slice is read only as a Subscript's index")
+    required, optional = _FIELDS[name]
+    if atom:  # an AtomKey: no span, no Call site
+        required = required - {"span", "site"}
+    missing, extra = required - set(value), set(value) - required - optional
+    if missing or extra:
+        raise ExprFormError(f"{here}: missing {sorted(missing)}, extra {sorted(extra)}")
+    span = None if atom or value["span"] is None else _key(value["span"], "Span", f"{here}.span")
+
+    def sub(field: str, one: Any, index: Optional[int] = None, slice_ok: bool = False) -> Expr:
+        at = f"{field}[{index}]" if index is not None else field
+        return _read(one, f"{here}.{at}: ", slice_ok, atom)
+
+    def many(field: str) -> tuple[Expr, ...]:
+        held = _list(value[field], f"{here}.{field}")
+        return tuple(sub(field, one, i) for i, one in enumerate(held))
+
+    if name == "Name":
+        bindings = tuple(
+            cast(Binding, _key(one, "Binding", f"{here}.bindings[{i}]"))
+            for i, one in enumerate(_list(value["bindings"], f"{here}.bindings"))
+        )
+        if "binding" in value:
+            one = _key(value["binding"], "Binding", f"{here}.binding") if value["binding"] is not None else None
+            if len(bindings) != 1 or one != bindings[0]:
+                raise ExprFormError(f"{here}: binding is present only with exactly one binding, and is that one")
+        elif len(bindings) == 1:
+            raise ExprFormError(f"{here}: one binding, but no 'binding' field")
+        ref = _ref(value.get("ref"), f"{here}.ref")
+        return Name(_text(value["id"], f"{here}.id"), bindings, ref, span)
+    if name == "Attribute":
+        key = value.get("key")
+        return Attribute(
+            sub("value", value["value"]),
+            _text(value["attr"], f"{here}.attr"),
+            cast(AttributeKey, _key(key, "AttributeKey", f"{here}.key")) if key is not None else None,
+            span,
+        )
+    if name == "Constant":
+        kind = value["type"]
+        if kind not in (*_CONSTANT_PYTHON, "bytes", "ellipsis"):
+            raise ExprFormError(f"{here}: unknown constant type {kind!r}")
+        return Constant(_constant_from(value["value"], kind, here), kind, span)
+    if name == "Compare":
+        ops = _list(value["ops"], f"{here}.ops")
+        if any(op not in COMPARE_OPS for op in ops):
+            raise ExprFormError(f"{here}: an op not in 7.2's list: {ops}")
+        return Compare(sub("left", value["left"]), tuple(ops), many("comparators"), span)
+    if name == "BoolOp":
+        if value["op"] not in ("And", "Or"):
+            raise ExprFormError(f"{here}: op {value['op']!r}")
+        return BoolOp(value["op"], many("values"), span)
+    if name == "UnaryOp":
+        if value["op"] not in UNARY_OPS:
+            raise ExprFormError(f"{here}: op {value['op']!r}")
+        return UnaryOp(value["op"], sub("operand", value["operand"]), span)
+    if name == "BinOp":
+        if value["op"] not in BINARY_OPS:
+            raise ExprFormError(f"{here}: op {value['op']!r}")
+        return BinOp(value["op"], sub("left", value["left"]), sub("right", value["right"]), span)
+    if name == "Call":
+        keywords = []
+        for i, one in enumerate(_list(value["keywords"], f"{here}.keywords")):
+            if not isinstance(one, dict) or set(one) != {"arg", "value"}:
+                raise ExprFormError(f"{here}.keywords[{i}]: a keyword is {{arg, value}}")
+            arg = one["arg"]
+            if arg is not None and not isinstance(arg, str):
+                raise ExprFormError(f"{here}.keywords[{i}].arg: not a string or null")
+            keywords.append(Keyword(arg, sub("keywords", one["value"], i)))
+        site = None if atom else cast(SiteKey, _key(value["site"], "SiteKey", f"{here}.site"))
+        return Call(sub("func", value["func"]), many("args"), tuple(keywords), site, span)
+    if name == "Subscript":
+        return Subscript(sub("value", value["value"]), sub("index", value["index"], slice_ok=True), span)
+    if name == "Slice":
+        bounds = [sub(one, value[one]) if value[one] is not None else None for one in ("lower", "upper", "step")]
+        return Slice(bounds[0], bounds[1], bounds[2], span)
+    if name == "NamedExpr":
+        target = cast(Binding, _key(value["target"], "Binding", f"{here}.target"))
+        return NamedExpr(target, sub("value", value["value"]), span)
+    if name == "Container":
+        if value["kind"] not in CONTAINER_KINDS:
+            raise ExprFormError(f"{here}: kind {value['kind']!r}")
+        keys = None
+        if "keys" in value:
+            held = _list(value["keys"], f"{here}.keys")
+            keys = tuple(sub("keys", one, i) if one is not None else None for i, one in enumerate(held))
+        return Container(value["kind"], many("elts"), keys, span)
+    if name == "IfExp":
+        return IfExp(sub("test", value["test"]), sub("body", value["body"]), sub("orelse", value["orelse"]), span)
+    if name == "Template":
+        style = value["style"]
+        if style not in TEMPLATE_STYLES:
+            raise ExprFormError(f"{here}: style {style!r} is no Expr Template's (sql is texts.SqlTemplate)")
+        parts = tuple(
+            _part_from(one, f"{here}.parts[{i}]: ", style, atom)
+            for i, one in enumerate(_list(value["parts"], f"{here}.parts"))
+        )
+        prefix = tuple(
+            _part_from(one, f"{here}.prefix[{i}]: ", None, atom)
+            for i, one in enumerate(_list(value["prefix"], f"{here}.prefix"))
+        )
+        return Template(style, parts, span, prefix)
+    return Other(_text(value["ast_type"], f"{here}.ast_type"), _text(value["text"], f"{here}.text"), span)
+
+
+def _part_from(value: Any, path: str, style: Optional[str], atom: bool) -> Union[Literal, Hole]:
+    """A Template part.  A hole's ``format`` must spell its ``conversion`` and ``spec`` where either is set (an
+    f-string hole); where both are null, a non-empty format is the written one of a %- or .format-style hole -- which
+    an f-string Template's own parts cannot hold.  *style*: the Template's, None for its prefix (a mark's parts, of
+    the mark's own style)."""
+    if isinstance(value, dict) and set(value) == {"literal"}:
+        return Literal(_text(value["literal"], f"{path}literal"))
+    if not isinstance(value, dict) or set(value) != {"hole"}:
+        got = sorted(value) if isinstance(value, dict) else repr(value)
+        raise ExprFormError(f"{path}a part is {{literal}} or {{hole}}, got {got}")
+    hole = value["hole"]
+    if not isinstance(hole, dict) or set(hole) != {"value", "format", "conversion", "spec"}:
+        got = sorted(hole) if isinstance(hole, dict) else type(hole).__name__
+        raise ExprFormError(f"{path}hole: the fields are value, format, conversion, spec; got {got}")
+    held = _read(hole["value"], f"{path}hole.value: ", False, atom) if hole["value"] is not None else None
+    conversion = hole["conversion"]
+    if conversion is not None and conversion not in _CONVERSIONS:
+        raise ExprFormError(f"{path}hole.conversion: {conversion!r}")
+    spec = _read(hole["spec"], f"{path}hole.spec: ", False, atom) if hole["spec"] is not None else None
+    if spec is not None and not isinstance(spec, Template):
+        raise ExprFormError(f"{path}hole.spec: a spec is a Template")
+    written = _text(hole["format"], f"{path}hole.format")
+    if conversion is not None or spec is not None or not written:
+        made = Hole(held, conversion, spec)
+    elif style == "fstring":
+        raise ExprFormError(f"{path}hole: an f-string hole's format {written!r} spells no conversion or spec")
+    else:
+        made = Hole(held, None, None, written)
+    if made.format != written:
+        spelled = made.format
+        raise ExprFormError(f"{path}hole.format {written!r} is not the spelling of conversion and spec ({spelled!r})")
+    return made
+
+
+def _constant_from(value: Any, kind: str, here: str) -> ConstantValue:
+    if kind == "bytes":
+        held = ast.literal_eval(value) if isinstance(value, str) and value[:2] in ("b'", 'b"') else None
+        if not isinstance(held, bytes):
+            raise ExprFormError(f"{here}.value: bytes are written as their display string, got {value!r}")
+        return held
+    if kind == "ellipsis":
+        if value != "...":
+            raise ExprFormError(f"{here}.value: the Ellipsis is written \"...\", got {value!r}")
+        return Ellipsis
+    expected = _CONSTANT_PYTHON[kind]
+    if type(value) is not expected:
+        raise ExprFormError(f"{here}.value: a {kind} constant, got {type(value).__name__}")
+    return cast(ConstantValue, value)
+
+
+def _key(value: Any, kind: Any, path: str) -> Any:
+    from bamboo.codemap.core import keys as K
+
+    try:
+        return K.from_json(value, kind)
+    except K.KeyFormError as error:
+        raise ExprFormError(f"{path}: {error}") from error
+
+
+def _ref(value: Any, path: str) -> Optional[Ref]:
+    """A Name's ref: an AttributeKey ({owner, name}), a DefKey (qualname) or a Module ({corpus, path})."""
+    if value is None:
+        return None
+    if isinstance(value, dict) and set(value) == {"owner", "name"}:
+        return cast(Ref, _key(value, "AttributeKey", path))
+    if isinstance(value, dict) and "qualname" in value:
+        return cast(Ref, _key(value, "DefKey", path))
+    return cast(Ref, _key(value, "Module", path))
+
+
+def _list(value: Any, path: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise ExprFormError(f"{path}: an array, got {type(value).__name__}")
+    return value
+
+
+def _text(value: Any, path: str) -> str:
+    if not isinstance(value, str):
+        raise ExprFormError(f"{path}: a string, got {type(value).__name__}")
+    return value

@@ -1,0 +1,2538 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:bamboo:codemap:spec-keys-callsite",
+ "title": "Keys, CallSite, expressions and the evaluator's entry of the rebuilt code map (draft v0.44.1, auditor 2026-12-05)",
+ "description": "Keys are JSON objects; readers turn them into frozen, hashable values with core's keys module and never parse display() or node_id() strings. Positions: line 1-based; col / end_col 0-based UTF-8 byte offsets as Python's ast gives them (end exclusive). A dump may write a Module as an index into its modules table; core expands it before readers see it. v0.3: readers read the dump and the map's published views only (spec 0.7); what is added to the boundary names a basis element (spec 0.8). v0.4: Corpus has no version (the dump's stamp holds it); SQL keys are statement-based. v0.5: views are computed at read time; the dump holds the resolved table.",
+ "$defs": {
+  "Corpus": {
+   "type": "object",
+   "required": [
+    "system",
+    "distribution"
+   ],
+   "properties": {
+    "system": {
+     "type": "string",
+     "examples": [
+      "panda"
+     ]
+    },
+    "distribution": {
+     "type": "string",
+     "examples": [
+      "panda-server",
+      "panda-common"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "Module": {
+   "type": "object",
+   "required": [
+    "corpus",
+    "path"
+   ],
+   "properties": {
+    "corpus": {
+     "$ref": "#/$defs/Corpus"
+    },
+    "path": {
+     "type": "string",
+     "description": "'/'-separated, from the distribution's root",
+     "examples": [
+      "pandaserver/taskbuffer/TaskBuffer.py"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "Span": {
+   "type": "object",
+   "required": [
+    "module",
+    "line",
+    "col",
+    "end_line",
+    "end_col"
+   ],
+   "properties": {
+    "module": {
+     "$ref": "#/$defs/Module"
+    },
+    "line": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "col": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "end_line": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "end_col": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "additionalProperties": false
+  },
+  "DefKey": {
+   "type": "object",
+   "required": [
+    "module",
+    "qualname",
+    "ordinal"
+   ],
+   "properties": {
+    "module": {
+     "$ref": "#/$defs/Module"
+    },
+    "qualname": {
+     "type": "string",
+     "description": "PEP 3155, with <locals> for definitions inside a function; <lambda> for lambdas"
+    },
+    "ordinal": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "source order among the definitions of this qualname in this module; 0 even when unique"
+    }
+   },
+   "additionalProperties": false
+  },
+  "DefRecord": {
+   "description": "Fields recorded beside a DefKey; not part of its identity.",
+   "type": "object",
+   "required": [
+    "key",
+    "kind",
+    "span",
+    "accessor",
+    "binding",
+    "name",
+    "parent",
+    "cls"
+   ],
+   "properties": {
+    "key": {
+     "$ref": "#/$defs/DefKey"
+    },
+    "kind": {
+     "enum": [
+      "function",
+      "class",
+      "lambda"
+     ]
+    },
+    "span": {
+     "$ref": "#/$defs/Span"
+    },
+    "accessor": {
+     "enum": [
+      "getter",
+      "setter",
+      "deleter",
+      "none"
+     ]
+    },
+    "binding": {
+     "enum": [
+      "bound",
+      "alternative",
+      "replaced"
+     ]
+    },
+    "is_async": {
+     "type": "boolean"
+    },
+    "name": {
+     "type": "string",
+     "description": "the last part of the qualname; <lambda> for a lambda"
+    },
+    "parent": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/DefKey"
+      },
+      {
+       "$ref": "#/$defs/ClassBody"
+      },
+      {
+       "$ref": "#/$defs/ModuleBody"
+      }
+     ]
+    },
+    "cls": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/DefKey"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "ModuleBody": {
+   "type": "object",
+   "required": [
+    "module_body"
+   ],
+   "properties": {
+    "module_body": {
+     "$ref": "#/$defs/Module"
+    }
+   },
+   "additionalProperties": false
+  },
+  "ClassBody": {
+   "type": "object",
+   "required": [
+    "class_body"
+   ],
+   "properties": {
+    "class_body": {
+     "$ref": "#/$defs/DefKey"
+    }
+   },
+   "additionalProperties": false
+  },
+  "StmtKey": {
+   "$ref": "#/$defs/Span",
+   "description": "the Span of a statement"
+  },
+  "SiteKind": {
+   "type": "string",
+   "pattern": "^(call|decorate|handed|setattr|delattr|getitem|setitem|delitem|enter|exit|iter|next|operator:__[a-z0-9_]+__|getattr|compare:__[a-z0-9_]+__|contains|truth|format|pickle|post_init|del)$"
+  },
+  "SiteKey": {
+   "type": "object",
+   "required": [
+    "span",
+    "kind"
+   ],
+   "properties": {
+    "span": {
+     "$ref": "#/$defs/Span"
+    },
+    "kind": {
+     "$ref": "#/$defs/SiteKind"
+    }
+   },
+   "additionalProperties": false
+  },
+  "Binding": {
+   "type": "object",
+   "required": [
+    "stmt",
+    "name"
+   ],
+   "properties": {
+    "stmt": {
+     "$ref": "#/$defs/StmtKey"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  },
+  "Exit": {
+   "oneOf": [
+    {
+     "type": "object",
+     "required": [
+      "stmt",
+      "kind"
+     ],
+     "properties": {
+      "stmt": {
+       "$ref": "#/$defs/StmtKey"
+      },
+      "kind": {
+       "enum": [
+        "return",
+        "raise"
+       ]
+      }
+     },
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "required": [
+      "def",
+      "kind"
+     ],
+     "properties": {
+      "def": {
+       "$ref": "#/$defs/DefKey"
+      },
+      "kind": {
+       "const": "fall_off"
+      }
+     },
+     "additionalProperties": false
+    }
+   ]
+  },
+  "OutsideType": {
+   "type": "object",
+   "required": [
+    "fqname"
+   ],
+   "properties": {
+    "fqname": {
+     "type": "string",
+     "examples": [
+      "builtins.dict",
+      "logging.Logger"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "AttributeKey": {
+   "type": "object",
+   "required": [
+    "owner",
+    "name"
+   ],
+   "properties": {
+    "owner": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/DefKey"
+      },
+      {
+       "$ref": "#/$defs/Module"
+      },
+      {
+       "$ref": "#/$defs/OutsideType"
+      }
+     ]
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  },
+  "TableKey": {
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "lowered; as-written spellings stay in the table record"
+    }
+   },
+   "additionalProperties": false
+  },
+  "ColumnKey": {
+   "type": "object",
+   "required": [
+    "table",
+    "column"
+   ],
+   "properties": {
+    "table": {
+     "$ref": "#/$defs/TableKey"
+    },
+    "column": {
+     "type": "string",
+     "description": "lowered"
+    }
+   },
+   "additionalProperties": false
+  },
+  "SpecColumn": {
+   "description": "A relation, not a key: a spec attribute stored in a column.",
+   "type": "object",
+   "required": [
+    "attribute",
+    "column"
+   ],
+   "properties": {
+    "attribute": {
+     "$ref": "#/$defs/AttributeKey"
+    },
+    "column": {
+     "$ref": "#/$defs/ColumnKey"
+    }
+   },
+   "additionalProperties": false
+  },
+  "FileLine": {
+   "type": "object",
+   "required": [
+    "corpus",
+    "path",
+    "line"
+   ],
+   "properties": {
+    "corpus": {
+     "$ref": "#/$defs/Corpus"
+    },
+    "path": {
+     "type": "string"
+    },
+    "line": {
+     "type": "integer",
+     "minimum": 1
+    }
+   },
+   "additionalProperties": false
+  },
+  "Outcome": {
+   "type": "object",
+   "required": [
+    "for_classes",
+    "targets",
+    "closed",
+    "open",
+    "raised",
+    "placing"
+   ],
+   "properties": {
+    "for_classes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/DefKey"
+     }
+    },
+    "targets": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Target"
+     }
+    },
+    "closed": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "type": "object",
+       "required": [
+        "by",
+        "name",
+        "rule"
+       ],
+       "properties": {
+        "by": {
+         "enum": [
+          "premise",
+          "assumption"
+         ]
+        },
+        "name": {
+         "type": "string"
+        },
+        "rule": {
+         "type": "string",
+         "description": "the rule that closed it, e.g. class-declared:WrappedCursor, name:cur, annotation:JediTaskBufferInterface"
+        }
+       },
+       "additionalProperties": false
+      }
+     ]
+    },
+    "open": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "type": "object",
+       "required": [
+        "reason"
+       ],
+       "properties": {
+        "reason": {
+         "enum": [
+          "local-called",
+          "queue-may-carry-work",
+          "outside-start",
+          "statement-not-read",
+          "may-land-elsewhere",
+          "handed-mode-unread",
+          "outside",
+          "receiver-undeclared",
+          "forwarded-getattr",
+          "no-method",
+          "getattribute-may-supply",
+          "dynamic",
+          "name-not-function",
+          "no-init-in-corpus",
+          "by-module"
+         ]
+        }
+       },
+       "additionalProperties": false
+      }
+     ]
+    },
+    "raised": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "type": "object",
+       "required": [
+        "type"
+       ],
+       "properties": {
+        "type": {
+         "type": "string"
+        }
+       },
+       "additionalProperties": false
+      }
+     ]
+    },
+    "placing": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "type": "object",
+       "required": [
+        "reason"
+       ],
+       "properties": {
+        "reason": {
+         "enum": [
+          "outside",
+          "receiver-undeclared",
+          "forwarded-getattr",
+          "no-method",
+          "getattribute-may-supply",
+          "dynamic",
+          "name-not-function",
+          "no-init-in-corpus",
+          "by-module",
+          "open"
+         ]
+        }
+       },
+       "additionalProperties": false
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "CallSite": {
+   "type": "object",
+   "required": [
+    "site",
+    "scope",
+    "callee",
+    "outcomes"
+   ],
+   "properties": {
+    "site": {
+     "$ref": "#/$defs/SiteKey"
+    },
+    "scope": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/DefKey"
+      },
+      {
+       "$ref": "#/$defs/ModuleBody"
+      },
+      {
+       "$ref": "#/$defs/ClassBody"
+      }
+     ]
+    },
+    "outcomes": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "$ref": "#/$defs/Outcome"
+     }
+    },
+    "callee": {
+     "$ref": "#/$defs/Expr"
+    }
+   },
+   "additionalProperties": false
+  },
+  "Name": {
+   "type": "object",
+   "required": [
+    "bindings",
+    "id",
+    "node",
+    "span"
+   ],
+   "properties": {
+    "node": {
+     "const": "Name"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "id": {
+     "type": "string"
+    },
+    "binding": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Binding"
+      }
+     ],
+     "description": "derived: present only when bindings holds exactly one, and then equal to it (from_json checks)"
+    },
+    "ref": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/DefKey"
+      },
+      {
+       "$ref": "#/$defs/Module"
+      },
+      {
+       "$ref": "#/$defs/AttributeKey"
+      }
+     ]
+    },
+    "bindings": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Binding"
+     },
+     "description": "every binding of the scope that reaches the read (8.3 bindings_of, v0.35)"
+    }
+   },
+   "additionalProperties": false
+  },
+  "Attribute": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "value",
+    "attr"
+   ],
+   "properties": {
+    "node": {
+     "const": "Attribute"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "value": {
+     "$ref": "#/$defs/Expr"
+    },
+    "attr": {
+     "type": "string"
+    },
+    "key": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/AttributeKey"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "Constant": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "value",
+    "type"
+   ],
+   "properties": {
+    "node": {
+     "const": "Constant"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "value": {},
+    "type": {
+     "enum": [
+      "str",
+      "int",
+      "float",
+      "bool",
+      "none",
+      "bytes",
+      "ellipsis"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "Compare": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "left",
+    "ops",
+    "comparators"
+   ],
+   "properties": {
+    "node": {
+     "const": "Compare"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "left": {
+     "$ref": "#/$defs/Expr"
+    },
+    "ops": {
+     "type": "array",
+     "items": {
+      "enum": [
+       "Eq",
+       "NotEq",
+       "Lt",
+       "LtE",
+       "Gt",
+       "GtE",
+       "Is",
+       "IsNot",
+       "In",
+       "NotIn"
+      ]
+     }
+    },
+    "comparators": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Expr"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "BoolOp": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "op",
+    "values"
+   ],
+   "properties": {
+    "node": {
+     "const": "BoolOp"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "op": {
+     "enum": [
+      "And",
+      "Or"
+     ]
+    },
+    "values": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Expr"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "UnaryOp": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "op",
+    "operand"
+   ],
+   "properties": {
+    "node": {
+     "const": "UnaryOp"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "op": {
+     "enum": [
+      "Not",
+      "USub",
+      "UAdd",
+      "Invert"
+     ]
+    },
+    "operand": {
+     "$ref": "#/$defs/Expr"
+    }
+   },
+   "additionalProperties": false
+  },
+  "BinOp": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "op",
+    "left",
+    "right"
+   ],
+   "properties": {
+    "node": {
+     "const": "BinOp"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "op": {
+     "enum": [
+      "Add",
+      "Sub",
+      "Mult",
+      "Div",
+      "FloorDiv",
+      "Mod",
+      "Pow",
+      "LShift",
+      "RShift",
+      "BitOr",
+      "BitXor",
+      "BitAnd",
+      "MatMult"
+     ]
+    },
+    "left": {
+     "$ref": "#/$defs/Expr"
+    },
+    "right": {
+     "$ref": "#/$defs/Expr"
+    }
+   },
+   "additionalProperties": false
+  },
+  "Call": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "func",
+    "args",
+    "keywords",
+    "site"
+   ],
+   "properties": {
+    "node": {
+     "const": "Call"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "func": {
+     "$ref": "#/$defs/Expr"
+    },
+    "args": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Expr"
+     }
+    },
+    "keywords": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "arg",
+       "value"
+      ],
+      "properties": {
+       "arg": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "value": {
+        "$ref": "#/$defs/Expr"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "site": {
+     "$ref": "#/$defs/SiteKey"
+    }
+   },
+   "additionalProperties": false,
+   "description": "a reader-built Call of a table fact (a maker outside the corpus, 7.2 v0.44) has span null and the maker call's site"
+  },
+  "Subscript": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "value",
+    "index"
+   ],
+   "properties": {
+    "node": {
+     "const": "Subscript"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "value": {
+     "$ref": "#/$defs/Expr"
+    },
+    "index": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/Expr"
+      },
+      {
+       "$ref": "#/$defs/Slice"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "Container": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "kind",
+    "elts"
+   ],
+   "properties": {
+    "node": {
+     "const": "Container"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "kind": {
+     "enum": [
+      "list",
+      "tuple",
+      "set",
+      "dict"
+     ]
+    },
+    "elts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Expr"
+     }
+    },
+    "keys": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "type": "null"
+       },
+       {
+        "$ref": "#/$defs/Expr"
+       }
+      ]
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "IfExp": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "test",
+    "body",
+    "orelse"
+   ],
+   "properties": {
+    "node": {
+     "const": "IfExp"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "test": {
+     "$ref": "#/$defs/Expr"
+    },
+    "body": {
+     "$ref": "#/$defs/Expr"
+    },
+    "orelse": {
+     "$ref": "#/$defs/Expr"
+    }
+   },
+   "additionalProperties": false
+  },
+  "TemplatePart": {
+   "description": "a part of a log Template (styles fstring, percent, format, concat): a literal or a hole",
+   "oneOf": [
+    {
+     "type": "object",
+     "required": [
+      "literal"
+     ],
+     "properties": {
+      "literal": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "required": [
+      "hole"
+     ],
+     "properties": {
+      "hole": {
+       "type": "object",
+       "required": [
+        "value",
+        "format",
+        "conversion",
+        "spec"
+       ],
+       "properties": {
+        "value": {
+         "oneOf": [
+          {
+           "type": "null"
+          },
+          {
+           "$ref": "#/$defs/Expr"
+          }
+         ],
+         "description": "the value's Expr; null where not known (v0.44: a mark's holes have values)"
+        },
+        "format": {
+         "type": "string",
+         "description": "the conversion as written: %s, %d, {:>5}, {}, an f-string spec"
+        },
+        "conversion": {
+         "enum": [
+          "r",
+          "s",
+          "a",
+          null
+         ]
+        },
+        "spec": {
+         "oneOf": [
+          {
+           "$ref": "#/$defs/Template"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   ]
+  },
+  "Template": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "style",
+    "parts",
+    "prefix"
+   ],
+   "properties": {
+    "node": {
+     "const": "Template"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "style": {
+     "enum": [
+      "fstring",
+      "percent",
+      "format",
+      "concat",
+      "sql"
+     ]
+    },
+    "parts": {
+     "type": "array"
+    },
+    "prefix": {
+     "type": "array",
+     "description": "what the logger prints before the message: '<callee> < <mark> >'; empty in style sql"
+    }
+   },
+   "additionalProperties": false,
+   "if": {
+    "properties": {
+     "style": {
+      "const": "sql"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "parts": {
+      "items": {
+       "$ref": "#/$defs/SqlTemplatePart"
+      }
+     },
+     "prefix": {
+      "maxItems": 0
+     }
+    }
+   },
+   "else": {
+    "properties": {
+     "parts": {
+      "items": {
+       "$ref": "#/$defs/TemplatePart"
+      }
+     },
+     "prefix": {
+      "items": {
+       "$ref": "#/$defs/TemplatePart"
+      }
+     }
+    }
+   }
+  },
+  "Other": {
+   "type": "object",
+   "required": [
+    "ast_type",
+    "node",
+    "span",
+    "text"
+   ],
+   "properties": {
+    "node": {
+     "const": "Other"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "ast_type": {
+     "type": "string",
+     "description": "display only; an Expr holding Other is never read as decided",
+     "examples": [
+      "GeneratorExp",
+      "ListComp",
+      "Lambda",
+      "Await"
+     ]
+    },
+    "text": {
+     "type": "string",
+     "description": "the source ast.unparse gives (v0.35); display only, a reader does not parse it"
+    }
+   },
+   "additionalProperties": false
+  },
+  "Expr": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/Name"
+    },
+    {
+     "$ref": "#/$defs/Attribute"
+    },
+    {
+     "$ref": "#/$defs/Constant"
+    },
+    {
+     "$ref": "#/$defs/Compare"
+    },
+    {
+     "$ref": "#/$defs/BoolOp"
+    },
+    {
+     "$ref": "#/$defs/UnaryOp"
+    },
+    {
+     "$ref": "#/$defs/BinOp"
+    },
+    {
+     "$ref": "#/$defs/Call"
+    },
+    {
+     "$ref": "#/$defs/Subscript"
+    },
+    {
+     "$ref": "#/$defs/Container"
+    },
+    {
+     "$ref": "#/$defs/IfExp"
+    },
+    {
+     "$ref": "#/$defs/Template"
+    },
+    {
+     "$ref": "#/$defs/NamedExpr"
+    },
+    {
+     "$ref": "#/$defs/Other"
+    }
+   ]
+  },
+  "PathCondition": {
+   "type": "object",
+   "required": [
+    "expr",
+    "at",
+    "in",
+    "bindings"
+   ],
+   "properties": {
+    "expr": {
+     "$ref": "#/$defs/Expr"
+    },
+    "at": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/StmtKey"
+      }
+     ]
+    },
+    "in": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/DefKey"
+      }
+     ]
+    },
+    "bindings": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "value",
+       "at"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "value": {
+        "$ref": "#/$defs/Expr"
+       },
+       "at": {
+        "$ref": "#/$defs/Span"
+       }
+      },
+      "additionalProperties": false
+     }
+    }
+   },
+   "additionalProperties": false,
+   "description": "replaces the annotated text '  [at N]', '  [in f()]', '  [x := e]'"
+  },
+  "WriteValue": {
+   "type": "object",
+   "required": [
+    "kind",
+    "value",
+    "attr"
+   ],
+   "properties": {
+    "kind": {
+     "enum": [
+      "literal",
+      "runtime",
+      "passthrough",
+      "no_transition"
+     ]
+    },
+    "value": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Expr"
+      }
+     ]
+    },
+    "attr": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/AttributeKey"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false,
+   "description": "replaces Branch.outcome's 'runtime(...)' / 'passthrough(attr)' / NO_TRANSITION text"
+  },
+  "ConditionNode": {
+   "type": "object",
+   "required": [
+    "node"
+   ],
+   "properties": {
+    "node": {
+     "enum": [
+      "any",
+      "all",
+      "compare",
+      "equal",
+      "unequal",
+      "null",
+      "not_null",
+      "other"
+     ]
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/ConditionNode"
+     }
+    },
+    "subject": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/ColumnKey"
+      },
+      {
+       "$ref": "#/$defs/AttributeKey"
+      }
+     ]
+    },
+    "op": {
+     "type": "string"
+    },
+    "values": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Expr"
+     }
+    },
+    "text": {
+     "type": "string",
+     "description": "the term as written, display only"
+    },
+    "key": {
+     "$ref": "#/$defs/CondKey"
+    }
+   },
+   "additionalProperties": false
+  },
+  "Verdict": {
+   "description": "the evaluator's result (in memory; not written to the dump)",
+   "type": "object",
+   "required": [
+    "value",
+    "why"
+   ],
+   "properties": {
+    "value": {
+     "enum": [
+      true,
+      false,
+      "unknown"
+     ]
+    },
+    "why": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Reason"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "CondKey": {
+   "description": "a ConditionNode: its statement, and the child indexes from the tree's root",
+   "type": "object",
+   "required": [
+    "statement",
+    "path"
+   ],
+   "properties": {
+    "statement": {
+     "$ref": "#/$defs/StatementKey"
+    },
+    "path": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "HistoryOf": {
+   "description": "A relation, not a key: the table keeping an attribute's history (JobSpec.jobStatus: jobs_statuslog).",
+   "type": "object",
+   "required": [
+    "attribute",
+    "table",
+    "value",
+    "time",
+    "row_key"
+   ],
+   "properties": {
+    "attribute": {
+     "$ref": "#/$defs/AttributeKey"
+    },
+    "table": {
+     "$ref": "#/$defs/TableKey"
+    },
+    "value": {
+     "$ref": "#/$defs/ColumnKey"
+    },
+    "time": {
+     "$ref": "#/$defs/ColumnKey"
+    },
+    "row_key": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/ColumnKey"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "Target": {
+   "type": "object",
+   "required": [
+    "def",
+    "runs_as",
+    "mode",
+    "rule"
+   ],
+   "properties": {
+    "def": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/DefKey"
+      },
+      {
+       "$ref": "#/$defs/OutsideType"
+      }
+     ]
+    },
+    "runs_as": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/DefKey"
+     },
+     "description": "the classes the callee runs as; [] for any"
+    },
+    "mode": {
+     "enum": [
+      "inline",
+      "callback",
+      "thread",
+      "process",
+      "request",
+      "unread"
+     ]
+    },
+    "rule": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "a rule other than Python's name resolution, e.g. panda:sent"
+    }
+   },
+   "additionalProperties": false
+  },
+  "SpanOrNull": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/Span"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "null only on a node a reader built with core's constructors; never in a dump"
+  },
+  "Slice": {
+   "description": "only as Subscript.index",
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "lower",
+    "upper",
+    "step"
+   ],
+   "properties": {
+    "node": {
+     "const": "Slice"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "lower": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Expr"
+      }
+     ]
+    },
+    "upper": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Expr"
+      }
+     ]
+    },
+    "step": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Expr"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "NamedExpr": {
+   "type": "object",
+   "required": [
+    "node",
+    "span",
+    "target",
+    "value"
+   ],
+   "properties": {
+    "node": {
+     "const": "NamedExpr"
+    },
+    "span": {
+     "$ref": "#/$defs/SpanOrNull"
+    },
+    "target": {
+     "$ref": "#/$defs/Binding"
+    },
+    "value": {
+     "$ref": "#/$defs/Expr"
+    }
+   },
+   "additionalProperties": false
+  },
+  "AtomKey": {
+   "description": "the atom's Expr with every span removed; names keep their binding / ref",
+   "type": "object",
+   "required": [
+    "node"
+   ],
+   "not": {
+    "required": [
+     "span"
+    ]
+   }
+  },
+  "Atom": {
+   "type": "object",
+   "required": [
+    "key",
+    "spans"
+   ],
+   "properties": {
+    "key": {
+     "$ref": "#/$defs/AtomKey"
+    },
+    "spans": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Span"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "HoleKey": {
+   "type": "object",
+   "required": [
+    "template",
+    "in_prefix",
+    "index"
+   ],
+   "properties": {
+    "template": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/PrintKey"
+      },
+      {
+       "$ref": "#/$defs/Span"
+      }
+     ],
+     "description": "the print record (PrintKey); a mark's string Span"
+    },
+    "in_prefix": {
+     "type": "boolean"
+    },
+    "index": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "additionalProperties": false
+  },
+  "Pair": {
+   "description": "subject=value of a statement; value null where the values cannot be named (today's subject={})",
+   "type": "object",
+   "required": [
+    "subject",
+    "value"
+   ],
+   "properties": {
+    "subject": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/ColumnKey"
+      },
+      {
+       "$ref": "#/$defs/AttributeKey"
+      }
+     ]
+    },
+    "value": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Expr"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "StatementPairs": {
+   "type": "object",
+   "required": [
+    "selects",
+    "excludes",
+    "refuses",
+    "restricts"
+   ],
+   "properties": {
+    "selects": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Pair"
+     }
+    },
+    "excludes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Pair"
+     }
+    },
+    "refuses": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Pair"
+     }
+    },
+    "restricts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Pair"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "Correlated": {
+   "type": "object",
+   "required": [
+    "inner",
+    "outer"
+   ],
+   "properties": {
+    "inner": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/ColumnKey"
+      },
+      {
+       "$ref": "#/$defs/AttributeKey"
+      }
+     ]
+    },
+    "outer": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/ColumnKey"
+      },
+      {
+       "$ref": "#/$defs/AttributeKey"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "Limit": {
+   "type": "object",
+   "required": [
+    "op",
+    "value"
+   ],
+   "properties": {
+    "op": {
+     "enum": [
+      "lt",
+      "le"
+     ]
+    },
+    "value": {
+     "$ref": "#/$defs/Expr"
+    }
+   },
+   "additionalProperties": false
+  },
+  "WriterKey": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/StmtKey"
+    },
+    {
+     "$ref": "#/$defs/SiteKey"
+    }
+   ],
+   "description": "a writing statement, or a call running a writing SQL"
+  },
+  "Piece": {
+   "description": "a piece of a Timeline: bounds on the value, and the writers that may have written unseen (in memory; not written to the dump)",
+   "type": "object",
+   "required": [
+    "from",
+    "to",
+    "value",
+    "open"
+   ],
+   "properties": {
+    "from": {
+     "type": "string",
+     "description": "ISO 8601, UTC"
+    },
+    "to": {
+     "type": "string",
+     "description": "ISO 8601, UTC"
+    },
+    "value": {
+     "oneOf": [
+      {
+       "type": "object",
+       "required": [
+        "point"
+       ],
+       "properties": {
+        "point": {}
+       },
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "required": [
+        "range"
+       ],
+       "properties": {
+        "range": {
+         "type": "object",
+         "required": [
+          "lo",
+          "hi"
+         ],
+         "properties": {
+          "lo": {},
+          "hi": {}
+         },
+         "additionalProperties": false
+        }
+       },
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "required": [
+        "set"
+       ],
+       "properties": {
+        "set": {
+         "type": "array"
+        }
+       },
+       "additionalProperties": false
+      },
+      {
+       "const": "unknown"
+      }
+     ]
+    },
+    "open": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/WriterKey"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "RuleName": {
+   "enum": [
+    "constant",
+    "env-value",
+    "env-call",
+    "python-op",
+    "sql-null-fails",
+    "sql-is-null",
+    "sql-in",
+    "sql-compare",
+    "clock-turn",
+    "timeline-piece",
+    "set-product",
+    "set-bound",
+    "rows-exists",
+    "rows-forall",
+    "assumed-not-written",
+    "other-shape",
+    "not-known",
+    "raised",
+    "summary",
+    "statement-form-unread"
+   ]
+  },
+  "Reason": {
+   "description": "why, as data keyed to a leaf; no words (in memory; not written to the dump)",
+   "type": "object",
+   "required": [
+    "leaf",
+    "value",
+    "rule",
+    "used",
+    "missing",
+    "shape",
+    "turns",
+    "assumed",
+    "detail"
+   ],
+   "properties": {
+    "leaf": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/AtomKey"
+      },
+      {
+       "$ref": "#/$defs/CondKey"
+      }
+     ]
+    },
+    "value": {
+     "enum": [
+      true,
+      false,
+      "unknown"
+     ]
+    },
+    "rule": {
+     "$ref": "#/$defs/RuleName"
+    },
+    "used": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "key",
+       "token"
+      ],
+      "properties": {
+       "key": {
+        "type": "object"
+       },
+       "token": {}
+      },
+      "additionalProperties": false
+     }
+    },
+    "missing": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "shape": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "turns": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "description": "ISO 8601, UTC"
+     }
+    },
+    "assumed": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/WriterKey"
+     }
+    },
+    "detail": {
+     "type": [
+      "object",
+      "null"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "TimelineVerdict": {
+   "description": "the evaluator's result on a Timeline (in memory; not written to the dump)",
+   "type": "object",
+   "required": [
+    "spans",
+    "turns"
+   ],
+   "properties": {
+    "spans": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "from",
+       "to",
+       "value",
+       "sure",
+       "assumed",
+       "runtime_writers",
+       "why"
+      ],
+      "properties": {
+       "from": {
+        "type": "string",
+        "description": "ISO 8601, UTC"
+       },
+       "to": {
+        "type": "string",
+        "description": "ISO 8601, UTC"
+       },
+       "value": {
+        "enum": [
+         true,
+         false,
+         "unknown"
+        ]
+       },
+       "sure": {
+        "type": "boolean"
+       },
+       "assumed": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/WriterKey"
+        }
+       },
+       "runtime_writers": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/WriterKey"
+        }
+       },
+       "why": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Reason"
+        }
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "turns": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "at",
+       "to",
+       "leaf"
+      ],
+      "properties": {
+       "at": {
+        "type": "string",
+        "description": "ISO 8601, UTC"
+       },
+       "to": {
+        "type": "boolean"
+       },
+       "leaf": {
+        "oneOf": [
+         {
+          "$ref": "#/$defs/AtomKey"
+         },
+         {
+          "$ref": "#/$defs/CondKey"
+         }
+        ]
+       }
+      },
+      "additionalProperties": false
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "Solved": {
+   "description": "what a test known to have come out one way says of its atoms (in memory; not written to the dump)",
+   "type": "object",
+   "required": [
+    "fits",
+    "settled",
+    "open",
+    "derived",
+    "why"
+   ],
+   "properties": {
+    "fits": {
+     "enum": [
+      true,
+      false,
+      "unknown"
+     ]
+    },
+    "settled": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "atom",
+       "value"
+      ],
+      "properties": {
+       "atom": {
+        "$ref": "#/$defs/AtomKey"
+       },
+       "value": {
+        "type": "boolean"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "open": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/AtomKey"
+     }
+    },
+    "derived": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "of",
+       "value"
+      ],
+      "properties": {
+       "of": {
+        "oneOf": [
+         {
+          "$ref": "#/$defs/AtomKey"
+         },
+         {
+          "$ref": "#/$defs/Binding"
+         },
+         {
+          "$ref": "#/$defs/AttributeKey"
+         }
+        ]
+       },
+       "value": {}
+      },
+      "additionalProperties": false
+     }
+    },
+    "why": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Reason"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "Stamp": {
+   "description": "the dump's stamp: each distribution's version, mypy's version, the Python version given to mypy",
+   "type": "object",
+   "required": [
+    "distributions",
+    "mypy",
+    "python",
+    "core_revision",
+    "deployment"
+   ],
+   "properties": {
+    "distributions": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "corpus",
+       "version"
+      ],
+      "properties": {
+       "corpus": {
+        "$ref": "#/$defs/Corpus"
+       },
+       "version": {
+        "type": "string"
+       },
+       "basis": {
+        "type": "string",
+        "description": "how the version was found: the pin's sha, the package's version, or a content match to a commit range with the clone it was matched against (1.5 v0.44)"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "mypy": {
+     "type": "string",
+     "examples": [
+      "2.4.1"
+     ]
+    },
+    "python": {
+     "type": "string",
+     "examples": [
+      "3.11"
+     ]
+    },
+    "core_revision": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{32,64}$",
+     "description": "hash over core/, sql/ and panda's view and rule modules"
+    },
+    "deployment": {
+     "type": "array",
+     "items": {
+      "description": "a deployment premise; no person and no machine",
+      "type": "object",
+      "required": [
+       "kind",
+       "facts",
+       "taken",
+       "source"
+      ],
+      "properties": {
+       "kind": {
+        "enum": [
+         "service-unit",
+         "log-file",
+         "rotation",
+         "retention",
+         "plugin-config",
+         "dialect"
+        ]
+       },
+       "facts": {
+        "type": "object"
+       },
+       "taken": {
+        "type": "string"
+       },
+       "source": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "StatementKey": {
+   "type": "object",
+   "required": [
+    "site",
+    "text"
+   ],
+   "properties": {
+    "site": {
+     "$ref": "#/$defs/SiteKey"
+    },
+    "text": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{32}$",
+     "description": "blake2b-128 of the normalized statement text"
+    }
+   },
+   "additionalProperties": false
+  },
+  "TableUse": {
+   "type": "object",
+   "required": [
+    "statement",
+    "index"
+   ],
+   "properties": {
+    "statement": {
+     "$ref": "#/$defs/StatementKey"
+    },
+    "index": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "additionalProperties": false
+  },
+  "FunctionSummary": {
+   "description": "a pure function's body folded into one Expr of its parameters (proposal, spec 12)",
+   "type": "object",
+   "required": [
+    "def",
+    "params",
+    "result",
+    "pure",
+    "why"
+   ],
+   "properties": {
+    "def": {
+     "$ref": "#/$defs/DefKey"
+    },
+    "params": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "result": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Expr"
+      }
+     ]
+    },
+    "pure": {
+     "type": "boolean"
+    },
+    "why": {
+     "enum": [
+      "folds",
+      "other-call",
+      "statement-calls",
+      "loop",
+      "try-with",
+      "store",
+      "raise",
+      "implicit-call",
+      "empty"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "ArmKey": {
+   "description": "an arm of a compound statement (If, While, For, Try, With, Match); index: the handler's or case's number",
+   "type": "object",
+   "required": [
+    "stmt",
+    "part",
+    "index"
+   ],
+   "properties": {
+    "stmt": {
+     "$ref": "#/$defs/StmtKey"
+    },
+    "part": {
+     "enum": [
+      "body",
+      "orelse",
+      "handler",
+      "finally",
+      "case"
+     ]
+    },
+    "index": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "additionalProperties": false
+  },
+  "ResolvedEntry": {
+   "description": "one row of the dump's resolved table: what mypy and the resolver say a Span refers to",
+   "type": "object",
+   "required": [
+    "span",
+    "key"
+   ],
+   "properties": {
+    "span": {
+     "$ref": "#/$defs/Span"
+    },
+    "key": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/AttributeKey"
+      },
+      {
+       "$ref": "#/$defs/DefKey"
+      },
+      {
+       "$ref": "#/$defs/Module"
+      },
+      {
+       "$ref": "#/$defs/OutsideType"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "SqlTemplatePart": {
+   "description": "a part of a Template of style sql (7.4): a literal with its at / via, a hole, a repeat part",
+   "oneOf": [
+    {
+     "type": "object",
+     "required": [
+      "literal",
+      "at"
+     ],
+     "properties": {
+      "literal": {
+       "type": "string"
+      },
+      "at": {
+       "$ref": "#/$defs/Span",
+       "description": "the statement that wrote the text (7.4, style sql)"
+      },
+      "via": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/StmtKey"
+       }
+      }
+     },
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "required": [
+      "hole"
+     ],
+     "properties": {
+      "hole": {
+       "type": "object",
+       "required": [
+        "value",
+        "format",
+        "conversion",
+        "spec"
+       ],
+       "properties": {
+        "value": {
+         "oneOf": [
+          {
+           "type": "null"
+          },
+          {
+           "$ref": "#/$defs/Expr"
+          }
+         ],
+         "description": "the value's Expr; null where not known (v0.44: a mark's holes have values)"
+        },
+        "format": {
+         "type": "string",
+         "description": "the conversion as written: %s, %d, {:>5}, {}, an f-string spec"
+        },
+        "conversion": {
+         "enum": [
+          "r",
+          "s",
+          "a",
+          null
+         ]
+        },
+        "spec": {
+         "oneOf": [
+          {
+           "$ref": "#/$defs/Template"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "required": [
+      "repeat"
+     ],
+     "properties": {
+      "repeat": {
+       "type": "object",
+       "required": [
+        "alternatives",
+        "end",
+        "listed"
+       ],
+       "properties": {
+        "alternatives": {
+         "type": "array",
+         "items": {
+          "type": "array",
+          "items": {
+           "$ref": "#/$defs/SqlTemplatePart"
+          }
+         },
+         "description": "empty past MAX_TEMPLATES: the part then matches any string"
+        },
+        "end": {
+         "type": "string"
+        },
+        "listed": {
+         "type": "boolean"
+        },
+        "joiner": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "first": {
+         "type": "array",
+         "items": {
+          "type": "array",
+          "items": {
+           "$ref": "#/$defs/SqlTemplatePart"
+          }
+         }
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   ]
+  },
+  "LoggerKey": {
+   "$ref": "#/$defs/SiteKey",
+   "description": "a Logger: the SiteKey of the call that makes it"
+  },
+  "PrintKey": {
+   "description": "a PrintSite record (11.1, v0.44): one per (site, logger, template)",
+   "type": "object",
+   "required": [
+    "site",
+    "logger",
+    "template"
+   ],
+   "properties": {
+    "site": {
+     "$ref": "#/$defs/SiteKey"
+    },
+    "logger": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/LoggerKey"
+      },
+      {
+       "type": "object",
+       "required": [
+        "parameter"
+       ],
+       "properties": {
+        "parameter": {
+         "type": "integer",
+         "minimum": 0
+        }
+       },
+       "additionalProperties": false
+      },
+      {
+       "const": "unknown"
+      }
+     ]
+    },
+    "template": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "index among the site's templates for that logger, in 11.1's order"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ "x-version": "0.44.1"
+}

@@ -21,9 +21,12 @@ carriers one stretch, as today's runs of one way) and the run's statements that 
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import NamedTuple, Optional, Union
 
+from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.expr import Expr
 from bamboo.codemap.core.keys import Span, StmtKey
 
@@ -205,3 +208,164 @@ def _cut_end(out: list[str], pieces: list[Piece], end: str, before: int, first: 
             continue
         trimmed.append(piece._replace(end=min(piece.end, keep)))
     pieces[:] = trimmed
+
+
+# --- spec 7.4's views on a log Template (M1 step 1; design 2.10 section 2) -----------------------------------------
+#
+# A print record's Template is core.expr's (style fstring / percent / format / concat), its ``prefix`` the logger's
+# mark before the message (7.4).  The views read prefix then parts as one sequence, the line's message region: the part
+# of a record's line after the line form's head (time, logger, level), which the caller cuts.
+
+
+@dataclass(frozen=True, slots=True)
+class HoleKey:
+    """One hole of one record (spec 7.4 v0.44): *template* the print record's PrintKey or a mark's Span, *in_prefix*
+    whether the hole is in the logger's prefix, *index* its place among the prefix's or the parts' holes, from 0."""
+
+    template: object
+    in_prefix: bool
+    index: int
+
+
+#: A hole's format that prints only an integer: ``%d`` / ``%i`` / ``%u`` with flags, a width and a precision, or a
+#: format spec (f-string ``:spec``, ``.format``'s ``{field:spec}``) of type ``d`` with no grouping, a fill that is
+#: absent or a blank, or zeros (a ``0`` fill or the ``0`` flag) only with ``=`` alignment or none (``{:d}``,
+#: ``{:>5d}``, ``{:=+6d}``, ``{:06d}``).  Such a hole reads blanks, a sign, blanks or zeros and digits (``=`` puts the
+#: padding between the sign and the digits); any other hole reads any text.  A grouping (``1,234``), a fill such as
+#: ``*``, zeros aligned around the sign (``{:>06d}`` prints ``000-42``) and ``{:>5}`` (the value's type is not in the
+#: format) read any text (R461; template_regex is tested against Python's own output over a grid of specs).
+_PERCENT_INTEGER = re.compile(r"%[-+ 0#]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[diu]")
+_SPEC_REST = re.compile(r"(?P<sign>[-+ ])?#?(?P<zero>0)?\d*(?P<group>[,_])?d")
+_INTEGER_HOLE = r"\s*[-+]?\s*\d+\s*"
+
+
+def _sequence(template: E.Template) -> list[tuple[bool, Union[E.Literal, E.Hole]]]:
+    return [(True, one) for one in template.prefix] + [(False, one) for one in template.parts]
+
+
+def _integer(hole: E.Hole) -> bool:
+    """Whether *hole*'s format prints only an integer: a %-format by its conversion, a ``{field:spec}`` or an
+    f-string's ``:spec`` by the spec's type.  A conversion (``!r``) or a spec holding a hole is not read."""
+    if hole.conversion is not None:
+        return False
+    spelled = hole.format
+    if spelled.startswith("%"):
+        return _PERCENT_INTEGER.fullmatch(spelled) is not None
+    if spelled.startswith("{") and spelled.endswith("}"):
+        inner = spelled[1:-1]
+        if "!" in inner or ":" not in inner:
+            return False
+        spelled = ":" + inner.split(":", 1)[1]
+    if not spelled.startswith(":") or "{" in spelled:
+        return False
+    return _spec_integer(spelled[1:])
+
+
+def _spec_integer(spec: str) -> bool:
+    """Whether a format spec prints only an integer that the integer hole reads: type ``d``, no grouping, a fill that
+    is absent or a blank, and zeros only with ``=`` alignment or none."""
+    fill, align, rest = None, None, spec
+    if len(spec) >= 2 and spec[1] in "<>=^":
+        fill, align, rest = spec[0], spec[1], spec[2:]
+    elif spec[:1] in ("<", ">", "=", "^"):
+        align, rest = spec[0], spec[1:]
+    found = _SPEC_REST.fullmatch(rest)
+    if found is None or found.group("group") is not None or fill not in (None, " ", "0"):
+        return False
+    zeros = fill == "0" or found.group("zero") is not None
+    return not zeros or align in (None, "=")
+
+
+def template_regex(template: E.Template) -> str:
+    """A regular expression a record's message region matches whole (``re.fullmatch``, ``re.S``) where *template*
+    can print it: each literal as written, each hole a group -- an integer-format hole blanks, a sign and digits, any
+    other any text, the last hole greedy to the end (it takes a record's continuation lines, as today's capture does).
+    Sound: a text the template prints always matches; a match need not be one it prints."""
+    sequence = _sequence(template)
+    last = max((i for i, (_, part) in enumerate(sequence) if isinstance(part, E.Hole)), default=-1)
+    out = []
+    for i, (_, part) in enumerate(sequence):
+        if isinstance(part, E.Literal):
+            out.append(re.escape(part.text))
+        elif _integer(part):
+            out.append(f"({_INTEGER_HOLE})")
+        else:
+            out.append("(.*)" if i == last else "(.*?)")
+    return "".join(out)
+
+
+def literals(template: E.Template) -> list[str]:
+    """*template*'s literal texts in order, prefix first, empty ones left out: the strings a search may look for."""
+    return [part.text for _, part in _sequence(template) if isinstance(part, E.Literal) and part.text]
+
+
+@lru_cache(maxsize=4096)
+def _compiled(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.S)
+
+
+def match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleKey, str]]:
+    """*line*'s message region read by *template*: each hole's text by its :class:`HoleKey` (*owner* the record's
+    PrintKey or a mark's Span), or None where it does not match whole.  Prefix holes and parts holes are numbered
+    apart, each from 0."""
+    found = _compiled(template_regex(template)).fullmatch(line)
+    if found is None:
+        return None
+    keys = []
+    counts = {True: 0, False: 0}
+    for in_prefix, part in _sequence(template):
+        if isinstance(part, E.Hole):
+            keys.append(HoleKey(owner, in_prefix, counts[in_prefix]))
+            counts[in_prefix] += 1
+    return dict(zip(keys, found.groups(), strict=True))
+
+
+def may_overlap(first: E.Template, second: E.Template) -> Optional[bool]:
+    """Whether some text matches both templates' regexes (spec 7.4 v0.44): True where one is shown -- both all literal
+    and equal, or one all literal and matching the other's regex; False where the two are shown disjoint, only at an
+    anchored end -- the literal text before the first hole (or after the last) differs where both have it, or an
+    integer-format hole at an anchored end meets a literal character that is no digit, sign or blank there; None
+    (unknown) otherwise: holes in the middle, formats not shown to be integer."""
+    one, two = _sequence(first), _sequence(second)
+    plain_one = all(isinstance(part, E.Literal) for _, part in one)
+    plain_two = all(isinstance(part, E.Literal) for _, part in two)
+    text_one = "".join(part.text for _, part in one if isinstance(part, E.Literal))
+    text_two = "".join(part.text for _, part in two if isinstance(part, E.Literal))
+    if plain_one and plain_two:
+        return text_one == text_two
+    if plain_one:
+        return _compiled(template_regex(second)).fullmatch(text_one) is not None
+    if plain_two:
+        return _compiled(template_regex(first)).fullmatch(text_two) is not None
+    head_one, head_two = _end(one, head=True), _end(two, head=True)
+    size = min(len(head_one), len(head_two))
+    if head_one[:size] != head_two[:size]:
+        return False
+    tail_one, tail_two = _end(one, head=False), _end(two, head=False)
+    size = min(len(tail_one), len(tail_two))
+    if size and tail_one[-size:] != tail_two[-size:]:
+        return False
+    for this, that_head, that_tail in ((one, head_two, tail_two), (two, head_one, tail_one)):
+        first_part, last_part = this[0][1], this[-1][1]
+        if isinstance(first_part, E.Hole) and _integer(first_part) and that_head and that_head[0] not in _NUMERIC:
+            return False
+        if isinstance(last_part, E.Hole) and _integer(last_part) and that_tail and that_tail[-1] not in _DIGITS_BLANK:
+            return False
+    return None
+
+
+_NUMERIC = frozenset("0123456789+- \t\n\r\f\v")
+_DIGITS_BLANK = frozenset("0123456789 \t\n\r\f\v")
+
+
+def _end(sequence: list[tuple[bool, Union[E.Literal, E.Hole]]], head: bool) -> str:
+    """The literal text before the first hole (*head*) or after the last."""
+    parts = [part for _, part in sequence]
+    if not head:
+        parts = parts[::-1]
+    out = []
+    for part in parts:
+        if isinstance(part, E.Hole):
+            break
+        out.append(part.text)
+    return "".join(out if head else out[::-1])
