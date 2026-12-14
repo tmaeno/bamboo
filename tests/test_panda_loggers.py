@@ -141,14 +141,20 @@ def test_a_wrapper_of_wrappers_carries_the_union_of_the_names_it_wraps():
     records = [_maker(1, E.Constant("DBProxy", "str")), _maker(2, E.Constant("JediDBProxy", "str")),
                _wrapper(3, (_site(1), _site(2))), _wrapper(4, (_site(3),))]  # fmt: skip
     found = L.by_key(records)
-    assert L.logger_names(_site(4), found) == frozenset({"DBProxy", "JediDBProxy"})
-    assert L.logger_names(_site(1), found) == frozenset({"DBProxy"})
+    union = L.logger_names(_site(4), found)
+    facts = ("LogWrapper:none-prints-nothing", "LogWrapper:wrapped-name")
+    assert union == L.Names(frozenset({"DBProxy", "JediDBProxy"}), facts)
+    assert L.logger_names(_site(1), found) == L.Names(frozenset({"DBProxy"}), ())  # a constant rests on nothing
 
 
 def test_a_name_not_constant_a_stand_in_a_missing_key_a_cycle_or_depth_make_the_names_unknown():
     constant = E.Constant("DBProxy", "str")
     cases = {
-        "not constant": [_maker(1, E.Name("__name__")), _wrapper(3, (_site(1),))],
+        "not read": [_maker(1, E.Name("other")), _wrapper(3, (_site(1),))],
+        "a concatenation Point declines": [_maker(1, E.BinOp("Add", E.Name("__name__"), E.Constant("F", "str"))),
+                                           _wrapper(3, (_site(1),))],
+        "loaded under another name": [L.Logger(_site(1), "getLogger", None, E.Template("concat", ()), (),
+                                               (("name", "loaded under another name"),)), _wrapper(3, (_site(1),))],
         "stand-in": [_maker(1, constant), _wrapper(3, (_site(1),), "depth")],
         "stand-in below": [_maker(1, constant), _wrapper(2, (_site(1),), "outside"), _wrapper(3, (_site(2),))],
         "no record": [_wrapper(3, (_site(9),))],
@@ -160,7 +166,8 @@ def test_a_name_not_constant_a_stand_in_a_missing_key_a_cycle_or_depth_make_the_
     }  # fmt: skip
     for what, records in cases.items():
         assert L.logger_names(_site(3), L.by_key(records)) is None, what
-    assert L.logger_names(_site(6), L.by_key(cases["depth"])) == frozenset({"DBProxy"})  # three wrappers deep: read
+    deep = L.logger_names(_site(6), L.by_key(cases["depth"]))
+    assert deep is not None and deep.names == frozenset({"DBProxy"})  # three wrappers deep: read
 
 
 def test_a_wrappers_names_rest_on_its_maker_printing_nothing_when_handed_none(monkeypatch: pytest.MonkeyPatch):
@@ -168,7 +175,8 @@ def test_a_wrappers_names_rest_on_its_maker_printing_nothing_when_handed_none(mo
     the walk may end at None) -- a table maker's fact, an in-corpus maker's body read; a maker that falls back to a
     default logger, or whose fact is not read (its body not read, no table entry), makes them unknown."""
     empty = L.by_key([_wrapper(3, ())])
-    assert L.logger_names(_site(3), empty) == frozenset()  # every path ended at None: nothing printed
+    nothing = L.logger_names(_site(3), empty)
+    assert nothing is not None and nothing.names == frozenset()  # every path ended at None: nothing printed
     monkeypatch.setitem(L.MAKERS, "LogWrapper", replace(L.MAKERS["LogWrapper"], falls_back=True))  # `log or default`
     assert L.logger_names(_site(3), empty) is None
     monkeypatch.delitem(L.MAKERS, "LogWrapper")  # a maker the table has not, its body not read
@@ -176,6 +184,25 @@ def test_a_wrappers_names_rest_on_its_maker_printing_nothing_when_handed_none(mo
     through = (("name", "through wraps"),)
     read = L.Logger(_site(4), "MsgWrapper", None, E.Template("concat", (E.Literal("t "),)), (), through)
     unread = L.Logger(_site(5), "MsgWrapper", None, None, (), (*through, ("prefix", "maker body not read")))
-    assert L.logger_names(_site(4), L.by_key([read])) == frozenset()  # its body read: the shape has no default
+    body_read = L.logger_names(_site(4), L.by_key([read]))
+    assert body_read == L.Names(frozenset(), ())  # its body read: the shape has no default, no premise
     assert L.logger_names(_site(5), L.by_key([unread])) is None  # not read: fails closed
+
+
+def test_a_module_name_maker_names_its_import_name_main_and_mp_main_on_the_loading_premise():
+    """R496 / R497: a maker that reads ``__name__`` names {import name, __main__, __mp_main__}, read per name by Point
+    (R464's split and subscript), on the premise no module is loaded under a chosen name."""
+    plain = _maker(1, E.Name("__name__"))
+    split = E.Subscript(E.Call(E.Attribute(E.Name("__name__"), "split"), (E.Constant(".", "str"),), ()),
+                        E.UnaryOp("USub", E.Constant(1, "int")))  # fmt: skip
+    last = _maker(2, split)
+    records = L.by_key([plain, last, _wrapper(3, (_site(1), _site(2)))])
+    assert L.logger_names(_site(1), records) == L.Names(frozenset({"pkg.m", "__main__", "__mp_main__"}),
+                                                        ("module-name",))  # fmt: skip
+    assert L.logger_names(_site(2), records) == L.Names(frozenset({"m", "__main__", "__mp_main__"}), ("module-name",))
+    wrapped = L.logger_names(_site(3), records)
+    assert wrapped is not None and wrapped.names == frozenset({"pkg.m", "m", "__main__", "__mp_main__"})
+    assert wrapped.premises == ("LogWrapper:none-prints-nothing", "LogWrapper:wrapped-name", "module-name")
+    assert set(L.PREMISE_KEYS) == set(L.PREMISE_TEXTS) and all(L.PREMISE_TEXTS.values())
+    assert L.import_name(Module(FIXTURE, "pkg/sub/__init__.py")) == "pkg.sub"
 

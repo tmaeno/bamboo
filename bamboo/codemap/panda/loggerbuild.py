@@ -1,0 +1,735 @@
+"""The Logger builder (M1 step 2c; design x13_cx/p228/M1/step2/design_2bc.md as the auditor's R482 / R483 answered it).
+
+This first part is the walk a wrapper's logger is read by (:class:`WrapsWalk`): from the expression a maker is handed
+as the logger it wraps, to every maker call that may have made that logger, as today's recognizers/logfile
+``makers_of_value`` follows it, over the rebuild's views:
+
+- a name read in a function: the bindings reaching it (``Name.bindings``), each to the value it binds
+  (``FlowView.value_of``); a name no local binding reaches, its module's bindings of that name;
+- a parameter: what each call into the function hands it (``Sites.callers_of``, ``FlowView.arguments_at``) -- one hop;
+- ``self.<attr>`` in a method: every store of that attribute through ``self`` in the methods of the classes an object
+  of the method's class may be (its order and the classes after which it comes: the *related* hook) -- one hop;
+- a call: a maker's ends the walk; any other, the values its callees return (``returns_of``) -- one hop;
+- ``a if c else b``, ``a or b``: each side; ``None``: no logger on that path.
+
+Hops are counted to :data:`DEPTH` (today's ``_WRAP_DEPTH`` / ``_RETURN_DEPTH``).  Where not every path was followed
+the walk says why, one of :data:`~bamboo.codemap.panda.loggers.UNREAD` ``["wraps"]``, and its makers are a stand-in
+(R482 1): a reader filters nothing on them and rests no absence on them.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass, field
+from typing import Callable, Collection, Iterable, Optional, Sequence
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.corpus import span_of
+from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, evaluate
+from bamboo.codemap.core.flowview import FlowView, ViewError
+from bamboo.codemap.core.keys import Binding, DefKey, Module, ModuleBody, SiteKey, Span
+from bamboo.codemap.core.view import Sites
+from bamboo.codemap.panda import loggers as L
+from bamboo.codemap.panda.loggers import KIND_STDLIB, MAKERS
+
+#: How many hops the walk follows: a parameter to its callers, an attribute to its stores, a call to its returns.
+DEPTH = 3
+#: How many times a parameter may be handed on unchanged -- the caller's own parameter, bare, as the argument
+#: (``super().__init__(log_stream)``): the same object, so no hop, but bounded (the auditor's R495 A).  Past it,
+#: ``depth``.
+FORWARDS = 32
+DEPTH_REASON, UNRESOLVED, WALKED_PAST, OUTSIDE, NO_CALLER = (
+    "depth", "caller unresolved", "walked past", "outside", "no caller",
+)  # fmt: skip
+
+
+@dataclass
+class Reached:
+    """What a walk reached: the maker calls, in the order met, and why it may have missed one (empty: every path was
+    followed and ended at a maker, or at no logger)."""
+
+    makers: list[SiteKey] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
+
+    def add(self, other: Reached) -> None:
+        self.makers.extend(one for one in other.makers if one not in self.makers)
+        self.reasons.extend(one for one in other.reasons if one not in self.reasons)
+
+    def stop(self, reason: str) -> Reached:
+        if reason not in self.reasons:
+            self.reasons.append(reason)
+        return self
+
+
+def maker_kind(call: E.Call) -> Optional[str]:
+    """The kind a call makes a logger of, by the name it spells (today's rule): ``logging.getLogger`` the standard
+    library's, a table maker's name its own; None for any other call."""
+    func = call.func
+    name = func.attr if isinstance(func, E.Attribute) else (func.id if isinstance(func, E.Name) else None)
+    if name not in MAKERS:
+        return None
+    if name == "getLogger" and isinstance(func, E.Attribute) and isinstance(func.value, E.Name):
+        if func.value.id == "logging":
+            return KIND_STDLIB
+    return name
+
+
+class WrapsWalk:
+    """The walk over one build's views.  *related*: the classes an object of a class may be, itself included (its
+    order, and the classes whose order holds it); *walked_past*: whether a module is one the corpus walks past."""
+
+    def __init__(
+        self,
+        flow: FlowView,
+        sites: Sites,
+        related: Callable[[DefKey], Sequence[DefKey]],
+        walked_past: Callable[[Module], bool] = lambda module: False,
+    ) -> None:
+        self.flow, self.sites, self.related, self.walked_past = flow, sites, related, walked_past
+        self._by_span = {call.site.span: call for scope in sites.scopes() for call in sites.calls_from(scope)}
+
+    def of(self, value: Span) -> Reached:
+        """The makers of the logger the expression at *value* holds."""
+        return self._value(value, 0, frozenset())
+
+    # --- one expression ---
+
+    def _value(self, span: Span, depth: int, seen: frozenset) -> Reached:
+        reached = Reached()
+        if span in seen:
+            return reached
+        seen = seen | {span}
+        if self.walked_past(span.module):
+            return reached.stop(WALKED_PAST)
+        try:
+            x = self.flow.expr_of(span)
+        except ViewError:
+            return reached.stop(OUTSIDE)
+        if isinstance(x, E.Constant) and x.value is None:
+            return reached  # no logger on this path: nothing printed through it
+        if isinstance(x, E.Call):
+            return self._call(x, span, depth, seen)
+        if isinstance(x, E.Name):
+            return self._name(x, span, depth, seen)
+        if isinstance(x, E.Attribute):
+            return self._attribute(x, span, depth, seen)
+        sides = _sides(x)
+        if sides is None:
+            return reached.stop(OUTSIDE)
+        for one in sides:
+            if one.span is None:
+                reached.stop(OUTSIDE)
+            else:
+                reached.add(self._value(one.span, depth, seen))
+        return reached
+
+    def _call(self, x: E.Call, span: Span, depth: int, seen: frozenset) -> Reached:
+        reached = Reached()
+        if maker_kind(x) is not None:
+            reached.makers.append(SiteKey(span, "call"))
+            return reached
+        if depth >= DEPTH:
+            return reached.stop(DEPTH_REASON)
+        site = self._by_span.get(span)
+        targets = [target.def_ for outcome in (site.outcomes if site else ()) for target in outcome.targets]
+        if site is None or not targets or any(outcome.open or not outcome.targets for outcome in site.outcomes):
+            reached.stop(UNRESOLVED)
+        for def_ in dict.fromkeys(targets):
+            try:
+                returned = self.flow.returns_of(def_)
+            except ViewError:
+                reached.stop(OUTSIDE)
+                continue
+            for one in returned:
+                if one.value is not None:
+                    reached.add(self._value(one.value, depth + 1, seen))
+        return reached
+
+    def _name(self, x: E.Name, span: Span, depth: int, seen: frozenset) -> Reached:
+        reached = Reached()
+        bindings = list(x.bindings) or self._module_bindings(span.module, x.id)
+        if not bindings:
+            return reached.stop(OUTSIDE)  # a builtin, an import the walk does not read, a name set elsewhere
+        for binding in bindings:
+            reached.add(self._binding(binding, depth, seen))
+        return reached
+
+    def _module_bindings(self, module: Module, name: str) -> list[Binding]:
+        return [ref.binding for ref in self.flow.bindings_of(ModuleBody(module)) if ref.binding.name == name]
+
+    def _binding(self, binding: Binding, depth: int, seen: frozenset) -> Reached:
+        value = self.flow.value_of(binding)
+        if isinstance(value, Span):
+            return self._value(value, depth, seen)
+        if value.kind == "parameter":
+            return self._parameter(binding, depth, seen)
+        return Reached().stop(OUTSIDE)  # an import, a loop's target, an unpacked or augmented name
+
+    def _parameter(self, binding: Binding, depth: int, seen: frozenset, forwards: int = 0) -> Reached:
+        """What each call into the parameter's function hands it.  An argument that is the caller's own parameter,
+        bare, is the same object handed on: followed at the same depth, counted against :data:`FORWARDS` (R495 A);
+        any other argument is a hop."""
+        reached = Reached()
+        if depth >= DEPTH or forwards > FORWARDS:
+            return reached.stop(DEPTH_REASON)
+        def_ = self._def_at(binding.stmt)
+        if def_ is None:
+            return reached.stop(OUTSIDE)
+        callers = self.sites.callers_of(def_)
+        if not callers.calls:
+            return reached.stop(NO_CALLER)
+        if not callers.complete:
+            reached.stop(UNRESOLVED)
+        for caller in callers.calls:
+            try:
+                handed = self.flow.arguments_at(caller.site.site, def_, caller.via, launched=caller.launched)
+            except ViewError:
+                reached.stop(UNRESOLVED)
+                continue
+            arg = handed.get(binding.name)
+            if arg is None or arg.expr is None:
+                reached.stop(UNRESOLVED)  # a spread fills it, or nothing says what
+                continue
+            if arg.expr in seen:
+                continue  # met again on this walk: a cycle of forwards adds nothing
+            forwarded = self._bare_parameter(arg.expr)
+            if forwarded is not None:
+                reached.add(self._parameter(forwarded, depth, seen | {arg.expr}, forwards + 1))
+            else:
+                reached.add(self._value(arg.expr, depth + 1, seen))  # a default is the def's own expression: read it
+        return reached
+
+    def _bare_parameter(self, span: Span) -> Optional[Binding]:
+        """The caller's parameter the argument at *span* is, bare -- a name its one reaching binding binds as a
+        parameter; None for any other argument."""
+        try:
+            x = self.flow.expr_of(span)
+        except ViewError:
+            return None
+        if not isinstance(x, E.Name) or len(x.bindings) != 1:
+            return None
+        value = self.flow.value_of(x.bindings[0])
+        return x.bindings[0] if not isinstance(value, Span) and value.kind == "parameter" else None
+
+    def _attribute(self, x: E.Attribute, span: Span, depth: int, seen: frozenset) -> Reached:
+        reached = Reached()
+        if not isinstance(x.value, E.Name):
+            return reached.stop(OUTSIDE)
+        method = self._def_around(span)
+        if method is None:
+            return reached.stop(OUTSIDE)
+        record = self.flow.index.records.get(method)
+        params = self.flow.params_of(method) if record is not None and record.cls is not None else []
+        if record is None or record.cls is None or not params or params[0].name != x.value.id:
+            return reached.stop(OUTSIDE)  # a module's or another object's attribute: not read here
+        if depth >= DEPTH:
+            return reached.stop(DEPTH_REASON)
+        stores = [one for cls in self.related(record.cls) for one in self._stores(cls, x.attr)]
+        if not stores:
+            return reached.stop(OUTSIDE)  # set where the walk does not see it (setattr, a dict installed as fields)
+        for store in stores:
+            reached.add(self._value(store, depth + 1, seen))
+        return reached
+
+    def _stores(self, cls: DefKey, attr: str) -> list[Span]:
+        """The values assigned to ``<self>.<attr>`` in the methods *cls* defines, ``<self>`` each method's first
+        parameter."""
+        found: list[Span] = []
+        for key, record in self.flow.index.records.items():
+            if record.cls != cls or record.kind != "function":
+                continue
+            params = self.flow.params_of(key)
+            if not params:
+                continue
+            for node in ast.walk(self.flow.node_of(key)):
+                targets: list[ast.expr] = []
+                value: Optional[ast.expr] = None
+                if isinstance(node, ast.Assign):
+                    targets, value = list(node.targets), node.value
+                elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                    targets, value = [node.target], node.value
+                for target in targets:
+                    if (isinstance(target, ast.Attribute) and target.attr == attr and isinstance(target.value, ast.Name)
+                            and target.value.id == params[0].name and value is not None):  # fmt: skip
+                        found.append(span_of(key.module, value))
+        return found
+
+    def _def_at(self, stmt: Span) -> Optional[DefKey]:
+        """The definition whose span is *stmt* (a parameter's binding statement is its def)."""
+        for key, record in self.flow.index.records.items():
+            if record.span == stmt:
+                return key
+        return None
+
+    def _def_around(self, span: Span) -> Optional[DefKey]:
+        try:
+            return self.flow.function_of(self.flow.statement_of(span))
+        except ViewError:
+            return None
+
+
+def _sides(x: E.Expr) -> Optional[Sequence[E.Expr]]:
+    """The expressions *x* may take its value from where it chooses one: a conditional's two, a boolean's operands."""
+    if isinstance(x, E.BoolOp):
+        return x.values
+    if isinstance(x, E.IfExp):
+        return (x.body, x.orelse)
+    return None
+
+
+# --- the builder: one Logger per maker call (spec 11.1 v0.44.4) ----------------------------------------------------
+
+
+_BLANK = " "
+
+
+def _parts(*parts: object) -> tuple[E.Literal | E.Hole, ...]:
+    """*parts* flattened, adjacent literals joined and empty ones dropped."""
+    out: list[E.Literal | E.Hole] = []
+    for part in parts:
+        for one in part if isinstance(part, tuple) else (part,):
+            if isinstance(one, E.Literal):
+                if not one.text:
+                    continue
+                if out and isinstance(out[-1], E.Literal):
+                    out[-1] = E.Literal(out[-1].text + one.text)
+                    continue
+            out.append(one)  # type: ignore[arg-type]
+    return tuple(out)
+
+
+def _template(parts: tuple) -> E.Template:
+    return E.Template("concat", _parts(parts))
+
+
+def _mark_parts(x: E.Expr) -> tuple[tuple, bool]:
+    """A mark's parts as written at the maker call (N3 (d): a hole's value is the Expr there), and whether its text is
+    known not to be empty: a str constant its text; an f-string its parts (not empty where a literal part is not);
+    anything else one hole."""
+    if isinstance(x, E.Constant) and isinstance(x.value, str):
+        return (E.Literal(x.value),), bool(x.value)
+    if isinstance(x, E.Template) and x.style == "fstring":
+        return x.parts, any(isinstance(one, E.Literal) and one.text for one in x.parts)
+    return (E.Hole(x),), False
+
+
+def _with_blank(parts: tuple, known: bool) -> tuple:
+    """LogWrapper's ``prefix + " "`` where the prefix is not "": the blank after a text known not empty; else the last
+    hole stands for nothing, or its value and the blank (the hole's ``after``, spec 7.4 v0.44.4)."""
+    if known:
+        return (*parts, E.Literal(_BLANK))
+    last = max(i for i, one in enumerate(parts) if isinstance(one, E.Hole))
+    hole = parts[last]
+    return (*parts[:last], E.Hole(hole.value, hole.conversion, hole.spec, hole.written, _BLANK), *parts[last + 1 :])
+
+
+@dataclass(frozen=True)
+class _TaggedBody:
+    """create_tagged_logger's body, read by its shape: the method name's expression (``comment.split(...)...``) and
+    the comment's parameter binding it reads, the f-string's literals around the tag, the clock a None tag takes, and
+    the logger the inner LogWrapper wraps."""
+
+    method: E.Expr
+    comment: Binding
+    before: str
+    after: str
+    clock: E.Expr
+    logger: Span
+
+
+@dataclass(frozen=True)
+class _TokenBody:
+    """MsgWrapper's body, read by its shape: the parts a None token takes (``<`` the clock ``>``)."""
+
+    stamp: tuple
+
+
+class _Bound(Env):
+    """An Env knowing one binding's value: the comment a create_tagged_logger call hands."""
+
+    def __init__(self, binding: Binding, value: object) -> None:
+        self.binding, self.held = binding, value
+
+    def value(self, key: object) -> object:
+        return Known(self.held, "the caller's comment") if key == self.binding else NOT_KNOWN
+
+
+class LoggerBuilder:
+    """Every Logger the corpus makes (spec 11.1 v0.44.4): one per maker call by the called name, its name, its prefix
+    composed by the maker's form (a table maker's from the table; an in-corpus maker's read from its body by shape,
+    failing closed), the loggers it wraps by :class:`WrapsWalk`, a wrapper's prefix after the prefix of the loggers
+    it wraps."""
+
+    def __init__(self, flow: FlowView, sites: Sites, walk: WrapsWalk, loaded_elsewhere: Collection[str] = ()) -> None:
+        """*loaded_elsewhere*: the corpus files loaded under a name not their import name (a WSGI script mod_wsgi
+        loads; R497): a ``__name__`` maker there names no logger the set can say."""
+        self.flow, self.sites, self.walk = flow, sites, walk
+        self.loaded_elsewhere = frozenset(loaded_elsewhere)
+        self._bodies: dict[DefKey, object] = {}
+
+    def build(self) -> list[L.Logger]:
+        own: dict[SiteKey, tuple] = {}
+        found: dict[SiteKey, L.Logger] = {}  # one per maker call, its own prefix; composed below
+        for scope in self.sites.scopes():
+            for site in self.sites.calls_from(scope):
+                if site.site.kind != "call":
+                    continue
+                try:
+                    x = self.flow.expr_of(site.site.span)
+                except ViewError:
+                    continue
+                kind = maker_kind(x) if isinstance(x, E.Call) else None
+                if kind is None:
+                    continue
+                logger, parts = self._logger(site.site, x, kind)  # type: ignore[arg-type]
+                found[site.site] = logger
+                if parts is not None:
+                    own[site.site] = parts
+        return [self._composed(key, found, own, frozenset()) for key in found]
+
+    # --- one maker call ---
+
+    def _logger(self, site: SiteKey, call: E.Call, kind: str) -> tuple[L.Logger, Optional[tuple]]:
+        facts = L.MAKERS.get(kind if kind != L.KIND_STDLIB else "getLogger")
+        assert facts is not None
+        if any(isinstance(one, E.Other) and one.ast_type == "Starred" for one in call.args) or any(
+            one.arg is None for one in call.keywords
+        ):
+            spread: tuple[tuple[str, str], ...] = (("name", "no name argument"), ("prefix", "spread arguments"))
+            return L.Logger(site, kind, None, None, (), spread), None
+        if facts.logger is None and kind != "create_tagged_logger":  # a maker that names a logger itself
+            named = self._argument(call, 0, "log_name" if kind == "getLogger" else "name")  # PandaLogger's / stdlib's
+            nameless: tuple[tuple[str, str], ...] = () if named is not None else (("name", "no name argument"),)
+            if named is not None and site.span.module.path in self.loaded_elsewhere and L._reads_module_name(named):
+                named, nameless = None, (("name", "loaded under another name"),)
+            return L.Logger(site, kind, named, E.Template("concat", ()), (), nameless), ()
+        through = ("name", "through wraps")
+        if kind == "create_tagged_logger":
+            return self._tagged(site, call, through)
+        assert facts.logger is not None
+        handed = self._argument(call, facts.logger, "log" if kind == "LogWrapper" else "logger")
+        wraps, why = self._wraps(handed)
+        unread = (through, *((("wraps", why),) if why else ()))
+        if kind == "LogWrapper":
+            parts = self._wrapper_mark(site, self._argument(call, 1, "prefix"))
+        elif kind == "MsgWrapper":
+            body = self._token_body(site)
+            if body is None:
+                return L.Logger(site, kind, None, None, wraps, (*unread, ("prefix", "maker body not read"))), None
+            given = self._argument(call, 1, "token")
+            if given is None or (isinstance(given, E.Constant) and given.value is None):
+                parts = (*body.stamp, E.Literal(_BLANK))
+            else:
+                parts = (*_mark_parts(given)[0], E.Literal(_BLANK))
+        else:  # make_logger
+            parts = self._made(site, call)
+        return L.Logger(site, kind, None, _template(parts), wraps, unread), parts
+
+    def _argument(self, call: E.Call, position: int, keyword: str) -> Optional[E.Expr]:
+        if len(call.args) > position:
+            return call.args[position]
+        return next((one.value for one in call.keywords if one.arg == keyword), None)
+
+    def _wraps(self, handed: Optional[E.Expr]) -> tuple[tuple[SiteKey, ...], Optional[str]]:
+        if handed is None or handed.span is None:  # type: ignore[union-attr]
+            return (), OUTSIDE
+        reached = self.walk.of(handed.span)  # type: ignore[union-attr]
+        return tuple(reached.makers), (reached.reasons[0] if reached.reasons else None)
+
+    def _wrapper_mark(self, site: SiteKey, given: Optional[E.Expr]) -> tuple:
+        """LogWrapper's: nothing for none or "", the time and the blank for None, else the mark and the blank."""
+        if given is None or (isinstance(given, E.Constant) and given.value == ""):
+            return ()
+        if isinstance(given, E.Constant) and given.value is None:
+            clock = E.Call(E.Attribute(E.Attribute(E.Name("datetime"), "datetime"), "now"), (), (), site=site)
+            return (E.Hole(clock), E.Literal(_BLANK))  # a reader-built Call: span null, the maker call's site (7.2)
+        parts, known = _mark_parts(given)
+        return _with_blank(parts, known)
+
+    def _made(self, site: SiteKey, call: E.Call) -> tuple:
+        """make_logger's: (method_name, or the calling function's name: a table premise) + (" <token>" or " :"), then
+        LogWrapper's blank (its prefix is never "")."""
+        method = self._argument(call, 2, "method_name")
+        if method is None or (isinstance(method, E.Constant) and method.value is None):
+            caller = self.walk._def_around(site.span)
+            name = caller.qualname.rsplit(".", 1)[-1] if caller is not None else "<module>"
+            head: tuple = (E.Literal(name),)
+        else:
+            head = _mark_parts(method)[0]
+        token = self._argument(call, 1, "token")
+        if token is None or (isinstance(token, E.Constant) and token.value is None):
+            tail: tuple = (E.Literal(" :"),)
+        else:
+            tail = (E.Literal(" <"), *_mark_parts(token)[0], E.Literal(">"))
+        return (*head, *tail, E.Literal(_BLANK))
+
+    # --- the in-corpus makers, read from their bodies by shape (failing closed) ---
+
+    def _text(self, x: Optional[E.Expr]) -> Optional[str]:
+        """A str constant, or a name one binding reaches that binds one (``comment = " /* DBProxy.f */"`` then
+        ``self.create_tagged_logger(comment)``, as today's fold reads it); else None."""
+        if isinstance(x, E.Name) and len(x.bindings) == 1:
+            value = self.flow.value_of(x.bindings[0])
+            x = self.flow.expr_of(value) if isinstance(value, Span) else None
+        return x.value if isinstance(x, E.Constant) and isinstance(x.value, str) else None
+
+    def _target(self, site: SiteKey) -> Optional[DefKey]:
+        found = self.walk._by_span.get(site.span)
+        targets = {target.def_ for outcome in (found.outcomes if found else ()) for target in outcome.targets}
+        return next(iter(targets)) if len(targets) == 1 else None
+
+    def _tagged(self, site: SiteKey, call: E.Call, through: tuple) -> tuple[L.Logger, Optional[tuple]]:
+        target = self._target(site)
+        body = self._tagged_body(target) if target is not None else None
+        if target is None or body is None:
+            unread = (through, ("prefix", "maker body not read"), ("wraps", OUTSIDE))
+            return L.Logger(site, "create_tagged_logger", None, None, (), unread), None
+        reached = self.walk.of(body.logger)
+        wraps, why = tuple(reached.makers), (reached.reasons[0] if reached.reasons else None)
+        unread = (through, *((("wraps", why),) if why else ()))
+        comment = self._text(self._argument(call, 0, "comment"))
+        method: tuple = (E.Hole(None),)  # the method name not read: any text
+        if comment is not None:
+            named = evaluate(body.method, _Bound(body.comment, comment)).value
+            if isinstance(named, str):
+                method = (E.Literal(named),)
+        tag = self._argument(call, 1, "tag")
+        if tag is None or (isinstance(tag, E.Constant) and tag.value is None):
+            tagged: tuple = (E.Hole(body.clock),)
+        else:
+            tagged = _mark_parts(tag)[0]
+        parts = (*method, E.Literal(body.before), *tagged, E.Literal(body.after), E.Literal(_BLANK))
+        return L.Logger(site, "create_tagged_logger", None, _template(parts), wraps, unread), parts
+
+    def _tagged_body(self, def_: DefKey) -> Optional[_TaggedBody]:
+        if def_ in self._bodies:
+            return self._bodies[def_]  # type: ignore[return-value]
+        read = self._read_tagged(def_)
+        self._bodies[def_] = read
+        return read
+
+    def _read_tagged(self, def_: DefKey) -> Optional[_TaggedBody]:
+        """``method_name = <comment's expression>``, ``if tag is None: tag = <clock>``,
+        ``method_name += f"<a>{tag}<b>"`` and one ``LogWrapper(<logger>, method_name)``: the shape on the pins.
+        Anything else: None (fails closed)."""
+        try:
+            node = self.flow.node_of(def_)
+            params = [one.name for one in self.flow.params_of(def_)]
+        except ViewError:
+            return None
+        if len(params) < 3 or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        comment, tag = params[1], params[2]
+        wrappers = [one for one in ast.walk(node)
+                    if isinstance(one, ast.Call) and getattr(one.func, "id", "") == "LogWrapper"]  # fmt: skip
+        if len(wrappers) != 1 or len(wrappers[0].args) != 2 or not isinstance(wrappers[0].args[1], ast.Name):
+            return None
+        inner = wrappers[0]
+        held = inner.args[1].id  # type: ignore[attr-defined]
+        assigned = [one for one in node.body if isinstance(one, ast.Assign) and len(one.targets) == 1
+                    and getattr(one.targets[0], "id", None) == held]  # fmt: skip
+        added = [one for one in node.body if isinstance(one, ast.AugAssign) and getattr(one.target, "id", None) == held]
+        guards = [one for one in node.body if isinstance(one, ast.If) and _is_none_test(one.test, tag)]
+        if len(assigned) != 1 or len(added) != 1 or len(guards) != 1 or not isinstance(added[0].op, ast.Add):
+            return None
+        guard = guards[0]
+        if guard.orelse or len(guard.body) != 1 or not isinstance(guard.body[0], ast.Assign):
+            return None
+        if getattr(guard.body[0].targets[0], "id", None) != tag:
+            return None
+        joined = added[0].value
+        if not isinstance(joined, ast.JoinedStr) or len(joined.values) != 3:
+            return None
+        before, hole, after = joined.values
+        if not (isinstance(before, ast.Constant) and isinstance(after, ast.Constant) and isinstance(before.value, str)
+                and isinstance(after.value, str) and isinstance(hole, ast.FormattedValue)
+                and getattr(hole.value, "id", None) == tag and hole.format_spec is None
+                and hole.conversion == -1):  # fmt: skip
+            return None
+        method = self.flow.expr_of(span_of(def_.module, assigned[0].value))
+        bindings = [one.binding for one in self.flow.bindings_of(def_) if one.binding.name == comment]
+        if len(bindings) != 1 or not _reads(method, comment):
+            return None
+        clock = self.flow.expr_of(span_of(def_.module, guard.body[0].value))
+        return _TaggedBody(method, bindings[0], before.value, after.value, clock, span_of(def_.module, inner.args[0]))
+
+    def _token_body(self, site: SiteKey) -> Optional[_TokenBody]:
+        init = self._target(site)
+        if init is None:
+            return None
+        if init in self._bodies:
+            return self._bodies[init]  # type: ignore[return-value]
+        read = self._read_token(init)
+        self._bodies[init] = read
+        return read
+
+    def _read_token(self, init: DefKey) -> Optional[_TokenBody]:
+        """``if token is None: self.token = f"<...>" else: self.token = token`` in ``__init__``, and ``info`` writing
+        ``self.token + " " + msg``: the shape on the pins.  Anything else: None (fails closed)."""
+        try:
+            node = self.flow.node_of(init)
+            params = [one.name for one in self.flow.params_of(init)]
+            record = self.flow.index.records[init]
+        except (ViewError, KeyError):
+            return None
+        if len(params) < 3 or record.cls is None:
+            return None
+        me, token = params[0], params[2]
+        guards = [one for one in ast.walk(node) if isinstance(one, ast.If) and _is_none_test(one.test, token)]
+        if len(guards) != 1 or len(guards[0].body) != 1 or len(guards[0].orelse) != 1:
+            return None
+        stamp, given = guards[0].body[0], guards[0].orelse[0]
+        if not (isinstance(stamp, ast.Assign) and isinstance(given, ast.Assign) and _stores(stamp, me, "token")
+                and _stores(given, me, "token") and getattr(given.value, "id", None) == token
+                and isinstance(stamp.value, ast.JoinedStr)):  # fmt: skip
+            return None
+        info = [key for key, one in self.flow.index.records.items() if one.cls == record.cls and one.name == "info"]
+        if len(info) != 1 or not _writes_token_blank(self.flow.node_of(info[0]), "token"):
+            return None
+        template = self.flow.expr_of(span_of(init.module, stamp.value))  # type: ignore[attr-defined]
+        if not isinstance(template, E.Template):
+            return None
+        return _TokenBody(template.parts)
+
+    # --- a wrapper's prefix after the prefix of what it wraps ---
+
+    def _composed(self, key: SiteKey, found: dict[SiteKey, L.Logger], own: dict[SiteKey, tuple],
+                  reading: frozenset) -> L.Logger:  # fmt: skip
+        logger = found[key]
+        if logger.prefix is None or not logger.wraps and logger.why("wraps") is None:
+            return logger
+        prefix = _template((*self._wrapped(logger, found, own, reading | {key}), *own[key]))
+        return L.Logger(logger.key, logger.kind, logger.name, prefix, logger.wraps, logger.unread)
+
+    def _wrapped(self, logger: L.Logger, found: dict[SiteKey, L.Logger], own: dict[SiteKey, tuple],
+                 reading: frozenset) -> tuple:  # fmt: skip
+        """The prefix the loggers *logger* wraps write first: theirs where all are known and alike; one valueless hole
+        where they differ, one is not known, or the list is a stand-in (spec 11.1 v0.44.4)."""
+        if logger.why("wraps") is not None:
+            return (E.Hole(None),)
+        prefixes = set()
+        for wrapped in logger.wraps:
+            if wrapped not in found or wrapped in reading:
+                return (E.Hole(None),)
+            composed = self._composed(wrapped, found, own, reading).prefix
+            if composed is None:
+                return (E.Hole(None),)
+            prefixes.add(composed.parts)
+        return next(iter(prefixes)) if len(prefixes) == 1 else (E.Hole(None),)
+
+
+def _is_none_test(test: ast.expr, name: str) -> bool:
+    return (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name) and test.left.id == name
+            and len(test.ops) == 1 and isinstance(test.ops[0], ast.Is) and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value is None)  # fmt: skip
+
+
+def _stores(node: ast.stmt, me: str, attr: str) -> bool:
+    return (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Attribute)
+            and node.targets[0].attr == attr and getattr(node.targets[0].value, "id", None) == me)  # fmt: skip
+
+
+def _writes_token_blank(node: ast.AST, attr: str) -> bool:
+    """Whether *node* calls ``<self>.logger.info(<self>.<attr> + " " + <msg>)``."""
+    for call in ast.walk(node):
+        if isinstance(call, ast.Call) and getattr(call.func, "attr", None) == "info" and len(call.args) == 1:
+            text = call.args[0]
+            if (isinstance(text, ast.BinOp) and isinstance(text.left, ast.BinOp)
+                    and getattr(text.left.left, "attr", None) == attr and isinstance(text.left.right, ast.Constant)
+                    and text.left.right.value == _BLANK):  # fmt: skip
+                return True
+    return False
+
+
+def _reads(x: E.Expr, name: str) -> bool:
+    """Whether *x* reads the name *name* somewhere."""
+    if isinstance(x, E.Name):
+        return x.id == name
+    for field_name in getattr(x, "__slots__", ()):
+        value = getattr(x, field_name)
+        for one in value if isinstance(value, tuple) else (value,):
+            if isinstance(one, E.NODES) and _reads(one, name):
+                return True
+    return False
+
+
+# --- for the build -------------------------------------------------------------------------------------------------
+
+
+def related_of(typed: object, index: object) -> Callable[[DefKey], Sequence[DefKey]]:
+    """The classes whose methods may store an attribute of an object of a method's class: the orders (mypy's, core's
+    types) of the class and of every corpus class below it, whose objects it may be."""
+    mros: dict[DefKey, tuple[DefKey, ...]] = {}
+    for key, record in index.records.items():  # type: ignore[attr-defined]
+        if record.kind != "class":
+            continue
+        mro = typed.mro(key)  # type: ignore[attr-defined]
+        mros[key] = tuple(one for one in mro if isinstance(one, DefKey)) if isinstance(mro, tuple) else (key,)
+    below: dict[DefKey, list[DefKey]] = {}
+    for cls, mro in mros.items():
+        for above in mro:
+            below.setdefault(above, []).append(cls)
+
+    def related(cls: DefKey) -> Sequence[DefKey]:
+        found: dict[DefKey, None] = {}
+        for one in (cls, *below.get(cls, ())):
+            found.update(dict.fromkeys(mros.get(one, (one,))))
+        return tuple(found)
+
+    return related
+
+
+def build(flow: FlowView, sites: Sites, typed: object, index: object,
+          loaded_elsewhere: Collection[str] = ()) -> list[L.Logger]:  # fmt: skip
+    """Every Logger of one build (M1 step 2c)."""
+    walk = WrapsWalk(flow, sites, related_of(typed, index))
+    return LoggerBuilder(flow, sites, walk, loaded_elsewhere).build()
+
+
+#: The calls that load a module under a chosen name (R496 / R497): its ``__name__`` is then not its import name,
+#: ``__main__`` or ``__mp_main__``.  ``exec`` counts where a dict it is handed names ``__name__``.
+CHOSEN_NAME_FORMS = ("spec_from_file_location", "module_from_spec", "SourceFileLoader", "SourcelessFileLoader",
+                     "load_source", "run_path", "run_module")  # fmt: skip
+
+
+def chosen_name_loads(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[Module, int, str]]:
+    """The census of :data:`CHOSEN_NAME_FORMS` (and ``exec`` with a ``__name__``) over *trees*, by file and line:
+    what the loading premise (loggers.PREMISE_MODULE_NAME) rests on."""
+    found: list[tuple[Module, int, str]] = []
+    for module, tree in trees:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if name in CHOSEN_NAME_FORMS:
+                found.append((module, node.lineno, name))
+            elif name == "exec" and _names_module(node.args[1:]):
+                found.append((module, node.lineno, "exec with __name__"))
+    return found
+
+
+def counts(found: Sequence[L.Logger]) -> dict[str, int]:
+    """What the build log says of the Loggers: by kind; a wrapper's wraps empty / one / several and stand-ins by their
+    reason; prefixes not read by reason; names unknown (logger_names) by kind."""
+    said: dict[str, int] = {}
+
+    def add(key: str) -> None:
+        said[key] = said.get(key, 0) + 1
+
+    loggers = L.by_key(found)
+    for one in found:
+        add(f"kind {one.kind}")
+        if one.why("name") == "through wraps":
+            size = "0" if not one.wraps else ("1" if len(one.wraps) == 1 else "several")
+            add(f"{one.kind} wraps {size}" + (f" stand-in {one.why('wraps')}" if one.why("wraps") else ""))
+        if one.why("prefix"):
+            add(f"{one.kind} prefix {one.why('prefix')}")
+        if L.logger_names(one.key, loggers) is None:
+            add(f"{one.kind} names unknown")
+    return dict(sorted(said.items()))
+
+
+def _names_module(handed: Sequence[ast.expr]) -> bool:
+    """Whether a dict display among *handed* (exec's globals or locals) names ``__name__``."""
+    return any(isinstance(key, ast.Constant) and key.value == "__name__"
+               for one in handed if isinstance(one, ast.Dict) for key in one.keys)  # fmt: skip

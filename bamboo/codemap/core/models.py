@@ -7637,6 +7637,9 @@ class MapFragment(BaseModel):
     #: and how that was read (the 7.5 increment; bamboo.codemap.panda.sqlruns), as JSON; read through sql.view.
     statements: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     statement_runs: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The Logger records (spec 11.1 Logger, v0.44.4; M1 step 2c): one per call of a logger maker, as JSON; read
+    #: through bamboo.codemap.panda.loggers (logger_from_json, logger_names).
+    loggers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     print_calls: dict[str, list[int]] = Field(
         default_factory=dict,
         description=(

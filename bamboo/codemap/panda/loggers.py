@@ -24,12 +24,13 @@ calling function's name) + (" <token>" or " :")``; create_tagged_logger a LogWra
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Optional
+from dataclasses import dataclass, replace
+from typing import Any, Iterable, Mapping, NamedTuple, Optional
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
-from bamboo.codemap.core.keys import SiteKey
+from bamboo.codemap.core.evaluator import Env, evaluate
+from bamboo.codemap.core.keys import Module, SiteKey
 
 #: A mark's kinds when a maker is handed none, or None: the time the logger is made, or no mark (callfacts' spelling).
 STAMP, NO_MARK = "stamp", ""
@@ -136,7 +137,7 @@ KINDS = (KIND_STDLIB, *MAKERS)
 #: the corpus walks past or from outside it, a parameter no call hands -- so the list may lack a maker (a stand-in, as
 #: log_files_of's ``partly``: no reader filters on it or rests an absence on it).
 UNREAD: dict[str, tuple[str, ...]] = {
-    "name": ("through wraps", "no name argument"),
+    "name": ("through wraps", "no name argument", "loaded under another name"),
     "prefix": ("maker body not read", "keyword mark", "spread arguments"),
     "wraps": ("depth", "caller unresolved", "walked past", "outside", "no caller"),
 }
@@ -224,38 +225,141 @@ def logger_from_json(value: Any) -> Logger:
 #: How many wrappers deep :func:`logger_names` reads a chain (today's ``_WRAP_DEPTH``); past it, unknown.
 NAMES_DEPTH = 3
 
+#: The premises a name set may rest on, as closed record keys (the reader renders them; :data:`PREMISE_TEXTS`):
+#: a ``__name__`` maker's (R496 / R497), and each table wrapper's two facts the union uses.
+PREMISE_MODULE_NAME = "module-name"
+_TABLE_WRAPPERS = ("LogWrapper", "make_logger")
+PREMISE_TEXTS: dict[str, str] = {
+    PREMISE_MODULE_NAME: (
+        "a module's __name__ is its import name, __main__ (run as a script) or __mp_main__ (a spawn or forkserver "
+        "child's entry): no module is loaded under a chosen name (a path loader, runpy with a run name, exec with a "
+        "given __name__, importlib's spec_from_file_location / module_from_spec, SourceFileLoader / load_source; the "
+        "build's census of the corpus and the files it walks past)"
+    ),
+    **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
+       for kind in _TABLE_WRAPPERS},
+    **{f"{kind}:none-prints-nothing": f"panda-common's {kind}: handed None as its logger, it prints nothing"
+       for kind in _TABLE_WRAPPERS},
+}  # fmt: skip
+PREMISE_KEYS = tuple(PREMISE_TEXTS)
+_MODULE_NAMES = ("__main__", "__mp_main__")
 
-def logger_names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int = NAMES_DEPTH) -> Optional[frozenset[str]]:
-    """The names the lines of the Logger at *key* may carry (the auditor's R485; spec 11.3 v0.44.4), the one view of
-    them -- no reader derives a wrapper's names itself.  A maker that names its logger with a constant gives that
-    name; a wrapper the union over its whole ``wraps``, through wrappers of wrappers (a wrapper's lines carry the
-    names of the loggers it wraps).  None -- unknown, which filters nothing -- where anywhere in the chain a name is
-    null (any reason) or no constant str, a ``wraps`` is a stand-in, a wrapper's maker may print through a default
-    logger when handed None (:attr:`MakerFacts.falls_back`: not False, or an in-corpus maker whose body was not read --
-    a path of the walk that ended at None would then print, R487), a key has no Logger, the chain comes back to a
-    Logger it is reading (a cycle), or it is deeper than *depth* wrappers.  A wrapper whose complete ``wraps`` is
-    empty gives the empty set: every path ended at None, and its maker prints nothing then."""
-    return _names(key, loggers, depth, frozenset())
+
+class Names(NamedTuple):
+    """What :func:`logger_names` answers: the names, and the premises (:data:`PREMISE_KEYS`) the set rests on -- a
+    reader that drops a line by the names names them on the drop (R496)."""
+
+    names: frozenset[str]
+    premises: tuple[str, ...]
 
 
-def _names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int, reading: frozenset) -> Optional[frozenset[str]]:
+def logger_names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int = NAMES_DEPTH) -> Optional[Names]:
+    """The names the lines of the Logger at *key* may carry, with the premises the set rests on (the auditor's R485,
+    R496 / R497; spec 11.3), the one view of them -- no reader derives a wrapper's names itself.
+
+    - A maker that names its logger with a constant gives that name.  One that reads ``__name__`` gives the name
+      Point reads with ``__name__`` its import name, ``__main__`` and ``__mp_main__`` (R464's split and subscript),
+      on :data:`PREMISE_MODULE_NAME`; a maker in a file loaded under another name (a WSGI script) has no name.
+    - A wrapper gives the union over its whole ``wraps``, through wrappers of wrappers (a wrapper's lines carry the
+      names of the loggers it wraps), on its table maker's facts (an in-corpus maker's body is read: none; an inner
+      LogWrapper's are LogWrapper's).
+    - None -- unknown, which filters nothing -- where anywhere in the chain a name is null (any reason) or not read to
+      strs, a ``wraps`` is a stand-in, a wrapper's maker may print through a default logger when handed None
+      (:attr:`MakerFacts.falls_back`: not False, or an in-corpus maker whose body was not read: a path of the walk
+      that ended at None would then print, R487), a key has no Logger, the chain comes back to a Logger it is reading
+      (a cycle), or it is deeper than *depth* wrappers.  A wrapper whose complete ``wraps`` is empty gives the empty
+      set: every path ended at None, and its maker prints nothing then."""
+    premises: set[str] = set()
+    names = _names(key, loggers, depth, frozenset(), premises)
+    return None if names is None else Names(names, tuple(sorted(premises)))
+
+
+def _names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int, reading: frozenset,
+           premises: set[str]) -> Optional[frozenset[str]]:  # fmt: skip
     logger = loggers.get(key)
     if logger is None or key in reading:
         return None
     if logger.name is not None:
-        named = logger.name
-        return frozenset((named.value,)) if isinstance(named, E.Constant) and isinstance(named.value, str) else None
+        return _named(logger, premises)
     if logger.why("name") != "through wraps" or logger.why("wraps") is not None or depth <= 0:
         return None
     if not _prints_nothing_on_none(logger):
         return None
+    table = logger.kind if logger.kind in _TABLE_WRAPPERS else ("LogWrapper" if logger.kind == "create_tagged_logger"
+                                                               else None)  # fmt: skip
+    if table is not None:
+        premises.update((f"{table}:wrapped-name", f"{table}:none-prints-nothing"))
     found: set[str] = set()
     for wrapped in logger.wraps:
-        names = _names(wrapped, loggers, depth - 1, reading | {key})
+        names = _names(wrapped, loggers, depth - 1, reading | {key}, premises)
         if names is None:
             return None
         found |= names
     return frozenset(found)
+
+
+def _named(logger: Logger, premises: set[str]) -> Optional[frozenset[str]]:
+    """A naming maker's names: its constant, or its ``__name__`` expression read per module name."""
+    named = logger.name
+    assert named is not None
+    if isinstance(named, E.Constant) and isinstance(named.value, str):
+        return frozenset((named.value,))
+    if not _reads_module_name(named):
+        return None
+    found: set[str] = set()
+    for candidate in (import_name(logger.key.span.module), *_MODULE_NAMES):
+        value = evaluate(_with_module_name(named, candidate), Env()).value
+        if not isinstance(value, str):
+            return None  # read to no str (a concatenation Point declines, another name): unknown
+        found.add(value)
+    premises.add(PREMISE_MODULE_NAME)
+    return frozenset(found)
+
+
+def import_name(module: Module) -> str:
+    """The name a corpus file is imported by: ``pandajedi/jediorder/JobGenerator.py`` is
+    ``pandajedi.jediorder.JobGenerator``, a package's ``__init__.py`` the package."""
+    path = module.path[: -len(".py")] if module.path.endswith(".py") else module.path
+    return path[: -len("/__init__")].replace("/", ".") if path.endswith("/__init__") else path.replace("/", ".")
+
+
+def _reads_module_name(x: object) -> bool:
+    if isinstance(x, E.Name):
+        return x.id == "__name__" and not x.bindings
+    return any(_reads_module_name(one) for one in _children(x))
+
+
+def _with_module_name(x: E.Expr, name: str) -> E.Expr:
+    """*x* with every unbound ``__name__`` read as the constant *name* (a reader-built Expr, for Point)."""
+    if isinstance(x, E.Name):
+        return E.Constant(name, "str", x.span) if x.id == "__name__" and not x.bindings else x
+    changes: dict[str, Any] = {}
+    for field_name in getattr(x, "__slots__", ()):
+        value = getattr(x, field_name)
+        if isinstance(value, tuple):
+            changes[field_name] = tuple(_swap(one, name) for one in value)
+        elif isinstance(value, (*E.NODES, E.Keyword)):
+            changes[field_name] = _swap(value, name)
+    held: Any = x
+    return replace(held, **changes) if changes else x
+
+
+def _swap(value: object, name: str) -> object:
+    if isinstance(value, E.Keyword):
+        return E.Keyword(value.arg, _with_module_name(value.value, name))
+    return _with_module_name(value, name) if isinstance(value, E.NODES) else value  # type: ignore[arg-type]
+
+
+def _children(x: object) -> list[object]:
+    found: list[object] = []
+    for field_name in getattr(x, "__slots__", ()):
+        value = getattr(x, field_name)
+        for one in value if isinstance(value, tuple) else (value,):
+            if isinstance(one, E.Keyword):
+                found.append(one.value)
+            elif isinstance(one, E.NODES):
+                found.append(one)
+    return found
 
 
 def by_key(loggers: Iterable[Logger]) -> dict[SiteKey, Logger]:
