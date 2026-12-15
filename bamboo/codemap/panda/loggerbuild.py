@@ -23,6 +23,7 @@ import ast
 from dataclasses import dataclass, field
 from typing import Callable, Collection, Iterable, Optional, Sequence
 
+from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, evaluate
@@ -54,11 +55,15 @@ class Reached:
     #: The stop function's own parameters the value is, by their place (a print's logger handed in: PrintSite's
     #: ``{parameter: i}``); empty without a stop.
     handed: list[int] = field(default_factory=list)
+    #: Whether some path read a module global (its module bindings or another store's value): the answer is then
+    #: complete only for the stores the module-stores census sees -- the record premise module-stores-seen (R532 3).
+    through_global: bool = False
 
     def add(self, other: Reached) -> None:
         self.makers.extend(one for one in other.makers if one not in self.makers)
         self.reasons.extend(one for one in other.reasons if one not in self.reasons)
         self.handed.extend(one for one in other.handed if one not in self.handed)
+        self.through_global = self.through_global or other.through_global
 
     def stop(self, reason: str) -> Reached:
         if reason not in self.reasons:
@@ -173,7 +178,7 @@ class WrapsWalk:
         return reached
 
     def _name(self, x: E.Name, span: Span, depth: int, seen: frozenset) -> Reached:
-        reached = Reached()
+        reached = Reached(through_global=not x.bindings)  # a module global: its bindings and the census's stores
         bindings = list(x.bindings) or self._module_bindings(span.module, x.id)
         stored = self._global_stores.get((span.module.path, x.id), []) if not x.bindings else []
         if not bindings and not stored:
@@ -407,6 +412,7 @@ class LoggerBuilder:
         self.flow, self.sites, self.walk = flow, sites, walk
         self.loaded_elsewhere = frozenset(loaded_elsewhere)
         self.suffix_hits, self.profile_on = tuple(suffix_hits), profile_on
+        self._through_global: set[SiteKey] = set()  # the Logger sites whose wraps were read through a module global
         self._bodies: dict[DefKey, object] = {}
         self._own_suffix: dict[SiteKey, tuple[frozenset, Optional[str]]] = {}
         self.carried: Optional[tuple[tuple, ...]] = ()
@@ -543,7 +549,7 @@ class LoggerBuilder:
             return self._tagged(site, call, through)
         assert facts.logger is not None
         handed = self._argument(call, facts.logger, "log" if kind == "LogWrapper" else "logger")
-        wraps, why = self._wraps(handed)
+        wraps, why = self._wraps(handed, site)
         unread = (through, *((("wraps", why),) if why else ()))
         if kind == "LogWrapper":
             parts = self._wrapper_mark(site, self._argument(call, 1, "prefix"))
@@ -565,10 +571,12 @@ class LoggerBuilder:
             return call.args[position]
         return next((one.value for one in call.keywords if one.arg == keyword), None)
 
-    def _wraps(self, handed: Optional[E.Expr]) -> tuple[tuple[SiteKey, ...], Optional[str]]:
+    def _wraps(self, handed: Optional[E.Expr], site: SiteKey) -> tuple[tuple[SiteKey, ...], Optional[str]]:
         if handed is None or handed.span is None:  # type: ignore[union-attr]
             return (), OUTSIDE
         reached = self.walk.of(handed.span)  # type: ignore[union-attr]
+        if reached.through_global:
+            self._through_global.add(site)
         return tuple(reached.makers), (reached.reasons[0] if reached.reasons else None)
 
     def _wrapper_mark(self, site: SiteKey, given: Optional[E.Expr]) -> tuple:
@@ -620,6 +628,8 @@ class LoggerBuilder:
             unread = (through, ("prefix", "maker body not read"), ("wraps", OUTSIDE))
             return L.Logger(site, "create_tagged_logger", None, None, (), unread), None
         reached = self.walk.of(body.logger)
+        if reached.through_global:
+            self._through_global.add(site)
         wraps, why = tuple(reached.makers), (reached.reasons[0] if reached.reasons else None)
         unread = (through, *((("wraps", why),) if why else ()))
         comment = self._text(self._argument(call, 0, "comment"))
@@ -737,7 +747,8 @@ class LoggerBuilder:
             prefix = _template((*self._wrapped(logger, found, own, reading | {key}), *own[key]))
         suffix, why = self._suffix_field(key, found)
         unread = (*logger.unread, *((("suffix", why),) if why else ()))
-        return L.Logger(logger.key, logger.kind, logger.name, prefix, logger.wraps, unread, suffix)
+        premises = (census.MODULE_STORES_SEEN,) if key in self._through_global else ()
+        return L.Logger(logger.key, logger.kind, logger.name, prefix, logger.wraps, unread, suffix, premises)
 
     def _wrapped(self, logger: L.Logger, found: dict[SiteKey, L.Logger], own: dict[SiteKey, tuple],
                  reading: frozenset) -> tuple:  # fmt: skip

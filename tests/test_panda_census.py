@@ -1,9 +1,11 @@
-"""panda.censusbuild: the stamp's five censuses of a build (M1 step 4a; the auditor's R530 / R532 / R533 / R534) --
-each written with its forms and boundary, hits ``[]`` where none, the verdicts holds / broken / assumed -- and the
-strict xfail holding step 5's ``module-stores-seen`` (R532 3)."""
+"""panda.censusbuild: the stamp's censuses of a build (M1 step 4a; the auditor's R530 / R532 / R533 / R534) --
+each written with its forms and boundary, hits ``[]`` where none, the verdicts holds / broken / assumed --, the
+record premise ``module-stores-seen`` (step 5a, R532 3) and the table facts, a pin breaking one refused (R570 2,
+R575)."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -26,7 +28,7 @@ def _span(line: int) -> Span:
 
 def _stamped(**given) -> MapFragment:  # type: ignore[no-untyped-def]
     inputs = {"profile_turns": (), "suffix_hits": (), "suffix_makers_read": True, "corpus_loads": (),
-              "past_loads": (), "wsgi": (), "module_stores": (), "writers": (), **given}  # fmt: skip
+              "past_loads": (), "wsgi": (), "module_stores": (), "writers": (), "table_hits": (), **given}  # fmt: skip
     stamps = CB.stamps(**inputs)
     assert [one.name for one in stamps] == list(C.NAMES)
     return MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[C.census_json(one) for one in stamps])
@@ -89,10 +91,9 @@ def test_unread_writers_are_counted_by_form_with_no_premise():
     assert held.premises == ()
 
 
-@pytest.mark.xfail(strict=True, reason="step 5: module-stores-seen on the PrintSite record (11.1 field; R532 3)")
 def test_a_print_through_a_module_global_names_the_module_stores_premise(tmp_path: Path):
-    """The lock on R532 3: a print whose Logger is read through a module global is complete only for the stores the
-    module-stores census sees, so its record carries ``module-stores-seen``.  Step 5 adds it; this then passes."""
+    """R532 3 (the strict xfail of step 4a, now passing): a print whose Logger is read through a module global is
+    complete only for the stores the module-stores census sees, so its record carries ``module-stores-seen``."""
     from tests.test_panda_rebound import _M, _build, _line
 
     _stores, _loggers, found, _unread = _build(tmp_path / "pkg", {"m.py": _M})
@@ -105,4 +106,147 @@ def test_a_premise_key_has_one_text_in_the_stamp_and_in_names():
     from bamboo.codemap.panda import loggers as L
 
     shared = set(L.PREMISE_TEXTS) & set(C.PREMISE_TEXTS)
-    assert shared == {C.MODULE_NAME} and all(L.PREMISE_TEXTS[one] == C.PREMISE_TEXTS[one] for one in shared)
+    wrappers = {f"{kind}:{fact}" for kind in C.TABLE_WRAPPERS for fact in ("wrapped-name", "none-prints-nothing")}
+    assert shared == {C.MODULE_NAME} | wrappers and set(L.PREMISE_TEXTS) == shared  # Names' keys are all the stamp's
+    assert all(L.PREMISE_TEXTS[one] == C.PREMISE_TEXTS[one] for one in shared)
+
+
+def test_a_local_binding_carries_no_premise_and_its_logger_does(tmp_path: Path):
+    """5a-1: a print through a local LogWrapper made from a module global -- the record reads a local (no premise), the
+    LogWrapper's wraps were read through the global (module-stores-seen); a direct print on the global has it."""
+    from tests.test_panda_rebound import _build
+
+    source = """\
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_logger = PandaLogger().getLogger("x")
+
+
+def run():
+    tmp_log = LogWrapper(_logger, "run")
+    tmp_log.info("through a local")
+    _logger.info("through the global")
+"""
+    _stores, loggers, found, _unread = _build(tmp_path / "pkg", {"m.py": source})
+    line = {text: i for i, one in enumerate(source.splitlines(), start=1) for text in ('"through a local"',
+            '"through the global"') if text in one}  # fmt: skip
+    local = [one for one in found if one.key.site.span.line == line['"through a local"']]
+    direct = [one for one in found if one.key.site.span.line == line['"through the global"']]
+    assert local and all(one.premises == () for one in local)
+    assert direct and all(one.premises == (C.MODULE_STORES_SEEN,) for one in direct)
+    (wrapper,) = [one for one in loggers if one.kind == "LogWrapper"]
+    (maker,) = [one for one in loggers if one.kind == "getLogger"]
+    assert wrapper.premises == (C.MODULE_STORES_SEEN,) and maker.premises == ()
+
+
+def test_the_premises_round_trip_and_an_unknown_key_is_refused(tmp_path: Path):
+    from bamboo.codemap.core import prints as P
+    from bamboo.codemap.panda import loggers as L
+    from tests.test_panda_rebound import _M, _build
+
+    _stores, loggers, found, _unread = _build(tmp_path / "pkg", {"m.py": _M})
+    for one in found:
+        assert P.print_site_from_json(json.loads(json.dumps(P.print_site_json(one)))) == one
+    for one in loggers:
+        assert L.logger_from_json(json.loads(json.dumps(L.logger_json(one)))) == one
+    with pytest.raises(ValueError):
+        P.PrintSite(found[0].key, found[0].scope, found[0].level, found[0].template, ("a premise not known",))
+    written = P.print_site_json(found[0])
+    assert ("premises" in written) == bool(found[0].premises)  # written only where some
+    # an element that is no str is refused as a ValueError too, hashable or not (R575 3)
+    for bad in ([C.MODULE_STORES_SEEN], {"key": C.MODULE_STORES_SEEN}, 1):
+        with pytest.raises(ValueError):
+            P.print_site_from_json({**written, "premises": [bad]})
+        with pytest.raises(ValueError):
+            L.logger_from_json({**L.logger_json(loggers[0]), "premises": [bad]})
+
+
+_SOURCES = {"PandaLogger.py": "class PandaLogger: pass\n", "LogWrapper.py": "class LogWrapper: pass\n",
+            "logger_utils.py": "def make_logger(): pass\n"}
+
+
+def _blob(text: str) -> str:
+    import hashlib
+
+    data = text.encode()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _pandacommon(root: Path, **changed) -> Path:  # type: ignore[no-untyped-def]
+    """A planted pandacommon package with the three fact sources: each its planted text unless *changed* gives another
+    for a file name (or None: the file left out)."""
+    held = root / "pandacommon" / "pandalogger"
+    held.mkdir(parents=True)
+    for name, text in _SOURCES.items():
+        given = changed.get(name.replace(".", "_"), text)
+        if given is not None:
+            (held / name).write_text(given)
+    return root / "pandacommon"
+
+
+def test_the_table_facts_hold_on_their_own_files_and_break_on_another(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """R570 2: the facts are checked against the blobs they were read from (planted here as the sources' blobs): the
+    same files hold every fact; a changed LogWrapper.py breaks LogWrapper's and make_logger's facts, not PandaLogger's
+    rule; a missing PandaLogger.py breaks the rule; with no package read the census does not run (its name left out:
+    every fact unknown)."""
+    from bamboo.codemap.panda import corpora
+
+    monkeypatch.setattr(CB, "FACT_SOURCES", {f"pandacommon/pandalogger/{name}": _blob(text)
+                                             for name, text in _SOURCES.items()})  # fmt: skip
+    corpus = corpora.PANDA_CORPORA["pandacommon"]
+    same = CB.table_fact_hits(_pandacommon(tmp_path / "same"), corpus)
+    assert same == []
+    assert C.premise_of(_stamped(table_hits=same), C.PANDALOGGER_FILE_RULE) == C.HOLDS
+    changed = CB.table_fact_hits(_pandacommon(tmp_path / "changed", LogWrapper_py="class Other: pass\n"), corpus)
+    assert changed is not None
+    assert [(one[0].path, one[2]) for one in changed] == [("pandacommon/pandalogger/LogWrapper.py", "blob differs")]
+    held = _stamped(table_hits=changed)
+    assert C.premise_of(held, "LogWrapper:wrapped-name") == C.BROKEN
+    assert C.premise_of(held, "make_logger:none-prints-nothing") == C.BROKEN
+    assert C.premise_of(held, C.PANDALOGGER_FILE_RULE) == C.HOLDS
+    gone = CB.table_fact_hits(_pandacommon(tmp_path / "gone", PandaLogger_py=None), corpus)
+    assert gone is not None
+    assert [one[2] for one in gone] == ["file missing"]
+    assert C.premise_of(_stamped(table_hits=gone), C.PANDALOGGER_FILE_RULE) == C.BROKEN
+    nothing = CB.table_fact_hits(None, corpus)
+    assert nothing is None
+    stamped = CB.stamps((), (), True, (), (), (), (), (), nothing)
+    assert [one.name for one in stamped] == [name for name in C.NAMES if name != C.TABLE_FACTS]
+    held = MapFragment(map_id="panda", derived_from="source-root:/pin",
+                       censuses=[C.census_json(one) for one in stamped])  # fmt: skip
+    assert C.census_of(held, C.TABLE_FACTS) is None and C.premise_of(held, "LogWrapper:wrapped-name") is None
+    # R575 (A): a hit of either form refuses the pin; none, or a census that did not run, passes
+    for hits in (changed, gone):
+        with pytest.raises(CB.TableFactsBroken, match=hits[0][0].path):
+            CB.refuse_broken_facts(hits)
+    CB.refuse_broken_facts(same)
+    CB.refuse_broken_facts(nothing)
+
+
+def test_a_build_refuses_a_pin_whose_pandacommon_breaks_a_table_fact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """R575 (A): prepare runs the table facts' census and refuses the pin on a hit -- before the build, so no dump holds
+    a record built on a broken fact; the same files pass."""
+    from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
+    from tests.codemap_roots import write_pin_pyproject
+
+    monkeypatch.setattr(CB, "FACT_SOURCES", {f"pandacommon/pandalogger/{name}": _blob(text)
+                                             for name, text in _SOURCES.items()})  # fmt: skip
+    for name, changed in (("same", {}), ("changed", {"logger_utils_py": "def make_logger(x): pass\n"}),
+                          ("gone", {"LogWrapper_py": None})):  # fmt: skip
+        root = tmp_path / name
+        _pandacommon(root, **changed)
+        (root / "pandaserver").mkdir()
+        (root / "pandaserver" / "__init__.py").write_text("")
+        write_pin_pyproject(root)
+        if not changed:
+            PandaCodeMapPlugin().prepare(root)
+            continue
+        with pytest.raises(CB.TableFactsBroken, match="logger_utils.py: blob differs|LogWrapper.py: file missing"):
+            PandaCodeMapPlugin().prepare(root)
+
+
+def test_the_recorded_blobs_are_git_s_hash_of_a_file():
+    """The recorded blobs are 40 hex digits, and the hash the census computes is git's blob hash."""
+    assert all(len(one) == 40 and set(one) <= set("0123456789abcdef") for one in CB.FACT_SOURCES.values())
+    assert _blob("") == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"  # git's empty blob

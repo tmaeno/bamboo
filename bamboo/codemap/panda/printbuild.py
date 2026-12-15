@@ -30,6 +30,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Iterator, Mapping, Optional, Sequence, Union
 
+from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import prints as P
 from bamboo.codemap.core.flowview import FlowView, ViewError
@@ -98,13 +99,15 @@ class PrintBuilder:
                 if not templates:
                     self._note("site: every message raises in Python")
                     continue
-                for logger in self._loggers(read.receiver, scope):
+                loggers, through_global = self._loggers(read.receiver, scope)
+                premises = (census.MODULE_STORES_SEEN,) if through_global else ()
+                for logger in loggers:
                     if not self._prints(read, logger):
                         continue
                     records = [held for template in templates for held in self._held(template, logger, read.method)]
                     for place, held in enumerate(records):
                         key = P.PrintKey(site.site, logger, place)
-                        found.append(P.PrintSite(key, scope, read.level, held))  # type: ignore[arg-type]
+                        found.append(P.PrintSite(key, scope, read.level, held, premises))  # type: ignore[arg-type]
         return found
 
     def _held(self, template: E.Template, logger: Logger, method: str) -> list[E.Template]:
@@ -172,17 +175,17 @@ class PrintBuilder:
             return False
         return True
 
-    def _loggers(self, receiver: Optional[E.Expr], scope: object) -> list[Logger]:
+    def _loggers(self, receiver: Optional[E.Expr], scope: object) -> tuple[list[Logger], bool]:
         """The loggers a call prints through: each maker reached, each own parameter, and ``unknown`` (None) where
-        the walk was not complete or reached none."""
+        the walk was not complete or reached none; and whether the walk read a module global (module-stores-seen)."""
         if receiver is None or receiver.span is None:  # type: ignore[union-attr]
-            return [None]
+            return [None], False
         own = scope if isinstance(scope, DefKey) else None
         reached = self.walk.of(receiver.span, stop=own)  # type: ignore[union-attr]
         found: list[Logger] = [*reached.makers, *reached.handed]
         if reached.reasons or not found:
             found.append(None)
-        return found
+        return found, reached.through_global
 
     # --- the message (D6) ---
 

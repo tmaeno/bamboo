@@ -29,6 +29,7 @@ import string
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol, Sequence, Union
 
+from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core.keys import Scope, SiteKey, Span
@@ -383,10 +384,16 @@ class PrintSite:
     scope: Scope
     level: str
     template: E.Template
+    #: The record premises its reading rests on (core.census keys; M1 step 5a): module-stores-seen where its logger was
+    #: read through a module global.  Written only where some.
+    premises: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.level not in LEVELS:
             raise ValueError(f"not a print level: {self.level!r}")
+        if not all(isinstance(one, str) for one in self.premises) or not set(self.premises) <= set(
+                census.PREMISE_KEYS) or len(set(self.premises)) != len(self.premises):  # fmt: skip
+            raise ValueError(f"a PrintSite's premises are census premise keys, each once: {self.premises!r}")
         if self.key.template < 0:
             raise ValueError("a template's place is from 0")
 
@@ -554,13 +561,18 @@ def print_site_json(site: PrintSite) -> dict[str, Any]:
         "level": site.level,
         "template": E.to_json(site.template),
         "logger": logger,
+        **({"premises": list(site.premises)} if site.premises else {}),
     }
 
 
 def print_site_from_json(value: Any) -> PrintSite:
     """The PrintSite *value* writes (the inverse of :func:`print_site_json`); raises ValueError on another form."""
-    if not isinstance(value, dict) or set(value) != {"key", "site", "scope", "level", "template", "logger"}:
+    fields = {"key", "site", "scope", "level", "template", "logger"}
+    if not isinstance(value, dict) or not fields <= set(value) <= fields | {"premises"}:
         raise ValueError("not a PrintSite's fields")
+    premises = value.get("premises", [])
+    if not isinstance(premises, list) or not premises and "premises" in value:
+        raise ValueError("a PrintSite's premises are a list, written only where some")
     key = value["key"]
     if not isinstance(key, dict) or set(key) != {"site", "logger", "template"} or key["site"] != value["site"]:
         raise ValueError("a PrintSite's key names its site")
@@ -584,4 +596,5 @@ def print_site_from_json(value: Any) -> PrintSite:
     scope = K.from_json(value["scope"], "Scope")
     if not isinstance(value["level"], str):
         raise ValueError("a PrintSite's level is a string")
-    return PrintSite(PrintKey(site, logger, key["template"]), scope, value["level"], template)  # type: ignore[arg-type]
+    return PrintSite(PrintKey(site, logger, key["template"]), scope, value["level"], template,  # type: ignore[arg-type]
+                     tuple(premises))  # fmt: skip

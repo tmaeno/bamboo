@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
+from bamboo.codemap.core.models import DistributionStamp
+
 #: The deployment premises, by key (closed), each with its one text -- rendered at read time.
 SQLPLUS_DB_IS_SERVICE_DB = "sqlplus-db-is-service-db"
 PREMISE_TEXTS: dict[str, str] = {
@@ -28,8 +30,15 @@ STATES = (LISTED_NONEMPTY, LISTED_EMPTY, NOT_LISTED)
 
 @dataclass(frozen=True)
 class DeployRow:
-    """One (file, group) of the table: its *state*, the machines *listing* it and those holding it *nonempty*, the
-    *newest_lag_s* (null exactly where not listed), and the *date_taken*."""
+    """One (file, group) of the table, read off ONE answer: the group's latest successful log-API list answer that
+    asked the file's name, asked at *date_taken* (the harness's definition, its 9705add9 via the querier's 18fbd010;
+    spec 11.1 v0.44.9).  *listing*: the group's machines in that answer whose part is done and not truncated and that
+    list the file under its exact name (a machine listing only rotated, dated copies is not counted); *nonempty*: of
+    those, the ones whose listed entry has size > 0.  The group's machines are those the log API named in that answer
+    (9 in each group in every answer 2026-10-14 .. 12-04).  The row does not carry how many machines were usable, so
+    where one did not answer, not-listed is weaker.  *newest_lag_s*: *date_taken* minus the newest mtime of the file
+    among the listing machines, in seconds (null exactly where not listed; negative where written after the ask).
+    The *state* agrees with the counts."""
 
     file: str
     group: str
@@ -73,8 +82,8 @@ class Dialect:
 @dataclass(frozen=True)
 class DeploymentStamp:
     """The table as the stamp copies it: its *path* (the file's name alone: a path under a home directory names a
-    person, and the *sha256* pins the input), *taken_by* (a role), *answers* ({from, to, count} of the log API's list
-    answers), the *source_kind*, the *rows* and the *dialect*."""
+    person, and the *sha256* pins the input), *taken_by* (a role), *answers* ({from, to, count}: the log API's list
+    answers read to pick each row's latest), the *source_kind*, the *rows* and the *dialect*."""
 
     path: str
     sha256: str
@@ -142,10 +151,8 @@ def dialect_of(fragment: Any) -> Optional[Dialect]:
     return None if stamp is None else stamp.dialect
 
 
-def distribution_of(fragment: Any, distribution: str) -> Optional[Any]:
+def distribution_of(fragment: Any, distribution: str) -> Optional[DistributionStamp]:
     """The stamp's entry for *distribution* (panda-database's commit with its basis, panda-common's content-matched
     range with its basis); None where the stamp names none."""
-    for one in getattr(fragment, "distributions", None) or ():
-        if one.distribution == distribution:
-            return one
-    return None
+    held: list[DistributionStamp] = getattr(fragment, "distributions", None) or []
+    return next((one for one in held if one.distribution == distribution), None)

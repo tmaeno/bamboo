@@ -329,6 +329,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._database_stamp = deployfacts.database_stamp(None, None)
         self._common_clone: Optional[Path] = None
         self._deployment: Optional[deploy.Deployment] = None
+        # the table-facts census (M1 step 5a), run by prepare: None where no pandacommon is read
+        self._table_hits: Optional[list[censusbuild.Hit]] = None
 
     @property
     def map_id(self) -> str:
@@ -378,6 +380,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         )
         if disagreements:
             raise ValueError(f"the corpus's distribution table disagrees with the corpus: {'; '.join(disagreements)}")
+        # The pandacommon files the table facts were read from, against the pin's (R570 2): a pin whose files differ
+        # or lack one is refused here, before the build (R575 (A)).
+        self._table_hits = censusbuild.table_fact_hits(self._roots.get("pandacommon"),
+                                                       corpora.PANDA_CORPORA["pandacommon"])  # fmt: skip
+        censusbuild.refuse_broken_facts(self._table_hits)
         self._version = self._resolve_version(source_root)
         self._modules, self._skipped_tests = self._parse_modules(self._roots)
         logger.info(
@@ -746,10 +753,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: %d unread writer(s); %s", len(made_unread),
                         unreadbuild.counts(made_unread))  # fmt: skip
             # The stamp's censuses (spec 1.5 / 11.1, M1 step 4a): the five this stage ran, with the verdicts of the
-            # premises resting on them -- already applied to the records above, recorded for the reader to name.
+            # premises resting on them -- already applied to the records above, recorded for the reader to name; the
+            # table facts' census ran at prepare, which refuses a pin that breaks one.
             fragment.censuses = [core_census.census_json(one) for one in censusbuild.stamps(
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
-                module_stores, made_unread)]  # fmt: skip
+                module_stores, made_unread, self._table_hits)]  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

@@ -185,7 +185,7 @@ UNREAD: dict[str, tuple[str, ...]] = {
 SUFFIX_MAYBE = ("seeMem not constant", "memory profiling may be on", "wraps a stand-in")
 SUFFIX_NOT_ONE = "not one form"
 _FIELDS = {"key", "kind", "name", "prefix", "wraps", "unread"}
-_OPTIONAL = {"suffix"}
+_OPTIONAL = {"suffix", "premises"}
 
 #: LogWrapper's memory figure, written after the message where its seeMem is true (panda-common 41295a0 and
 #: d02ea2d: ``msg += self.getMemoryUsage()``, ``" (mem usage {0} MB)".format(ru_maxrss // 1024)``) -- a table fact,
@@ -221,6 +221,9 @@ class Logger:
     wraps: tuple[SiteKey, ...] = ()
     unread: tuple[tuple[str, str], ...] = ()
     suffix: Optional[E.Template] = NO_SUFFIX
+    #: The record premises its reading rests on (core.census keys; M1 step 5a): module-stores-seen where its wraps were
+    #: read through a module global.  Written only where some.
+    premises: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -240,6 +243,9 @@ class Logger:
             raise ValueError("a suffix written on some runs only holds what is written")
         if len(set(self.wraps)) != len(self.wraps):
             raise ValueError("a Logger wraps each logger once")
+        if not all(isinstance(one, str) for one in self.premises) or not set(self.premises) <= set(
+                census.PREMISE_KEYS) or len(set(self.premises)) != len(self.premises):  # fmt: skip
+            raise ValueError(f"a Logger's premises are census premise keys, each once: {self.premises!r}")
         object.__setattr__(self, "unread", tuple(sorted(said.items())))  # one order, so equal records compare equal
 
     def why(self, field: str) -> Optional[str]:
@@ -268,6 +274,7 @@ def logger_json(logger: Logger) -> dict[str, Any]:
         "unread": dict(logger.unread),
         **({} if logger.suffix is not None and not logger.suffix.parts else
            {"suffix": None if logger.suffix is None else E.to_json(logger.suffix)}),
+        **({"premises": list(logger.premises)} if logger.premises else {}),
     }
 
 
@@ -298,7 +305,10 @@ def logger_from_json(value: Any) -> Logger:
         if read is not None and (not isinstance(read, E.Template) or not read.parts):
             raise ValueError("a Logger's suffix is a Template with parts, written only where it has them, or null")
         suffix = read
-    return Logger(key, value["kind"], name, prefix, tuple(wraps), tuple(unread.items()), suffix)
+    premises = value.get("premises", [])
+    if not isinstance(premises, list) or not premises and "premises" in value:
+        raise ValueError("a Logger's premises are a list, written only where some")
+    return Logger(key, value["kind"], name, prefix, tuple(wraps), tuple(unread.items()), suffix, tuple(premises))
 
 
 #: How many wrappers deep :func:`logger_names` reads a chain (today's ``_WRAP_DEPTH``); past it, unknown.
@@ -307,13 +317,11 @@ NAMES_DEPTH = 3
 #: The premises a name set may rest on, as closed record keys (the reader renders them; :data:`PREMISE_TEXTS`):
 #: a ``__name__`` maker's (R496 / R497), and each table wrapper's two facts the union uses.
 PREMISE_MODULE_NAME = census.MODULE_NAME
-_TABLE_WRAPPERS = ("LogWrapper", "make_logger")
+_TABLE_WRAPPERS = census.TABLE_WRAPPERS
 PREMISE_TEXTS: dict[str, str] = {
     PREMISE_MODULE_NAME: census.PREMISE_TEXTS[census.MODULE_NAME],  # one text per key: the stamp's (R543)
-    **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
-       for kind in _TABLE_WRAPPERS},
-    **{f"{kind}:none-prints-nothing": f"panda-common's {kind}: handed None as its logger, it prints nothing"
-       for kind in _TABLE_WRAPPERS},
+    **{key: census.PREMISE_TEXTS[key] for kind in _TABLE_WRAPPERS
+       for key in (f"{kind}:wrapped-name", f"{kind}:none-prints-nothing")},  # one text per key: the stamp's
 }  # fmt: skip
 PREMISE_KEYS = tuple(PREMISE_TEXTS)
 _MODULE_NAMES = ("__main__", "__mp_main__")

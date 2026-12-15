@@ -42,20 +42,27 @@ SUFFIX_MAKERS = "suffix-makers"
 CHOSEN_NAME_LOADS = "chosen-name-loads"
 MODULE_STORES = "module-stores"
 UNREAD_WRITERS = "unread-writers"
-NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS)
+TABLE_FACTS = "table-facts"
+NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS)
 
 #: Which files a census reads.
 OVER_CORPUS_AND_PAST = "corpus and walked past"
 OVER_CORPUS = "corpus"
+OVER_PAST = "walked past"
 OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_AND_PAST,
         CHOSEN_NAME_LOADS: OVER_CORPUS_AND_PAST, MODULE_STORES: OVER_CORPUS_AND_PAST,
-        UNREAD_WRITERS: OVER_CORPUS}  # fmt: skip
+        UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST}  # fmt: skip
 
 #: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
 #: panda.loggers takes its key and its text from here (core cannot import panda; R543).
 MEMORY_PROFILING_OFF = "memory-profiling-off"
 SUFFIX_MAKERS_READ = "suffix-makers-read"
 MODULE_NAME = "module-name"
+MODULE_STORES_SEEN = "module-stores-seen"
+PANDALOGGER_FILE_RULE = "pandalogger-file-rule"
+#: The table makers' facts a name set rests on (the wrapper's lines carry the wrapped logger's name; handed None it
+#: prints nothing), by the maker: checked premises since step 5a (R570 2).
+TABLE_WRAPPERS = ("LogWrapper", "make_logger")
 PREMISE_TEXTS: dict[str, str] = {
     MEMORY_PROFILING_OFF: "no code the services run turns make_logger's memory profiling on (P)",
     SUFFIX_MAKERS_READ: "every LogWrapper writing the memory suffix is made in code the map reads ((b))",
@@ -66,11 +73,20 @@ PREMISE_TEXTS: dict[str, str] = {
         "spec_from_file_location / module_from_spec, SourceFileLoader / SourcelessFileLoader / load_source); the "
         "WSGI scripts mod_wsgi loads under a name of its own are named apart"
     ),
-}
+    MODULE_STORES_SEEN: "every store rebinding a module global read here is one the module-stores census sees (a "
+                        "record read through a module global; R532 3)",
+    PANDALOGGER_FILE_RULE: "pandacommon's PandaLogger.getLogger(name) writes <logdir>/panda-<name>.log (read from "
+                           "PandaLogger.py; holds while the pin's file is that one)",
+    **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
+       for kind in TABLE_WRAPPERS},
+    **{f"{kind}:none-prints-nothing": f"panda-common's {kind}: handed None as its logger, it prints nothing"
+       for kind in TABLE_WRAPPERS},
+}  # fmt: skip
 PREMISE_KEYS = tuple(PREMISE_TEXTS)
 #: The census each premise rests on.
 RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFFIX_MAKERS,
-            MODULE_NAME: CHOSEN_NAME_LOADS}  # fmt: skip
+            MODULE_NAME: CHOSEN_NAME_LOADS, MODULE_STORES_SEEN: MODULE_STORES,
+            **{key: TABLE_FACTS for key in PREMISE_TEXTS if key == PANDALOGGER_FILE_RULE or ":" in key}}  # fmt: skip
 
 HOLDS, BROKEN, ASSUMED = "holds", "broken", "assumed"
 VERDICTS = (HOLDS, BROKEN, ASSUMED)
@@ -93,6 +109,9 @@ BOUNDARY_TEXTS: dict[str, str] = {
     "runtime-writes": "what the runtime writes for corpus code (handleError, warnings; step 5's runtime form)",
     "library-path-writes": "code outside the corpus writing to a path the corpus hands it (a library, a subprocess, "
                            "a shell)",
+    "runtime-configuration": "behaviour set at run time by configuration the pin does not hold (a log directory, "
+                             "handlers configured outside the code)",
+    "library-dependencies": "code a compared library file calls in other library files, not compared",
 }  # fmt: skip
 _EVERY = ("outside-the-pin", "test-modules")
 BOUNDARIES: dict[str, tuple[str, ...]] = {
@@ -102,6 +121,7 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     MODULE_STORES: ("unbound-module-objects", "computed-names", "exec-eval", *_EVERY),
     UNREAD_WRITERS: ("untyped-receivers", "stream-aliases", "stream-rebinding", "runtime-writes",
                      "library-path-writes", "computed-names", "exec-eval", *_EVERY),
+    TABLE_FACTS: ("runtime-configuration", "library-dependencies"),
 }
 
 
