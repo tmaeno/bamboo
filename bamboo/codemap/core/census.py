@@ -84,11 +84,15 @@ BOUNDARY_TEXTS: dict[str, str] = {
     "exec-eval": "code run by exec or eval",
     "outside-the-pin": "code outside the pin's files",
     "test-modules": "test modules, which the corpus leaves out",
-    "untyped-receivers": "a receiver mypy does not name as a logger class, read by the writing names alone",
+    "untyped-receivers": "a receiver mypy does not name as a logger, a Path, a TarFile or a ZipFile class, read by "
+                         "the unambiguous names alone (a Logger's writing names; a Path's rename / replace / open and "
+                         "a TarFile's or ZipFile's extract only on a receiver typed so)",
     "stream-aliases": "a stream reached through another name: an alias, a parameter or an attribute holding it "
                       "(err = sys.stderr; out: TextIO)",
     "stream-rebinding": "a store to sys.stdout / sys.stderr or os.dup2 onto fd 1 / 2 (step 5's stream census)",
     "runtime-writes": "what the runtime writes for corpus code (handleError, warnings; step 5's runtime form)",
+    "library-path-writes": "code outside the corpus writing to a path the corpus hands it (a library, a subprocess, "
+                           "a shell)",
 }  # fmt: skip
 _EVERY = ("outside-the-pin", "test-modules")
 BOUNDARIES: dict[str, tuple[str, ...]] = {
@@ -96,8 +100,8 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     SUFFIX_MAKERS: ("computed-names", "exec-eval", *_EVERY),
     CHOSEN_NAME_LOADS: ("computed-names", "exec-eval", *_EVERY),
     MODULE_STORES: ("unbound-module-objects", "computed-names", "exec-eval", *_EVERY),
-    UNREAD_WRITERS: ("untyped-receivers", "stream-aliases", "stream-rebinding", "runtime-writes", "computed-names",
-                     "exec-eval", *_EVERY),
+    UNREAD_WRITERS: ("untyped-receivers", "stream-aliases", "stream-rebinding", "runtime-writes",
+                     "library-path-writes", "computed-names", "exec-eval", *_EVERY),
 }
 
 

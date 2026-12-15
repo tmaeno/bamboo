@@ -24,7 +24,16 @@ PACKAGE = "pkg"
 
 _SOURCE = """\
 import builtins
+import dbm
+import fileinput
+import gzip
+import io
 import logging
+import shelve
+import sqlite3
+import tarfile
+import urllib.request
+import webbrowser
 import os
 import pprint
 import shutil
@@ -144,6 +153,42 @@ def reflected(path: str, name: str, level: str):
     getattr(_logger, level)("by a computed level")
     getattr(_std, "addFilter")(None)
     exec("sys.stderr.write('in exec')")
+
+
+def stdlib_writes(path: str, where: Path, tar: tarfile.TarFile, zf: zipfile.ZipFile, flag: str, text: str, src, dst):
+    os.renames(path, "/tmp/renamed")
+    os.truncate(path, 0)
+    os.mkfifo(path)
+    os.mknod(path)
+    shutil.copytree(path, "/tmp/tree")
+    shutil.make_archive("/tmp/arch", "gztar")
+    shutil.unpack_archive(path, "/tmp/unpacked")
+    shutil.unpack_archive(path)
+    sqlite3.connect(path)
+    shelve.open(path)
+    shelve.open(path, "r")
+    dbm.open(path, flag)
+    dbm.open(path)
+    urllib.request.urlretrieve("http://x", path)
+    urllib.request.urlretrieve("http://x")
+    fileinput.input(path, inplace=True)
+    fileinput.input(path)
+    gzip.GzipFile(path, "wb")
+    gzip.GzipFile(path)
+    io.FileIO(path, "w")
+    where.rename("/tmp/moved")
+    where.replace("/tmp/replaced")
+    text.replace("a")
+    where.symlink_to("/tmp/source")
+    where.hardlink_to("/tmp/source")
+    where.link_to("/tmp/linked")
+    tar.extractall("/tmp/x")
+    zf.extractall()
+    tar.extract("m", "/tmp/y")
+    shutil.copyfileobj(src, dst)
+    where.open("a")
+    Path(path).open("w")
+    webbrowser.open(path)
 """
 
 
@@ -321,3 +366,45 @@ def test_a_constant_name_getattr_reads_as_the_spelled_attribute(found, text, exp
     method, a bound Logger's method by its kind's table; a stream's method by a computed name is a stream-write; a
     tied Logger's by a computed name a level-reference (the call form too); exec stays in the boundary."""
     assert _at(found, text) == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ('os.renames(path, "/tmp/renamed")', "'/tmp/renamed'"),
+    ("os.truncate(path, 0)", "path"),
+    ("os.mkfifo(path)", "path"),
+    ("os.mknod(path)", "path"),
+    ('shutil.copytree(path, "/tmp/tree")', "'/tmp/tree'"),  # a directory: every file it may hold, at step 5
+    ('shutil.make_archive("/tmp/arch", "gztar")', "'/tmp/arch'"),
+    ('shutil.unpack_archive(path, "/tmp/unpacked")', "'/tmp/unpacked'"),
+    ("shutil.unpack_archive(path)", None),  # the working directory: unknown, every file
+    ("sqlite3.connect(path)", "path"),
+    ("shelve.open(path)", "path"),  # flag "c" by default
+    ('shelve.open(path, "r")', []),  # the control: read-only
+    ("dbm.open(path, flag)", "path"),  # a flag not constant may write
+    ("dbm.open(path)", []),  # the control: "r" by default
+    ('urllib.request.urlretrieve("http://x", path)', "path"),
+    ('urllib.request.urlretrieve("http://x")', []),  # the control: a temporary file, no table's
+    ("fileinput.input(path, inplace=True)", "path"),
+    ("fileinput.input(path)", []),  # the control: read only
+    ('gzip.GzipFile(path, "wb")', "path"),
+    ("gzip.GzipFile(path)", []),  # the control: read by default
+    ('io.FileIO(path, "w")', "path"),
+    ('where.rename("/tmp/moved")', "'/tmp/moved'"),  # a typed Path: the argument written
+    ('where.replace("/tmp/replaced")', "'/tmp/replaced'"),
+    ('text.replace("a")', []),  # the control: str's replace, typed str
+    ('where.symlink_to("/tmp/source")', "where"),  # the receiver is made
+    ('where.hardlink_to("/tmp/source")', "where"),
+    ('where.link_to("/tmp/linked")', "'/tmp/linked'"),  # the argument is made
+    ('tar.extractall("/tmp/x")', "'/tmp/x'"),
+    ("zf.extractall()", None),
+    ('tar.extract("m", "/tmp/y")', "'/tmp/y'"),  # a typed TarFile
+    ("shutil.copyfileobj(src, dst)", []),  # the control: counted at dst's open
+    ('where.open("a")', "where"),  # a typed Path's open by its mode
+    ('Path(path).open("w")', "Path(path)"),
+    ("webbrowser.open(path)", []),  # the control: a module's open, no Path's (its path was read as a mode before)
+])
+def test_the_standard_library_s_path_writers_are_file_writes(found, text, expected):
+    """R554 / R555: each stdlib call creating or replacing a file -- or filling a directory -- at a path argument is a
+    file-write with that argument (or the receiver a Path method makes); a read-only flag, an absent filename that
+    writes a temporary file, str's replace and a copy into an object opened before are the controls."""
+    assert _at(found, text) == (expected if isinstance(expected, list) else [("file-write", None, expected)])

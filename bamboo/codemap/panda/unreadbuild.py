@@ -68,12 +68,43 @@ _STREAM_MODULES = {"print_exc": "traceback", "print_exception": "traceback", "pr
                    "register": "faulthandler"}  # fmt: skip
 #: The calls that open a file, by spelling, and the place of their mode (1: the second positional).
 _OPENS = {"open": 1, "builtins.open": 1, "io.open": 1, "gzip.open": 1, "bz2.open": 1, "lzma.open": 1, "codecs.open": 1,
-          "tarfile.open": 1, "os.fdopen": 1, "zipfile.ZipFile": 1}
-#: The calls that write a file named by an argument, by spelling, and that argument's place.
-_PATH_WRITES = {"os.open": 0, "shutil.copy": 1, "shutil.copy2": 1, "shutil.copyfile": 1, "shutil.move": 1,
-                "os.rename": 1, "os.replace": 1, "os.link": 1, "os.symlink": 1}  # fmt: skip
+          "tarfile.open": 1, "os.fdopen": 1, "zipfile.ZipFile": 1, "gzip.GzipFile": 1, "bz2.BZ2File": 1,
+          "lzma.LZMAFile": 1, "io.FileIO": 1}  # fmt: skip
+#: The calls that create or replace a file -- or fill a directory -- named by an argument, by spelling, and that
+#: argument's place and keyword (R554 closes the list against the standard library's path writers; a directory
+#: counts at step 5 for every file it may hold, an argument absent for every file).
+_PATH_WRITES = {
+    "os.open": (0, "path"), "shutil.copy": (1, "dst"), "shutil.copy2": (1, "dst"), "shutil.copyfile": (1, "dst"),
+    "shutil.move": (1, "dst"), "os.rename": (1, "dst"), "os.replace": (1, "dst"), "os.link": (1, "dst"),
+    "os.symlink": (1, "dst"), "os.renames": (1, "new"), "os.truncate": (0, "path"), "os.mkfifo": (0, "path"),
+    "os.mknod": (0, "path"), "shutil.copytree": (1, "dst"), "shutil.make_archive": (0, "base_name"),
+    "shutil.unpack_archive": (1, "extract_dir"), "sqlite3.connect": (0, "database"),
+}  # fmt: skip
+#: The calls that write a file only where an argument says so: (the path's place and keyword, the flag's place and
+#: keyword, the flag's default, the flag values that do not write).  shelve / dbm write unless opened read-only;
+#: urlretrieve writes where it is handed a filename (else a temporary file, no table's); fileinput rewrites in place.
+_FLAGGED_WRITES: dict[str, tuple[tuple[int, str], tuple[int, str], object, tuple[object, ...]]] = {
+    "shelve.open": ((0, "filename"), (1, "flag"), "c", ("r",)),
+    "dbm.open": ((0, "file"), (1, "flag"), "r", ("r",)),
+    "urllib.request.urlretrieve": ((1, "filename"), (1, "filename"), None, (None,)),
+    "fileinput.input": ((0, "files"), (1, "inplace"), False, (False, None)),
+    "fileinput.FileInput": ((0, "files"), (1, "inplace"), False, (False, None)),
+}
 #: Path's methods that write the file they hold.
 _PATH_METHODS = ("write_text", "write_bytes", "touch")
+#: Methods that create a file, by spelling, where the name is the stdlib's alone, and where the written path is:
+#: "receiver" (Path.symlink_to / hardlink_to make the path they hold) or an argument's (place, keyword) --
+#: Path.link_to makes its argument; TarFile / ZipFile.extractall fill a directory (absent: the working one).
+_SPELLED_METHODS: dict[str, Union[str, tuple[int, str]]] = {
+    "symlink_to": "receiver", "hardlink_to": "receiver", "link_to": (0, "target"), "extractall": (0, "path")}
+#: Methods whose names other classes share (str.replace, a corpus's extract): counted only on a receiver mypy names one
+#: of the classes, by their qualified names, with the written path's (place, keyword).
+_PATH_CLASSES = ("pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath", "pathlib.PurePath")
+_TYPED_METHODS: dict[str, tuple[tuple[str, ...], tuple[int, str]]] = {
+    "rename": (_PATH_CLASSES, (0, "target")),
+    "replace": (_PATH_CLASSES, (0, "target")),
+    "extract": (("tarfile.TarFile", "zipfile.ZipFile"), (1, "path")),
+}
 #: Builtins that write nothing through an argument handed them (a closed table: the rest count).
 _NO_WRITE_CALLEES = frozenset({"isinstance", "issubclass", "id", "str", "repr", "type", "getattr", "hasattr", "len",
                                "hash", "vars", "dir", "callable", "print", "format", "bool"})  # fmt: skip
@@ -120,6 +151,11 @@ def _as_spelled(x: E.Call) -> E.Call:
 
 def _keyword(call: E.Call, name: str) -> Optional[E.Expr]:
     return next((one.value for one in call.keywords if one.arg == name), None)
+
+
+def _argument(call: E.Call, place: int, keyword: str) -> Optional[E.Expr]:
+    """The argument at positional *place*, else by *keyword*; None where absent."""
+    return call.args[place] if len(call.args) > place else _keyword(call, keyword)
 
 
 def _writes(mode: Optional[E.Expr]) -> bool:
@@ -270,14 +306,36 @@ class UnreadBuilder:
                 self._add(site.site, "file-write", target=x.args[0] if x.args else _keyword(x, "file"))
             return True
         if dotted in _PATH_WRITES:
-            place = _PATH_WRITES[dotted]
-            self._add(site.site, "file-write", target=x.args[place] if len(x.args) > place else None)
+            self._add(site.site, "file-write", target=_argument(x, *_PATH_WRITES[dotted]))
+            return True
+        if dotted in _FLAGGED_WRITES:
+            where, flag_at, flag_default, quiet = _FLAGGED_WRITES[dotted]
+            flag = _argument(x, *flag_at)
+            value = flag_default if flag is None else flag.value if isinstance(flag, E.Constant) else ...
+            if value not in quiet:  # a flag not constant may write
+                self._add(site.site, "file-write", target=_argument(x, *where))
             return True
         if isinstance(x.func, E.Attribute) and dotted not in _OPENS:
-            if last in _PATH_METHODS or (last == "open" and _writes(x.args[0] if x.args else _keyword(x, "mode"))):
+            # Path.open's first argument is its mode: read so only on a receiver mypy names a Path (a module's open
+            # not in _OPENS -- shelve's, dbm's, webbrowser's -- took its path for the mode before)
+            opened = last == "open" and self._typed_as(x.func.value, _PATH_CLASSES)
+            if last in _PATH_METHODS or (opened and _writes(x.args[0] if x.args else _keyword(x, "mode"))):
                 self._add(site.site, "file-write", target=x.func.value)
                 return True
+            written = _SPELLED_METHODS.get(last)
+            if written is None and last in _TYPED_METHODS and self._typed_as(x.func.value, _TYPED_METHODS[last][0]):
+                written = _TYPED_METHODS[last][1]
+            if written is not None:
+                target = _argument(x, *written) if isinstance(written, tuple) else x.func.value  # "receiver"
+                self._add(site.site, "file-write", target=target)
+                return True
         return False
+
+    def _typed_as(self, x: E.Expr, names: tuple[str, ...]) -> bool:
+        """Whether mypy names *x*'s class one of *names* (qualified)."""
+        classes = self._classes(getattr(x, "span", None))
+        return isinstance(classes, tuple) and any(
+            isinstance(one, OutsideType) and one.fqname in names for one in classes)  # fmt: skip
 
     # --- reads that are no call: a level method referenced, a Logger stored on an outside object ---
 
