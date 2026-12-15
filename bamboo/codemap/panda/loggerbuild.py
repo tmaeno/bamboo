@@ -430,6 +430,7 @@ class LoggerBuilder:
                 if parts is not None:
                     own[site.site] = parts
                 self._own_suffix[site.site] = self._own(x, kind)  # type: ignore[arg-type]
+        self.suffix_makers_read = not self._unplaced_hits(found)
         self.carried = self._carried(found)
         if self.carried is not None and self._stacks(found):
             self.carried = None  # a chain may append two suffixes: no one set of choices (R508)
@@ -460,15 +461,19 @@ class LoggerBuilder:
         """The suffixes the build's makers append, each once: their own where read; the memory figure for a census
         hit outside a read maker call -- make_logger's flag only where P does not hold.  None where a hit cannot be
         placed (a partial, a subclass, a reference handed on, a see_mem store, an alias called with seeMem)."""
+        if self._unplaced_hits(found):
+            return None  # a maker the build does not read: what it appends and wraps is not known
         sequences = {one for choices, _ in self._own_suffix.values() for one in choices if one}
-        read = {(key.span.module.path, key.span.line) for key in found}
-        for module, line, form in self.suffix_hits:
-            if form == "seeMem: the memory flag":
-                if self.profile_on:
-                    sequences.add(L.MEMORY_SUFFIX)  # make_logger's, read at its calls (_own)
-            elif form != "seeMem" or (module.path, line) not in read:
-                return None  # a maker the build does not read: what it appends and wraps is not known
+        if self.profile_on and any(form == "seeMem: the memory flag" for _, _, form in self.suffix_hits):
+            sequences.add(L.MEMORY_SUFFIX)  # make_logger's, read at its calls (_own)
         return tuple(sorted(sequences, key=repr))
+
+    def _unplaced_hits(self, found: dict[SiteKey, L.Logger]) -> list[tuple[Module, int, str]]:
+        """The suffix-maker census's hits the build does not read as a maker call (the premise (b) is broken by each):
+        any form but "seeMem" at a call the build reads and "seeMem: the memory flag" (P's)."""
+        read = {(key.span.module.path, key.span.line) for key in found}
+        return [(module, line, form) for module, line, form in self.suffix_hits
+                if form != "seeMem: the memory flag" and (form != "seeMem" or (module.path, line) not in read)]
 
     def _stacks(self, found: dict[SiteKey, L.Logger]) -> bool:
         """Whether a maker appending a suffix of its own may wrap a logger that appends one too."""
@@ -823,6 +828,8 @@ def build(flow: FlowView, sites: Sites, typed: object, index: object,
 #: ``__main__`` or ``__mp_main__``.  ``exec`` counts where a dict it is handed names ``__name__``.
 CHOSEN_NAME_FORMS = ("spec_from_file_location", "module_from_spec", "SourceFileLoader", "SourcelessFileLoader",
                      "load_source", "run_path", "run_module")  # fmt: skip
+#: chosen_name_loads' forms, every one it writes (the stamp's ``forms``, core.census).
+CHOSEN_NAME_ALL_FORMS = (*CHOSEN_NAME_FORMS, "exec with __name__")
 
 
 def chosen_name_loads(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[Module, int, str]]:
@@ -845,6 +852,9 @@ def chosen_name_loads(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[Mod
 PROFILE_MODULE = "pandacommon/pandalogger/logger_utils.py"
 PROFILE_CALL = "enable_memory_profiling"
 PROFILE_FLAG = "with_memory_profile"
+#: memory_profile_turns' forms, every one it writes (the stamp's ``forms``, core.census).
+PROFILE_FORMS = ("call", "import alias", "reference", "getattr", "setattr", "update", "attribute store",
+                 "subscript store", "global in another function", "module-level store")  # fmt: skip
 
 
 def memory_profile_turns(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[Module, int, str]]:
@@ -864,7 +874,7 @@ def memory_profile_turns(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[
                 for one in node.names:
                     if one.name == PROFILE_CALL and one.asname not in (None, PROFILE_CALL):
                         aliases.add(one.asname)
-                        found.append((module, node.lineno, f"imported as {one.asname}"))
+                        found.append((module, node.lineno, "import alias"))  # the line names the alias
         stores_at_top = 0
         called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
         for node in ast.walk(tree):
@@ -911,6 +921,8 @@ def memory_profile_turns(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[
 #: The maker whose methods may write the memory suffix, and its flag.
 SUFFIX_MAKER = "LogWrapper"
 SUFFIX_ATTR = "see_mem"
+#: suffix_makers' forms, every one it writes (the stamp's ``forms``, core.census).
+SUFFIX_MAKER_FORMS = ("seeMem", "seeMem: the memory flag", "partial", "subclass", "handed on", "see_mem store")
 #: Where a reference to the maker makes no Logger: a type test's argument, an annotation.
 _TYPE_TESTS = ("isinstance", "issubclass")
 

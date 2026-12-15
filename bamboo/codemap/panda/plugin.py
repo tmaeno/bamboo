@@ -35,6 +35,7 @@ from bamboo.codemap.core import (
     view,
 )
 from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import census as core_census
 from bamboo.codemap.core import declared as declared_mod
 from bamboo.codemap.core import prints as core_prints
 from bamboo.codemap.core.astwalk import walk
@@ -71,6 +72,7 @@ from bamboo.codemap.core.pathcond import (
 from bamboo.codemap.panda import (
     aftermade,
     callreturns,
+    censusbuild,
     corpora,
     ddl,
     deploy,
@@ -720,6 +722,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.unread_writers.extend(core_prints.unread_writer_json(one) for one in made_unread)
             logger.info("PandaCodeMapPlugin: %d unread writer(s); %s", len(made_unread),
                         unreadbuild.counts(made_unread))  # fmt: skip
+            # The stamp's censuses (spec 1.5 / 11.1, M1 step 4a): the five this stage ran, with the verdicts of the
+            # premises resting on them -- already applied to the records above, recorded for the reader to name.
+            fragment.censuses = [core_census.census_json(one) for one in censusbuild.stamps(
+                profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
+                module_stores, made_unread)]  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

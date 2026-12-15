@@ -454,11 +454,17 @@ def test_the_census_of_chosen_name_loads_counts_each_form():
         exec(code, {"__name__": "z"})
         exec(code, globals())
         importlib.import_module("pkg.m")
+        importlib.machinery.SourceFileLoader("a", "/p/a.py")
+        importlib.machinery.SourcelessFileLoader("b", "/p/b.pyc")
+        imp.load_source("c", "/p/c.py")
+        runpy.run_module("pkg.d", run_name="d")
     """))
     found = B.chosen_name_loads([(MODULE, tree)])
     assert [(line, form) for _module, line, form in found] == [
-        (2, "spec_from_file_location"), (3, "module_from_spec"), (4, "run_path"), (5, "exec with __name__")
-    ]
+        (2, "spec_from_file_location"), (3, "module_from_spec"), (4, "run_path"), (5, "exec with __name__"),
+        (8, "SourceFileLoader"), (9, "SourcelessFileLoader"), (10, "load_source"), (11, "run_module"),
+    ]  # fmt: skip
+    assert {form for _module, _line, form in found} == set(B.CHOSEN_NAME_ALL_FORMS)  # every form, the stamp's list
 
 
 

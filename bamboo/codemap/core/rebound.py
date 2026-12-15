@@ -13,6 +13,14 @@ from bamboo.codemap.core.calls import imports_of
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.keys import Module, Span
 
+#: The census's forms (the stamp's ``forms``, core.census): a store into another module's global by an attribute, a
+#: dict item (its ``__dict__``, vars()) or setattr; a for / with / comprehension target on one, its value unread
+#: (R533); and a function's own binding of a name it declares ``global`` (R522): an assignment, a walrus, a loop or
+#: with target, an import, a def or class (the value read only for the first two).
+ATTRIBUTE_STORE, DICT_STORE, SETATTR, LOOP_OR_WITH, GLOBAL_STORE = (
+    "attribute store", "dict store", "setattr", "loop or with target", "global store")
+MODULE_STORE_FORMS = (ATTRIBUTE_STORE, DICT_STORE, SETATTR, LOOP_OR_WITH, GLOBAL_STORE)
+
 
 @dataclass(frozen=True)
 class ModuleStore:
@@ -38,12 +46,15 @@ def module_stores(trees: Iterable[tuple[Module, ast.AST]], corpus: Collection[st
     display of as many, else unread), ``setattr(M, "name", v)``, ``M.__dict__["name"] = v``, ``vars(M)["name"] = v``
     and ``sys.modules["a.b"].name = v``, where M is a name or an attribute chain the file's imports resolve to a
     module of *corpus* (paths) -- relative ones against the file's package, a package alias's chain followed (the
-    auditor's R518); and in a function that declares ``global X``, its own stores to X (form "global store", the
-    file's own module the target: no module binding of it otherwise; R522).  *readable*: the files whose values the
-    walk reads (the corpus); a value elsewhere is None.
+    auditor's R518); a for / with / comprehension target on such a module (``for M.x in ...``, ``with f() as M.x``,
+    tuple forms too: form "loop or with target", its value unread; R533); and in a function that declares ``global
+    X``, its own bindings of X (form "global store", the file's own module the target: no module binding of it
+    otherwise; R522) -- an assignment or a walrus, its value read, or a loop or with target, an import, a def or
+    class, unread.  *readable*: the files whose values the walk reads (the corpus); a value elsewhere is None.
 
-    Not counted (the boundary): a ``for`` or ``with`` target ``M.x``; a store through a module object no import binds
-    (importlib.import_module(...), a parameter, sys.modules.get(...)).  A name a function declares ``global`` has no
+    Not counted (the boundary, core.census's module-stores keys): a store through a module object no import binds
+    (importlib.import_module(...), a parameter, sys.modules.get(...)), a name computed at run time, code run by exec
+    or eval, code outside the pin, test modules.  A name a function declares ``global`` has no
     binding there (FlowView._binders: its stores write the outer name), so a read in that function gets the module's
     bindings and these stores; the function's own store of it is counted here, as one more store of the module's
     global."""
@@ -80,7 +91,7 @@ def _stores_in(module: Module, tree: ast.AST, dotted: Mapping[str, str], readabl
     found: list[ModuleStore] = []
 
     def add(node: ast.AST, form: str, target: str, name: Optional[str], value: Optional[ast.expr]) -> None:
-        if target == module.path and form != "global store":
+        if target == module.path and form != GLOBAL_STORE:
             return  # the module's own global through its own import: its own binding
         read = value if value is not None and readable else None
         span = span_of(module, read) if read is not None else None
@@ -99,22 +110,34 @@ def _stores_in(module: Module, tree: ast.AST, dotted: Mapping[str, str], readabl
         else:
             yield target, value
 
+    def stored(node: ast.AST, whole: ast.expr, value: Optional[ast.expr], form: Optional[str] = None) -> None:
+        """Each single target of *whole* that is a corpus module's attribute or dict item: *form* where given (a loop
+        or with target), else by the target's shape."""
+        for target, one in paired(whole, value):
+            if isinstance(target, ast.Attribute) and (path := held(target.value)) is not None:
+                add(node, form or "attribute store", path, target.attr, one)
+            elif isinstance(target, ast.Subscript):
+                inner = target.value
+                holder = (inner.value if isinstance(inner, ast.Attribute) and inner.attr == "__dict__" else
+                          inner.args[0] if isinstance(inner, ast.Call) and ast.unparse(inner.func) == "vars"
+                          and inner.args else None)  # fmt: skip
+                if holder is not None and (path := held(holder)) is not None:
+                    key = target.slice.value if isinstance(target.slice, ast.Constant) else None
+                    add(node, form or "dict store", path, key if isinstance(key, str) else None, one)
+
     for node in ast.walk(tree):
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and node.value is not None:
             # an augmented store's new value is not its operand: not read
             value = None if isinstance(node, ast.AugAssign) else node.value
             for whole in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                for target, one in paired(whole, value):
-                    if isinstance(target, ast.Attribute) and (path := held(target.value)) is not None:
-                        add(node, "attribute store", path, target.attr, one)
-                    elif isinstance(target, ast.Subscript):
-                        inner = target.value
-                        holder = (inner.value if isinstance(inner, ast.Attribute) and inner.attr == "__dict__" else
-                                  inner.args[0] if isinstance(inner, ast.Call) and ast.unparse(inner.func) == "vars"
-                                  and inner.args else None)  # fmt: skip
-                        if holder is not None and (path := held(holder)) is not None:
-                            key = target.slice.value if isinstance(target.slice, ast.Constant) else None
-                            add(node, "dict store", path, key if isinstance(key, str) else None, one)
+                stored(node, whole, value)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            # each item's value is not read (R533); a comprehension has no line of its own: its target's
+            stored(node.target if isinstance(node, ast.comprehension) else node, node.target, None, LOOP_OR_WITH)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for with_item in node.items:
+                if with_item.optional_vars is not None:
+                    stored(with_item.optional_vars, with_item.optional_vars, None, LOOP_OR_WITH)
         elif isinstance(node, ast.Call) and ast.unparse(node.func) == "setattr" and len(node.args) >= 3:
             if (path := held(node.args[0])) is not None:
                 key = node.args[1].value if isinstance(node.args[1], ast.Constant) else None
@@ -123,12 +146,34 @@ def _stores_in(module: Module, tree: ast.AST, dotted: Mapping[str, str], readabl
             declared = {name for inner in _own(node) if isinstance(inner, ast.Global) for name in inner.names}
             for stmt in _own(node) if declared else ():
                 if isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and stmt.value is not None:
-                    stored = None if isinstance(stmt, ast.AugAssign) else stmt.value
+                    given = None if isinstance(stmt, ast.AugAssign) else stmt.value
                     for whole in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
-                        for target, item in paired(whole, stored):
+                        for target, item in paired(whole, given):
                             if isinstance(target, ast.Name) and target.id in declared:
-                                add(stmt, "global store", module.path, target.id, item)
+                                add(stmt, GLOBAL_STORE, module.path, target.id, item)
+                elif isinstance(stmt, ast.NamedExpr) and stmt.target.id in declared:
+                    add(stmt, GLOBAL_STORE, module.path, stmt.target.id, stmt.value)
+                else:
+                    for name in _binds(stmt) & declared:  # a loop or with target, an import, a def or class
+                        add(stmt, GLOBAL_STORE, module.path, name, None)
     return found
+
+
+def _binds(stmt: ast.AST) -> set[str]:
+    """The names *stmt* binds other than by an assignment or a walrus: a for / with target's names, an import's, a
+    def's or class's own name."""
+    if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        return {one.id for one in ast.walk(stmt.target) if isinstance(one, ast.Name)}
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return {one.id for item in stmt.items if item.optional_vars is not None
+                for one in ast.walk(item.optional_vars) if isinstance(one, ast.Name)}  # fmt: skip
+    if isinstance(stmt, ast.Import):
+        return {(one.asname or one.name).split(".")[0] for one in stmt.names}
+    if isinstance(stmt, ast.ImportFrom):
+        return {one.asname or one.name for one in stmt.names}
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {stmt.name}
+    return set()
 
 
 def _own(func: ast.AST) -> Iterator[ast.AST]:

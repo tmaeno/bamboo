@@ -7610,6 +7610,10 @@ class MapFragment(BaseModel):
     #: The distributions the build read, each with its packages (spec 1.5's stamp); ``None`` in a dump built before
     #: the stamp said them -- read by ``panda.corpora.OLD_DUMP_NAMING``.
     distributions: Optional[list[DistributionStamp]] = Field(default=None, exclude_if=lambda value: value is None)
+    #: The censuses the build ran and the premises resting on them (spec 1.5 / 11.1 / 11.3, M1 step 4a): each a
+    #: :func:`bamboo.codemap.core.census.census_json` object, read by core.census.census_of / premise_of; ``None`` in
+    #: a dump that recorded none (before step 4, or a build without the logger stage) -- no census, not "none found".
+    censuses: Optional[list[dict[str, Any]]] = Field(default=None, exclude_if=lambda value: value is None)
     subjects: list[SubjectNode] = Field(default_factory=list)
     entities: list[EntityNode] = Field(default_factory=list)
     junctions: list[JunctionNode] = Field(default_factory=list)
@@ -7911,13 +7915,13 @@ class MapFragment(BaseModel):
     def extend(self, other: "MapFragment") -> None:
         """Merge *other* into this fragment in place.
 
-        Every part but the five that name the build and its inputs, read off
+        Every part but the six that name the build and its inputs, read off
         the model rather than listed here: a list of fields written out by hand
         is a second copy of the model, and the part added next is the one it
         drops.
         """
         for part in type(self).model_fields:
-            if part in ("map_id", "derived_from", "instance_record", "types_from", "distributions"):
+            if part in ("map_id", "derived_from", "instance_record", "types_from", "distributions", "censuses"):
                 continue
             held = getattr(self, part)
             if isinstance(held, dict):

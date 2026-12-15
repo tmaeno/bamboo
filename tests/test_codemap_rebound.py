@@ -248,3 +248,62 @@ def test_a_module_held_by_another_module_s_global_is_not_placed_with_or_without_
         _stores, found = _sites(tmp_path / str(len(files)) / PACKAGE, files)
         ((targets, placing),) = _user(found, func)
         assert targets == [] and placing is not None
+
+
+def test_loop_and_with_targets_and_every_global_binding_are_counted():
+    """R533: a for / with / comprehension target on a corpus module (tuple forms too) is a store with its value unread;
+    in a function declaring ``global X``, every own binding of X is a "global store" -- read for an assignment or a
+    walrus, unread for a loop or with target, an import, a def or class.  A comprehension's own name is no store."""
+    source = textwrap.dedent("""\
+        from pkg import m
+
+
+        def loops(xs, pairs, f):
+            for m.a in xs:
+                pass
+            for m.b, other in pairs:
+                pass
+            with f() as m.c:
+                pass
+            with f() as (m.d, other):
+                pass
+            return [0 for m.e in xs]
+
+
+        def rebinds(xs, f):
+            global X
+            for X in xs:
+                pass
+            with f() as X:
+                pass
+            (X := 1)
+            import os as X
+            def X():
+                pass
+            return [X for X in xs]
+
+
+        m.f = 1
+        setattr(m, "g", 2)
+        m.__dict__["h"] = 3
+    """)
+    here = Module(FIXTURE, "pkg/n.py")
+    found = RB.module_stores([(here, ast.parse(source))], ["pkg/m.py", "pkg/n.py"], [here])
+    assert sorted((one.line, one.form, one.target, one.name, one.value is not None) for one in found) == [
+        (5, "loop or with target", "pkg/m.py", "a", False), (7, "loop or with target", "pkg/m.py", "b", False),
+        (9, "loop or with target", "pkg/m.py", "c", False), (11, "loop or with target", "pkg/m.py", "d", False),
+        (13, "loop or with target", "pkg/m.py", "e", False),
+        (18, "global store", "pkg/n.py", "X", False), (20, "global store", "pkg/n.py", "X", False),
+        (22, "global store", "pkg/n.py", "X", True), (23, "global store", "pkg/n.py", "X", False),
+        (24, "global store", "pkg/n.py", "X", False),
+        (29, "attribute store", "pkg/m.py", "f", True), (30, "setattr", "pkg/m.py", "g", True),
+        (31, "dict store", "pkg/m.py", "h", True),
+    ]  # fmt: skip
+    assert {one.form for one in found} == set(RB.MODULE_STORE_FORMS)  # every form, the stamp's list
+
+
+def test_a_loop_target_on_a_module_leaves_a_call_through_it_open(tmp_path: Path):
+    """R533: the stored value is not read, so a constructor through the global is open with its own target kept."""
+    swap = "from pkg import pool\n\n\ndef rebind(classes):\n    for pool.Proxy in classes:\n        pass\n"
+    _stores, found = _sites(tmp_path / PACKAGE, {**_FILES, "swap.py": swap})
+    assert _at(found, "pkg/pool.py", "return Proxy()", _POOL) == [([("pkg/base.py", "Proxy.__init__")], "open")]

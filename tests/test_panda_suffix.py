@@ -290,6 +290,7 @@ def test_the_suffix_maker_census_counts_each_form_once_and_not_a_type_test_or_th
             return LogWrapper(tmp_log, token, seeMem=with_memory_profile)
     """, B.PROFILE_MODULE)
     assert flagged == [(2, "seeMem: the memory flag")]
+    assert {form for _line, form in [*found, *flagged]} == set(B.SUFFIX_MAKER_FORMS)  # every form, the stamp's list
 
 
 def test_the_memory_profile_census_counts_each_form_and_not_logger_utils_own_definitions():
@@ -309,7 +310,7 @@ def test_the_memory_profile_census_counts_each_form_and_not_logger_utils_own_def
         logger_utils.__dict__.update(with_memory_profile=True)
     """)
     assert sorted(form for _line, form in found) == sorted([
-        "imported as emp", "call", "call", "reference", "getattr", "setattr", "attribute store", "subscript store",
+        "import alias", "call", "call", "reference", "getattr", "setattr", "attribute store", "subscript store",
         "update"])  # fmt: skip
     own = _census(B.memory_profile_turns, """\
         with_memory_profile = False
@@ -331,13 +332,14 @@ def test_the_memory_profile_census_counts_each_form_and_not_logger_utils_own_def
             with_memory_profile = True
     """, B.PROFILE_MODULE)
     assert sorted(form for _line, form in planted) == ["global in another function", "module-level store"]
+    assert {form for _line, form in [*found, *planted]} == set(B.PROFILE_FORMS)  # every form, the stamp's list
 
 
 def test_an_unread_suffix_maker_leaves_no_one_set(tmp_path: Path):
     """A census hit the build does not read as a maker call (here a subclass) leaves carried None."""
     source = _SOURCE + "\n\nclass Mine(LogWrapper):\n    pass\n"
     builder, _loggers, found = _build(tmp_path / PACKAGE, source)
-    assert builder.carried is None
+    assert builder.carried is None and not builder.suffix_makers_read  # (b) broken by the hit (step 4a)
     (one,) = _records(found, source, 'x.logger.warning("who")')
     assert one.template.suffix == (E.Hole(None),)
 

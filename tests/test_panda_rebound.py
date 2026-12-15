@@ -254,3 +254,14 @@ def test_a_rebound_logger_read_by_a_from_import_or_a_chain_is_never_narrow(text:
     for files in ({"h.py": _HOLDER, "s.py": _STORER, "r.py": _READER}, {"h.py": _HOLDER, "r.py": _READER}):
         _stores, loggers, found, _unread = _build(tmp_path / str(len(files)) / PACKAGE, files)
         assert _names_at(found, loggers, f"{PACKAGE}/r.py", _READER, text) == [None], (len(files), text)
+
+
+def test_a_loop_target_on_the_module_leaves_the_global_a_stand_in(tmp_path: Path):
+    """R533: `for m._logger in ...` stores each item, its value not read: every global of the module a stand-in."""
+    rebinding = "from pkg import m\n\ndef rebind(loggers):\n    for m._logger in loggers:\n        pass\n"
+    stores, loggers, found, _unread = _build(tmp_path / PACKAGE, {"m.py": _M, "n.py": rebinding})
+    assert [(one.form, one.name, one.value) for one in stores] == [("loop or with target", "_logger", None)]
+    (wrapper,) = [one for one in loggers if one.kind == "LogWrapper"]
+    assert wrapper.why("wraps") == "rebound elsewhere"
+    direct = [one.key.logger for one in found if one.key.site.span.line == _line('_logger.debug("direct")')]
+    assert None in direct

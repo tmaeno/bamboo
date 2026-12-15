@@ -16,6 +16,19 @@ from typing import Any, Optional
 from bamboo.codemap.core import models
 from bamboo.codemap.core.models import MapFragment
 
+#: A reader finds a dump's ``derived_from`` in its first bytes without reading the whole (B1; the querier's map_rows
+#: reads 4,096): the fragment keeps it ahead of every long part -- the stamp's censuses and the deployment premises
+#: come after it.  The build driver's ``built_from`` goes ahead of the fragment (about 600 bytes on pin s).
+DERIVED_FROM_HEAD = 4096
+
+
+def derived_from_offset(text: str) -> int:
+    """The byte offset of the ``"derived_from"`` key in a dump's *text*; ValueError where it holds none."""
+    at = text.find('"derived_from"')
+    if at < 0:
+        raise ValueError("the dump holds no derived_from")
+    return len(text[:at].encode())
+
 
 def factored_json(fragment: MapFragment) -> str:
     """*fragment* as a dump: ``{"dump_format": 2, "fragment": {records}, "puts": {id: value}}``
@@ -30,15 +43,17 @@ def factored_json(fragment: MapFragment) -> str:
         puts = models._PUTS_OUT.get() or {}
     finally:
         models._PUTS_OUT.reset(token)
-    if not puts:
-        return written
-    return (
+    out = written if not puts else (
         f'{{"dump_format":{models.DUMP_FORMAT_PUTS},"fragment":'
         + written
         + ',"puts":'
         + json.dumps(puts, ensure_ascii=False, separators=(",", ":"))
         + "}"
     )
+    at = derived_from_offset(out)
+    if at >= DERIVED_FROM_HEAD:
+        raise ValueError(f"derived_from begins at byte {at}, past the first {DERIVED_FROM_HEAD} (B1)")
+    return out
 
 
 def resolve_puts(raw: dict[str, Any]) -> dict[str, Any]:

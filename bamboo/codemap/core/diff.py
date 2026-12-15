@@ -361,6 +361,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the distributions the build read, each with its packages and version (spec 1.5's stamp) -- an input of the "
         "build like derived_from; a reader names keys by it"
     ),
+    "censuses": (
+        "the censuses the build ran and the premises resting on them (spec 1.5's stamp, M1 step 4a) -- why the records "
+        "are as they are, read with them (core.census)"
+    ),
     "diagnostics": _REPORT,
     "enumeration_writes": _REPORT,
     "coverage": _REPORT,

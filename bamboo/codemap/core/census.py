@@ -1,0 +1,198 @@
+"""The censuses a build runs and the premises resting on them, as the dump's stamp records them (spec 1.5 / 11.1 /
+11.3, M1 step 4a; the auditor's R530 / R532 / R533 / R534, the querier's 779ee08b).
+
+A census reads every file it covers (*over*) for a closed list of forms (*forms*) and cannot see what its *boundary*
+names; each hit is a file, a line and a form.  A premise resting on a census has a verdict: ``holds`` (the census
+found nothing against it), ``broken`` (a hit), or ``assumed`` (no census decides it; *count* says how many records
+rest on it) -- none is assumed at step 4: step 5's own premises (log_files_of's followed one, the stream one) are its
+producers.  A premise no reading rests on is not recorded: unread_writers_of counts a file write to a path it does
+not know for every file (the harness's E1, the auditor's R539), so no premise covers unknown paths.  The build
+already applies each verdict to the records -- a chosen-name hit makes every corpus file
+loaded elsewhere, a memory-profiling hit widens the suffix choices, an unplaced suffix-maker hit leaves the carried
+suffixes null -- so a reader never re-applies one: the stamp says why the records are as they are, for the reader to
+name.  The pin a census ran on is the dump's own (derived_from, distributions, built_from's pin manifest).
+
+"No census" apart from "census found none": a fragment with no ``censuses`` (a dump before step 4, or a build without
+the logger stage) recorded none, and every premise resting on one is unknown (None); a census in the list with count
+0 found none (its ``hits`` written as ``[]``, never left out); a census whose name is missing from a present list did
+not run, and its premises are unknown too.  unread_writers_of (step 5) answers None where the unread-writers census is
+missing, and also where any census its ``[]`` rests on is missing -- memory-profile-turns, suffix-makers and
+chosen-name-loads (log_files_of follows a ``__name__`` Logger's file by a name that holds only under module-name; the
+querier's 65c49e28, R544), module-stores joining at step 5 with module-stores-seen: it fails closed per census, not
+only on a missing list.
+
+A rule this names and step 5 carries (R532 3): the names and the callees read through a module global are complete
+only for the stores the module-stores census sees; step 5 gives the PrintSite and wraps records the premise key
+``module-stores-seen`` (an 11.1 field), and the tests hold a strict xfail for it.  Readers go through
+:func:`census_of` and :func:`premise_of`, not the raw field; the texts of the keys are rendered at read time
+(:data:`BOUNDARY_TEXTS`, :data:`PREMISE_TEXTS`)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Optional, Sequence
+
+#: The censuses, by name (closed).
+MEMORY_PROFILE_TURNS = "memory-profile-turns"
+SUFFIX_MAKERS = "suffix-makers"
+CHOSEN_NAME_LOADS = "chosen-name-loads"
+MODULE_STORES = "module-stores"
+UNREAD_WRITERS = "unread-writers"
+NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS)
+
+#: Which files a census reads.
+OVER_CORPUS_AND_PAST = "corpus and walked past"
+OVER_CORPUS = "corpus"
+OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_AND_PAST,
+        CHOSEN_NAME_LOADS: OVER_CORPUS_AND_PAST, MODULE_STORES: OVER_CORPUS_AND_PAST,
+        UNREAD_WRITERS: OVER_CORPUS}  # fmt: skip
+
+#: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
+#: panda.loggers takes its key and its text from here (core cannot import panda; R543).
+MEMORY_PROFILING_OFF = "memory-profiling-off"
+SUFFIX_MAKERS_READ = "suffix-makers-read"
+MODULE_NAME = "module-name"
+PREMISE_TEXTS: dict[str, str] = {
+    MEMORY_PROFILING_OFF: "no code the services run turns make_logger's memory profiling on (P)",
+    SUFFIX_MAKERS_READ: "every LogWrapper writing the memory suffix is made in code the map reads ((b))",
+    MODULE_NAME: (
+        "a module's __name__ is its import name, __main__ (run as a script) or __mp_main__ (a spawn or forkserver "
+        "child's entry): no code the census reads (the corpus and the files it walks past) loads a module under a "
+        "chosen name (a path loader, runpy with a run name, exec with a given __name__, importlib's "
+        "spec_from_file_location / module_from_spec, SourceFileLoader / SourcelessFileLoader / load_source); the "
+        "WSGI scripts mod_wsgi loads under a name of its own are named apart"
+    ),
+}
+PREMISE_KEYS = tuple(PREMISE_TEXTS)
+#: The census each premise rests on.
+RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFFIX_MAKERS,
+            MODULE_NAME: CHOSEN_NAME_LOADS}  # fmt: skip
+
+HOLDS, BROKEN, ASSUMED = "holds", "broken", "assumed"
+VERDICTS = (HOLDS, BROKEN, ASSUMED)
+
+#: What a census cannot see, by key (closed): rendered at read time, named with the census's forms and the stamp.
+BOUNDARY_TEXTS: dict[str, str] = {
+    "unbound-module-objects": "a module object no import binds (importlib.import_module, a parameter, "
+                              "sys.modules.get)",
+    "computed-names": "a name computed at run time (getattr / setattr with a name that is not constant)",
+    "exec-eval": "code run by exec or eval",
+    "outside-the-pin": "code outside the pin's files",
+    "test-modules": "test modules, which the corpus leaves out",
+    "untyped-receivers": "a receiver mypy does not name as a logger class, read by the writing names alone",
+    "stream-aliases": "a stream reached through an alias (err = sys.stderr)",
+    "stream-rebinding": "a store to sys.stdout / sys.stderr or os.dup2 onto fd 1 / 2 (step 5's stream census)",
+    "runtime-writes": "what the runtime writes for corpus code (handleError, warnings; step 5's runtime form)",
+}  # fmt: skip
+_EVERY = ("outside-the-pin", "test-modules")
+BOUNDARIES: dict[str, tuple[str, ...]] = {
+    MEMORY_PROFILE_TURNS: ("computed-names", "exec-eval", *_EVERY),
+    SUFFIX_MAKERS: ("computed-names", "exec-eval", *_EVERY),
+    CHOSEN_NAME_LOADS: ("computed-names", "exec-eval", *_EVERY),
+    MODULE_STORES: ("unbound-module-objects", "computed-names", "exec-eval", *_EVERY),
+    UNREAD_WRITERS: ("untyped-receivers", "stream-aliases", "stream-rebinding", "runtime-writes", *_EVERY),
+}
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """A premise's verdict on its census: *key* (:data:`PREMISE_KEYS`), *verdict* (:data:`VERDICTS`), and for an
+    assumed premise the *count* of records resting on it."""
+
+    key: str
+    verdict: str
+    count: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class CensusStamp:
+    """One census as the stamp records it: *name*, *over*, its closed *forms* and *boundary* keys, its *count* of
+    hits, the *hits* (each {module, line, form}, a store's {target, name, value_read} besides) -- None for
+    unread-writers, whose hits are the dump's unread_writers records, counted *by_form* instead --, *named* files (the
+    module-name premise's WSGI scripts) and the *premises* resting on it."""
+
+    name: str
+    over: str
+    forms: tuple[str, ...]
+    boundary: tuple[str, ...]
+    count: int
+    hits: Optional[tuple[Mapping[str, Any], ...]] = None
+    by_form: Optional[Mapping[str, int]] = None
+    named: tuple[str, ...] = ()
+    premises: tuple[Verdict, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.name not in NAMES:
+            raise ValueError(f"census {self.name!r} is none of {NAMES}")
+        if self.over != OVER[self.name] or self.boundary != BOUNDARIES[self.name]:
+            raise ValueError(f"census {self.name}: over / boundary are not its own")
+        if (self.hits is None) == (self.by_form is None):
+            raise ValueError(f"census {self.name}: hits or by_form, exactly one")
+        counted = len(self.hits) if self.hits is not None else sum((self.by_form or {}).values())
+        if counted != self.count:
+            raise ValueError(f"census {self.name}: count {self.count} is not its {counted} hits")
+        held = [one["form"] for one in self.hits] if self.hits is not None else list(self.by_form or {})
+        if not set(held) <= set(self.forms):
+            raise ValueError(f"census {self.name}: forms {sorted(set(held) - set(self.forms))} are not its own")
+        for one in self.premises:
+            if one.key not in PREMISE_KEYS or RESTS_ON[one.key] != self.name or one.verdict not in VERDICTS:
+                raise ValueError(f"census {self.name}: premise {one} is not one of its own")
+            if (one.count is not None) != (one.verdict == ASSUMED):
+                raise ValueError(f"census {self.name}: {one.key}'s count goes with assumed alone")
+
+
+def census_json(census: CensusStamp) -> dict[str, Any]:
+    """*census* as the dump's ``censuses`` holds it: ``hits`` always written where the census has hits (``[]`` for
+    none), ``by_form`` instead for unread-writers."""
+    out: dict[str, Any] = {"name": census.name, "over": census.over, "forms": list(census.forms),
+                           "boundary": list(census.boundary), "count": census.count}  # fmt: skip
+    if census.hits is not None:
+        out["hits"] = [dict(one) for one in census.hits]
+    else:
+        out["by_form"] = dict(census.by_form or {})
+    if census.named:
+        out["named"] = list(census.named)
+    out["premises"] = [{"key": one.key, "verdict": one.verdict, **({"count": one.count} if one.count is not None
+                                                                     else {})} for one in census.premises]  # fmt: skip
+    return out
+
+
+def census_from_json(value: Mapping[str, Any]) -> CensusStamp:
+    """The :class:`CensusStamp` :func:`census_json` writes; raises ValueError on another form."""
+    known = {"name", "over", "forms", "boundary", "count", "hits", "by_form", "named", "premises"}
+    if not set(value) <= known or not {"name", "over", "forms", "boundary", "count", "premises"} <= set(value):
+        raise ValueError(f"census: fields {sorted(set(value) ^ known)}")
+    premises = tuple(Verdict(one["key"], one["verdict"], one.get("count")) for one in value["premises"])
+    hits = tuple(dict(one) for one in value["hits"]) if "hits" in value else None
+    return CensusStamp(value["name"], value["over"], tuple(value["forms"]), tuple(value["boundary"]), value["count"],
+                       hits, dict(value["by_form"]) if "by_form" in value else None, tuple(value.get("named", ())),
+                       premises)  # fmt: skip
+
+
+def censuses_of(fragment: Any) -> Optional[dict[str, CensusStamp]]:
+    """The fragment's censuses by name, or None where it recorded none (no ``censuses``)."""
+    held: Optional[Sequence[Mapping[str, Any]]] = getattr(fragment, "censuses", None)
+    if held is None:
+        return None
+    return {one.name: one for one in map(census_from_json, held)}
+
+
+def census_of(fragment: Any, name: str) -> Optional[CensusStamp]:
+    """The census *name* as the fragment's stamp records it; None where no census was recorded or this one did not
+    run (its name missing): its premises are then unknown."""
+    if name not in NAMES:
+        raise ValueError(f"census {name!r} is none of {NAMES}")
+    held = censuses_of(fragment)
+    return None if held is None else held.get(name)
+
+
+def premise_of(fragment: Any, key: str) -> Optional[str]:
+    """The verdict of premise *key* -- holds, broken or assumed -- or None where the census it rests on is not
+    recorded (no census: unknown)."""
+    if key not in PREMISE_KEYS:
+        raise ValueError(f"premise {key!r} is none of {PREMISE_KEYS}")
+    census = census_of(fragment, RESTS_ON[key])
+    if census is None:
+        return None
+    found = [one.verdict for one in census.premises if one.key == key]
+    return found[0] if found else None

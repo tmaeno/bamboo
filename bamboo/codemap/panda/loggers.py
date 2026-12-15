@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, NamedTuple, Optional, Union
 
+from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core.evaluator import Env, evaluate
@@ -305,15 +306,10 @@ NAMES_DEPTH = 3
 
 #: The premises a name set may rest on, as closed record keys (the reader renders them; :data:`PREMISE_TEXTS`):
 #: a ``__name__`` maker's (R496 / R497), and each table wrapper's two facts the union uses.
-PREMISE_MODULE_NAME = "module-name"
+PREMISE_MODULE_NAME = census.MODULE_NAME
 _TABLE_WRAPPERS = ("LogWrapper", "make_logger")
 PREMISE_TEXTS: dict[str, str] = {
-    PREMISE_MODULE_NAME: (
-        "a module's __name__ is its import name, __main__ (run as a script) or __mp_main__ (a spawn or forkserver "
-        "child's entry): no module is loaded under a chosen name (a path loader, runpy with a run name, exec with a "
-        "given __name__, importlib's spec_from_file_location / module_from_spec, SourceFileLoader / load_source; the "
-        "build's census of the corpus and the files it walks past)"
-    ),
+    PREMISE_MODULE_NAME: census.PREMISE_TEXTS[census.MODULE_NAME],  # one text per key: the stamp's (R543)
     **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
        for kind in _TABLE_WRAPPERS},
     **{f"{kind}:none-prints-nothing": f"panda-common's {kind}: handed None as its logger, it prints nothing"
