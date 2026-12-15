@@ -398,7 +398,7 @@ def _named(logger: Logger, premises: set[str]) -> Optional[frozenset[str]]:
     for candidate in (import_name(logger.key.span.module), *_MODULE_NAMES):
         value = evaluate(_with_module_name(named, candidate), Env()).value
         if not isinstance(value, str):
-            return None  # read to no str (a concatenation Point declines, another name): unknown
+            return None  # read to no str (a form Point declines, another name): unknown
         found.add(value)
     premises.add(PREMISE_MODULE_NAME)
     return frozenset(found)

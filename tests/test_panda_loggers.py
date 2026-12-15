@@ -151,8 +151,8 @@ def test_a_name_not_constant_a_stand_in_a_missing_key_a_cycle_or_depth_make_the_
     constant = E.Constant("DBProxy", "str")
     cases = {
         "not read": [_maker(1, E.Name("other")), _wrapper(3, (_site(1),))],
-        "a concatenation Point declines": [_maker(1, E.BinOp("Add", E.Name("__name__"), E.Constant("F", "str"))),
-                                           _wrapper(3, (_site(1),))],
+        "a form Point declines": [_maker(1, E.BinOp("Mult", E.Name("__name__"), E.Constant(2, "int"))),
+                                  _wrapper(3, (_site(1),))],
         "loaded under another name": [L.Logger(_site(1), "getLogger", None, E.Template("concat", ()), (),
                                                (("name", "loaded under another name"),)), _wrapper(3, (_site(1),))],
         "stand-in": [_maker(1, constant), _wrapper(3, (_site(1),), "depth")],
@@ -187,6 +187,16 @@ def test_a_wrappers_names_rest_on_its_maker_printing_nothing_when_handed_none(mo
     body_read = L.logger_names(_site(4), L.by_key([read]))
     assert body_read == L.Names(frozenset(), ())  # its body read: the shape has no default, no premise
     assert L.logger_names(_site(5), L.by_key([unread])) is None  # not read: fails closed
+
+
+def test_a_module_name_joined_to_a_constant_names_each_name_joined():
+    """Step 5b-2a: JediDBProxy.py:21's ``__name__.split(".")[-1] + "Filtered"`` reads per module name, as Point now
+    computes Add on two strs: {mFiltered, __main__Filtered, __mp_main__Filtered} on module-name."""
+    split = E.Subscript(E.Call(E.Attribute(E.Name("__name__"), "split"), (E.Constant(".", "str"),), ()),
+                        E.UnaryOp("USub", E.Constant(1, "int")))  # fmt: skip
+    filtered = _maker(1, E.BinOp("Add", split, E.Constant("Filtered", "str")))
+    assert L.logger_names(_site(1), L.by_key([filtered])) == L.Names(
+        frozenset({"mFiltered", "__main__Filtered", "__mp_main__Filtered"}), ("module-name",))
 
 
 def test_a_module_name_maker_names_its_import_name_main_and_mp_main_on_the_loading_premise():

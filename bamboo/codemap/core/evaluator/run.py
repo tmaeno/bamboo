@@ -22,9 +22,11 @@ of the code read on the known values, wherever Point meets it (R469-R471): a div
 ``split("")``, an index out of range, an argument or operand of a kind Python refuses, a pure call's own error.  Only
 a certain one: past a pending pair of a comparison, or in an ``and`` / ``or`` operand Python may not reach (truth),
 the error is named "raises if reached" and the rule stays not-known (R470 2).  A form Point does not compute on known
-values keeps not-known and names itself in the shape ("declined: BinOp Add (str, str)"; R471 B); Python is run on it
+values keeps not-known and names itself in the shape ("declined: BinOp Mult (str, int)"; R471 B); Python is run on it
 only to learn whether it raises, and never where its result could be unbounded (a sequence repeated by an int, a str
-formatted by ``%``, a power, a left shift).  No value moves by these: only the Reason says more.
+formatted by ``%``, a power, a left shift).  No value moves by these: only the Reason says more.  One form left the
+declined ones: ``+`` on two known strs is computed (step 5b-2a, the auditor's R640 / R642 with the querier: its result
+is bounded, the lengths add; a logger's ``__name__`` joined to a constant reads by it).
 
 Decision 9 has two halves, and the readers keep the second: a raised Reason's *detail* names an Env's own error
 by its source ("env.value: TypeError", "env.reaching: ...", "env.call: ...") -- the reader's bug -- apart from an
@@ -383,8 +385,9 @@ def _unary(x: E.UnaryOp, env: Env, leaf: _Leaf) -> object:
 
 
 def _binary(x: E.BinOp, env: Env, leaf: _Leaf) -> object:
-    """Arithmetic on two numbers computed (a division by zero raised); on other known values Python is run only to
-    learn whether it raises (``"a" - 1``: raised, R471 A) and a result is dropped (``"a" + "b"``: declined, R471 B).
+    """Arithmetic on two numbers computed (a division by zero raised), and ``+`` on two strs (step 5b-2a); on other
+    known values Python is run only to learn whether it raises (``"a" - 1``: raised, R471 A) and a result is dropped
+    (``b"a" + b"b"``: declined, R471 B).
     A sequence repeated by an int, a str formatted by ``%``, a power or a left shift is never run (its result has no
     bound): declined."""
     left, right = _value(x.left, env, leaf), _value(x.right, env, leaf)
@@ -397,6 +400,9 @@ def _binary(x: E.BinOp, env: Env, leaf: _Leaf) -> object:
             return compute(left, right)
         except ArithmeticError as error:
             return leaf.met(_raised(error))
+    if x.op == "Add" and type(left) is str and type(right) is str:  # step 5b-2a: bounded, the lengths add
+        leaf.operated = True
+        return left + right
     form = f"BinOp {x.op} ({_kinds(left, right)})"
     classify = _CLASSIFIED_OPS.get(x.op)
     if classify is None or not (_whole(left) and _whole(right)) or _unbounded(x.op, left, right):

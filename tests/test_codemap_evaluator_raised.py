@@ -161,7 +161,7 @@ def test_an_operand_truth_may_not_reach_names_its_error_but_does_not_raise() -> 
 
 
 _DECLINED: list[tuple[str, dict[str, object], str]] = [
-    ('s + "b"', {"s": "a"}, "BinOp Add (str, str)"),
+    ('s + b"b"', {"s": b"a"}, "BinOp Add (bytes, bytes)"),
     ("s * 2", {"s": "a"}, "BinOp Mult (str, int)"),
     ("True + 1", {}, "BinOp Add (bool, int)"),
     ("2 ** 3", {}, "BinOp Pow (int, int)"),
@@ -221,6 +221,31 @@ def test_an_unread_subscript_keeps_the_keys_whose_values_could_decide_it() -> No
         assert verdict.value is UNKNOWN, text
         why = verdict.why[0]
         assert (why.rule, why.shape, why.missing) == ("not-known", f"declined: {form}", ()), text
+
+
+def test_str_plus_str_is_computed_on_two_known_strs() -> None:
+    """Step 5b-2a (R640 Q2 (a), R642): BinOp Add on two known strs is computed -- its result is bounded, the lengths
+    add -- under the rules a number's sum takes: env-value on a known binding, python-op on constants; a read whose
+    bindings are alike gives its one str to it."""
+    value, why = _why('s + "b"', s="a")
+    assert value == "ab" and why.rule == "env-value" and _why("s + 1", s=2)[1].rule == "env-value"
+    value, why = _why('"a" + "b"')
+    assert value == "ab" and why.rule == "python-op"
+    assert _why('u + "b"', u=("a", "a"))[0] == "ab"
+
+
+def test_str_plus_str_keeps_every_other_reading() -> None:
+    """Step 5b-2a lifts R471 B for two known strs only: bindings that differ, a known operand of another kind, an
+    operand not known, and bytes read as before."""
+    value, why = _why('u + "b"', u=("a", "c"))
+    assert value is UNKNOWN and (why.rule, why.shape) == ("not-known", "bindings differ")
+    for text in ("s + 1", 's * "b"', 's - "b"'):  # another operator on two strs is Python's error, as before
+        value, why = _why(text, s="a")
+        assert value is UNKNOWN and (why.rule, why.detail) == ("raised", "TypeError"), text
+    value, why = _why('s + "b"', s=NOT_KNOWN)
+    assert value is UNKNOWN and why.rule == "not-known" and why.missing == (Binding(_DEF, "s"),)
+    value, why = _why('s + b"b"', s=b"a")
+    assert value is UNKNOWN and (why.rule, why.shape) == ("not-known", "declined: BinOp Add (bytes, bytes)")
 
 
 def test_bindings_that_differ_are_named() -> None:
