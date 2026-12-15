@@ -712,6 +712,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # over the corpus and the walked-past files (a hit in either makes every `__name__` maker unknown: the file
             # it loads is not read), and the WSGI scripts mod_wsgi loads under a name of its own.
             past_trees = declared_mod.walked_past(self._calls.types)
+            # the pathcond readers' premise: no nested scope stores to a variable it declares nonlocal (R622) -- a
+            # corpus with one is refused before any record rests on it
+            nonlocal_stores = declared_mod.nested_nonlocal_stores([*index.trees.items(), *past_trees])
+            censusbuild.refuse_nested_nonlocal_stores(nonlocal_stores)
             corpus_loads = loggerbuild.chosen_name_loads(index.trees.items())
             past_loads = loggerbuild.chosen_name_loads(past_trees)
             wsgi = {one.entry for one in deploy.service_processes(self._source_root, self._modules, self._deployment)
@@ -781,7 +785,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # table facts' census ran at prepare, which refuses a pin that breaks one.
             fragment.censuses = [core_census.census_json(one) for one in censusbuild.stamps(
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
-                module_stores, made_unread, self._table_hits, unheld_hits)]  # fmt: skip
+                module_stores, made_unread, self._table_hits, unheld_hits, nonlocal_stores=nonlocal_stores)]  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

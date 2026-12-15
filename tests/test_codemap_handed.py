@@ -685,3 +685,69 @@ def test_an_env_built_for_bindings_answers_not_known_for_an_attribute_key(tmp_pa
     own = Binding(flow._span(flow.node_of(dnone)), "criteria")
     assert env.value(own) is NOT_KNOWN  # its own kind of key, read as in the display test above
     assert not handed.raised
+
+
+# --- the flow view's scope stop (step 5a-3; R620): bound_again and the per-read narrowing key on it -------------
+
+_SCOPES_SOURCE = """\
+def use(x):
+    return x
+
+
+def nl(mode):
+    def setter():
+        nonlocal mode
+        mode = "z"
+    setter()
+    return use(mode)
+
+
+def inner_bind(mode, parts):
+    mode = "y"
+    return [mode for mode in parts] + [use(mode)]
+
+
+def narrowed(flag, parts):
+    x = 1
+    if flag:
+        x = 2
+    return [x for x in parts] + [use(x)]
+"""
+
+
+def test_bound_again_is_true_where_a_nested_scope_rebinds_or_the_scope_stop_covers_the_read(tmp_path):
+    """(b): a nested nonlocal store is a binding again the def's own bindings leave out -- may bind again, never
+    "not bound again" (the early return before values_along); (a): the read's statement holds a comprehension binding
+    the name, so the view cannot say which writes reach it -- may bind again, never "none reach"."""
+    flow, _sites, handed = _setup(tmp_path, _SCOPES_SOURCE)
+    nl, inner = _key("nl"), _key("inner_bind")
+    assert handed.bound_again("mode", nl, (), at=_at(flow, nl, 10))
+    assert handed.bound_again("mode", inner, (), at=_at(flow, inner, 15))
+
+
+def test_the_per_read_narrowing_says_nothing_under_the_scope_stop(tmp_path):
+    """HandedEnv.reaching through the shared reaching_bindings: None (unknown), never [] ("no binding reaches"), where
+    the read's statement holds a comprehension binding the name (the outer read of x is covered by the over-stop)."""
+    import ast
+
+    from bamboo.codemap.core import expr as E
+
+    flow, _sites, handed = _setup(tmp_path, _SCOPES_SOURCE)
+    narrowed = _key("narrowed")
+    env = handed_mod.HandedEnv(handed, narrowed, ())
+    tree = flow.index.trees[narrowed.module]
+    call = next(one for one in ast.walk(tree) if isinstance(one, ast.Call) and getattr(one.func, "id", "") == "use"
+                and one.lineno == 22)  # fmt: skip
+    read = call.args[0]
+    name = flow.expr_of(Span(narrowed.module, read.lineno, read.col_offset, read.end_lineno or read.lineno,
+                             read.end_col_offset or 0))  # fmt: skip
+    assert isinstance(name, E.Name) and len(name.bindings) == 2
+    assert env.reaching(name) is None
+
+
+def test_bound_says_unset_under_the_scope_stop(tmp_path):
+    """Handed.bound: a full values_along whose local is the stop alone matches no binding -- UNSET (fail closed
+    already; R620's plant)."""
+    flow, _sites, handed = _setup(tmp_path, _SCOPES_SOURCE)
+    inner = _key("inner_bind")
+    assert handed.bound("mode", inner, (), _at(flow, inner, 15)) is handed_mod.UNSET

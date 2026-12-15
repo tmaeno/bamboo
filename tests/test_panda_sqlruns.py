@@ -964,3 +964,26 @@ def test_a_call_whose_constant_for_another_tested_parameter_rules_the_read_out_i
     bound = reader.bound(run, _Statement(run.statements[0]), ":site")
     assert bound is not None and bound.values == ("b",)
     assert reader.counts["ruled-out call"] == 1
+
+
+_NONLOCAL_MAP = """\
+def query(cur):
+    var_map = {}
+    var_map[":status"] = "running"
+    def reset():
+        nonlocal var_map
+        var_map = {":status": "x"}
+    reset()
+    cur.execute("SELECT 1 FROM t WHERE status=:status", var_map)
+"""
+
+
+def test_the_scope_stop_is_no_seed_and_may_change_the_map():
+    """Step 5a-3 (R620): a chain key under a local a nested scope rebinds by nonlocal holds its writes beside the scope
+    stop; the stop is read as rule 6's call-may-change -- no write line of its own, and the map may change."""
+    view, _text = _view(_NONLOCAL_MAP)
+    run = _run(view)
+    statement = _Statement(run.statements[0])
+    reader = _reader(view)
+    assert reader.lines(run, statement, ":status") == [3]
+    assert reader._map_may_change(run, statement)

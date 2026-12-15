@@ -48,8 +48,8 @@ DEPTH = 3
 #: (``super().__init__(log_stream)``): the same object, so no hop, but bounded (the auditor's R495 A).  Past it,
 #: ``depth``.
 FORWARDS = 32
-DEPTH_REASON, UNRESOLVED, WALKED_PAST, OUTSIDE, NO_CALLER, REBOUND = (
-    "depth", "caller unresolved", "walked past", "outside", "no caller", "rebound elsewhere",
+DEPTH_REASON, UNRESOLVED, WALKED_PAST, OUTSIDE, NO_CALLER, REBOUND, SCOPE_NOT_READ = (
+    "depth", "caller unresolved", "walked past", "outside", "no caller", "rebound elsewhere", "scope not read",
 )  # fmt: skip
 
 
@@ -196,6 +196,10 @@ class WrapsWalk:
         return reached
 
     def _name(self, x: E.Name, span: Span, depth: int, seen: frozenset) -> Reached:
+        if self.flow.name_stop(span) is not None:
+            # a read the flow view's binders leave out -- a lambda's or a comprehension's, a variable a nested scope
+            # rebinds by nonlocal: neither the enclosing binding nor the module's (step 5a-3; R606 / R615 / R618)
+            return Reached().stop(SCOPE_NOT_READ)
         if not x.bindings:
             enclosing = self._enclosing_bindings(span, x.id)
             if enclosing is not None:
@@ -600,7 +604,11 @@ class LoggerBuilder:
         if facts.logger is None and kind != "create_tagged_logger":  # a maker that names a logger itself
             named = self._argument(call, 0, "log_name" if kind == "getLogger" else "name")  # PandaLogger's / stdlib's
             nameless: tuple[tuple[str, str], ...] = () if named is not None else (("name", "no name argument"),)
-            if named is not None and site.span.module.path in self.loaded_elsewhere and L._reads_module_name(named):
+            if named is not None and self._unplaced_module_name(named):
+                # a ``__name__`` the flow view cannot place (a lambda's / a comprehension's, a nonlocal rebind): not
+                # the module's name -- the dump's readers take an unbound __name__ as it (step 5a-3; R618 Q2)
+                named, nameless = None, (("name", SCOPE_NOT_READ),)
+            elif named is not None and site.span.module.path in self.loaded_elsewhere and L._reads_module_name(named):
                 named, nameless = None, (("name", "loaded under another name"),)
             return L.Logger(site, kind, named, E.Template("concat", ()), (), nameless), ()
         through = ("name", "through wraps")
@@ -624,6 +632,14 @@ class LoggerBuilder:
         else:  # make_logger
             parts = self._made(site, call)
         return L.Logger(site, kind, None, _template(parts), wraps, unread), parts
+
+    def _unplaced_module_name(self, x: object) -> bool:
+        """Whether *x* reads a ``__name__`` with no binding that the flow view cannot place (step 5a-3): such a read
+        is not the module's name, though a reader of the dump would take it as one (loggers._reads_module_name)."""
+        if isinstance(x, E.Name):
+            return (x.id == "__name__" and not x.bindings and x.span is not None
+                    and self.flow.name_stop(x.span) is not None)  # fmt: skip
+        return any(self._unplaced_module_name(one) for one in L._children(x))
 
     def _argument(self, call: E.Call, position: int, keyword: str) -> Optional[E.Expr]:
         if len(call.args) > position:

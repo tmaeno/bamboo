@@ -29,7 +29,7 @@ import string
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol, Sequence, Union
 
-from bamboo.codemap.core import census
+from bamboo.codemap.core import census, store
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core.keys import Scope, SiteKey, Span
@@ -605,7 +605,7 @@ def print_site_from_json(value: Any) -> PrintSite:
 #: Why a caller entry's loggers are null (closed): the walk's reasons -- panda.loggers.UNREAD["wraps"], checked equal
 #: there (core cannot import panda) -- and ``no argument`` (a spread fills the parameter, or nothing says what does).
 HANDED_REASONS = ("depth", "caller unresolved", "walked past", "outside", "no caller", "rebound elsewhere",
-                  "no argument")  # fmt: skip
+                  "scope not read", "no argument")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -707,6 +707,7 @@ def handed_loggers_of(fragment: Any, def_: K.DefKey, param: int) -> Optional[Han
     """What the calls into *def_* hand its parameter *param* (R575 (d), R577): None where the dump has no
     ``handed_loggers``; ValueError where it has the field but no record of that pair -- no PrintSite holds that
     parameter, so the asker misreads the records."""
+    store.require_fragment(fragment, "handed_loggers_of")
     held = getattr(fragment, "handed_loggers", None)
     if held is None:
         return None

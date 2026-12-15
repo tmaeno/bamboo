@@ -120,7 +120,8 @@ def _fragment(root: Path, files: dict[str, str], *, censuses: bool = True,  # ty
     loggers = LB.LoggerBuilder(flow, sites, walk).build()
     prints = PB.build(flow, sites, walk, loggers)
     handed = HB.build(flow, sites, walk, prints, forms)
-    stamps = CB.stamps((), (), True, (), (), (), (), (), [], [one for one in hits if one.def_ in walk.read_callers])
+    stamps = CB.stamps((), (), True, (), (), (), (), (), [], [one for one in hits if one.def_ in walk.read_callers],
+                       nonlocal_stores=())
     return SimpleNamespace(
         loggers=[L.logger_json(one) for one in loggers],
         print_sites=[P.print_site_json(one) for one in prints],
@@ -235,3 +236,111 @@ def test_a_closure_reads_the_enclosing_function_s_binding(reader: LF.LogFilesRea
     answer = _at(reader, 'logger.info("closure")')
     assert _files(answer) == {"panda-pfile.log": "followed"}
     assert dict(answer.premises)[C.CALLERS_SEEN] == C.HOLDS
+
+
+# The flow view's scope stop (step 5a-3; R606 / R607 / R615 / R618): reads the view's binders leave out -- a nested
+# `nonlocal` rebind, a lambda's parameter, a comprehension's or a generator's target -- answer the reason `scope not
+# read`, never a file the enclosing or the module binding names.  Locked (strict xfail) until the stop is built: the
+# test first reads LB.SCOPE_NOT_READ, which raises AttributeError while it is missing.
+_SCOPES = """\
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_plog = PandaLogger().getLogger("pfile")
+_qlog = PandaLogger().getLogger("qfile")
+logger = PandaLogger().getLogger("modfile")
+
+
+def outer(logger):
+    def swap():
+        nonlocal logger
+        logger = _qlog
+
+    def cb():
+        logger.info("nonlocal read")
+
+    swap()
+    cb()
+
+
+def call_outer():
+    outer(LogWrapper(_plog, "c"))
+
+
+def outer_self(logger):
+    def cb():
+        nonlocal logger
+        logger = _qlog
+        logger.info("own nonlocal")
+
+    cb()
+
+
+def call_outer_self():
+    outer_self(LogWrapper(_plog, "d"))
+
+
+def lam():
+    f = lambda logger: logger.info("lambda param")
+    f(_qlog)
+
+
+def comp():
+    [logger.info("comprehension target") for logger in (_qlog,)]
+
+
+def gen():
+    any(lg.info("generator target") for lg in (_qlog,))
+
+
+def lam_wrap():
+    f = lambda logger: LogWrapper(logger, "w").info("lambda wraps")
+    f(_qlog)
+
+
+def shown_to(tmp_log):
+    tmp_log.info("handed from a lambda")
+
+
+def lam_hand():
+    f = lambda lg: shown_to(lg)
+    f(_qlog)
+
+
+def lam_name():
+    f = lambda __name__: PandaLogger().getLogger(__name__).info("lambda module name")
+    f("other")
+"""
+
+
+@pytest.fixture(scope="module")
+def scopes(tmp_path_factory: pytest.TempPathFactory) -> LF.LogFilesReader:
+    return LF.LogFilesReader(_fragment(tmp_path_factory.mktemp("scopes") / PACKAGE, {"m.py": _SCOPES}))
+
+
+def _scoped(scopes: LF.LogFilesReader, text: str) -> LF.LogFiles:
+    line = next(i for i, one in enumerate(_SCOPES.splitlines(), start=1) if text in one)
+    (site,) = [one for one in scopes.sites() if one.span.line == line]
+    answer = scopes.of(site)
+    assert answer is not None
+    return answer
+
+
+@pytest.mark.parametrize("text", ['"nonlocal read"', '"own nonlocal"', '"lambda param"', '"comprehension target"',
+                                  '"generator target"'])  # fmt: skip
+def test_a_print_receiver_the_flow_view_cannot_place_is_never_followed(scopes: LF.LogFilesReader, text: str) -> None:
+    """A print's own receiver: the walk stops (scope not read) and the PrintSite holds an unknown logger, which
+    log_files_of answers as every unknown record -- the module's declared file as a stand-in, never a followed file
+    (before the stop: 15 / 29 followed panda-pfile.log, 39 / 44 panda-modfile.log; the module's file is pfile)."""
+    answer = _scoped(scopes, text)
+    assert all(one.how != LF.FOLLOWED for one in answer.files) and answer.reasons == ("unknown record",)
+
+
+@pytest.mark.parametrize("text", ['"lambda wraps"', '"handed from a lambda"', '"lambda module name"'])
+def test_a_wrapped_or_handed_logger_the_flow_view_cannot_place_says_scope_not_read(
+    scopes: LF.LogFilesReader, text: str
+) -> None:
+    """Where the walk's reason has a record to sit in -- a Logger's wraps, a caller entry's reasons -- it is the
+    scope stop's own (step 5a-3)."""
+    answer = _scoped(scopes, text)
+    assert all(one.how != LF.FOLLOWED for one in answer.files) and LB.SCOPE_NOT_READ in answer.reasons

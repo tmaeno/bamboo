@@ -14,6 +14,7 @@ from bamboo.codemap.core import census as C
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import prints as P
 from bamboo.codemap.core import unheld as U
+from bamboo.codemap.core.declared import NONLOCAL_STORE_FORMS
 from bamboo.codemap.core.keys import Corpus, Module
 from bamboo.codemap.core.rebound import MODULE_STORE_FORMS, ModuleStore
 from bamboo.codemap.panda import loggers as L
@@ -114,6 +115,25 @@ def refuse_unchecked_kinds(hits: Optional[Sequence[Hit]], loggers: Iterable[L.Lo
         raise TableFactsUnchecked(dict(kinds))
 
 
+class NestedNonlocalStores(ValueError):
+    """A function stores to a variable it declares ``nonlocal``: the build refuses (M1 step 5a-3; R622).  The readers
+    of pathcond's bindings take a nested scope's store as that scope's own and place a binding by its site, while this
+    one writes the enclosing function's variable at each call of the nested function -- so they would narrow.  The flow
+    view stops such reads (scope-not-read); the AST readers rest on this census being empty."""
+
+    def __init__(self, hits: Sequence[Hit]) -> None:
+        self.hits = tuple(hits)
+        super().__init__("a nested scope stores to a variable it declares nonlocal; the map's AST readers do not read "
+                         "such a write (design it against this case): "
+                         + "; ".join(f"{module.path}:{line}" for module, line, _form in hits))
+
+
+def refuse_nested_nonlocal_stores(hits: Sequence[Hit]) -> None:
+    """Raise :class:`NestedNonlocalStores` where the census nested-nonlocal-stores found any; none passes."""
+    if hits:
+        raise NestedNonlocalStores(hits)
+
+
 def _hits(found: Sequence[Hit]) -> tuple[dict[str, object], ...]:
     return tuple({"module": module.path, "line": line, "form": form} for module, line, form in found)
 
@@ -125,7 +145,8 @@ def _verdict(key: str, broken: bool) -> C.Verdict:
 def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_makers_read: bool,
            corpus_loads: Sequence[Hit], past_loads: Sequence[Hit], wsgi: Collection[str],
            module_stores: Sequence[ModuleStore], writers: Sequence[P.UnreadWriter],
-           table_hits: Optional[Sequence[Hit]], unheld: Sequence[U.Unheld]) -> list[C.CensusStamp]:  # fmt: skip
+           table_hits: Optional[Sequence[Hit]], unheld: Sequence[U.Unheld], *,
+           nonlocal_stores: Sequence[Hit]) -> list[C.CensusStamp]:  # fmt: skip
     """The censuses of one build, in :data:`core.census.NAMES`' order.
 
     - memory-profile-turns (P: memory-profiling-off, broken by any hit);
@@ -144,7 +165,10 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
     - unheld-references (core.unheld; M1 step 5a-2): the hits on every corpus definition, each with its definition --
       what Sites.callers_of stops a definition's list on, for every reader (R586) -- and the record premise
       callers-seen: holds where the census ran -- a hit already stops every list naming it, and what the census
-      cannot see is its boundary (R580)."""
+      cannot see is its boundary (R580);
+    - nested-nonlocal-stores (M1 step 5a-3; R622): a function storing to a variable it declares nonlocal; no premise --
+      the build refuses any (:func:`refuse_nested_nonlocal_stores`), so a dump's count is 0.  *nonlocal_stores* is
+      required: a caller that does not run the census says so by no default."""
     loads = [*corpus_loads, *past_loads]
     stores = tuple({"module": one.module.path, "line": one.line, "form": one.form, "target": one.target,
                     "name": one.name, "value_read": one.value is not None} for one in module_stores)  # fmt: skip
@@ -173,4 +197,7 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
     made.append(C.CensusStamp(C.UNHELD_REFERENCES, C.OVER[C.UNHELD_REFERENCES], U.FORMS,
                               C.BOUNDARIES[C.UNHELD_REFERENCES], len(unheld), U.hits_json(unheld, K.to_json),
                               premises=(C.Verdict(C.CALLERS_SEEN, C.HOLDS),)))  # fmt: skip
+    made.append(C.CensusStamp(C.NESTED_NONLOCAL_STORES, C.OVER[C.NESTED_NONLOCAL_STORES], NONLOCAL_STORE_FORMS,
+                              C.BOUNDARIES[C.NESTED_NONLOCAL_STORES], len(nonlocal_stores),
+                              _hits(nonlocal_stores)))  # fmt: skip
     return made

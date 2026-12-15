@@ -27,7 +27,7 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import texts as T
 from bamboo.codemap.core.evaluator.domains import UNKNOWN
 from bamboo.codemap.core.evaluator.run import NOT_KNOWN, Env, EnvKey, Known, truth
-from bamboo.codemap.core.flowview import UNSET, Returned, ViewError
+from bamboo.codemap.core.flowview import SCOPE_NOT_READ, UNSET, Returned, ViewError
 from bamboo.codemap.core.keys import ArmKey, Binding, DefKey, SiteKey, Span, StmtKey
 from bamboo.codemap.core.reaching import swallowing_item
 
@@ -41,6 +41,9 @@ FRAGMENT = "a += fragment with no text of its own"
 #: The notes a drawn rendering carries in ``why`` (complete stays true): a view error the reader caught, by source
 #: (decision 9), and an assumption a reading made.
 VIEW_ERROR = "view error: "
+#: The hole where the view's scope stop says a local's writes cannot be placed (step 5a-3): a lambda or a
+#: comprehension of the statement binds or defers it, or a nested scope rebinds it by nonlocal.
+SCOPE_HOLE = "a name the view cannot place (scope not read)"
 #: The items of a known sequence a loop is unrolled over (today's sqleval.MAX_UNROLL); past it, an unknown loop.
 MAX_UNROLL = 64
 #: The texts one pass may append that a repeat part keeps (today's sqleval.MAX_TEMPLATES); past it, none (any text).
@@ -225,6 +228,13 @@ class _Reader:
 
     def hole(self, value: Optional[E.Expr], why: str) -> T.SqlTemplate:
         return T.SqlTemplate((T.Hole(value, why),))
+
+    def _along(self, at: StmtKey, name: str) -> Optional[list]:
+        """values_along's writes of the local *name* at *at* (no arm), or None where the view's scope stop says it
+        cannot place them -- a lambda or a comprehension of the statement binds or defers the name, a nested scope
+        rebinds it by nonlocal (step 5a-3; R620: a reader keeping Binding writes checks the stop first)."""
+        reached = self.view.values_along((), at, local=name).get(name, [])  # type: ignore[attr-defined]
+        return None if any(one.stop == SCOPE_NOT_READ for one in reached) else reached
 
     def carriers(self, stmt: StmtKey) -> tuple[StmtKey, ...]:
         """*stmt* where it is a statement of the run's own function (today's Build.via), else none."""
@@ -449,7 +459,9 @@ class _Reader:
     def earlier(self, binding, depth: int, params: dict) -> T.SqlTemplate:
         """What the name held where the ``+=`` at *binding* reads it: one write reaching that statement -- in a loop
         the ``+=`` itself among them, as the pass before (3.3)."""
-        reached = self.view.values_along((), binding.stmt, local=binding.name).get(binding.name, [])  # type: ignore[attr-defined]
+        reached = self._along(binding.stmt, binding.name)
+        if reached is None:
+            return self.hole(None, SCOPE_HOLE)
         writes = self.last_writes(list(dict.fromkeys(one.write for one in reached)), binding.stmt)
         if not writes:
             return self.hole(None, "a += with nothing before it")
@@ -547,10 +559,13 @@ class _Reader:
             return None
         return list(display.elts)
 
-    def starts(self, name: str, loop: ast.AST, loop_at: StmtKey) -> list[Binding]:
+    def starts(self, name: str, loop: ast.AST, loop_at: StmtKey) -> Optional[list[Binding]]:
         """The writes of *name* from before *loop* reaching its start (*loop_at*), those some way leaves last: a write
-        every way from which passes a ``+=`` of the name among them is part of that ``+=``'s value (last_writes)."""
-        reached = self.view.values_along((), loop_at, local=name).get(name, [])  # type: ignore[attr-defined]
+        every way from which passes a ``+=`` of the name among them is part of that ``+=``'s value (last_writes).
+        None where the view's scope stop cannot place them (step 5a-3)."""
+        reached = self._along(loop_at, name)
+        if reached is None:
+            return None
         return self.last_writes([one for one in dict.fromkeys(r.write for r in reached) if isinstance(one, Binding)
                                  and not self.within(loop, one.stmt)], loop_at)  # fmt: skip
 
@@ -652,10 +667,14 @@ class _Reader:
         target read as that pass's item (today unrolls it; one text per way through each pass, chosen per pass)."""
         loop_at = self.view._span(loop)  # type: ignore[attr-defined]
         before = self.starts(name, loop, loop_at)
+        if before is None:
+            return self.hole(None, SCOPE_HOLE)
         out = [self.chosen_write(("loop start", name, loop_at), loop_at, before, depth, params) if before else
                self.hole(None, "a name a loop appends to with nothing before it")]  # fmt: skip
         first = self.view._span(loop.body[0])  # type: ignore[attr-defined]
-        again = self.view.values_along((), first, local=name).get(name, [])  # type: ignore[attr-defined]
+        again = self._along(first, name)
+        if again is None:
+            return self.hole(None, SCOPE_HOLE)
         enders = self.last_writes([one for one in dict.fromkeys(r.write for r in again) if isinstance(one, Binding)
                                    and self.within(loop, one.stmt)], first)  # fmt: skip
         appends = [node for node in ast.walk(loop) if isinstance(node, ast.AugAssign)
@@ -709,10 +728,14 @@ class _Reader:
         self.noted.append(COVERED)
         loop_at = self.view._span(loop)  # type: ignore[attr-defined]
         before = self.starts(name, loop, loop_at)
+        if before is None:
+            return self.hole(None, SCOPE_HOLE)
         start = (self.chosen_write(("cover start", name, loop_at), loop_at, before, depth, params) if before else
                  self.hole(None, "a name a loop appends to with nothing before it"))  # fmt: skip
         first = self.view._span(loop.body[0])  # type: ignore[attr-defined]
-        again = self.view.values_along((), first, local=name).get(name, [])  # type: ignore[attr-defined]
+        again = self._along(first, name)
+        if again is None:
+            return self.hole(None, SCOPE_HOLE)
         enders = self.last_writes([one for one in dict.fromkeys(r.write for r in again) if isinstance(one, Binding)
                                    and self.within(loop, one.stmt)], first)  # fmt: skip
         appends = [node for node in ast.walk(loop) if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name)
@@ -733,6 +756,8 @@ class _Reader:
         at most MAX_TEMPLATES; past it, none -- any text)."""
         loop_at = self.view._span(loop)  # type: ignore[attr-defined]
         before = self.starts(name, loop, loop_at)
+        if before is None:
+            return self.hole(None, SCOPE_HOLE)
         if not before:
             start = self.hole(None, "a name a loop appends to with nothing before it")
         else:
@@ -750,7 +775,9 @@ class _Reader:
             return start  # a for at zero passes: listed apart, never drawn
         # a pass ends with the writes that reach the body's first statement again, by the back edge
         first = self.view._span(loop.body[0])  # type: ignore[attr-defined]
-        again = self.view.values_along((), first, local=name).get(name, [])  # type: ignore[attr-defined]
+        again = self._along(first, name)
+        if again is None:
+            return self.hole(None, SCOPE_HOLE)
         enders = [one for one in dict.fromkeys(r.write for r in again) if isinstance(one, Binding)
                   and self.within(loop, one.stmt)]  # fmt: skip
         enders = self.last_writes(enders, first)  # a += another always follows ends no pass
@@ -2105,11 +2132,13 @@ class _ChainEnv(Env):
                 arms += [one for one in self._handed_arms(read) if one not in arms]
             if not arms:
                 return None
-            reached = self.view.values_along(arms, read, local=name.id).get(name.id, [])
         except ViewError:  # ArmsInconsistent among them: the views cannot say on these arms -- no narrowing (sound)
             return None
-        writes = {one.write for one in reached if isinstance(one.write, Binding)}
-        return [one for one in name.bindings if one in writes]
+        # None where the views cannot say: a ViewError, or the scope stop (step 5a-3; R620's shared part)
+        found: Optional[list[Binding]] = self.view.reaching_bindings(  # type: ignore[attr-defined]
+            arms, read, name.id, name.bindings
+        )
+        return found
 
 
 class _HandedOnly(Env):

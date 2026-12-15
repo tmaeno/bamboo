@@ -29,7 +29,7 @@ def _span(line: int) -> Span:
 def _stamped(**given) -> MapFragment:  # type: ignore[no-untyped-def]
     inputs = {"profile_turns": (), "suffix_hits": (), "suffix_makers_read": True, "corpus_loads": (),
               "past_loads": (), "wsgi": (), "module_stores": (), "writers": (), "table_hits": (), "unheld": (),
-              **given}  # fmt: skip
+              "nonlocal_stores": (), **given}  # fmt: skip
     stamps = CB.stamps(**inputs)
     assert [one.name for one in stamps] == list(C.NAMES)
     return MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[C.census_json(one) for one in stamps])
@@ -212,7 +212,7 @@ def test_the_table_facts_hold_on_their_own_files_and_break_on_another(tmp_path: 
     assert C.premise_of(_stamped(table_hits=gone), C.PANDALOGGER_FILE_RULE) == C.BROKEN
     nothing = CB.table_fact_hits(None, corpus)
     assert nothing is None
-    stamped = CB.stamps((), (), True, (), (), (), (), (), nothing, ())
+    stamped = CB.stamps((), (), True, (), (), (), (), (), nothing, (), nonlocal_stores=())
     assert [one.name for one in stamped] == [name for name in C.NAMES if name != C.TABLE_FACTS]
     held = MapFragment(map_id="panda", derived_from="source-root:/pin",
                        censuses=[C.census_json(one) for one in stamped])  # fmt: skip
@@ -324,3 +324,86 @@ def test_the_unchecked_kinds_refusal_reads_only_a_census_not_run():
     CB.refuse_unchecked_kinds(None, [stdlib])
     with pytest.raises(CB.TableFactsUnchecked, match="getLogger 1"):
         CB.refuse_unchecked_kinds(None, [table, stdlib])
+
+
+# --- nested-nonlocal-stores (M1 step 5a-3; the auditor's R621 / R622) ---------------------------------------------
+
+_NONLOCAL = '''\
+LEVEL = "module-value"
+
+
+def outer6():
+    LEVEL = "enclosing-value"
+    def rebind():
+        nonlocal LEVEL
+        LEVEL = "rebound-value"
+    rebind()
+    return LEVEL
+
+
+def reads_only(func):
+    url = "u"
+    def wrapped():
+        nonlocal url
+        return url
+    return wrapped
+
+
+def outer_global():
+    def inner():
+        global LEVEL
+        LEVEL = "module again"
+    inner()
+'''
+
+
+def _trees(text: str) -> list:
+    import ast
+
+    return [(M, ast.parse(text))]
+
+
+def test_the_nonlocal_census_counts_a_declared_store_only():
+    """R621 1 / R622: a function storing to a name it declares nonlocal is a hit, at its declaration; one that only
+    reads it (the pins' pandamcp/mcp_utils.py:62 shape) is none, and a nested ``global`` store is the module's, none."""
+    from bamboo.codemap.core import declared
+
+    hits = declared.nested_nonlocal_stores(_trees(_NONLOCAL))
+    line = next(i for i, one in enumerate(_NONLOCAL.splitlines(), start=1) if "nonlocal LEVEL" in one)
+    assert hits == [(M, line, declared.NONLOCAL_STORE)]
+
+
+def test_the_nonlocal_census_is_stamped_with_no_premise_and_refuses_any_hit():
+    from bamboo.codemap.core import declared
+
+    hits = declared.nested_nonlocal_stores(_trees(_NONLOCAL))
+    stamp = next(one for one in CB.stamps((), (), True, (), (), (), (), (), (), (), nonlocal_stores=hits)
+                 if one.name == C.NESTED_NONLOCAL_STORES)  # fmt: skip
+    assert (stamp.over, stamp.count, stamp.premises) == (C.OVER_CORPUS_AND_PAST, 1, ())
+    assert stamp.boundary == ("computed-names", "exec-eval", "outside-the-pin", "test-modules")
+    with pytest.raises(CB.NestedNonlocalStores, match="pkg/m.py:"):
+        CB.refuse_nested_nonlocal_stores(hits)
+    CB.refuse_nested_nonlocal_stores([])
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_build_refuses_a_corpus_with_a_nested_nonlocal_store(tmp_path: Path, refused: bool):
+    """R622: the build refuses before any record rests on pathcond's reading; a corpus whose nonlocal only reads builds,
+    its stamp counting 0."""
+    from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
+    from tests.codemap_roots import write_pin_pyproject
+
+    (tmp_path / "pandaserver").mkdir()
+    (tmp_path / "pandaserver" / "__init__.py").write_text("")
+    text = _NONLOCAL if refused else _NONLOCAL.replace('        LEVEL = "rebound-value"\n', "        print(LEVEL)\n")
+    (tmp_path / "pandaserver" / "m.py").write_text(text)
+    write_pin_pyproject(tmp_path)
+    plugin = PandaCodeMapPlugin()
+    plugin.prepare(tmp_path)
+    if refused:
+        with pytest.raises(CB.NestedNonlocalStores, match="pandaserver/m.py:"):
+            plugin.run()
+        return
+    built = plugin.run()
+    stamp = C.census_of(built, C.NESTED_NONLOCAL_STORES)
+    assert stamp is not None and stamp.count == 0

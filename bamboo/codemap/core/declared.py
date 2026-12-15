@@ -756,6 +756,36 @@ TAKEN_AS_VALUE = "a store by name taken as a value"
 BOUNDARY_PREMISE = "no store, of any form, in a file the census does not read:"
 
 
+def rebinds_nonlocal(scope: ast.AST, name: str) -> bool:
+    """Whether *scope* declares *name* ``nonlocal`` and binds it in its own body (a store, a ``del``, an augmented,
+    ``for``, ``with`` or walrus target, an import-as, an except-as: anything :func:`bound_in` counts besides the
+    declaration) -- a nested store of an enclosing function's variable.  A declaration that only reads binds nothing
+    (R621 1).  The one reading the flow view's scope stop (b) and the census :func:`nested_nonlocal_stores` share."""
+    held = bound_in(scope).get(name, ())
+    return any(isinstance(one, ast.Nonlocal) for one in held) and any(not isinstance(one, ast.Nonlocal) for one in held)
+
+
+#: The census nested-nonlocal-stores' one form (M1 step 5a-3; R622).
+NONLOCAL_STORE = "nonlocal store"
+NONLOCAL_STORE_FORMS = (NONLOCAL_STORE,)
+
+
+def nested_nonlocal_stores(trees: Iterable[tuple[Module, ast.Module]]) -> list[tuple[Module, int, str]]:
+    """The census nested-nonlocal-stores (M1 step 5a-3; R622): each ``nonlocal`` declaration, as (module, line, form),
+    of a name its function also stores to (:func:`rebinds_nonlocal`) -- a write of an enclosing function's variable
+    that runs at each call of the nested function, not at its line.  The readers of pathcond's ``nested`` bindings
+    place a binding by its site, so they rest on this census being empty: the build refuses where it is not."""
+    found: list[tuple[Module, int, str]] = []
+    for module, tree in trees:
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for name, held in bound_in(node).items():
+                if rebinds_nonlocal(node, name):
+                    found.extend((module, one.lineno, NONLOCAL_STORE) for one in held if isinstance(one, ast.Nonlocal))
+    return sorted(set(found), key=lambda one: (one[0].path, one[1]))
+
+
 def walked_past(types: Any) -> list[tuple[Module, ast.Module]]:
     """The pin's files the corpus walks past (:func:`~bamboo.codemap.core.calls.left_out`: a package the corpus reads
     in part), test modules left out as the corpus leaves them, each as (Module, tree): the census reads their stores

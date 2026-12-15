@@ -2172,3 +2172,58 @@ def test_the_renderings_envs_answer_not_known_for_an_attribute_key() -> None:
     assert rendering_module._ChainEnv(view, []).value(asked) is NOT_KNOWN
     assert rendering_module._ChainEnv(view, [], unknown_in=loop).value(asked) is NOT_KNOWN
     assert rendering_module._HandedOnly(view, {"a": 1}).value(asked) is NOT_KNOWN
+
+
+# --- the flow view's scope stop (step 5a-3; R620): a reader keeping Binding writes checks the stop first ---------
+
+
+def _hole_whys(x: object, out: Optional[list] = None) -> list:
+    out = [] if out is None else out
+    if isinstance(x, T.Hole):
+        out.append(x.why)
+    for field in getattr(x, "__dataclass_fields__", {}):
+        value = getattr(x, field, None)
+        for one in value if isinstance(value, (tuple, list)) else [value]:
+            if hasattr(one, "__dataclass_fields__"):
+                _hole_whys(one, out)
+    return out
+
+
+@pytest.mark.parametrize("source", [
+    # earlier (a +=): the += statement holds a comprehension binding sql
+    """\
+    def f(cur, parts):
+        sql = "SELECT a "
+        sql += "FROM t" + "".join([sql for sql in parts])
+        cur.execute(sql)
+    """,
+    # starts (a loop's start): the for's header holds a comprehension binding sql
+    """\
+    def f(cur, names, parts):
+        sql = "SELECT 1"
+        for name in [sql for sql in parts]:
+            sql += ", " + name
+        cur.execute(sql)
+    """,
+])  # fmt: skip
+def test_a_reading_the_scope_stop_covers_is_a_hole_with_its_reason(source: str) -> None:
+    _view_, got = _read(source)
+    assert got.templates and all(rendering_module.SCOPE_HOLE in _hole_whys(one) for one in got.templates)
+
+
+def test_a_nonlocal_rebind_never_narrows_to_the_enclosing_write() -> None:
+    """(b): the read's Name has no bindings (the by-read path), so the reading is one hole -- never "SELECT a FROM t"
+    alone, which a nested reset() may have replaced."""
+    _view_, got = _read(
+        """\
+        def f(cur):
+            sql = "SELECT a "
+            def reset():
+                nonlocal sql
+                sql = "SELECT b "
+            reset()
+            sql += "FROM t"
+            cur.execute(sql)
+        """
+    )
+    assert _texts(got) == ["{}"]

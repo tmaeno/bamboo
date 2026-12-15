@@ -33,7 +33,7 @@ from typing import Iterator, Mapping, Optional, Sequence, Union
 from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import prints as P
-from bamboo.codemap.core.flowview import FlowView, ViewError
+from bamboo.codemap.core.flowview import SCOPE_NOT_READ, FlowView, ViewError
 from bamboo.codemap.core.keys import Binding, DefKey, SiteKey, Span
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import loggers as L
@@ -127,7 +127,8 @@ class PrintBuilder:
         func = call.func
         spread = any(isinstance(one, E.Other) and one.ast_type == "Starred" for one in call.args)
         plain = not call.keywords and not spread
-        if isinstance(func, E.Name) and func.id == "print" and not func.bindings:
+        if (isinstance(func, E.Name) and func.id == "print" and not func.bindings
+                and (func.span is None or self.flow.name_stop(func.span) is None)):  # () may be unplaced (5a-3)
             return LogCall("print", "print", self._printed(call, spread), (), None, plain)
         if not isinstance(func, E.Attribute) or not call.args:
             return None
@@ -247,6 +248,9 @@ class PrintBuilder:
         if value.kind != "augmented" or value.value is None:
             return [hole]  # a parameter, a loop's target, another binding with no value read: one hole
         earlier = self.flow.values_along((), binding.stmt, local=binding.name).get(binding.name, [])
+        if any(one.stop == SCOPE_NOT_READ for one in earlier):
+            self._note("message: scope not read (step 5a-3)")
+            return [hole]  # the view cannot place the earlier writes: a lambda / comprehension, a nonlocal rebind
         if any(one.write == binding for one in earlier):
             self._note("message: grown (a binding reaching its own read)")
             return [hole]

@@ -38,6 +38,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from bamboo.codemap.core import store
 from bamboo.codemap.core.models import TAKES_ALL, TAKES_EITHER, KeyFrom
 
 #: :attr:`RowSave.kind`: a write of the arm's own function, or one a :class:`~bamboo.codemap.core.models.KeptHop` reaches.
@@ -104,6 +105,7 @@ def _run_by(fragment: Any, owner: str) -> tuple[str, ...]:
     """The runner calls that run what *owner* (a KeyFrom's spelling) stores (:attr:`RowSave.run_by`): the
     :attr:`~bamboo.codemap.core.models.ReachNode.stored_run_by` of its reach row, found by the row's
     :attr:`~bamboo.codemap.core.models.ReachNode.named_as`, the other records' spelling of the function."""
+    store.require_fragment(fragment, "_run_by")
     held = _RUNNERS.get(id(fragment))
     if held is None or held[0] is not fragment:
         rows = getattr(fragment, "reach_graph", None) or []

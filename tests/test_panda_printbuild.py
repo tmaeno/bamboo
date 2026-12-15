@@ -98,6 +98,16 @@ def levels():
     _logger.log(20, "lvl")
     _logger.log(logging.WARNING, "lvl2")
     print("plain", 3)
+
+
+def scoped_message(parts):
+    msg = "scoped "
+    msg += "".join([msg for msg in parts])
+    _logger.info(msg)
+
+
+def shadowed_print(writers):
+    return [print("not the builtin") for print in writers]
 """
 
 
@@ -241,3 +251,19 @@ def test_the_counts_name_the_shapes_a_capture_may_not_be_sole_in(built):
     assert said["logger parameter"] == 2 and said["level print"] == 5
     assert said["noted pair: LogWrapper has no exception"] == 1  # the builder's notes, beside
     assert said.get("R484 adjacent holes", 0) >= 0 and said["R484 an any-text hole before a literal"] >= 1
+
+
+def test_a_message_the_scope_stop_covers_is_one_hole(built) -> None:
+    """Step 5a-3 (R620): the += statement holds a comprehension binding msg, so the view cannot say which writes reach
+    it -- one hole, noted, never the earlier "scoped " text read as the message's start."""
+    _flow, found, _loggers, noted = built
+    assert noted.get("message: scope not read (step 5a-3)", 0) >= 1
+    (site,) = _at(found, "_logger.info(msg)")
+    assert all("scoped" not in repr(part) for part in site.template.parts)
+
+
+def test_a_print_name_an_inner_scope_binds_is_no_builtin_print(built) -> None:
+    """Step 5a-3: ``print`` with no binding is the builtin only where the flow view does not stop the read -- a
+    comprehension's target named print is no stream print."""
+    _flow, found, _loggers, _noted = built
+    assert _at(found, 'print("not the builtin")') == []

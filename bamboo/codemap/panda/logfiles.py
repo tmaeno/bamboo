@@ -30,7 +30,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
-from bamboo.codemap.core import census
+from bamboo.codemap.core import census, store
 from bamboo.codemap.core import prints as P
 from bamboo.codemap.core.keys import DefKey, Module, SiteKey
 from bamboo.codemap.panda import loggers as L
@@ -107,6 +107,7 @@ class LogFilesReader:
     """log_files_of over one fragment, its records read once."""
 
     def __init__(self, fragment: Any) -> None:
+        store.require_fragment(fragment, "LogFilesReader")  # R608
         self.fragment = fragment
         self.loggers = L.by_key(L.logger_from_json(one) for one in getattr(fragment, "loggers", None) or [])
         self.records: dict[SiteKey, list[P.PrintSite]] = {}

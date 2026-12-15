@@ -10,6 +10,7 @@ lookup by label and property; a dump is read as it is.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Optional
 
@@ -20,6 +21,16 @@ from bamboo.codemap.core.models import MapFragment
 #: reads 4,096): the fragment keeps it ahead of every long part -- the stamp's censuses and the deployment premises
 #: come after it.  The build driver's ``built_from`` goes ahead of the fragment (about 600 bytes on pin s).
 DERIVED_FROM_HEAD = 4096
+
+
+def require_fragment(fragment: Any, reader: str) -> None:
+    """Refuse a Mapping where a reader takes a dump fragment: the readers read fields by attribute, with a default
+    for a field an older dump lacks, so a dict -- json's own fragment -- would read as "no field" with no error (the
+    querier's R587 trap: forms_of read a dict as no census, and every def stopped reference:no-census).  R608: a
+    TypeError naming the expected type; pass a MapFragment or an attribute namespace."""
+    if isinstance(fragment, Mapping):
+        raise TypeError(f"{reader} takes the fragment as an object with attributes (a MapFragment or a namespace), "
+                        f"not a {type(fragment).__name__}")  # fmt: skip
 
 
 def derived_from_offset(text: str) -> int:

@@ -35,7 +35,7 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Optional, Sequence
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.calls import Displayed
@@ -43,6 +43,7 @@ from bamboo.codemap.core.decisions import PointStandIns
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
 from bamboo.codemap.core.evaluator.run import EnvKey
 from bamboo.codemap.core.flowview import (
+    SCOPE_NOT_READ,
     UNSET,
     Arg,
     ArmsInconsistent,
@@ -242,11 +243,16 @@ class Handed:
         does not take is ruled out by its own guard (the enclosing ``if`` is one); and a binding killed along the
         arms taken is killed by another binding again or a ``del``, which then reaches *at*.  Where the views cannot
         say (ViewError), every binding again is kept: today's answer (fail closed)."""
+        if self.view.rebinds_nonlocal(def_, name):
+            return True  # a nested scope rebinds it by nonlocal: a write the view leaves out (step 5a-3; R620)
         again = self.again(def_, name)
         if not again:
             return False
         try:
-            reaching = {one.write for one in self.view.values_along([], at, local=name).get(name, ())}
+            reached = self.view.values_along([], at, local=name).get(name, ())
+            if any(one.stop == SCOPE_NOT_READ for one in reached):
+                return True  # the scope stop: the view cannot say which writes reach (R620; never "none reach")
+            reaching = {one.write for one in reached}
             again = [binding for binding in again if binding in reaching]
         except ViewError:
             pass  # fail closed: every binding again counts, as before at
@@ -432,7 +438,7 @@ class HandedEnv(Env):
         #: per read statement: the arms the parameters' constants take above it; per (read statement, name): the
         #: writes of that name reaching it along them, or None where the views cannot say
         self._arms: dict[StmtKey, list[ArmKey]] = {}
-        self._reached: dict[tuple[StmtKey, str], Optional[list[Any]]] = {}
+        self._reached: dict[tuple[StmtKey, str, tuple[Binding, ...]], Optional[list[Binding]]] = {}
 
     def _own(self, binding: Binding) -> bool:
         """Whether *binding* is a parameter's own (the def's statement binds it)."""
@@ -472,21 +478,18 @@ class HandedEnv(Env):
             read = view.statement_of(name.span)
         except ViewError:
             return None
-        key = (read, name.id)
+        key = (read, name.id, tuple(name.bindings))
         if key not in self._reached:
             try:
                 arms = self._arms.get(read)
                 if arms is None:
                     arms = self._arms[read] = self.handed.points.arms_taken(self.def_, read, self.params_only())
-                # the one local the read asks of (values_along's *local*: no other name, no chain key)
-                self._reached[key] = view.values_along(arms, read, local=name.id).get(name.id, [])
+                # the one local the read asks of (values_along's *local*: no other name, no chain key), through the
+                # shared part: None on a ViewError or the scope stop (step 5a-3; R620)
+                self._reached[key] = view.reaching_bindings(arms, read, name.id, name.bindings)
             except (ArmsInconsistent, ViewError):
                 self._reached[key] = None
-        reached = self._reached[key]
-        if reached is None:
-            return None
-        writes = {one.write for one in reached if isinstance(one.write, Binding)}
-        return [one for one in name.bindings if one in writes]
+        return self._reached[key]
 
     def params_only(self) -> HandedEnv:
         """The parameters' own constants alone (what bound reads its arms by: today's ``_constants``)."""

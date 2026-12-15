@@ -44,8 +44,9 @@ MODULE_STORES = "module-stores"
 UNREAD_WRITERS = "unread-writers"
 TABLE_FACTS = "table-facts"
 UNHELD_REFERENCES = "unheld-references"
+NESTED_NONLOCAL_STORES = "nested-nonlocal-stores"
 NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS,
-         UNHELD_REFERENCES)  # fmt: skip
+         UNHELD_REFERENCES, NESTED_NONLOCAL_STORES)  # fmt: skip
 
 #: Which files a census reads.
 OVER_CORPUS_AND_PAST = "corpus and walked past"
@@ -53,7 +54,8 @@ OVER_CORPUS = "corpus"
 OVER_PAST = "walked past"
 OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_AND_PAST,
         CHOSEN_NAME_LOADS: OVER_CORPUS_AND_PAST, MODULE_STORES: OVER_CORPUS_AND_PAST,
-        UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST, UNHELD_REFERENCES: OVER_CORPUS_AND_PAST}  # fmt: skip
+        UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST, UNHELD_REFERENCES: OVER_CORPUS_AND_PAST,
+        NESTED_NONLOCAL_STORES: OVER_CORPUS_AND_PAST}  # fmt: skip
 
 #: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
 #: panda.loggers takes its key and its text from here (core cannot import panda; R543).
@@ -131,6 +133,7 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
                      "library-path-writes", "computed-names", "exec-eval", *_EVERY),
     TABLE_FACTS: ("runtime-configuration", "library-dependencies"),
     UNHELD_REFERENCES: ("computed-names", "exec-eval", *_EVERY),
+    NESTED_NONLOCAL_STORES: ("computed-names", "exec-eval", *_EVERY),
 }
 
 
@@ -216,7 +219,11 @@ def census_from_json(value: Mapping[str, Any]) -> CensusStamp:
 
 
 def censuses_of(fragment: Any) -> Optional[dict[str, CensusStamp]]:
-    """The fragment's censuses by name, or None where it recorded none (no ``censuses``)."""
+    """The fragment's censuses by name, or None where it recorded none (no ``censuses``).  census_of, premise_of and
+    unheld.forms_of read through it, so they refuse a Mapping too (R608)."""
+    from bamboo.codemap.core import store
+
+    store.require_fragment(fragment, "censuses_of")
     held: Optional[Sequence[Mapping[str, Any]]] = getattr(fragment, "censuses", None)
     if held is None:
         return None

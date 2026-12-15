@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequenc
 from bamboo.codemap.core.callsites import CallSite
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import (
+    SCOPE_NOT_READ,
     ArmsInconsistent,
     FlowView,
     Reached,
@@ -46,6 +47,9 @@ from bamboo.codemap.sql.statement import Piece, Statement, TextSpan, read_statem
 from bamboo.codemap.sql.view import Bound
 
 _BLANKS = re.compile(r"\s+")
+#: values_along's stops after which a call or a scope may have changed a local where no write line shows it: rule 6's
+#: call-may-change, and the scope stop (a lambda / comprehension, a nonlocal rebind; step 5a-3, R620) -- no write line.
+_MAY_CHANGE = ("call-may-change", SCOPE_NOT_READ)
 
 
 class StatementRun:
@@ -196,7 +200,7 @@ class BindReader:
             {
                 (one.write.stmt if isinstance(one.write, Binding) else one.write).line
                 for one in writes
-                if one.stop != "call-may-change"
+                if one.stop not in _MAY_CHANGE
             }
         )
 
@@ -211,7 +215,7 @@ class BindReader:
             return False
         held = self._values_along(_arms(self.view, run.via.get(statement.key, ())), self._statement(run.site.span))
         return any(
-            one.stop == "call-may-change"
+            one.stop in _MAY_CHANGE
             for key, ones in held.items()
             if not isinstance(key, str) and key[0].name == argument.id
             for one in ones

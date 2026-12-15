@@ -76,6 +76,9 @@ _TRIES: tuple[type[ast.AST], ...] = (ast.Try,) + ((ast.TryStar,) if hasattr(ast,
 
 #: ``to`` in :meth:`FlowView.must_pass` / :meth:`FlowView.cannot_pass`: where the region's body runs off its end.
 END = "end"
+#: The stop for a read the view's binders leave out (step 5a-3; spec 8.3 v0.44.11): (a) a read under a lambda or a
+#: comprehension whose name a function or an inner scope binds, (b) a variable a nested scope rebinds by ``nonlocal``.
+SCOPE_NOT_READ = "scope-not-read"
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,6 +309,10 @@ class FlowView:
         #: each scope's binders (_binders), walked once: a view does not change under its readers (the auditor's Q388
         #: reason), and values_along / _reads asked them per write (the querier's s #980 profile)
         self._binders_at_scope: dict[ast.AST, list[tuple[ast.AST, str]]] = {}
+        #: the scope stop's reads (step 5a-3): each function's names a scope nested in it rebinds by ``nonlocal``
+        self._nonlocal_at: dict[ast.AST, frozenset[str]] = {}
+        #: and each statement's own lambdas and comprehensions (its header's: not a nested def's or a block's body)
+        self._inner_at: dict[ast.AST, list[ast.AST]] = {}
         self._expr_builder = ExprBuilder(
             self._span,
             self._read_bindings,
@@ -801,7 +808,12 @@ class FlowView:
     def _read_bindings(self, node: ast.Name) -> tuple[Binding, ...]:
         """The bindings of *node*'s scope that reach the read (bindings_of's reads), in bindings_of's order; none for
         a read inside a lambda or a comprehension, whose own names bindings_of does not read (fail closed: unknown;
-        the auditor's Q427)."""
+        the auditor's Q427), and none for a read :meth:`name_stop` stops (a variable a nested scope rebinds by
+        ``nonlocal``: the scope's own bindings are not all of them).  So ``()`` is either no binding in the read's
+        scope (a global, a builtin) or a read the view cannot place: a reader that goes to the module on ``()`` asks
+        :meth:`name_stop` first (step 5a-3)."""
+        if self._scope_stop(node) is not None:
+            return ()
         holder = self._name_scope(node)
         current = getattr(node, "parent", None)
         while current is not None and current is not holder:
@@ -836,6 +848,102 @@ class FlowView:
                 return current
             child, current = current, getattr(current, "parent", None)
         raise ViewError("a node outside every scope")
+
+    # --- the scope stop (step 5a-3; spec 8.3 v0.44.11; the auditor's R606 / R607 / R615 / R618 / R619) ----------------
+
+    def name_stop(self, span: Span) -> Optional[str]:
+        """:data:`SCOPE_NOT_READ` where the Name read at *span* is one the view's binders leave out, None otherwise.
+
+        (a) The read sits under a lambda or a comprehension (a lambda's defaults and a comprehension's first iterable
+        run outside it), and a function or an inner scope from the read out to the module binds its name -- the inner
+        scope's own parameter or target, or an enclosing function's local read deferred or unplaced (Q427).  A class
+        body is passed over, as Python passes over it; a ``global`` declaration ends the walk at the module.  A name
+        only the module binds is not stopped: it is the module's.
+        (b) The function binding the name, as Python resolves it, holds a scope that rebinds it by ``nonlocal``: a read
+        in that function or in any closure misses that write.
+
+        A reader that takes a Name with no bindings (``()``) as a module global or a builtin asks this first."""
+        node = self._expr(span)
+        return self._scope_stop(node) if isinstance(node, ast.Name) else None
+
+    def _scope_stop(self, node: ast.Name) -> Optional[str]:
+        name = node.id
+        holder = self._name_scope(node)
+        child: ast.AST = node
+        current = getattr(node, "parent", None)
+        inner = False
+        while current is not None and current is not holder:
+            if isinstance(current, _INNER_SCOPES) and not _runs_outside(current, child, node):
+                inner = True
+            child, current = current, getattr(current, "parent", None)
+        if inner:
+            return SCOPE_NOT_READ if _bound_outward(node, name) else None
+        binder = _binding_function(holder, name)
+        if binder is not None and name in self._nonlocal_names(binder):
+            return SCOPE_NOT_READ
+        return None
+
+    def rebinds_nonlocal(self, def_: DefKey, name: str) -> bool:
+        """Whether a scope nested in the function *def_* rebinds its *name* by ``nonlocal`` (the scope stop's (b),
+        asked by a function: a write :meth:`bindings_of` leaves out; step 5a-3)."""
+        node = self._scope_node(def_)
+        return isinstance(node, _FUNCTIONS) and name in self._nonlocal_names(node)
+
+    def _nonlocal_names(self, function: ast.AST) -> frozenset[str]:
+        """The names a scope nested in *function* declares ``nonlocal``, resolves to *function* (Python's rule: the
+        nearest enclosing function binding the name) and stores to -- a declaration that only reads rebinds nothing
+        (R621 1)."""
+        held = self._nonlocal_at.get(function)
+        if held is None:
+            from bamboo.codemap.core.declared import rebinds_nonlocal
+
+            found: set[str] = set()
+            for node in ast.walk(function):
+                if not isinstance(node, ast.Nonlocal) or node is function:
+                    continue
+                declaring = _enclosing_function(node)
+                for name in node.names:
+                    # a declaration that only reads the name rebinds nothing: the scope must also bind it (R621 1)
+                    if (declaring is not None and _binding_function(declaring, name) is function
+                            and rebinds_nonlocal(declaring, name)):
+                        found.add(name)
+            held = self._nonlocal_at[function] = frozenset(found)
+        return held
+
+    def _statement_scope_stops(self, scope: ast.AST, target: ast.stmt, names: Iterable[str]) -> dict[str, str]:
+        """values_along's (a) and (b) per local of the statement's scope (step 5a-3): "alone" where the statement holds
+        a lambda or a comprehension that binds the name or reads it deferred (a lambda's body, a generator's), "beside"
+        where a scope nested in the statement's function rebinds it by ``nonlocal``.  An immediate comprehension's read
+        of the local is not stopped here: it runs in the statement, so the writes reaching the statement are what it
+        reads (R618 Q4; only the by-read path cannot place it)."""
+        inner = self._inner_at.get(target)
+        if inner is None:
+            inner = self._inner_at[target] = [one for one in _header_nodes(target) if isinstance(one, _INNER_SCOPES)]
+        rebound = self._nonlocal_names(scope) if isinstance(scope, _FUNCTIONS) else frozenset()
+        found: dict[str, str] = {}
+        for name in names:
+            if any(_takes(one, name) for one in inner):
+                found[name] = "alone"
+            elif name in rebound:
+                found[name] = "beside"
+        return found
+
+    def _with_scope_stops(
+        self, scope: ast.AST, target: ast.stmt, found: dict[Union[str, ChainKey], list[Reached]], names: Iterable[str]
+    ) -> dict[Union[str, ChainKey], list[Reached]]:
+        """*found* with values_along's scope stop (step 5a-3; R619): the stop alone in place of a local's writes for
+        (a), the writes and the stop side by side for (b) -- and the same for each chain key rooted at that local.
+        The stop's ``write`` is the statement's Span (where a reader places it), its value None."""
+        how = self._statement_scope_stops(scope, target, names)
+        if how:
+            stop = Reached(self._span(target), None, None, SCOPE_NOT_READ, ())
+            for name, kind in how.items():
+                found[name] = [stop] if kind == "alone" else [*found.get(name, ()), stop]
+            # a chain key under such a local holds what the local's container holds: the same stop (a nested
+            # rebind replaces the container; an inner scope's own binding of the root is another container)
+            for key in [one for one in found if not isinstance(one, str) and one[0].name in how]:
+                found[key] = [stop] if how[key[0].name] == "alone" else [*found[key], stop]
+        return found
 
     # --- 11.3: values (increment (ii)) ---------------------------------------------------------------------------
 
@@ -1018,7 +1126,17 @@ class FlowView:
         root is the stop ``call-may-change`` (rule 6, until may_change).
 
         *local*: only that local's writes (no other local, no chain key) -- what a reader of one name asks (Handed's
-        reaching, 7.6a2's commit 1): the same list values_along gives it in full, at a fraction of the cost."""
+        reaching, 7.6a2's commit 1): the same list values_along gives it in full, at a fraction of the cost.
+
+        The scope stop (step 5a-3; R619): a local of the statement's scope that the statement reads through a lambda
+        or a comprehension binding it, or reads deferred (a lambda's body, a generator's), answers one Reached with
+        stop :data:`SCOPE_NOT_READ` (value None, write the statement's Span) in place of its writes; a local a nested
+        scope rebinds by ``nonlocal`` answers its writes and that stop side by side (the answer is incomplete, not
+        narrowed).  An immediate comprehension's read of the local is not stopped: it runs in the statement.  The
+        stop is per statement, so it also covers a read of the local outside the inner scope (fail closed).  A reader
+        that keeps only Binding writes (``isinstance(write, Binding)``) or compares ``write`` with a Binding checks for
+        the stop first -- else it narrows (R620); :meth:`reaching_bindings` is the shared part for "which of these
+        bindings reach"."""
         target = self._stmt(at)
         scope = self._enclosing_scope(target)
         taken = [(self._stmt(arm.stmt), arm.part, arm.index) for arm in arms]
@@ -1036,7 +1154,7 @@ class FlowView:
             reached = reaching(target, sites, (), rereads, taken=taken) if sites else []
             if reached:
                 found[local] = [one for site in reached for one in self._reached_local(scope, site, local, skip)]
-            return found
+            return self._with_scope_stops(scope, target, found, [local] if local in by_name else [])
         roots: dict[str, list[ast.AST]] = {}
         for name, sites in by_name.items():
             rereads = [one for one in sites if isinstance(one, ast.AugAssign)]
@@ -1118,7 +1236,22 @@ class FlowView:
                     for site in reached
                     for one in self._reached_chain(scope, site, root_site, steps, own, by_name, skip)
                 ]
-        return found
+        return self._with_scope_stops(scope, target, found, list(by_name))
+
+    def reaching_bindings(
+        self, arms: Sequence[ArmKey], at: StmtKey, name: str, bindings: Iterable[Binding]
+    ) -> Optional[list[Binding]]:
+        """The bindings among *bindings* that values_along says reach *at* along *arms*, in their order; None where
+        the views cannot say -- a ViewError (ArmsInconsistent among them) or the scope stop (step 5a-3; R620: the
+        shared part for Handed's reaching and the renderings' narrowing, which filtered Binding writes by hand)."""
+        try:
+            reached = self.values_along(arms, at, local=name).get(name, [])
+        except ViewError:
+            return None
+        if any(one.stop == SCOPE_NOT_READ for one in reached):
+            return None
+        writes = {one.write for one in reached if isinstance(one.write, Binding)}
+        return [one for one in bindings if one in writes]
 
     # --- values: helpers ---------------------------------------------------------------------------------------
 
@@ -1338,6 +1471,97 @@ def _own_statements(scope: ast.AST) -> Iterator[ast.stmt]:
         yield one
         if not isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             stack.extend(inner for block in _blocks(one) for inner in block)
+
+
+def _runs_outside(scope: ast.AST, child: ast.AST, node: ast.AST) -> bool:
+    """Whether *node*, reached from *scope* through its child *child*, runs in the scope around *scope*: a def's
+    decorators, defaults and annotations, a lambda's defaults, a comprehension's first iterable."""
+    if isinstance(scope, _FUNCTIONS):
+        return not any(child is one for one in scope.body)
+    if isinstance(scope, ast.Lambda):
+        return child is scope.args
+    if isinstance(scope, _COMPREHENSIONS):
+        first = scope.generators[0]
+        return child is first and any(one is node for one in ast.walk(first.iter))
+    return False
+
+
+def _bound_outward(node: ast.AST, name: str) -> bool:
+    """Whether a function or an inner scope from *node* out to the module binds *name* (the scope stop's (a)): a
+    class body is passed over, as Python passes over it for a nested scope's read; a ``global`` ends the walk (the
+    module's); a ``nonlocal`` sends it further out."""
+    from bamboo.codemap.core.declared import bound_in
+
+    child, current = node, getattr(node, "parent", None)
+    while current is not None and not isinstance(current, ast.Module):
+        if isinstance(current, (*_FUNCTIONS, *_INNER_SCOPES)) and not _runs_outside(current, child, node):
+            held = bound_in(current).get(name, ())
+            if any(isinstance(one, ast.Global) for one in held):
+                return False
+            if held and not any(isinstance(one, ast.Nonlocal) for one in held):
+                return True
+        child, current = current, getattr(current, "parent", None)
+    return False
+
+
+def _binding_function(scope: Optional[ast.AST], name: str) -> Optional[ast.AST]:
+    """The function that binds *name* for a read whose own scope is *scope*, as Python resolves it; None where the
+    module (or the class whose body holds the read) does.  A ``nonlocal`` sends the walk outward; a ``global`` ends
+    it at the module; an enclosing class body is passed over."""
+    from bamboo.codemap.core.declared import bound_in
+
+    first = True
+    while scope is not None and not isinstance(scope, ast.Module):
+        if isinstance(scope, ast.ClassDef):
+            if first and bound_in(scope).get(name):
+                return None
+        elif isinstance(scope, _FUNCTIONS):
+            held = bound_in(scope).get(name, ())
+            if any(isinstance(one, ast.Global) for one in held):
+                return None
+            if held and not any(isinstance(one, ast.Nonlocal) for one in held):
+                return scope
+        first = False
+        scope = _enclosing_function_or_class(scope)
+    return None
+
+
+def _enclosing_function_or_class(node: ast.AST) -> Optional[ast.AST]:
+    current = getattr(node, "parent", None)
+    while current is not None and not isinstance(current, (*_FUNCTIONS, ast.ClassDef, ast.Module)):
+        current = getattr(current, "parent", None)
+    return current
+
+
+def _header_nodes(statement: ast.stmt) -> list[ast.AST]:
+    """Every node a statement evaluates itself: not its blocks' statements, handlers or match cases (a def's
+    decorators, defaults and annotations, a class's bases, an ``if``'s test, a ``for``'s target and iterable)."""
+    stack = [one for one in ast.iter_child_nodes(statement)
+             if not isinstance(one, (ast.stmt, ast.ExceptHandler, ast.match_case))]  # fmt: skip
+    found: list[ast.AST] = []
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _takes(scope: ast.AST, name: str) -> bool:
+    """Whether a lambda or a comprehension in a statement binds *name*, or reads it deferred (a lambda's body, a
+    generator's parts but its first iterable): values_along's (a)."""
+    from bamboo.codemap.core.declared import bound_in
+
+    if bound_in(scope).get(name):
+        return True
+    if isinstance(scope, ast.Lambda):
+        later: list[ast.AST] = [scope.body]
+    elif isinstance(scope, ast.GeneratorExp):
+        first = scope.generators[0]
+        later = [scope.elt, first.target, *first.ifs, *scope.generators[1:]]
+    else:
+        return False
+    return any(isinstance(one, ast.Name) and one.id == name and isinstance(one.ctx, ast.Load)
+               for part in later for one in ast.walk(part))  # fmt: skip
 
 
 def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:

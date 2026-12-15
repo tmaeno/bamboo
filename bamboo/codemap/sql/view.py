@@ -24,7 +24,7 @@ from typing import (
 
 from bamboo.codemap.core.callsites import CallSite
 from bamboo.codemap.core.corpus import span_of
-from bamboo.codemap.core.flowview import FlowView, Reached, ViewError
+from bamboo.codemap.core.flowview import SCOPE_NOT_READ, FlowView, Reached, ViewError
 from bamboo.codemap.core.keys import ArmKey, Binding, SiteKey, Span
 from bamboo.codemap.core.stdlib_facts import RUNS_A_DUNDER
 from bamboo.codemap.sql import text as sqltext
@@ -134,6 +134,8 @@ def _fed(view: FlowView, arm: ArmKey, writes: Iterable[Reached]) -> bool:
     held_at: dict[Span, dict] = {}
     while pending:
         reached = pending.pop()
+        if reached.stop == SCOPE_NOT_READ:
+            return True  # the view cannot say what feeds it (step 5a-3; R620): a run missed is the unsafe side
         at = _write_span(reached)
         if at in seen:
             continue

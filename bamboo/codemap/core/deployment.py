@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
+from bamboo.codemap.core import store
 from bamboo.codemap.core.models import DistributionStamp
 
 #: The deployment premises, by key (closed), each with its one text -- rendered at read time.
@@ -128,6 +129,7 @@ def deployment_from_json(value: Mapping[str, Any]) -> DeploymentStamp:
 
 def deployment_of(fragment: Any) -> Optional[DeploymentStamp]:
     """The fragment's deployment premises; None where the build had no table (every deployment premise unknown)."""
+    store.require_fragment(fragment, "deployment_of")
     held = getattr(fragment, "deployment", None)
     return None if held is None else deployment_from_json(held)
 
@@ -154,5 +156,6 @@ def dialect_of(fragment: Any) -> Optional[Dialect]:
 def distribution_of(fragment: Any, distribution: str) -> Optional[DistributionStamp]:
     """The stamp's entry for *distribution* (panda-database's commit with its basis, panda-common's content-matched
     range with its basis); None where the stamp names none."""
+    store.require_fragment(fragment, "distribution_of")
     held: list[DistributionStamp] = getattr(fragment, "distributions", None) or []
     return next((one for one in held if one.distribution == distribution), None)
