@@ -299,7 +299,7 @@ def origin(tmp_path_factory) -> Origin:
     (root / "r.py").write_text(textwrap.dedent(_SOURCE))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: FsPath(root)}), {}))
     index = calls.index
-    sites = view.Sites(Builder(calls, index).build(), index)
+    sites = view.Sites(Builder(calls, index).build(), index, unheld={})
     flow = FlowView(index)
     return Origin(Entry(flow, sites))
 
@@ -443,7 +443,7 @@ def test_a_call_the_map_raised_on_stops_map_raised_with_the_error(
         raise KeyError("x")
 
     monkeypatch.setattr(calls, "callees", broken)
-    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
     flow = FlowView(calls.index)
     origin = Origin(Entry(flow, sites))
     at = next(ref.key for ref in flow.stmts_of(_def("f")) if ref.key.line == 7)
@@ -801,7 +801,7 @@ def test_a_caller_no_statement_holds_stops_map_raised_and_the_others_are_read(
     (root / "__init__.py").write_text("")
     (root / "r.py").write_text(textwrap.dedent(_SOURCE))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: FsPath(root)}), {}))
-    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
     flow = FlowView(calls.index)
     origin = Origin(Entry(flow, sites))
     unplaced = _line("target(3)")
