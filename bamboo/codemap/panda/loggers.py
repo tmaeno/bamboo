@@ -180,11 +180,11 @@ UNREAD: dict[str, tuple[str, ...]] = {
     "wraps": ("depth", "caller unresolved", "walked past", "outside", "no caller", "rebound elsewhere"),
     "suffix": ("seeMem not constant", "memory profiling may be on", "wraps a stand-in", "not one form"),
 }
+if (*UNREAD["wraps"], "no argument") != core_prints.HANDED_REASONS:
+    raise RuntimeError("a caller entry's reasons (core.prints.HANDED_REASONS) are not the walk's plus no argument")
 #: The suffix's reasons where it is written on some runs only: the field holds what is written when it is, and a
 #: print gets a record without it and one with it (D1; the auditor's R505 / R506 (b)).  "not one form": the field is
 #: null, and a print's suffix is one valueless hole (R506 (a)).
-if (*UNREAD["wraps"], "no argument") != core_prints.HANDED_REASONS:
-    raise RuntimeError("a caller entry's reasons (core.prints.HANDED_REASONS) are not the walk's plus no argument")
 SUFFIX_MAYBE = ("seeMem not constant", "memory profiling may be on", "wraps a stand-in")
 SUFFIX_NOT_ONE = "not one form"
 _FIELDS = {"key", "kind", "name", "prefix", "wraps", "unread"}

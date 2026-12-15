@@ -512,6 +512,10 @@ class Builder:
                 self.routes.setdefault((span, key), route)
         self.defined = defined_methods(index)
         self.report: Counter[str] = Counter()
+        #: The handed values a builtin takes without calling or keeping them (callfacts.builds_nothing:
+        #: ``isinstance(x, C)``, ``hasattr(C, name)``): no site is kept for them, and the census of references no site
+        #: holds (core.unheld) reads them as held (the auditor's R584 1).
+        self.handed_nothing: set[SiteKey] = set()
         #: Each kept site's callee as today's record cut it (``reach._cut``), for ``core.view.Spelled`` only: interim,
         #: in memory, never dumped (deleted at step 9).
         self.texts: dict[SiteKey, str] = {}
@@ -1155,6 +1159,7 @@ class Builder:
         except Exception as error:  # noqa: BLE001
             return (Outcome(raised=type(error).__name__),)
         if function is not None and callfacts.builds_nothing(function, call, value):
+            self.handed_nothing.add(site.key)
             return ()  # ``isinstance(x, C)``, ``hasattr(C, name)``: no constructor runs
         groups: list[tuple[tuple[DefKey, ...], tuple[C.Target, ...]]] = []
         if isinstance(value, ast.Lambda):

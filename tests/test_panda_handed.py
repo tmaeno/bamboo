@@ -195,6 +195,89 @@ def got():
 
 def use_got(o):
     return getattr(o, "got")
+
+
+def handed_unkept(tmp_log):
+    tmp_log.info("unkept")
+
+
+def use_unkept(x, log):
+    handed_unkept(LogWrapper(_base, "u"))
+    run(x.handed_unkept, log)
+
+
+class PlainChild(Plain):
+    pass
+
+
+def still_uses(p: Plain) -> Plain:
+    if isinstance(p, Plain) or type(p) is Plain:
+        print(f"{Plain}")
+    doc = Plain.__doc__
+    try:
+        return p
+    except Plain:
+        return doc
+
+
+class Gen:
+    def __init__(self, log):
+        self.log = log
+
+
+gen_alias = Gen[int]
+
+HANDLERS = {}
+
+
+def register(func):
+    HANDLERS[func.__name__] = func
+    return func
+
+
+@register
+def registered(tmp_log):
+    tmp_log.info("registered")
+
+
+def use_registered():
+    registered(LogWrapper(_base, "r"))
+
+
+class WithStatic:
+    @staticmethod
+    def quiet(tmp_log):
+        tmp_log.info("quiet")
+
+
+def use_quiet():
+    WithStatic.quiet(LogWrapper(_base, "q"))
+
+
+from configparser import ConfigParser
+
+outside_ref = ConfigParser.__init__
+
+
+def unknown_ref(o):
+    return o.attr_named
+
+
+def outer_global():
+    def inner():
+        global glob_target
+        return glob_target
+
+    glob_target = 1
+    return inner, glob_target
+
+
+def glob_target(tmp_log):
+    tmp_log.info("glob")
+
+
+def star_target(tmp_log):
+    tmp_log.info("star")
 """
 _N = """\
 from pkg.m import aliased as other_name
@@ -206,6 +289,11 @@ keep = imported_store
 def use():
     return other_name()
 """
+_O = """\
+from pkg.m import *
+
+star_keep = star_target
+"""
 
 
 def _build(root: Path, files: dict[str, str]):  # type: ignore[no-untyped-def]
@@ -214,9 +302,12 @@ def _build(root: Path, files: dict[str, str]):  # type: ignore[no-untyped-def]
     for name, source in files.items():
         (root / name).write_text(textwrap.dedent(source))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
-    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    builder = Builder(calls, calls.index)
+    found = builder.build()
+    sites = view.Sites(found, calls.index)
     flow = view.FlowView(calls.index)
-    hits = U.unheld_references(calls.index.trees.items(), [], calls.index, U.inits_from(calls.index, calls.typed.mro))
+    hits, _figures = U.unheld_references(calls.index.trees.items(), [], calls.index, calls.typed.mro, found,
+                                         builder.handed_nothing)  # fmt: skip
     forms = U.by_def(hits)
     walk = LB.WrapsWalk(flow, sites, lambda cls: (cls,), unheld=forms)
     loggers = LB.LoggerBuilder(flow, sites, walk).build()
@@ -227,7 +318,7 @@ def _build(root: Path, files: dict[str, str]):  # type: ignore[no-untyped-def]
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
-    return _build(tmp_path_factory.mktemp("handed") / PACKAGE, {"m.py": _M, "n.py": _N})
+    return _build(tmp_path_factory.mktemp("handed") / PACKAGE, {"m.py": _M, "n.py": _N, "o.py": _O})
 
 
 def _def(name: str) -> DefKey:
@@ -365,3 +456,67 @@ def test_the_stamp_holds_the_hits_on_walked_definitions_with_callers_seen(built)
     assert census is not None and census.count == len(walked) > 0
     assert all(one["def"] for one in census.hits or ())
     assert C.premise_of(fragment, C.CALLERS_SEEN) == C.HOLDS
+
+
+def _hits_of(hits, name: str) -> set[tuple[str, str]]:  # type: ignore[no-untyped-def]
+    return {(one.form, one.parent) for one in hits if one.def_.qualname == name}
+
+
+def test_a_handed_value_no_kept_site_names_is_a_hit(built):  # type: ignore[no-untyped-def]
+    """R584 1: run(x.handed_unkept, log), x unknown, leaves no site -- a hit; run(handed_off) is a kept site naming
+    it -- callers_of's own stop, no hit; isinstance(p, Plain) builds nothing -- no hit."""
+    hits, *_rest, handed, _walk = built
+    assert ("handed", "Call") in _hits_of(hits, "handed_unkept")
+    assert "reference:handed" in _record(handed, "handed_unkept").stops
+    assert not _hits_of(hits, "handed_off") and "site:handed" in _record(handed, "handed_off").stops
+
+
+def test_loads_that_call_nothing_are_no_hits(built):  # type: ignore[no-untyped-def]
+    """R584 (i): annotations, a class base, an attribute's value, an except type, a comparison, an f-string -- and
+    isinstance -- leave Plain.__init__ without a hit; a subscript outside an annotation stays one."""
+    hits = built[0]
+    assert not _hits_of(hits, "Plain.__init__")
+    assert ("other", "Subscript") in _hits_of(hits, "Gen.__init__")  # gen_alias = Gen[int]
+
+
+def test_a_decorator_that_may_keep_its_function_is_a_hit(built):  # type: ignore[no-untyped-def]
+    """R584 2: @register (corpus code storing the function) makes registered's callers incomplete; @staticmethod
+    keeps nothing."""
+    hits, *_rest, handed, _walk = built
+    assert ("decorated", "decorator") in _hits_of(hits, "registered")
+    assert "reference:decorated" in _record(handed, "registered").stops
+    assert not [one for one in hits if one.def_.qualname == "WithStatic.quiet" and one.form == "decorated"]
+
+
+def test_an_attribute_of_an_outside_import_is_no_reference(built):  # type: ignore[no-untyped-def]
+    """R584 (ii): ConfigParser.__init__ read off an outside import names no corpus __init__; o.attr_named, o unknown,
+    stays a hit by spelling."""
+    hits = built[0]
+    assert not [one for one in hits if one.line == _line("outside_ref = ConfigParser.__init__")]
+    assert ("return", "Return") in _hits_of(hits, "attr_named")
+
+
+def test_a_global_name_in_a_nested_function_is_the_module_s(built):  # type: ignore[no-untyped-def]
+    """inner declares glob_target global: its load is the module's def, not outer_global's local."""
+    assert ("return", "Return") in _hits_of(built[0], "glob_target")
+
+
+def test_a_star_import_of_a_corpus_module_binds_its_definitions(built):  # type: ignore[no-untyped-def]
+    assert {(one.form, one.module.path) for one in built[0] if one.def_.qualname == "star_target"} == {
+        ("store", "pkg/o.py")}
+
+
+def test_an_unknown_order_falls_back_to_the_syntactic_bases(tmp_path: Path):
+    """R584: where mypy knows no order, Sub (no __init__ of its own) counts for the base its class statement names."""
+    root = tmp_path / PACKAGE
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(textwrap.dedent(_M))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    builder = Builder(calls, calls.index)
+    found = builder.build()
+    view.FlowView(calls.index)  # attaches the trees' parents, as the build's view does
+    hits, figures = U.unheld_references(calls.index.trees.items(), [], calls.index, lambda cls: None, found,
+                                        builder.handed_nothing)  # fmt: skip
+    assert ("store", "Assign") in {(one.form, one.parent) for one in hits if one.def_.qualname == "Holder.__init__"}
+    assert figures["unknown orders"] > 0

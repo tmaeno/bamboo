@@ -725,8 +725,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             module_stores = self._module_stores
             # the references no site holds (core.unheld; M1 step 5a-2, R580 / R583): a walk through the callers of a
             # definition with a hit is unresolved
-            unheld_hits = unheld.unheld_references(index.trees.items(), past_trees, index,
-                                                   unheld.inits_from(index, self._calls.typed.mro))  # fmt: skip
+            unheld_hits, unheld_figures = unheld.unheld_references(index.trees.items(), past_trees, index,
+                                                                   self._calls.typed.mro, found,
+                                                                   builder.handed_nothing)  # fmt: skip
             unheld_forms = unheld.by_def(unheld_hits)
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
                                                unheld=unheld_forms)  # fmt: skip
@@ -771,8 +772,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: %d unread writer(s); %s; tie walks %s", len(made_unread),
                         unreadbuild.counts(made_unread), dict(sorted(ties.items())))  # fmt: skip
             walked = wraps_walk.read_callers
-            logger.info("PandaCodeMapPlugin: unheld references over %d walked definition(s): %s", len(walked),
-                        unheld.counts(unheld_hits, walked))  # fmt: skip
+            logger.info("PandaCodeMapPlugin: unheld references (%s) over %d walked definition(s): %s", unheld_figures,
+                        len(walked), unheld.counts(unheld_hits, walked))  # fmt: skip
             # The stamp's censuses (spec 1.5 / 11.1, M1 step 4a): the five this stage ran, with the verdicts of the
             # premises resting on them -- already applied to the records above, recorded for the reader to name; the
             # table facts' census ran at prepare, which refuses a pin that breaks one.

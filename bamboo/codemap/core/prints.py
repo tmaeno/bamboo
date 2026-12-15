@@ -691,13 +691,15 @@ def handed_from_json(value: Any) -> HandedLoggers:
             raise ValueError("a caller entry's loggers are a list or null")
         site = K.from_json(one["caller_site"], "SiteKey")
         read = None if loggers is None else tuple(K.from_json(key, "SiteKey") for key in loggers)
-        assert isinstance(site, SiteKey) and (read is None or all(isinstance(key, SiteKey) for key in read))
+        if not isinstance(site, SiteKey) or read is not None and not all(isinstance(key, SiteKey) for key in read):
+            raise ValueError("a caller entry's site and loggers are SiteKeys")
         callers.append(HandedCaller(site, read, tuple(one.get("reasons", ())),  # type: ignore[arg-type]
                                     tuple(one.get("premises", ()))))  # fmt: skip
     if not all(isinstance(one, str) for one in value["stops"]):
         raise ValueError("a handed_loggers record's stops are strs")
     def_ = K.from_json(value["def"], "DefKey")
-    assert isinstance(def_, K.DefKey)
+    if not isinstance(def_, K.DefKey):
+        raise ValueError("a handed_loggers record's def is a DefKey")
     return HandedLoggers(def_, value["param"], tuple(callers), value["complete"], tuple(value["stops"]))
 
 
