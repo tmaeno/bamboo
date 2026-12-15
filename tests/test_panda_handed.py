@@ -15,6 +15,7 @@ import pytest
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import census as C
 from bamboo.codemap.core import prints as P
+from bamboo.codemap.core import rebound as RB
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
@@ -255,8 +256,13 @@ def use_quiet():
 
 
 from configparser import ConfigParser
+import threading
 
 outside_ref = ConfigParser.__init__
+chain_ref = threading.Thread.__init__
+member_ref = Plain.show
+child_ref = PlainChild.show
+missing_ref = Plain.missing
 
 
 def unknown_ref(o):
@@ -278,6 +284,19 @@ def glob_target(tmp_log):
 
 def star_target(tmp_log):
     tmp_log.info("star")
+
+
+class Rebound:
+    def turn(self):
+        return 1
+
+
+class Turner:
+    def turn(self):
+        return 2
+
+
+rebound_ref = Rebound.turn
 """
 _N = """\
 from pkg.m import aliased as other_name
@@ -294,6 +313,11 @@ from pkg.m import *
 
 star_keep = star_target
 """
+_Q = """\
+from pkg import m
+
+m.Rebound = m.Turner
+"""
 
 
 def _build(root: Path, files: dict[str, str]):  # type: ignore[no-untyped-def]
@@ -306,8 +330,10 @@ def _build(root: Path, files: dict[str, str]):  # type: ignore[no-untyped-def]
     found = builder.build()
     sites = view.Sites(found, calls.index)
     flow = view.FlowView(calls.index)
-    hits, _figures = U.unheld_references(calls.index.trees.items(), [], calls.index, calls.typed.mro, found,
-                                         builder.handed_nothing)  # fmt: skip
+    trees = list(calls.index.trees.items())
+    stores = RB.module_stores(trees, [module.path for module, _ in trees], [module for module, _ in trees])
+    hits, _figures = U.unheld_references(trees, [], calls.index, calls.typed.mro, found, builder.handed_nothing,
+                                         stores)  # fmt: skip
     forms = U.by_def(hits)
     walk = LB.WrapsWalk(flow, sites, lambda cls: (cls,), unheld=forms)
     loggers = LB.LoggerBuilder(flow, sites, walk).build()
@@ -318,7 +344,7 @@ def _build(root: Path, files: dict[str, str]):  # type: ignore[no-untyped-def]
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
-    return _build(tmp_path_factory.mktemp("handed") / PACKAGE, {"m.py": _M, "n.py": _N, "o.py": _O})
+    return _build(tmp_path_factory.mktemp("handed") / PACKAGE, {"m.py": _M, "n.py": _N, "o.py": _O, "q.py": _Q})
 
 
 def _def(name: str) -> DefKey:
@@ -520,3 +546,107 @@ def test_an_unknown_order_falls_back_to_the_syntactic_bases(tmp_path: Path):
                                         builder.handed_nothing)  # fmt: skip
     assert ("store", "Assign") in {(one.form, one.parent) for one in hits if one.def_.qualname == "Holder.__init__"}
     assert figures["unknown orders"] > 0
+
+
+def _at(hits, text: str) -> set[str]:  # type: ignore[no-untyped-def]
+    return {one.def_.qualname for one in hits if one.module == M and one.line == _line(text)}
+
+
+def test_receivers_read_by_their_binding(built):  # type: ignore[no-untyped-def]
+    """R585 (a): a chain rooted at an outside import names no corpus def; (b): a receiver bound to a corpus class
+    names that class's member by its order -- PlainChild.show is Plain's --, and a member no class of the order
+    defines is no hit."""
+    hits = built[0]
+    assert _at(hits, "chain_ref = threading.Thread.__init__") == set()
+    assert _at(hits, "member_ref = Plain.show") == {"Plain.show"}
+    assert _at(hits, "child_ref = PlainChild.show") == {"Plain.show"}
+    assert _at(hits, "missing_ref = Plain.missing") == set()
+
+
+_PAST = """\
+from pkg.m import Holder, Plain
+
+
+def make_base():
+    return object
+
+
+class PastBase:
+    def __init__(self):
+        super().__init__()
+
+
+class PastChild(PastBase, Holder):
+    pass
+
+
+class Lone:
+    def __init__(self):
+        super().__init__()
+
+
+class Odd(make_base()):
+    def __init__(self):
+        super().__init__()
+
+
+class Mixed(make_base(), Plain):
+    pass
+
+
+class Builtin(object):
+    pass
+
+
+class Boom(Exception):
+    pass
+"""
+
+
+def test_super_in_a_walked_past_class_reads_the_orders_holding_it(tmp_path: Path):
+    """R585 (c): PastBase's super().__init__ may reach Holder.__init__ (PastChild mixes them, Holder after PastBase);
+    Odd's base cannot be read -- every __init__ by spelling, counted.  R586 2: Mixed's first base cannot be read, so
+    Mixed may be below any K, and Plain, which it reads above, may follow K -- Plain.__init__ joins every super()'s
+    candidates, Lone's too.  A builtin base (object, Exception) is an outside class, not one that cannot be read."""
+    import ast
+
+    root = tmp_path / PACKAGE
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(textwrap.dedent(_M))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    builder = Builder(calls, calls.index)
+    found = builder.build()
+    view.FlowView(calls.index)
+    past_module = Module(FIXTURE, "past/p.py")
+    hits, figures = U.unheld_references(calls.index.trees.items(), [(past_module, ast.parse(_PAST))], calls.index,
+                                        calls.typed.mro, found, builder.handed_nothing)  # fmt: skip
+    lines = {text: next(i for i, one in enumerate(_PAST.splitlines(), start=1) if text in one)
+             for text in ("class PastBase", "class Lone", "class Odd")}  # fmt: skip
+    by_line: dict[int, set[str]] = {}
+    for one in hits:
+        if one.module == past_module:
+            assert one.form == "walked-past"
+            by_line.setdefault(one.line, set()).add(one.def_.qualname)
+    assert by_line.get(lines["class PastBase"] + 2) == {"Holder.__init__", "Plain.__init__"}
+    assert by_line.get(lines["class Lone"] + 2) == {"Plain.__init__"}
+    assert {"Holder.__init__", "Plain.__init__", "Gen.__init__"} <= by_line[lines["class Odd"] + 2]
+    assert figures["super fallbacks"] == 1 and figures["unreadable bases"] == 2 and figures["super widened"] == 2
+
+
+def test_a_corpus_def_named_as_a_non_keeping_decorator_is_refused(tmp_path: Path):
+    root = tmp_path / PACKAGE
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text("def wraps(func):\n    return func\n")
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    builder = Builder(calls, calls.index)
+    found = builder.build()
+    view.FlowView(calls.index)
+    with pytest.raises(ValueError, match="non-keeping"):
+        U.unheld_references(calls.index.trees.items(), [], calls.index, calls.typed.mro, found, builder.handed_nothing)
+
+
+def test_a_receiver_another_file_rebinds_is_read_by_spelling(built):  # type: ignore[no-untyped-def]
+    """R586 1: q.py stores m.Rebound = m.Turner, so Rebound.turn in m.py may be Turner's at run time -- spelling."""
+    assert _at(built[0], "rebound_ref = Rebound.turn") == {"Rebound.turn", "Turner.turn"}

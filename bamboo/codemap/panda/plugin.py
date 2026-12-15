@@ -727,7 +727,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # definition with a hit is unresolved
             unheld_hits, unheld_figures = unheld.unheld_references(index.trees.items(), past_trees, index,
                                                                    self._calls.typed.mro, found,
-                                                                   builder.handed_nothing)  # fmt: skip
+                                                                   builder.handed_nothing, module_stores)  # fmt: skip
             unheld_forms = unheld.by_def(unheld_hits)
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
                                                unheld=unheld_forms)  # fmt: skip

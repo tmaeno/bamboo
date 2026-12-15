@@ -102,7 +102,8 @@ BOUNDARY_TEXTS: dict[str, str] = {
     "unbound-module-objects": "a module object no import binds (importlib.import_module, a parameter, "
                               "sys.modules.get)",
     "computed-names": "a name computed at run time -- getattr / setattr with a name that is not constant -- on a "
-                      "receiver the census does not already count (a tied Logger's and a stream's are counted)",
+                      "receiver the census does not already count (a tied Logger's and a stream's are counted); a "
+                      "class made at run time (type(name, bases, namespace))",
     "exec-eval": "code run by exec or eval",
     "outside-the-pin": "code outside the pin's files",
     "test-modules": "test modules, which the corpus leaves out",

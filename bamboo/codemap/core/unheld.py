@@ -45,6 +45,7 @@ pin calling in, and the corpus's test modules, which it does not read.
 from __future__ import annotations
 
 import ast
+import builtins
 from collections import Counter
 from dataclasses import dataclass
 from typing import Callable, Collection, Iterable, Mapping, Optional, Sequence
@@ -54,6 +55,7 @@ from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, span_of
 from bamboo.codemap.core.flowview import _binders, _own_nodes
 from bamboo.codemap.core.keys import (
     ClassBody,
+    Corpus,
     DefKey,
     Module,
     ModuleBody,
@@ -61,6 +63,7 @@ from bamboo.codemap.core.keys import (
     Span,
 )
 from bamboo.codemap.core.pathcond import attach_parents
+from bamboo.codemap.core.rebound import ModuleStore
 
 FORMS = ("store", "return", "container", "default", "handed", "getattr", "import-alias", "decorated", "walked-past",
          "other")  # fmt: skip
@@ -93,19 +96,24 @@ class Unheld:
 
 def unheld_references(trees: Iterable[tuple[Module, ast.Module]], past: Iterable[tuple[Module, ast.Module]],
                       index: DefIndex, mro: Callable[[DefKey], object], sites: Iterable[CallSite] = (),
-                      handed_nothing: Collection[SiteKey] = ()) -> tuple[list[Unheld], dict[str, int]]:  # fmt: skip
+                      handed_nothing: Collection[SiteKey] = (),
+                      stores: Iterable[ModuleStore] = ()) -> tuple[list[Unheld], dict[str, int]]:  # fmt: skip
     """Every hit over the corpus's *trees* (the index's, their parents attached) and the walked-past files (*past*),
-    with the census's figures (the classes whose order mypy did not know).  *mro*: mypy's order of a corpus class (a
-    tuple, or anything else where none is known); *sites*: the kept CallSite records; *handed_nothing*: the handed
-    values a builtin takes without calling or keeping them (the collector's)."""
+    with the census's figures (the classes whose order mypy did not know, ...).  *mro*: mypy's order of a corpus class
+    (a tuple, or anything else where none is known); *sites*: the kept CallSite records; *handed_nothing*: the handed
+    values a builtin takes without calling or keeping them (the collector's); *stores*: the module-stores census -- a
+    module global another file rebinds is no class receiver (R586 1)."""
     trees, past = list(trees), list(past)
-    census = _Census(index, mro, sites, handed_nothing, trees)
+    for _module, tree in past:
+        attach_parents(tree)
+    census = _Census(index, mro, sites, handed_nothing, trees, past, stores)
     for module, tree in trees:
         census.module(module, tree, walked_past=False)
     for module, tree in past:
-        attach_parents(tree)
         census.module(module, tree, walked_past=True)
-    return census.hits, {"unknown orders": len(census.unknown_orders)}
+    return census.hits, {"unknown orders": len(census.unknown_orders), "super fallbacks": len(census.super_fallbacks),
+                         "stored receivers": census.stored_receivers, "super widened": census.super_widened,
+                         "unreadable bases": census.unreadable_bases()}  # fmt: skip
 
 
 def by_def(hits: Iterable[Unheld]) -> dict[DefKey, tuple[str, ...]]:
@@ -137,40 +145,74 @@ def counts(hits: Sequence[Unheld], walked: Optional[set[DefKey]] = None) -> dict
 
 class _Census:
     def __init__(self, index: DefIndex, mro: Callable[[DefKey], object], sites: Iterable[CallSite],
-                 handed_nothing: Collection[SiteKey], trees: Sequence[tuple[Module, ast.Module]]) -> None:  # fmt: skip
+                 handed_nothing: Collection[SiteKey], trees: Sequence[tuple[Module, ast.Module]],
+                 past: Sequence[tuple[Module, ast.Module]] = (),
+                 stores: Iterable[ModuleStore] = ()) -> None:  # fmt: skip
         self.index, self.mro = index, mro
         self.hits: list[Unheld] = []
-        self.unknown_orders: set[DefKey] = set()
+        self.unknown_orders: set[object] = set()
+        self.super_fallbacks: set[object] = set()
+        self.stored_receivers = 0
+        self.super_widened = 0
+        # the module globals another file rebinds (core.rebound): by (module, name), and the modules where a store's
+        # name is not read (any global may be rebound)
+        held_stores = list(stores)
+        self._stored = {(one.target, one.name) for one in held_stores if one.name is not None}
+        self._rebound = {one.target for one in held_stores if one.name is None}
+        self._loose: Optional[set[object]] = None
+        # the module whose names are read: set per module, and per class statement whose bases are read
+        self._module: Module = trees[0][0] if trees else Module(Corpus("", ""), "")
+        self._walked_past = False
         self._modules = {module.path: module for module in index.trees}
+        self._past = {module.path: tree for module, tree in past}
         self._by_name: dict[str, list[DefKey]] = {}
         self._top: dict[tuple[str, str], list[DefKey]] = {}
         self._own_init: dict[DefKey, DefKey] = {}
+        self._members: dict[tuple[object, str], list[DefKey]] = {}
         for key, record in index.records.items():
             if record.kind == "lambda":
                 continue
             self._by_name.setdefault(record.name, []).append(key)
             if isinstance(record.parent, ModuleBody):
                 self._top.setdefault((record.parent.module.path, record.name), []).append(key)
-            if record.name == "__init__" and record.kind == "function" and isinstance(record.parent, ClassBody):
-                self._own_init.setdefault(record.parent.cls, key)
-        self._class_nodes: dict[DefKey, tuple[Module, ast.ClassDef]] = {}
-        for module, tree in trees:
+            if isinstance(record.parent, ClassBody):
+                self._members.setdefault((record.parent.cls, record.name), []).append(key)
+                if record.name == "__init__" and record.kind == "function":
+                    self._own_init.setdefault(record.parent.cls, key)
+        named = sorted(record.name for record in index.records.values()
+                       if record.name in NON_KEEPING and record.kind != "lambda")  # fmt: skip
+        if named:
+            raise ValueError(f"corpus definitions named as non-keeping decorators ({named}): the decorated census "
+                             f"would read them as the standard library's -- name them apart, or keep them out of "
+                             f"NON_KEEPING")
+        self._binders: dict[int, dict[str, list[ast.AST]]] = {}
+        self._globals: dict[int, set[str]] = {}
+        self._stars: dict[str, list[str]] = {module.path: self._star_modules(module, tree)
+                                             for module, tree in [*trees, *past]}  # fmt: skip
+        # the classes, corpus (by DefKey) and walked past (by place): what their class statements name as bases
+        self._class_of_node: dict[int, object] = {}
+        self._class_info: dict[object, tuple[Module, ast.ClassDef]] = {}
+        self._past_top: dict[tuple[str, str], object] = {}
+        for module, tree in [*trees, *past]:
             for node in ast.walk(tree):
-                held = getattr(node, KEY_ATTRIBUTE, None)
-                if isinstance(node, ast.ClassDef) and isinstance(held, DefKey):
-                    self._class_nodes[held] = (module, node)
-        self._inits: dict[DefKey, tuple[DefKey, ...]] = {}
+                if isinstance(node, ast.ClassDef):
+                    own = getattr(node, KEY_ATTRIBUTE, None)
+                    ident: object = own if isinstance(own, DefKey) else (module.path, node.lineno, node.col_offset)
+                    self._class_of_node[id(node)] = ident
+                    self._class_info[ident] = (module, node)
+                    if not isinstance(own, DefKey) and isinstance(getattr(node, "parent", None), ast.Module):
+                        self._past_top[(module.path, node.name)] = ident
+        self._bases: dict[object, tuple[tuple[object, ...], bool]] = {}
+        self._children: Optional[dict[object, list[object]]] = None
+        self._inits: dict[object, tuple[DefKey, ...]] = {}
         self._kept: dict[Span, set[DefKey]] = {}
         for site in sites:
             if site.site.kind == "handed":
-                named = self._kept.setdefault(site.site.span, set())
+                held = self._kept.setdefault(site.site.span, set())
                 for outcome in site.outcomes:
                     for target in outcome.targets:
-                        named.update(self._as_called(target.def_))
+                        held.update(self._as_called(target.def_))
         self._nothing = {one.span for one in handed_nothing}
-        self._binders: dict[int, dict[str, list[ast.AST]]] = {}
-        self._globals: dict[int, set[str]] = {}
-        self._stars: dict[str, list[str]] = {module.path: self._star_modules(module, tree) for module, tree in trees}
 
     # --- one module ---
 
@@ -193,7 +235,7 @@ class _Census:
                     self._add(self._name_targets(node), node, handed=id(node) in handed)
             elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
                 if id(node) not in held and not self._still(node) and not self._outside_receiver(node):
-                    self._add(self._spelled(node.attr), node, handed=id(node) in handed)
+                    self._add(self._attribute_targets(node), node, handed=id(node) in handed)
             elif isinstance(node, ast.Call):
                 name = self._constant_name(node)
                 if name is not None:
@@ -267,8 +309,11 @@ class _Census:
         return False
 
     def _outside_receiver(self, node: ast.Attribute) -> bool:
-        """Whether the attribute's receiver is a name bound only by imports from outside the corpus (R584 (ii))."""
+        """Whether the attribute's receiver chain is rooted at a name bound only by imports from outside the corpus
+        (R584 (ii), read at the chain's root: R585 (a))."""
         receiver = node.value
+        while isinstance(receiver, ast.Attribute):
+            receiver = receiver.value
         if not isinstance(receiver, ast.Name):
             return False
         holders = self._holders(receiver)
@@ -301,46 +346,292 @@ class _Census:
         record = self.index.records.get(key)
         return self._inits_of(key) if record is not None and record.kind == "class" else (key,)
 
-    def _inits_of(self, cls: DefKey, seen: frozenset = frozenset()) -> tuple[DefKey, ...]:
-        """The ``__init__`` a call of the class runs: the first corpus class in mypy's order that defines one; where
-        no order is known, its own, else its syntactic bases' (the corpus classes its class statement names,
-        recursively)."""
+    def _attribute_targets(self, node: ast.Attribute) -> list[DefKey]:
+        """An attribute load's definitions: a walked-past ``super().f``'s by the orders holding its class (R585 (c)); a
+        corpus class's member by its order (R585 (b)); else every definition of the name (spelling)."""
+        if self._walked_past and _is_super(node.value):
+            found = self._super_targets(node)
+            if found is not None:
+                return found
+        found = self._class_member_targets(node)
+        return self._spelled(node.attr) if found is None else found
+
+    def _class_member_targets(self, node: ast.Attribute) -> Optional[list[DefKey]]:
+        """Where the receiver is a name bound only to classes (corpus or walked past): the member of that name the
+        first class in each one's order defines -- none where no corpus class of the order does; None where the
+        receiver is no such name, or an order read from the syntax holds a base that cannot be read."""
+        receiver = node.value
+        if not isinstance(receiver, ast.Name):
+            return None
+        classes = self._name_classes(receiver)
+        if not classes:
+            return None
+        if self._rebound_global(receiver):
+            self.stored_receivers += 1
+            return None  # another file may rebind the global to another class (R586 1): spelling
+        found: list[DefKey] = []
+        for ident in classes:
+            order = self._order(ident)
+            if order is None:
+                return None
+            member = next((self._members[(one, node.attr)] for one in order if (one, node.attr) in self._members), [])
+            found.extend(self._expand(member))
+        return found
+
+    def unreadable_bases(self) -> int:
+        """How many classes, corpus or walked past, have a base their class statement names that cannot be read."""
+        return sum(not self._bases_of(one)[1] for one in self._class_info)
+
+    def _rebound_global(self, receiver: ast.Name) -> bool:
+        """Whether *receiver* reads a module global the module-stores census lists as rebound from another file."""
+        if (self._module.path, receiver.id) not in self._stored and self._module.path not in self._rebound:
+            return False
+        return any(isinstance(_scope_of(holder), ast.Module) for holder in self._holders(receiver))
+
+    def _super_targets(self, node: ast.Attribute) -> Optional[list[DefKey]]:
+        """``super().f`` in a walked-past class K: the corpus definitions f of the classes that may follow K in the
+        order of K or of a class naming K among its bases, recursively -- an upper bound: every class of such a
+        class's ancestry that is neither it, nor K, nor below K.  None (spelling) where K is not known or a base
+        cannot be read (counted)."""
+        call = node.value
+        assert isinstance(call, ast.Call)
+        ident = self._super_class(call)
+        if ident is None:
+            self.super_fallbacks.add(("unknown class", self._module.path, getattr(call, "lineno", 0)))
+            return None
+        below = set(self._descendants(ident))
+        candidates: set[object] = set()
+        for one in (ident, *below):
+            ancestry, readable = self._ancestry(one)
+            if not readable:
+                self.super_fallbacks.add(ident)
+                return None
+            candidates |= {other for other in ancestry if other != ident and other not in below and other != one}
+        found: list[DefKey] = []
+        for other in candidates:
+            found.extend(self._expand(self._members.get((other, node.attr), [])))
+        # a class with a base that cannot be read may be below K: what it reads above may follow K (R586 2)
+        widened = [one for other in self._loose_family() - candidates
+                   for one in self._expand(self._members.get((other, node.attr), [])) if one not in found]  # fmt: skip
+        if widened:
+            self.super_widened += 1
+        return found + widened
+
+    def _loose_family(self) -> set[object]:
+        """The classes above any class whose ancestry holds a base that cannot be read: such a class may be below a
+        walked-past K, and each of them may then follow K in its order."""
+        if self._loose is None:
+            loose: set[object] = set()
+            for one in self._class_info:
+                ancestry, readable = self._ancestry(one)
+                if not readable:
+                    loose |= ancestry
+            self._loose = loose
+        return self._loose
+
+    def _super_class(self, call: ast.Call) -> Optional[object]:
+        if call.args:
+            first = call.args[0]
+            named = self._read_base(first) if isinstance(first, (ast.Name, ast.Attribute)) else None
+            return named[0] if named and len(named) == 1 else None
+        current = getattr(call, "parent", None)
+        while current is not None and not isinstance(current, _FUNCTIONS):
+            current = getattr(current, "parent", None)
+        holder = getattr(current, "parent", None)
+        return self._class_of_node.get(id(holder)) if isinstance(holder, ast.ClassDef) else None
+
+    # --- classes: their syntactic bases and orders ---
+
+    def _order(self, ident: object) -> Optional[list[DefKey]]:
+        """A class's corpus classes in order: mypy's for a corpus class it knows; else read from the class
+        statements (counted), None where a base cannot be read."""
+        if isinstance(ident, DefKey):
+            order = self.mro(ident)
+            if isinstance(order, tuple):
+                return [one for one in order if isinstance(one, DefKey)]
+            self.unknown_orders.add(ident)
+        if not self._ancestry(ident)[1]:
+            return None
+        return [one for one in self._linear(ident) if isinstance(one, DefKey)]
+
+    def _inits_of(self, cls: object) -> tuple[DefKey, ...]:
+        """The ``__init__`` a call of the class runs: the first corpus class in its order that defines one (an order
+        read from the syntax that holds an unreadable base: every corpus class of it that does, an upper bound)."""
         held = self._inits.get(cls)
-        if held is not None:
-            return held
-        order = self.mro(cls)
-        if isinstance(order, tuple):
-            classes = [one for one in order if isinstance(one, DefKey)]
-            held = next(((self._own_init[one],) for one in classes if one in self._own_init), ())
-        elif cls in self._own_init:
-            self.unknown_orders.add(cls)
-            held = (self._own_init[cls],)
-        else:
-            self.unknown_orders.add(cls)
-            found: list[DefKey] = []
-            for base in self._base_classes(cls):
-                if base not in seen:
-                    found.extend(self._inits_of(base, seen | {cls}))
-            held = tuple(dict.fromkeys(found))
-        self._inits[cls] = held
+        if held is None:
+            order = self._order(cls)
+            if order is None:
+                order = [one for one in self._linear(cls) if isinstance(one, DefKey)]
+                held = tuple(self._own_init[one] for one in order if one in self._own_init)
+            else:
+                held = next(((self._own_init[one],) for one in order if one in self._own_init), ())
+            self._inits[cls] = held
         return held
 
-    def _base_classes(self, cls: DefKey) -> list[DefKey]:
-        located = self._class_nodes.get(cls)
-        if located is None:
-            return []
-        module, node = located
-        saved = self._module
-        self._module = module
-        try:
-            found: list[DefKey] = []
-            for base in node.bases:
-                keys = (self._name_keys(base) if isinstance(base, ast.Name) else
-                        self._by_name.get(base.attr, []) if isinstance(base, ast.Attribute) else [])  # fmt: skip
-                found.extend(one for one in keys if self._is_class(one))
+    def _linear(self, ident: object, seen: frozenset = frozenset()) -> list[object]:
+        found = [ident]
+        for base in self._bases_of(ident)[0]:
+            if base not in seen and base != ident:
+                found.extend(one for one in self._linear(base, seen | {ident}) if one not in found)
+        return found
+
+    def _ancestry(self, ident: object, seen: frozenset = frozenset()) -> tuple[set[object], bool]:
+        """Every class above *ident* by its class statements, and whether every base on the way was read."""
+        bases, readable = self._bases_of(ident)
+        found: set[object] = set()
+        for base in bases:
+            if base in seen or base == ident:
+                continue
+            found.add(base)
+            above, ok = self._ancestry(base, seen | {ident})
+            found |= above
+            readable = readable and ok
+        return found, readable
+
+    def _descendants(self, ident: object) -> list[object]:
+        if self._children is None:
+            children: dict[object, list[object]] = {}
+            for one in self._class_info:
+                for base in self._bases_of(one)[0]:
+                    children.setdefault(base, []).append(one)
+            self._children = children
+        found: list[object] = []
+        todo = list(self._children.get(ident, ()))
+        while todo:
+            one = todo.pop()
+            if one not in found and one != ident:
+                found.append(one)
+                todo.extend(self._children.get(one, ()))
+        return found
+
+    def _bases_of(self, ident: object) -> tuple[tuple[object, ...], bool]:
+        """The corpus and walked-past classes a class statement names as bases, and whether every base was read (an
+        outside class names none of either)."""
+        held = self._bases.get(ident)
+        if held is None:
+            located = self._class_info.get(ident)
+            if located is None:
+                held = ((), True)
+            else:
+                module, node = located
+                saved = self._module, self._walked_past
+                self._module = module
+                try:
+                    found: list[object] = []
+                    readable = True
+                    for base in node.bases:
+                        named = self._read_base(base)
+                        if named is None:
+                            readable = False
+                        else:
+                            found.extend(named)
+                    held = (tuple(dict.fromkeys(found)), readable)
+                finally:
+                    self._module, self._walked_past = saved
+            self._bases[ident] = held
+        return held
+
+    def _read_base(self, expr: ast.expr) -> Optional[list[object]]:
+        """The classes a base expression names: [] for an outside class, None where it cannot be read (computed, or
+        neither imported nor defined)."""
+        if isinstance(expr, ast.Subscript):
+            return self._read_base(expr.value)
+        if isinstance(expr, ast.Name):
+            return self._name_classes(expr, strict=True)
+        if isinstance(expr, ast.Attribute):
+            chain: list[str] = []
+            root: ast.expr = expr
+            while isinstance(root, ast.Attribute):
+                chain.append(root.attr)
+                root = root.value
+            if not isinstance(root, ast.Name):
+                return None
+            holders = self._holders(root)
+            if not holders:
+                return None
+            if all(self._outside_import(holder, root.id) for holder in holders):
+                return []
+            found: list[object] = []
+            for holder in holders:
+                dotted = self._bound_dotted(holder, root.id)
+                if dotted is None:
+                    return None
+                module = ".".join([dotted, *reversed(chain[1:])])
+                classes = self._classes_in(self._any_path(module), chain[0])
+                if not classes:
+                    return None
+                found.extend(classes)
             return found
-        finally:
-            self._module = saved
+        return None
+
+    def _name_classes(self, node: ast.Name, strict: bool = False) -> Optional[list[object]]:
+        """The classes (corpus or walked past) a name is bound to, where every binding is a class statement or an
+        import of one; [] where every binding is an outside import (*strict*: a base), None otherwise."""
+        holders = self._holders(node)
+        if not holders:
+            # a base no binding names: a builtin class (object, Exception) is outside; any other cannot be read
+            return [] if strict and hasattr(builtins, node.id) else None
+        if strict and all(self._outside_import(holder, node.id) for holder in holders):
+            return []
+        found: list[object] = []
+        for holder in holders:
+            if isinstance(holder, ast.ClassDef) and holder.name == node.id:
+                found.append(self._class_of_node[id(holder)])
+            elif isinstance(holder, ast.ImportFrom):
+                alias = next((one for one in holder.names if (one.asname or one.name) == node.id), None)
+                module = self._dotted(self._module.path, holder.module, holder.level)
+                classes = self._classes_in(self._any_path(module), alias.name) if alias and module else []
+                if not classes:
+                    return None
+                found.extend(classes)
+            else:
+                return None
+        return found
+
+    def _bound_dotted(self, holder: ast.AST, name: str) -> Optional[str]:
+        """The dotted module name an import binds *name* to (``import pkg.mod`` binds pkg; ``from pkg import mod``
+        binds pkg.mod), or None."""
+        if isinstance(holder, ast.Import):
+            for alias in holder.names:
+                if alias.asname == name:
+                    return alias.name
+                if alias.asname is None and alias.name.split(".")[0] == name:
+                    return name
+        if isinstance(holder, ast.ImportFrom):
+            module = self._dotted(self._module.path, holder.module, holder.level)
+            for alias in holder.names:
+                if (alias.asname or alias.name) == name and module:
+                    return f"{module}.{alias.name}"
+        return None
+
+    def _any_path(self, dotted: Optional[str]) -> Optional[str]:
+        """The corpus or walked-past module path of a dotted name, or None."""
+        if not dotted:
+            return None
+        base = dotted.replace(".", "/")
+        for path in (f"{base}.py", f"{base}/__init__.py"):
+            if path in self._modules or path in self._past:
+                return path
+        return None
+
+    def _classes_in(self, path: Optional[str], name: str) -> list[object]:
+        """The top-level classes *name* binds in the module at *path*: a corpus module's (through its re-exports), a
+        walked-past module's own."""
+        if path is None:
+            return []
+        if path in self._modules:
+            found: list[object] = [one for one in self._top.get((path, name), ()) if self._is_class(one)]
+            if not found:
+                tree = self.index.trees.get(self._modules[path])
+                for statement in tree.body if tree is not None else ():
+                    if isinstance(statement, ast.ImportFrom):
+                        for alias in statement.names:
+                            if (alias.asname or alias.name) == name:
+                                found.extend(one for one in self._imported(path, statement, alias.name)
+                                             if self._is_class(one))  # fmt: skip
+            return found
+        held = self._past_top.get((path, name))
+        return [held] if held is not None else []
 
     def _is_class(self, key: DefKey) -> bool:
         record = self.index.records.get(key)
@@ -468,6 +759,10 @@ class _Census:
         if isinstance(given, ast.Constant) and isinstance(given.value, str):
             return given.value.rpartition(".")[2]
         return None
+
+
+def _is_super(node: ast.expr) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "super"
 
 
 def _decorator_name(decorator: ast.expr) -> str:
