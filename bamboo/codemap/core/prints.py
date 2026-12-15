@@ -598,3 +598,118 @@ def print_site_from_json(value: Any) -> PrintSite:
         raise ValueError("a PrintSite's level is a string")
     return PrintSite(PrintKey(site, logger, key["template"]), scope, value["level"], template,  # type: ignore[arg-type]
                      tuple(premises))  # fmt: skip
+
+
+# --- what each caller hands a print's parameter (M1 step 5a-2; design_5a2 section 1, R575 (d), R577, R580) --------
+
+#: Why a caller entry's loggers are null (closed): the walk's reasons -- panda.loggers.UNREAD["wraps"], checked equal
+#: there (core cannot import panda) -- and ``no argument`` (a spread fills the parameter, or nothing says what does).
+HANDED_REASONS = ("depth", "caller unresolved", "walked past", "outside", "no caller", "rebound elsewhere",
+                  "no argument")  # fmt: skip
+
+
+@dataclass(frozen=True)
+class HandedCaller:
+    """One call into a print's function and what it hands the print's parameter: *loggers*, the Logger keys the walk
+    from its argument reached where it followed every path ("any of these"), else None with the *reasons*
+    (:data:`HANDED_REASONS`, each once, in that order; written only and always where *loggers* is None); *premises*,
+    the record premises the walk's reading rests on (core.census keys)."""
+
+    caller_site: SiteKey
+    loggers: Optional[tuple[SiteKey, ...]]
+    reasons: tuple[str, ...] = ()
+    premises: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if (self.loggers is None) != bool(self.reasons):
+            raise ValueError("a caller entry's reasons are written only and always where its loggers are null")
+        if not all(isinstance(one, str) for one in self.reasons) or list(self.reasons) != [
+                one for one in HANDED_REASONS if one in self.reasons]:  # fmt: skip
+            raise ValueError(f"a caller entry's reasons are {HANDED_REASONS} keys, each once, in order: {self.reasons}")
+        if not all(isinstance(one, str) for one in self.premises) or not set(self.premises) <= set(
+                census.PREMISE_KEYS) or len(set(self.premises)) != len(self.premises):  # fmt: skip
+            raise ValueError(f"a caller entry's premises are census premise keys, each once: {self.premises!r}")
+        if self.loggers is not None and len(set(self.loggers)) != len(self.loggers):
+            raise ValueError("a caller entry names each Logger once")
+
+
+@dataclass(frozen=True)
+class HandedLoggers:
+    """What the calls into *def_* hand its parameter *param* (its place in FlowView.params_of, ``self`` counted: a
+    PrintSite's ``{parameter: i}``): one entry per caller Sites.callers_of lists, *complete* where that list is every
+    call, else *stops* naming what may be missing -- callers_of's, and ``reference:<form>`` for each form the
+    unheld-references census found the definition's name loaded in (core.unheld).  A reader filling per caller adds
+    one fill of its own where the list is not complete (R575 (d))."""
+
+    def_: K.DefKey
+    param: int
+    callers: tuple[HandedCaller, ...]
+    complete: bool
+    stops: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if self.complete != (not self.stops):
+            raise ValueError("a handed list is complete exactly where it has no stop")
+        if isinstance(self.param, bool) or not isinstance(self.param, int) or self.param < 0:
+            raise ValueError("a parameter's place is an int from 0")
+        if len({one.caller_site for one in self.callers}) != len(self.callers):
+            raise ValueError("a handed list names each caller once")
+
+
+def handed_json(record: HandedLoggers) -> dict[str, Any]:
+    """*record* as the dump's ``handed_loggers`` holds it: reasons and premises written only where some."""
+    return {
+        "def": K.to_json(record.def_),
+        "param": record.param,
+        "callers": [{"caller_site": K.to_json(one.caller_site),
+                     "loggers": None if one.loggers is None else [K.to_json(key) for key in one.loggers],
+                     **({"reasons": list(one.reasons)} if one.reasons else {}),
+                     **({"premises": list(one.premises)} if one.premises else {})}
+                    for one in record.callers],
+        "complete": record.complete,
+        "stops": list(record.stops),
+    }  # fmt: skip
+
+
+def handed_from_json(value: Any) -> HandedLoggers:
+    """The :class:`HandedLoggers` :func:`handed_json` writes; raises ValueError on another form."""
+    if not isinstance(value, dict) or set(value) != {"def", "param", "callers", "complete", "stops"}:
+        raise ValueError("not a handed_loggers record's fields")
+    if not isinstance(value["callers"], list) or not isinstance(value["stops"], list) or not isinstance(
+            value["complete"], bool):  # fmt: skip
+        raise ValueError("a handed_loggers record's callers and stops are lists, complete a bool")
+    callers = []
+    for one in value["callers"]:
+        if not isinstance(one, dict) or not {"caller_site", "loggers"} <= set(one) <= {
+                "caller_site", "loggers", "reasons", "premises"}:  # fmt: skip
+            raise ValueError("not a caller entry's fields")
+        for name in ("reasons", "premises"):
+            if name in one and (not isinstance(one[name], list) or not one[name]):
+                raise ValueError(f"a caller entry's {name} are a list, written only where some")
+        loggers = one["loggers"]
+        if loggers is not None and not isinstance(loggers, list):
+            raise ValueError("a caller entry's loggers are a list or null")
+        site = K.from_json(one["caller_site"], "SiteKey")
+        read = None if loggers is None else tuple(K.from_json(key, "SiteKey") for key in loggers)
+        assert isinstance(site, SiteKey) and (read is None or all(isinstance(key, SiteKey) for key in read))
+        callers.append(HandedCaller(site, read, tuple(one.get("reasons", ())),  # type: ignore[arg-type]
+                                    tuple(one.get("premises", ()))))  # fmt: skip
+    if not all(isinstance(one, str) for one in value["stops"]):
+        raise ValueError("a handed_loggers record's stops are strs")
+    def_ = K.from_json(value["def"], "DefKey")
+    assert isinstance(def_, K.DefKey)
+    return HandedLoggers(def_, value["param"], tuple(callers), value["complete"], tuple(value["stops"]))
+
+
+def handed_loggers_of(fragment: Any, def_: K.DefKey, param: int) -> Optional[HandedLoggers]:
+    """What the calls into *def_* hand its parameter *param* (R575 (d), R577): None where the dump has no
+    ``handed_loggers``; ValueError where it has the field but no record of that pair -- no PrintSite holds that
+    parameter, so the asker misreads the records."""
+    held = getattr(fragment, "handed_loggers", None)
+    if held is None:
+        return None
+    for one in held:
+        record = handed_from_json(one)
+        if record.def_ == def_ and record.param == param:
+            return record
+    raise ValueError(f"no handed_loggers record of {K.display(def_)} parameter {param}: no PrintSite holds it")

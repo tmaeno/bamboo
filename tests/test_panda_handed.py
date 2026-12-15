@@ -1,0 +1,367 @@
+"""M1 step 5a-2-1: what each caller hands a print's parameter (panda.handedbuild, core.prints.handed_loggers_of) and
+the census of references no CallSite holds (core.unheld) with the record premise callers-seen -- design_5a2 sections
+1 and 2 and amendments 1-3, as the auditor's R575 (d) / R580 / R583 agreed them.  Planted wrong cases: a stored, a
+returned or an import-aliased reference, a subclass's, an attribute spelled as the def, a local variable spelled as
+it (no hit), a walk through a definition with a hit (unresolved)."""
+
+from __future__ import annotations
+
+import json
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import census as C
+from bamboo.codemap.core import prints as P
+from bamboo.codemap.core import unheld as U
+from bamboo.codemap.core import view
+from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.keys import DefKey, Module
+from bamboo.codemap.core.models import MapFragment
+from bamboo.codemap.panda import handedbuild as HB
+from bamboo.codemap.panda import loggerbuild as LB
+from bamboo.codemap.panda import printbuild as PB
+from tests.codemap_roots import FIXTURE, fixture_roots
+
+PACKAGE = "pkg"
+M = Module(FIXTURE, f"{PACKAGE}/m.py")
+
+_M = """\
+import logging
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_base = logging.getLogger("base")
+
+
+def show(tmp_log):
+    tmp_log.info("shown")
+
+
+def one():
+    show(LogWrapper(_base, "one"))
+
+
+def two(log):
+    show(log)
+
+
+def three():
+    two(LogWrapper(_base, "three"))
+
+
+def lone(tmp_log):
+    tmp_log.info("lone")
+
+
+def stored(tmp_log):
+    tmp_log.info("stored")
+
+
+cb = stored
+
+
+def use_stored():
+    stored(LogWrapper(_base, "s"))
+
+
+def handed_off(tmp_log):
+    tmp_log.info("handed")
+
+
+def run(f):
+    return f
+
+
+def use_handed():
+    run(handed_off)
+    handed_off(LogWrapper(_base, "h"))
+
+
+def local_name(tmp_log):
+    tmp_log.info("local")
+
+
+def local_caller():
+    local_name(LogWrapper(_base, "l"))
+
+
+def shadow():
+    local_name = 1
+    return local_name
+
+
+def attr_named(tmp_log):
+    tmp_log.info("attr")
+
+
+def use_attr(o):
+    attr_named(LogWrapper(_base, "a"))
+    held = o.attr_named
+    return held
+
+
+def nulled(tmp_log):
+    tmp_log.info("nulled")
+
+
+def use_nulled():
+    for tmp in []:
+        nulled(tmp)
+
+
+def spread_target(tmp_log):
+    tmp_log.info("spread")
+
+
+def use_spread(args):
+    spread_target(*args)
+
+
+def wrap(log):
+    w = LogWrapper(log, "w")
+    w.info("wrapped")
+
+
+def call_wrap():
+    wrap(_base)
+
+
+def wrap_stored(log):
+    w = LogWrapper(log, "ws")
+    w.info("wrapped stored")
+
+
+def wrap_returned():
+    return wrap_stored
+
+
+def call_wrap_stored():
+    wrap_stored(_base)
+
+
+def get(log):
+    return log
+
+
+def printer():
+    lg = get(_base)
+    lg.info("via get")
+
+
+class Holder:
+    def __init__(self, log):
+        self.log = log
+
+    def show(self):
+        self.log.info("held")
+
+
+class Sub(Holder):
+    pass
+
+
+def make_holder():
+    Holder(_base).show()
+
+
+factory = Sub
+
+
+class Plain:
+    def __init__(self, log):
+        self.log = log
+
+    def show(self):
+        self.log.info("plain")
+
+
+def make_plain():
+    Plain(_base).show()
+
+
+def aliased():
+    return 1
+
+
+def imported_store():
+    return 2
+
+
+def got():
+    return 3
+
+
+def use_got(o):
+    return getattr(o, "got")
+"""
+_N = """\
+from pkg.m import aliased as other_name
+from pkg.m import imported_store
+
+keep = imported_store
+
+
+def use():
+    return other_name()
+"""
+
+
+def _build(root: Path, files: dict[str, str]):  # type: ignore[no-untyped-def]
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    for name, source in files.items():
+        (root / name).write_text(textwrap.dedent(source))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    flow = view.FlowView(calls.index)
+    hits = U.unheld_references(calls.index.trees.items(), [], calls.index, U.inits_from(calls.index, calls.typed.mro))
+    forms = U.by_def(hits)
+    walk = LB.WrapsWalk(flow, sites, lambda cls: (cls,), unheld=forms)
+    loggers = LB.LoggerBuilder(flow, sites, walk).build()
+    prints = PB.build(flow, sites, walk, loggers)
+    handed = HB.build(flow, sites, walk, prints, forms)
+    return hits, loggers, prints, handed, walk
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
+    return _build(tmp_path_factory.mktemp("handed") / PACKAGE, {"m.py": _M, "n.py": _N})
+
+
+def _def(name: str) -> DefKey:
+    return DefKey(M, name, 0)
+
+
+def _record(handed, name: str) -> P.HandedLoggers:  # type: ignore[no-untyped-def]
+    (found,) = [one for one in handed if one.def_ == _def(name)]
+    assert isinstance(found, P.HandedLoggers)
+    return found
+
+
+def _line(text: str) -> int:
+    return next(i for i, one in enumerate(_M.splitlines(), start=1) if text in one)
+
+
+def _maker_at(loggers, text: str):  # type: ignore[no-untyped-def]
+    (found,) = [one for one in loggers if one.key.span.line == _line(text)]
+    return found
+
+
+def test_each_caller_hands_its_loggers_and_a_forwarded_parameter_is_followed(built):  # type: ignore[no-untyped-def]
+    _hits, loggers, _prints, handed, _walk = built
+    record = _record(handed, "show")
+    assert record.complete and record.stops == () and record.param == 0
+    by_line = {one.caller_site.span.line: one for one in record.callers}
+    direct, forwarded = by_line[_line('show(LogWrapper(_base, "one"))')], by_line[_line("show(log)")]
+    assert direct.loggers == (_maker_at(loggers, 'show(LogWrapper(_base, "one"))').key,) and direct.premises == ()
+    # two hands its own parameter on: followed to three's LogWrapper, reading two's callers (callers-seen)
+    assert forwarded.loggers == (_maker_at(loggers, 'two(LogWrapper(_base, "three"))').key,)
+    assert forwarded.premises == (C.CALLERS_SEEN,)
+
+
+def test_no_caller_is_an_incomplete_empty_list(built):  # type: ignore[no-untyped-def]
+    record = _record(built[3], "lone")
+    assert record.callers == () and not record.complete and record.stops == ("no-caller",)
+
+
+@pytest.mark.parametrize(("name", "stop"), [
+    ("stored", "reference:store"),        # cb = stored
+    ("attr_named", "reference:store"),    # o.attr_named: an attribute spelled as the def counts (an upper bound)
+    ("handed_off", "site:handed"),        # run(handed_off): a handed site, callers_of's own stop
+])
+def test_a_reference_no_site_holds_stops_the_list(built, name: str, stop: str):  # type: ignore[no-untyped-def]
+    record = _record(built[3], name)
+    assert not record.complete and stop in record.stops
+
+
+def test_a_local_variable_spelled_as_the_def_is_no_reference(built):  # type: ignore[no-untyped-def]
+    hits, *_rest, handed, _walk = built
+    assert not [one for one in hits if one.def_ == _def("local_name")]
+    assert _record(handed, "local_name").complete
+
+
+def test_the_census_reads_imports_getattr_and_returns(built):  # type: ignore[no-untyped-def]
+    hits = built[0]
+    forms = {(one.def_.qualname, one.form, one.module.path) for one in hits}
+    assert ("aliased", "import-alias", "pkg/n.py") in forms          # from pkg.m import aliased as other_name
+    assert ("imported_store", "store", "pkg/n.py") in forms          # keep = imported_store, bound by an import
+    assert ("got", "getattr", "pkg/m.py") in forms                   # getattr(o, "got")
+    assert ("wrap_stored", "return", "pkg/m.py") in forms            # return wrap_stored
+    # a reference to a subclass that does not override __init__ is one to the __init__ it inherits (R583 1)
+    assert ("Holder.__init__", "store", "pkg/m.py") in forms         # factory = Sub
+    assert not [one for one in hits if one.def_.qualname == "Plain.__init__"]
+
+
+def test_null_entries_carry_their_reasons(built):  # type: ignore[no-untyped-def]
+    (looped,) = _record(built[3], "nulled").callers
+    assert looped.loggers is None and looped.reasons == ("outside",)
+    (spread,) = _record(built[3], "spread_target").callers
+    assert spread.loggers is None and spread.reasons == ("no argument",)
+
+
+def test_a_logger_whose_wraps_walk_reads_callers_carries_callers_seen(built):  # type: ignore[no-untyped-def]
+    loggers = built[1]
+    read = _maker_at(loggers, 'w = LogWrapper(log, "w")')
+    assert C.CALLERS_SEEN in read.premises and read.why("wraps") is None
+    # a definition with a hit: the walk through its callers is unresolved -- the Logger's wraps a stand-in
+    stopped = _maker_at(loggers, 'w = LogWrapper(log, "ws")')
+    assert C.CALLERS_SEEN in stopped.premises and stopped.why("wraps") == "caller unresolved"
+
+
+def test_a_print_whose_walk_reads_callers_carries_callers_seen(built):  # type: ignore[no-untyped-def]
+    prints = built[2]
+    via_get = [one for one in prints if one.key.site.span.line == _line('lg.info("via get")')]
+    assert via_get and all(C.CALLERS_SEEN in one.premises for one in via_get)
+    # Holder.__init__ has a hit (factory = Sub): its print gets an unknown record beside the Logger's
+    held = {one.key.logger is None for one in prints if one.key.site.span.line == _line('self.log.info("held")')}
+    plain = {one.key.logger is None for one in prints if one.key.site.span.line == _line('self.log.info("plain")')}
+    assert held == {True, False} and plain == {False}
+
+
+def test_the_walk_notes_every_definition_whose_callers_it_read(built):  # type: ignore[no-untyped-def]
+    walk = built[4]
+    assert {_def("show"), _def("two"), _def("wrap"), _def("get"), DefKey(M, "Holder.__init__", 0)} <= walk.read_callers
+
+
+def test_the_records_round_trip_and_the_reader_answers_by_pair(built):  # type: ignore[no-untyped-def]
+    handed = built[3]
+    written = [P.handed_json(one) for one in handed]
+    assert [P.handed_from_json(json.loads(json.dumps(one))) for one in written] == handed
+    fragment = MapFragment(map_id="panda", derived_from="source-root:/pin", handed_loggers=written)
+    assert P.handed_loggers_of(fragment, _def("show"), 0) == _record(handed, "show")
+    with pytest.raises(ValueError, match="no PrintSite holds it"):
+        P.handed_loggers_of(fragment, _def("show"), 1)
+    assert P.handed_loggers_of(MapFragment(map_id="panda", derived_from="source-root:/pin"), _def("show"), 0) is None
+    entry = next(one for one in written if one["callers"])["callers"][0]
+    assert "reasons" not in entry or entry["loggers"] is None  # written only where null
+
+
+@pytest.mark.parametrize("bad", [
+    {"loggers": None, "reasons": ()},                                     # null without its reasons
+    {"loggers": (), "reasons": ("outside",)},                             # reasons beside loggers
+    {"loggers": None, "reasons": ("no argument", "outside")},             # out of the closed order
+    {"loggers": None, "reasons": ("lost",)},                              # not a closed key
+    {"loggers": (), "premises": ("not a premise",)},
+])
+def test_a_caller_entry_out_of_form_is_refused(bad: dict) -> None:  # type: ignore[type-arg]
+    from bamboo.codemap.core.keys import SiteKey, Span
+
+    site = SiteKey(Span(M, 1, 0, 1, 1), "call")
+    with pytest.raises(ValueError):
+        P.HandedCaller(site, **bad)
+
+
+def test_the_stamp_holds_the_hits_on_walked_definitions_with_callers_seen(built):  # type: ignore[no-untyped-def]
+    from bamboo.codemap.panda import censusbuild as CB
+
+    hits, walk = built[0], built[4]
+    walked = [one for one in hits if one.def_ in walk.read_callers]
+    stamps = CB.stamps((), (), True, (), (), (), (), (), [], walked)
+    fragment = MapFragment(map_id="panda", derived_from="source-root:/pin",
+                           censuses=[C.census_json(one) for one in stamps])  # fmt: skip
+    census = C.census_of(fragment, C.UNHELD_REFERENCES)
+    assert census is not None and census.count == len(walked) > 0
+    assert all(one["def"] for one in census.hits or ())
+    assert C.premise_of(fragment, C.CALLERS_SEEN) == C.HOLDS

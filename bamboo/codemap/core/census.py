@@ -43,7 +43,9 @@ CHOSEN_NAME_LOADS = "chosen-name-loads"
 MODULE_STORES = "module-stores"
 UNREAD_WRITERS = "unread-writers"
 TABLE_FACTS = "table-facts"
-NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS)
+UNHELD_REFERENCES = "unheld-references"
+NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS,
+         UNHELD_REFERENCES)  # fmt: skip
 
 #: Which files a census reads.
 OVER_CORPUS_AND_PAST = "corpus and walked past"
@@ -51,7 +53,7 @@ OVER_CORPUS = "corpus"
 OVER_PAST = "walked past"
 OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_AND_PAST,
         CHOSEN_NAME_LOADS: OVER_CORPUS_AND_PAST, MODULE_STORES: OVER_CORPUS_AND_PAST,
-        UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST}  # fmt: skip
+        UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST, UNHELD_REFERENCES: OVER_CORPUS_AND_PAST}  # fmt: skip
 
 #: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
 #: panda.loggers takes its key and its text from here (core cannot import panda; R543).
@@ -59,6 +61,7 @@ MEMORY_PROFILING_OFF = "memory-profiling-off"
 SUFFIX_MAKERS_READ = "suffix-makers-read"
 MODULE_NAME = "module-name"
 MODULE_STORES_SEEN = "module-stores-seen"
+CALLERS_SEEN = "callers-seen"
 PANDALOGGER_FILE_RULE = "pandalogger-file-rule"
 #: The table makers' facts a name set rests on (the wrapper's lines carry the wrapped logger's name; handed None it
 #: prints nothing), by the maker: checked premises since step 5a (R570 2).
@@ -75,6 +78,9 @@ PREMISE_TEXTS: dict[str, str] = {
     ),
     MODULE_STORES_SEEN: "every store rebinding a module global read here is one the module-stores census sees (a "
                         "record read through a module global; R532 3)",
+    CALLERS_SEEN: "every call into a definition a walk read through its callers is one the CallSite records list, or "
+                  "the list's stops name what may be missing: a definition whose name is loaded where no record holds "
+                  "it is stopped (a record read through a definition's callers; R572 (d), R580)",
     PANDALOGGER_FILE_RULE: "pandacommon's PandaLogger.getLogger(name) writes <logdir>/panda-<name>.log (read from "
                            "PandaLogger.py; holds while the pin's file is that one)",
     **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
@@ -85,7 +91,7 @@ PREMISE_TEXTS: dict[str, str] = {
 PREMISE_KEYS = tuple(PREMISE_TEXTS)
 #: The census each premise rests on.
 RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFFIX_MAKERS,
-            MODULE_NAME: CHOSEN_NAME_LOADS, MODULE_STORES_SEEN: MODULE_STORES,
+            MODULE_NAME: CHOSEN_NAME_LOADS, MODULE_STORES_SEEN: MODULE_STORES, CALLERS_SEEN: UNHELD_REFERENCES,
             **{key: TABLE_FACTS for key in PREMISE_TEXTS if key == PANDALOGGER_FILE_RULE or ":" in key}}  # fmt: skip
 
 HOLDS, BROKEN, ASSUMED = "holds", "broken", "assumed"
@@ -122,7 +128,14 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     UNREAD_WRITERS: ("untyped-receivers", "stream-aliases", "stream-rebinding", "runtime-writes",
                      "library-path-writes", "computed-names", "exec-eval", *_EVERY),
     TABLE_FACTS: ("runtime-configuration", "library-dependencies"),
+    UNHELD_REFERENCES: ("computed-names", "exec-eval", *_EVERY),
 }
+
+
+def record_premises(through_global: bool, through_callers: bool) -> tuple[str, ...]:
+    """The premises a record's reading rests on by how its walk read (M1 step 5a): module-stores-seen where it read a
+    module global, callers-seen where it read a definition's callers -- in that order, each where it did."""
+    return (*((MODULE_STORES_SEEN,) if through_global else ()), *((CALLERS_SEEN,) if through_callers else ()))
 
 
 @dataclass(frozen=True)

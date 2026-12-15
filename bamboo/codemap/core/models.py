@@ -7665,6 +7665,10 @@ class MapFragment(BaseModel):
     #: The corpus writers no PrintSite reads (spec 11.1 UnreadWriter, v0.44.7; M1 step 3 part 3): one per site and
     #: form, as JSON; read through bamboo.codemap.core.prints (unread_writer_from_json).
     unread_writers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the calls into a print's function hand the parameter a PrintSite holds (spec 11.1, M1 step 5a-2): one
+    #: record per held (def, parameter), as JSON; None (left out) where the build wrote none.  Read through
+    #: bamboo.codemap.core.prints (handed_loggers_of).
+    handed_loggers: Optional[list[dict[str, Any]]] = Field(default=None, exclude_if=lambda value: value is None)
     print_calls: dict[str, list[int]] = Field(
         default_factory=dict,
         description=(
@@ -7936,6 +7940,11 @@ class MapFragment(BaseModel):
                         "deployment"):
                 continue
             held = getattr(self, part)
+            if type(self).model_fields[part].default is None and (held is None or getattr(other, part) is None):
+                # a part left out where not written (None): the written side's records, None where neither wrote
+                if held is None and getattr(other, part) is not None:
+                    setattr(self, part, list(getattr(other, part)))
+                continue
             if isinstance(held, dict):
                 held.update(getattr(other, part))
             elif isinstance(held, int):

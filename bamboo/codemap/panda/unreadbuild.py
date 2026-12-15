@@ -33,6 +33,7 @@ A call is counted in one form.  A callee with a corpus target is read where it i
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from typing import Iterable, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core import expr as E
@@ -45,7 +46,7 @@ from bamboo.codemap.core.keys import DefKey, Module, OutsideType, SiteKey, Span
 from bamboo.codemap.core.rebound import ModuleStore
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import loggers as L
-from bamboo.codemap.panda.loggerbuild import WrapsWalk, maker_kind
+from bamboo.codemap.panda.loggerbuild import Reached, WrapsWalk, maker_kind
 from bamboo.codemap.panda.printbuild import LEVEL_OF
 
 Logger = Union[SiteKey, int, None]
@@ -185,6 +186,19 @@ class UnreadBuilder:
         self._read_stores = {(one.module.path, one.line) for one in stores
                              if one.name is not None and one.value is not None}  # fmt: skip
         self.found: list[P.UnreadWriter] = []
+        #: How the walks that tied a writer to a Logger read (M1 step 5a-2's count, for 5b's tie rule; R583): ties,
+        #: and those whose walk had a reason, read a module global, or read a definition's callers.  Logged only.
+        self.ties: Counter[str] = Counter()
+
+    def _walked(self, span: Span, stop: Optional[DefKey] = None) -> Reached:
+        reached = self.walk.of(span, stop=stop)
+        if reached.makers or reached.handed:
+            self.ties["tied"] += 1
+            for name, held in (("with a reason", bool(reached.reasons)), ("through a global", reached.through_global),
+                               ("through callers", reached.through_callers)):  # fmt: skip
+                if held:
+                    self.ties[name] += 1
+        return reached
 
     def build(self) -> list[P.UnreadWriter]:
         called: set[Span] = set()
@@ -403,7 +417,7 @@ class UnreadBuilder:
         if named:
             return self._tied(x, own, untied=True)
         if anything and span is not None:
-            return list(self.walk.of(span).makers)
+            return list(self._walked(span).makers)
         return []
 
     @staticmethod
@@ -417,7 +431,7 @@ class UnreadBuilder:
         span = getattr(x, "span", None)
         found: list[Logger] = []
         if span is not None:
-            reached = self.walk.of(span, stop=own)
+            reached = self._walked(span, stop=own)
             found = [*reached.makers, *reached.handed]
         if not found and untied:
             return [None]
@@ -426,14 +440,19 @@ class UnreadBuilder:
     def _tied_value(self, span: Optional[Span]) -> list[Logger]:
         """The makers a receiver's value may come from, the walk followed through the callers (no stop): a
         reference counts only where a Logger is reached."""
-        return [] if span is None else list(self.walk.of(span).makers)
+        return [] if span is None else list(self._walked(span).makers)
 
 
 def build(flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Sequence[L.Logger],
-          typed: Optional[TM.Types] = None, stores: Sequence[ModuleStore] = ()) -> list[P.UnreadWriter]:  # fmt: skip
+          typed: Optional[TM.Types] = None, stores: Sequence[ModuleStore] = (),
+          ties: Optional[Counter[str]] = None) -> list[P.UnreadWriter]:  # fmt: skip
     """Every UnreadWriter of one build (M1 step 3 part 3); *typed*: mypy's reading; *stores*: the module-global
-    stores the walk reads."""
-    return UnreadBuilder(flow, sites, walk, L.by_key(loggers), typed, stores).build()
+    stores the walk reads; *ties*: where given, takes the tie walks' figures (:attr:`UnreadBuilder.ties`)."""
+    builder = UnreadBuilder(flow, sites, walk, L.by_key(loggers), typed, stores)
+    found = builder.build()
+    if ties is not None:
+        ties.update(builder.ties)
+    return found
 
 
 def counts(found: Iterable[P.UnreadWriter]) -> dict[str, int]:

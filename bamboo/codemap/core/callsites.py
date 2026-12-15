@@ -340,18 +340,27 @@ class _Walk:
                 )
 
     def _handed(self, call: ast.Call, scope: Scope) -> None:
-        for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
-            value = argument.value if isinstance(argument, ast.Starred) else argument
-            items: list[ast.expr]
-            if isinstance(value, _DISPLAYS):
-                items = [one.value if isinstance(one, ast.Starred) else one for one in value.elts]
-            elif isinstance(value, ast.Dict):
-                items = list(value.values)
-            else:
-                items = [value]
-            for item in items:
-                if isinstance(item, _HANDED):
-                    self.site(item, "handed", scope, receiving=call)
+        for item in handed_values(call):
+            self.site(item, "handed", scope, receiving=call)
+
+
+def handed_values(call: ast.Call) -> list[ast.expr]:
+    """The values *call* hands that the collector holds as ``handed`` sites: a Name, Attribute or Lambda that is a
+    positional or keyword argument (a starred one's value), an item of a list / tuple / set display there (a starred
+    item's value), or a dict display's value there.  The census of references no site holds (core.unheld) reads the
+    same list."""
+    found: list[ast.expr] = []
+    for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
+        value = argument.value if isinstance(argument, ast.Starred) else argument
+        items: list[ast.expr]
+        if isinstance(value, _DISPLAYS):
+            items = [one.value if isinstance(one, ast.Starred) else one for one in value.elts]
+        elif isinstance(value, ast.Dict):
+            items = list(value.values)
+        else:
+            items = [value]
+        found.extend(item for item in items if isinstance(item, _HANDED))
+    return found
 
 
 # --- the records (spec 2.2) ---------------------------------------------------------------------------------------

@@ -399,6 +399,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the corpus writers no PrintSite reads (spec 11.1 v0.44.7 UnreadWriter): compared across pins with the "
         "PrintSites once step 9 gives the records keys (read through core.prints)"
     ),
+    "handed_loggers": (
+        "what each caller hands a print's parameter (spec 11.1, M1 step 5a-2), keyed by (def, parameter): read with "
+        "print_sites, compared across pins with them once step 9 gives the records keys (read through core.prints)"
+    ),
     "swallowing_managers": "a check of the flow's premise over the corpus -- see SwallowingManager",
     "managers_read": _REPORT,
     "process_starts": (

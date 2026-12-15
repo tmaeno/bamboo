@@ -30,6 +30,7 @@ from typing import Any, Iterable, Mapping, NamedTuple, Optional, Union
 from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
+from bamboo.codemap.core import prints as core_prints
 from bamboo.codemap.core.evaluator import Env, evaluate
 from bamboo.codemap.core.keys import Module, SiteKey
 
@@ -182,6 +183,8 @@ UNREAD: dict[str, tuple[str, ...]] = {
 #: The suffix's reasons where it is written on some runs only: the field holds what is written when it is, and a
 #: print gets a record without it and one with it (D1; the auditor's R505 / R506 (b)).  "not one form": the field is
 #: null, and a print's suffix is one valueless hole (R506 (a)).
+if (*UNREAD["wraps"], "no argument") != core_prints.HANDED_REASONS:
+    raise RuntimeError("a caller entry's reasons (core.prints.HANDED_REASONS) are not the walk's plus no argument")
 SUFFIX_MAYBE = ("seeMem not constant", "memory profiling may be on", "wraps a stand-in")
 SUFFIX_NOT_ONE = "not one form"
 _FIELDS = {"key", "kind", "name", "prefix", "wraps", "unread"}

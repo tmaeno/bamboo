@@ -28,7 +28,8 @@ def _span(line: int) -> Span:
 
 def _stamped(**given) -> MapFragment:  # type: ignore[no-untyped-def]
     inputs = {"profile_turns": (), "suffix_hits": (), "suffix_makers_read": True, "corpus_loads": (),
-              "past_loads": (), "wsgi": (), "module_stores": (), "writers": (), "table_hits": (), **given}  # fmt: skip
+              "past_loads": (), "wsgi": (), "module_stores": (), "writers": (), "table_hits": (), "unheld": (),
+              **given}  # fmt: skip
     stamps = CB.stamps(**inputs)
     assert [one.name for one in stamps] == list(C.NAMES)
     return MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[C.census_json(one) for one in stamps])
@@ -211,7 +212,7 @@ def test_the_table_facts_hold_on_their_own_files_and_break_on_another(tmp_path: 
     assert C.premise_of(_stamped(table_hits=gone), C.PANDALOGGER_FILE_RULE) == C.BROKEN
     nothing = CB.table_fact_hits(None, corpus)
     assert nothing is None
-    stamped = CB.stamps((), (), True, (), (), (), (), (), nothing)
+    stamped = CB.stamps((), (), True, (), (), (), (), (), nothing, ())
     assert [one.name for one in stamped] == [name for name in C.NAMES if name != C.TABLE_FACTS]
     held = MapFragment(map_id="panda", derived_from="source-root:/pin",
                        censuses=[C.census_json(one) for one in stamped])  # fmt: skip

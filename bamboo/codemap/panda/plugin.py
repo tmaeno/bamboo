@@ -20,6 +20,7 @@ import ast
 import hashlib
 import logging
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Optional, cast
 
@@ -32,6 +33,7 @@ from bamboo.codemap.core import (
     rebound,
     trace,
     types_mypy,
+    unheld,
     view,
 )
 from bamboo.codemap.core import calls as calls_mod
@@ -85,6 +87,7 @@ from bamboo.codemap.panda import (
     fieldstate,
     filechannels,
     flow,
+    handedbuild,
     handedguards,
     handlermarks,
     heldfrom,
@@ -720,7 +723,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             related = loggerbuild.related_of(self._calls.typed, index)
             # the module-global stores the resolver read (_call_sites): one more binding each for the walk too
             module_stores = self._module_stores
-            wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores)
+            # the references no site holds (core.unheld; M1 step 5a-2, R580 / R583): a walk through the callers of a
+            # definition with a hit is unresolved
+            unheld_hits = unheld.unheld_references(index.trees.items(), past_trees, index,
+                                                   unheld.inits_from(index, self._calls.typed.mro))  # fmt: skip
+            unheld_forms = unheld.by_def(unheld_hits)
+            wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
+                                               unheld=unheld_forms)  # fmt: skip
             # the suffix (v0.44.7): the censuses its premises rest on, over the corpus and the walked-past files --
             # every maker that may write the memory figure (R506 (b)) and every form that may turn make_logger's
             # flag on (P)
@@ -749,17 +758,28 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         printbuild.counts(made_prints, print_notes))  # fmt: skip
             # The corpus writers no PrintSite reads (spec 11.1 v0.44.7, M1 step 3 part 3): step 5's unread_writers_of
             # counts them per log file.
+            # What each caller hands the parameter a PrintSite holds (spec 11.1, M1 step 5a-2): one walk, read by
+            # log_files_of and the querier's filled() (R575 (d)).
+            made_handed = handedbuild.build(flow_view, view.of(fragment).sites, wraps_walk, made_prints, unheld_forms)
+            fragment.handed_loggers = [core_prints.handed_json(one) for one in made_handed]
+            logger.info("PandaCodeMapPlugin: %d handed_loggers record(s); %s", len(made_handed),
+                        handedbuild.counts(made_handed))  # fmt: skip
+            ties: Counter[str] = Counter()
             made_unread = unreadbuild.build(flow_view, view.of(fragment).sites, wraps_walk, made_loggers,
-                                            self._calls.typed, module_stores)  # fmt: skip
+                                            self._calls.typed, module_stores, ties)  # fmt: skip
             fragment.unread_writers.extend(core_prints.unread_writer_json(one) for one in made_unread)
-            logger.info("PandaCodeMapPlugin: %d unread writer(s); %s", len(made_unread),
-                        unreadbuild.counts(made_unread))  # fmt: skip
+            logger.info("PandaCodeMapPlugin: %d unread writer(s); %s; tie walks %s", len(made_unread),
+                        unreadbuild.counts(made_unread), dict(sorted(ties.items())))  # fmt: skip
+            walked = wraps_walk.read_callers
+            logger.info("PandaCodeMapPlugin: unheld references over %d walked definition(s): %s", len(walked),
+                        unheld.counts(unheld_hits, walked))  # fmt: skip
             # The stamp's censuses (spec 1.5 / 11.1, M1 step 4a): the five this stage ran, with the verdicts of the
             # premises resting on them -- already applied to the records above, recorded for the reader to name; the
             # table facts' census ran at prepare, which refuses a pin that breaks one.
             fragment.censuses = [core_census.census_json(one) for one in censusbuild.stamps(
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
-                module_stores, made_unread, self._table_hits)]  # fmt: skip
+                module_stores, made_unread, self._table_hits,
+                [one for one in unheld_hits if one.def_ in walked])]  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

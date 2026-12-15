@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Collection, Iterable, Optional, Sequence
 
 from bamboo.codemap.core import census as C
+from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import prints as P
+from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core.keys import Corpus, Module
 from bamboo.codemap.core.rebound import MODULE_STORE_FORMS, ModuleStore
 from bamboo.codemap.panda import loggers as L
@@ -123,7 +125,7 @@ def _verdict(key: str, broken: bool) -> C.Verdict:
 def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_makers_read: bool,
            corpus_loads: Sequence[Hit], past_loads: Sequence[Hit], wsgi: Collection[str],
            module_stores: Sequence[ModuleStore], writers: Sequence[P.UnreadWriter],
-           table_hits: Optional[Sequence[Hit]]) -> list[C.CensusStamp]:  # fmt: skip
+           table_hits: Optional[Sequence[Hit]], unheld: Sequence[U.Unheld]) -> list[C.CensusStamp]:  # fmt: skip
     """The censuses of one build, in :data:`core.census.NAMES`' order.
 
     - memory-profile-turns (P: memory-profiling-off, broken by any hit);
@@ -138,7 +140,10 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
       write to a path it does not know for every file (the harness's E1, R539);
     - table-facts (the pandacommon files the table facts describe, against the blobs they were read from): each fact
       broken where one of its files is a hit (R570 2) -- a build refuses a pin with any (:func:`refuse_broken_facts`),
-      so a dump's are holds; left out where the census did not run (*table_hits* None: no pandacommon read)."""
+      so a dump's are holds; left out where the census did not run (*table_hits* None: no pandacommon read);
+    - unheld-references (core.unheld; M1 step 5a-2): the hits on the definitions whose callers a walk read, each with
+      its definition, and the record premise callers-seen: holds where the census ran -- a hit already stops every
+      walk through that definition's callers, and what the census cannot see is its boundary (R580)."""
     loads = [*corpus_loads, *past_loads]
     stores = tuple({"module": one.module.path, "line": one.line, "form": one.form, "target": one.target,
                     "name": one.name, "value_read": one.value is not None} for one in module_stores)  # fmt: skip
@@ -164,4 +169,7 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
                                   len(table_hits), _hits(table_hits),
                                   premises=tuple(_verdict(key, bool(broken & set(files)))
                                                  for key, files in FACT_FILES.items())))  # fmt: skip
+    made.append(C.CensusStamp(C.UNHELD_REFERENCES, C.OVER[C.UNHELD_REFERENCES], U.FORMS,
+                              C.BOUNDARIES[C.UNHELD_REFERENCES], len(unheld), U.hits_json(unheld, K.to_json),
+                              premises=(C.Verdict(C.CALLERS_SEEN, C.HOLDS),)))  # fmt: skip
     return made

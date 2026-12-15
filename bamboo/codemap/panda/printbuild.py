@@ -99,8 +99,7 @@ class PrintBuilder:
                 if not templates:
                     self._note("site: every message raises in Python")
                     continue
-                loggers, through_global = self._loggers(read.receiver, scope)
-                premises = (census.MODULE_STORES_SEEN,) if through_global else ()
+                loggers, premises = self._loggers(read.receiver, scope)
                 for logger in loggers:
                     if not self._prints(read, logger):
                         continue
@@ -175,17 +174,18 @@ class PrintBuilder:
             return False
         return True
 
-    def _loggers(self, receiver: Optional[E.Expr], scope: object) -> tuple[list[Logger], bool]:
+    def _loggers(self, receiver: Optional[E.Expr], scope: object) -> tuple[list[Logger], tuple[str, ...]]:
         """The loggers a call prints through: each maker reached, each own parameter, and ``unknown`` (None) where
-        the walk was not complete or reached none; and whether the walk read a module global (module-stores-seen)."""
+        the walk was not complete or reached none; and the record premises the walk's reading rests on (a module
+        global read: module-stores-seen; a definition's callers read -- an enclosing def's parameter: callers-seen)."""
         if receiver is None or receiver.span is None:  # type: ignore[union-attr]
-            return [None], False
+            return [None], ()
         own = scope if isinstance(scope, DefKey) else None
         reached = self.walk.of(receiver.span, stop=own)  # type: ignore[union-attr]
         found: list[Logger] = [*reached.makers, *reached.handed]
         if reached.reasons or not found:
             found.append(None)
-        return found, reached.through_global
+        return found, census.record_premises(reached.through_global, reached.through_callers)
 
     # --- the message (D6) ---
 
