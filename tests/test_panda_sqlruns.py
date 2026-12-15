@@ -129,7 +129,7 @@ def _into(view: FlowView, listed, target_of=None):
             scope = view._scope_key(view._enclosing_scope(view._stmt(view.statement_of(site.span))))
             target = (target_of(site, def_) if target_of is not None else None) or Target(def_)
             records.append(CallSite(site, scope, (Outcome(targets=(target,)),)))
-        return Sites(records).callers_of(def_)
+        return Sites(records, unheld={}).callers_of(def_)
 
     return callers
 
@@ -687,7 +687,7 @@ def test_a_call_by_the_name_placed_nowhere_may_reach_the_function():
                         {"node": "Attribute", "attr": "work"})  # fmt: skip
 
     def missed(*records: CallSite) -> bool:
-        return any(stop.startswith("missed:") for stop in Sites(records).callers_of(DefKey(M, "work")).stops)
+        return any(stop.startswith("missed:") for stop in Sites(records, unheld={}).callers_of(DefKey(M, "work")).stops)
 
     assert not missed(placed)
     assert not missed(placed, site("outside"))
@@ -696,7 +696,7 @@ def test_a_call_by_the_name_placed_nowhere_may_reach_the_function():
                       {"node": "Attribute", "attr": "work"})  # fmt: skip
     assert not missed(placed, closed)  # a way a rule closes is no open way
     assert missed(placed, site("receiver-undeclared"))
-    held = Sites([placed, site("receiver-undeclared")])
+    held = Sites([placed, site("receiver-undeclared")], unheld={})
     reader = BindReader(view, _reader(view).settle, held.callers_of, lambda at: {})
     assert reader.bound(run, _Statement(run.statements[0]), ":status") is None and reader.counts["missed"] == 1
 

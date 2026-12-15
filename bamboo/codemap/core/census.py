@@ -103,7 +103,8 @@ BOUNDARY_TEXTS: dict[str, str] = {
                               "sys.modules.get)",
     "computed-names": "a name computed at run time -- getattr / setattr with a name that is not constant -- on a "
                       "receiver the census does not already count (a tied Logger's and a stream's are counted); a "
-                      "class made at run time (type(name, bases, namespace))",
+                      "class made at run time (type(name, bases, namespace)); a call under another spelling the "
+                      "resolver does not place (a classmethod's cls(...))",
     "exec-eval": "code run by exec or eval",
     "outside-the-pin": "code outside the pin's files",
     "test-modules": "test modules, which the corpus leaves out",

@@ -1619,7 +1619,7 @@ def test_a_field_the_callee_sets_across_the_pipe_stays_out_of_the_caller_s_value
     from bamboo.codemap.core import view
 
     builder, found = _built(tmp_path, **_PIPE)
-    sites = view.Sites(found, builder.index)
+    sites = view.Sites(found, builder.index, unheld={})
     values_along = getattr(sites, "values_along", None)
     assert values_along is not None, "carried to 9b"
     line = _line(_PIPE["iface"], "return task.status")

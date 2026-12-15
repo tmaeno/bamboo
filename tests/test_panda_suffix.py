@@ -97,7 +97,7 @@ def _build(root: Path, source: str, profile_on: bool = False):
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(textwrap.dedent(source))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
-    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
     flow = view.FlowView(calls.index)
     walk = B.WrapsWalk(flow, sites, lambda cls: (cls,))
     hits = B.suffix_makers([(MODULE, flow.index.trees[MODULE])])

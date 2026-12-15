@@ -74,6 +74,28 @@ def unknown_logger():
 def mixed(flag):
     lg = _plog if flag else _slog
     lg.info("mixed")
+
+
+def nothing(tmp_log):
+    tmp_log.info("nothing")
+
+
+def call_nothing():
+    nothing(None)
+
+
+logger = PandaLogger().getLogger("modfile")
+
+
+def outer(logger):
+    def cb():
+        logger.info("closure")
+
+    cb()
+
+
+def call_outer():
+    outer(LogWrapper(_plog, "c"))
 """
 _STREAMS = [StreamRedirect(template="templates/a.template", line=1, entry="pkg/m.py", stream=stream,
                            file=f"panda_{stream}.log", path=f"/var/log/panda/panda_{stream}.log", at=[])
@@ -89,11 +111,11 @@ def _fragment(root: Path, files: dict[str, str], *, censuses: bool = True,  # ty
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     builder = Builder(calls, calls.index)
     found = builder.build()
-    sites = view.Sites(found, calls.index)
     flow = view.FlowView(calls.index)
     hits, _figures = U.unheld_references(calls.index.trees.items(), [], calls.index, calls.typed.mro, found,
                                          builder.handed_nothing)  # fmt: skip
     forms = U.by_def(hits)
+    sites = view.Sites(found, calls.index, unheld=forms)
     walk = LB.WrapsWalk(flow, sites, lambda cls: (cls,), unheld=forms)
     loggers = LB.LoggerBuilder(flow, sites, walk).build()
     prints = PB.build(flow, sites, walk, loggers)
@@ -170,10 +192,14 @@ def test_a_standard_library_logger_is_unknown(reader: LF.LogFilesReader) -> None
     assert answer.files == () and answer.how == LF.UNKNOWN and answer.reasons == ("standard-library logger",)
 
 
-def test_a_site_whose_records_disagree_takes_the_weakest(reader: LF.LogFilesReader) -> None:
-    """D1: lg may be either logger -- a followed record and an unknown one make the site unknown."""
+def test_a_site_whose_records_disagree_is_partly(reader: LF.LogFilesReader) -> None:
+    """D1 (R595): lg may be either logger -- a followed record and a fileless one make the site partly, with the
+    followed record's files and premises (handlers-read stays assumed, for R574's END rule) and the fileless one's
+    reasons; unknown only where no record has a file (the stdlib site)."""
     answer = _at(reader, 'lg.info("mixed")')
-    assert answer.files == () and answer.reasons == ("standard-library logger",)
+    assert _files(answer) == {"panda-pfile.log": "partly"} and answer.reasons == ("standard-library logger",)
+    premises = dict(answer.premises)
+    assert premises[LF.HANDLERS_READ] == LF.ASSUMED and premises[C.PANDALOGGER_FILE_RULE] == C.HOLDS
 
 
 def test_a_census_premise_not_recorded_makes_the_reading_unknown(tmp_path: Path) -> None:
@@ -195,3 +221,17 @@ def test_reasons_are_written_only_where_the_how_is_partly_module_or_unknown() ->
     with pytest.raises(ValueError):
         LF.LogFiles((), (), ("not a reason",))
     assert LF.LogFiles((), (), ("outside",)).how == LF.UNKNOWN
+
+
+def test_every_caller_handing_none_is_its_own_reason(reader: LF.LogFilesReader) -> None:
+    """R593 1: a complete list whose callers hand no logger reads `no logger handed`, not callers incomplete."""
+    answer = _at(reader, 'tmp_log.info("nothing")')
+    assert _files(answer) == {"panda-pfile.log": "module"} and answer.reasons == ("no logger handed",)
+
+
+def test_a_closure_reads_the_enclosing_function_s_binding(reader: LF.LogFilesReader) -> None:
+    """R601: cb's `logger` is outer's parameter, not the module's `logger` (panda-modfile.log): followed through
+    outer's callers, on callers-seen."""
+    answer = _at(reader, 'logger.info("closure")')
+    assert _files(answer) == {"panda-pfile.log": "followed"}
+    assert dict(answer.premises)[C.CALLERS_SEEN] == C.HOLDS

@@ -413,7 +413,7 @@ def test_call_sites_and_defs_read_back_from_a_dump_equal_the_build_s(tmp_path):
     built = Builder(calls, index).build()
     rows = [site_json(one) for one in built]
     defs = [def_json(one) for one in defs_in_order(index)]
-    read = view.sites_from_dump(rows, defs, index)
+    read = view.sites_from_dump(rows, defs, index, unheld=None)
     assert read.found == built
     assert [site_json(one) for one in read.found] == rows
     assert [def_json(view.def_record_from_json(one)) for one in defs] == defs
@@ -434,7 +434,7 @@ def test_a_dump_s_definition_the_tree_does_not_hold_is_refused():
     row = def_json(record)
     row["name"] = "g"
     with pytest.raises(view.SourceMismatch):
-        view.sites_from_dump([], [row], view_.index)
+        view.sites_from_dump([], [row], view_.index, unheld=None)
 
 
 def test_the_views_are_published_through_core_view_and_panda_view():
@@ -461,9 +461,9 @@ def test_a_tree_s_definition_the_dump_lacks_is_refused_and_an_index_needs_the_de
     )
     only_f = [def_json(view_.index.records[_def("f")])]
     with pytest.raises(view.SourceMismatch):
-        view.sites_from_dump([], only_f, view_.index)
+        view.sites_from_dump([], only_f, view_.index, unheld=None)
     with pytest.raises(ValueError):
-        view.sites_from_dump([], None, view_.index)
+        view.sites_from_dump([], None, view_.index, unheld=None)
 
 
 def test_an_unregistered_closing_rule_names_panda_view():
@@ -478,7 +478,7 @@ def test_an_unregistered_closing_rule_names_panda_view():
                       "closed": {"by": "assumption", "name": "no_such_rule_anywhere", "rule": "x"}}],
     }
     with pytest.raises(LookupError, match="panda.view"):
-        view.sites_from_dump([row])
+        view.sites_from_dump([row], unheld=None)
 
 
 def test_a_dump_read_refuses_a_malformed_close_and_defs_without_an_index():
@@ -495,10 +495,10 @@ def test_a_dump_read_refuses_a_malformed_close_and_defs_without_an_index():
                       "closed": {"by": "assumption", "name": "no_such_rule_anywhere"}}],
     }
     with pytest.raises(KeyError, match="rule") as raised:
-        view.sites_from_dump([row])
+        view.sites_from_dump([row], unheld=None)
     assert type(raised.value) is KeyError  # not the LookupError naming panda.view
     with pytest.raises(ValueError, match="pass the index"):
-        view.sites_from_dump([], [])
+        view.sites_from_dump([], [], unheld=None)
 
 
 # --- increment (ii): params_of, constant_value, value_of, values_along (spec 11.3, v0.20-v0.21) -------------------

@@ -59,7 +59,7 @@ def _setup(tmp_path: Path, source: str = _SOURCE) -> tuple[view.FlowView, view.S
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(textwrap.dedent(source))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
-    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
     flow = view.FlowView(calls.index)
     return flow, sites, handed_mod.Handed(flow)
 
@@ -219,7 +219,7 @@ def test_a_parameter_end_is_read_at_each_call(tmp_path):
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(textwrap.dedent(_ARGUMENT_SOURCE))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
-    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
     flow = view.FlowView(calls.index)
     handed = handed_mod.Handed(flow)
 

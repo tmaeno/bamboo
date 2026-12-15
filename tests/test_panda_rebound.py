@@ -64,7 +64,7 @@ def _build(root: Path, files: dict[str, str]):
     for name, source in files.items():
         (root / name).write_text(textwrap.dedent(source))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
-    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
     flow = view.FlowView(calls.index)
     trees = list(calls.index.trees.items())
     stores = RB.module_stores(trees, [module.path for module, _ in trees], [module for module, _ in trees])

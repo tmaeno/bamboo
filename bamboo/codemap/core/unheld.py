@@ -48,7 +48,7 @@ import ast
 import builtins
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Collection, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from bamboo.codemap.core.callsites import CallSite, handed_values
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, span_of
@@ -114,7 +114,8 @@ def unheld_references(trees: Iterable[tuple[Module, ast.Module]], past: Iterable
     return census.hits, {"unknown orders": len(census.unknown_orders), "super fallbacks": len(census.super_fallbacks),
                          "stored receivers": census.stored_receivers, "super widened": census.super_widened,
                          "unreadable bases": census.unreadable_bases(),
-                         "builtins stores": census.builtins_stores}  # fmt: skip
+                         "builtins stores": census.builtins_stores,
+                         "local stores held": census.local_stores_held}  # fmt: skip
 
 
 def by_def(hits: Iterable[Unheld]) -> dict[DefKey, tuple[str, ...]]:
@@ -191,8 +192,7 @@ class _Census:
         self._stars: dict[str, list[str]] = {module.path: self._star_modules(module, tree)
                                              for module, tree in [*trees, *past]}  # fmt: skip
         # a builtin name is an outside receiver only while no code the census reads stores into builtins (R588)
-        self.builtins_stores = sum(_stores_builtins(node) for _module, tree in [*trees, *past]
-                                   for node in ast.walk(tree))  # fmt: skip
+        self.builtins_stores = sum(_builtins_stores(tree) for _module, tree in [*trees, *past])
         # the classes, corpus (by DefKey) and walked past (by place): what their class statements name as bases
         self._class_of_node: dict[int, object] = {}
         self._class_info: dict[object, tuple[Module, ast.ClassDef]] = {}
@@ -210,7 +210,12 @@ class _Census:
         self._children: Optional[dict[object, list[object]]] = None
         self._inits: dict[object, tuple[DefKey, ...]] = {}
         self._kept: dict[Span, set[DefKey]] = {}
+        self._kept_calls: dict[Span, set[DefKey]] = {}
+        self.local_stores_held = 0
         for site in sites:
+            if site.site.kind == "call":
+                self._kept_calls.setdefault(site.site.span, set()).update(
+                    target.def_ for outcome in site.outcomes for target in outcome.targets)  # fmt: skip
             if site.site.kind == "handed":
                 held = self._kept.setdefault(site.site.span, set())
                 for outcome in site.outcomes:
@@ -282,10 +287,56 @@ class _Census:
             form = "walked-past"
         elif form is None:
             form = _form(node, above)
+            if form == "store":
+                held = [one for one in targets if self._local_store_held(node, one)]
+                self.local_stores_held += len(held)
+                targets = [one for one in targets if one not in held]
+                if not targets:
+                    return
         name = parent or (type(above).__name__ if above is not None else "Module")
         line = getattr(node, "lineno", 0)
         for key in targets:
             self.hits.append(Unheld(key, self._module, line, form, name))
+
+    def _local_store_held(self, node: ast.AST, target: DefKey) -> bool:
+        """Whether a store of *target*'s reference is read only by calls the records already place at it (the
+        auditor's R595): the store is a plain Name target in a function, the function declares the name neither global
+        nor nonlocal, binds it by no walrus, calls no locals / vars / exec / eval, and no nested scope reads it, and
+        every load of the name in the function is the callee of a kept call site naming *target*, or in a position
+        whose value flows to no call (R584 (i): a comparison's operand, an attribute's value, an f-string's value, an
+        annotation, an except clause's type)."""
+        store = getattr(node, "parent", None)
+        if isinstance(store, ast.Assign):
+            if store.value is not node or len(store.targets) != 1 or not isinstance(store.targets[0], ast.Name):
+                return False
+            name = store.targets[0].id
+        elif isinstance(store, ast.AnnAssign) and store.value is node and isinstance(store.target, ast.Name):
+            name = store.target.id
+        else:
+            return False
+        scope = _scope_of(store)
+        if not isinstance(scope, _FUNCTIONS):
+            return False
+        for one in ast.walk(scope):
+            if isinstance(one, (ast.Global, ast.Nonlocal)) and name in one.names:
+                return False
+            if isinstance(one, ast.NamedExpr) and isinstance(one.target, ast.Name) and one.target.id == name:
+                return False
+            if isinstance(one, ast.Call) and isinstance(one.func, ast.Name) and one.func.id in _NAME_READERS:
+                return False
+            if one is not scope and isinstance(one, (*_FUNCTIONS, ast.Lambda, ast.ClassDef, *_COMPREHENSIONS)) and any(
+                    isinstance(inner, ast.Name) and inner.id == name and isinstance(inner.ctx, ast.Load)
+                    for inner in ast.walk(one)):  # fmt: skip
+                return False
+        for one in _own_nodes(scope):
+            if isinstance(one, ast.Name) and one.id == name and isinstance(one.ctx, ast.Load):
+                call = getattr(one, "parent", None)
+                if isinstance(call, ast.Call) and call.func is one:
+                    if target not in self._kept_calls.get(span_of(self._module, call), ()):
+                        return False
+                elif not self._still(one):
+                    return False
+        return True
 
     # --- loads that call nothing (R584 (i)) ---
 
@@ -780,10 +831,21 @@ class _Census:
         return None
 
 
-def _stores_builtins(node: ast.AST) -> bool:
+#: The calls that read a function's locals by name: a store read through them escapes the local-store rule.
+_NAME_READERS = ("locals", "vars", "exec", "eval")
+
+
+def _builtins_stores(tree: ast.AST) -> int:
+    """How many stores into the builtins module *tree* makes, under its own spellings and any name an import binds
+    the module to (``import builtins as b``; R593 2)."""
+    names = {"builtins", "__builtins__"} | {alias.asname for node in ast.walk(tree) if isinstance(node, ast.Import)
+                                             for alias in node.names if alias.name == "builtins" and alias.asname}
+    return sum(_stores_builtins(node, names) for node in ast.walk(tree))
+
+
+def _stores_builtins(node: ast.AST, names: Collection[str] = ("builtins", "__builtins__")) -> bool:
     """Whether *node* stores into the builtins module: ``builtins.x = v``, ``__builtins__.x = v``,
-    ``__builtins__[k] = v``, ``setattr(builtins, ...)`` (by spelling: an upper bound)."""
-    names = ("builtins", "__builtins__")
+    ``__builtins__[k] = v``, ``setattr(builtins, ...)`` -- *names* the module's spellings (an upper bound)."""
     if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, ast.Store):
         return isinstance(node.value, ast.Name) and node.value.id in names
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr" and node.args:
@@ -840,6 +902,25 @@ def _bound_by_comprehension(node: ast.Name, scope: Optional[ast.AST]) -> bool:
             return True
         current = getattr(current, "parent", None)
     return False
+
+
+def forms_of(fragment: Any) -> Optional[dict[DefKey, tuple[str, ...]]]:
+    """Each definition's hit forms as the fragment's stamp records them (the census unheld-references, every corpus
+    definition's; the auditor's R586): what :class:`~bamboo.codemap.core.view.Sites` stops a definition's callers on.
+    None where the stamp records no such census."""
+    from bamboo.codemap.core import census
+    from bamboo.codemap.core import keys as K
+
+    stamped = census.census_of(fragment, census.UNHELD_REFERENCES)
+    if stamped is None:
+        return None
+    forms: dict[DefKey, set[str]] = {}
+    for one in stamped.hits or ():
+        key = K.from_json(one["def"], "DefKey")
+        if not isinstance(key, DefKey):
+            raise ValueError("an unheld-references hit names a DefKey")
+        forms.setdefault(key, set()).add(str(one["form"]))
+    return {key: tuple(form for form in FORMS if form in held) for key, held in forms.items()}
 
 
 def hits_json(hits: Sequence[Unheld], key_json: Callable[[DefKey], object]) -> tuple[Mapping[str, object], ...]:

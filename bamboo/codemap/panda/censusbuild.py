@@ -141,9 +141,10 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
     - table-facts (the pandacommon files the table facts describe, against the blobs they were read from): each fact
       broken where one of its files is a hit (R570 2) -- a build refuses a pin with any (:func:`refuse_broken_facts`),
       so a dump's are holds; left out where the census did not run (*table_hits* None: no pandacommon read);
-    - unheld-references (core.unheld; M1 step 5a-2): the hits on the definitions whose callers a walk read, each with
-      its definition, and the record premise callers-seen: holds where the census ran -- a hit already stops every
-      walk through that definition's callers, and what the census cannot see is its boundary (R580)."""
+    - unheld-references (core.unheld; M1 step 5a-2): the hits on every corpus definition, each with its definition --
+      what Sites.callers_of stops a definition's list on, for every reader (R586) -- and the record premise
+      callers-seen: holds where the census ran -- a hit already stops every list naming it, and what the census
+      cannot see is its boundary (R580)."""
     loads = [*corpus_loads, *past_loads]
     stores = tuple({"module": one.module.path, "line": one.line, "form": one.form, "target": one.target,
                     "name": one.name, "value_read": one.value is not None} for one in module_stores)  # fmt: skip

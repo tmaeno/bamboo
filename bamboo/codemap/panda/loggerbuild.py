@@ -27,8 +27,16 @@ from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, evaluate
-from bamboo.codemap.core.flowview import FlowView, ViewError
-from bamboo.codemap.core.keys import Binding, DefKey, Module, ModuleBody, SiteKey, Span
+from bamboo.codemap.core.flowview import FlowView, ViewError, _own_nodes
+from bamboo.codemap.core.keys import (
+    Binding,
+    ClassBody,
+    DefKey,
+    Module,
+    ModuleBody,
+    SiteKey,
+    Span,
+)
 from bamboo.codemap.core.rebound import ModuleStore
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import loggers as L
@@ -188,6 +196,14 @@ class WrapsWalk:
         return reached
 
     def _name(self, x: E.Name, span: Span, depth: int, seen: frozenset) -> Reached:
+        if not x.bindings:
+            enclosing = self._enclosing_bindings(span, x.id)
+            if enclosing is not None:
+                # a closure's free variable: the enclosing function's binding, never the module global (R601)
+                reached = Reached()
+                for binding in enclosing:
+                    reached.add(self._binding(binding, depth, seen))
+                return reached
         reached = Reached(through_global=not x.bindings)  # a module global: its bindings and the census's stores
         bindings = list(x.bindings) or self._module_bindings(span.module, x.id)
         stored = self._global_stores.get((span.module.path, x.id), []) if not x.bindings else []
@@ -311,6 +327,36 @@ class WrapsWalk:
         for key, record in self.flow.index.records.items():
             if record.span == stmt:
                 return key
+        return None
+
+    def _enclosing_bindings(self, span: Span, name: str) -> Optional[list[Binding]]:
+        """The bindings of *name* in the nearest enclosing function that binds it, where the function reading it at
+        *span* binds it not and does not declare it global (Python's closure: a class body encloses none); None where
+        the read is at a module's top, declared global, or no enclosing function binds the name (a module global)."""
+        def_ = self._def_around(span)
+        if def_ is None:
+            return None
+        try:
+            node = self.flow.node_of(def_)
+        except ViewError:
+            return None
+        if any(isinstance(one, ast.Global) and name in one.names for one in _own_nodes(node)):
+            return None
+        if any(ref.binding.name == name for ref in self.flow.bindings_of(def_)):
+            return None  # bound in its own scope, read where no binding reaches: not a closure
+        scope = self.flow.index.records[def_].parent if def_ in self.flow.index.records else None
+        while scope is not None:
+            if isinstance(scope, ClassBody):
+                record = self.flow.index.records.get(scope.cls)
+                scope = record.parent if record is not None else None
+                continue
+            if not isinstance(scope, DefKey):
+                return None  # the module: a global
+            found = [ref.binding for ref in self.flow.bindings_of(scope) if ref.binding.name == name]
+            if found:
+                return found
+            record = self.flow.index.records.get(scope)
+            scope = record.parent if record is not None else None
         return None
 
     def _def_around(self, span: Span) -> Optional[DefKey]:

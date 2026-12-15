@@ -16,8 +16,9 @@ An answer (:class:`LogFiles`) names each file with how it was found:
 - an answer with no file is ``unknown``: a stdlib logger's files are its handlers', which 5a does not read.
 
 ``partly`` and ``module`` are stand-ins (11.3): no reader narrows an absence on them (R570 4).  A site with several
-records takes their union (D1), each file with the weakest how among the records naming it; one record with no file
-makes the whole answer unknown.
+records takes their union (D1), each file with the weakest how among the records naming it; where some record names
+no file, the site is ``partly`` -- the other records' files, with the fileless records' reasons -- and ``unknown``
+only where no record names one (the auditor's R595).
 
 The premises an answer rests on come with their verdicts (R574): a census key's by :func:`core.census.premise_of`,
 an assumed key's ``assumed``.  A census key that does not hold, or has no census recorded, makes the reading resting on
@@ -51,11 +52,12 @@ PREMISE_KEYS = (*census.PREMISE_KEYS, *ASSUMED_TEXTS)
 #: Why an answer is module, partly or unknown (closed; the auditor's R590): the walk's reasons a Logger's wraps carry,
 #: the reasons its name is not read, a caller's ``no argument``, and the view's own -- a print whose logger is not
 #: known (D1's unknown record), a standard-library logger (its handlers, step 5b), a logger opening no PandaLogger
-#: file, names not read, a Logger the records do not hold, a parameter with no handed record or callers not every one,
-#: a print with no stream file, a census premise that does not hold.
+#: file, names not read, a Logger the records do not hold, a parameter with no handed record, callers not every one or
+#: every caller handing no logger (R593 1), a print with no stream file, a census premise that does not hold.
 REASONS = (*L.UNREAD["wraps"], *(one for one in L.UNREAD["name"] if one != "through wraps"), "no argument",
            "unknown record", "standard-library logger", "no PandaLogger file", "names not read", "logger not held",
-           "no handed record", "callers incomplete", "no stream file", "premise not holding")  # fmt: skip
+           "no handed record", "callers incomplete", "no logger handed", "no stream file",
+           "premise not holding")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -131,13 +133,15 @@ class LogFilesReader:
         answers = [self._checked(self._record(one)) for one in records]
         held = {reason for one in answers for reason in one.reasons}
         reasons = tuple(one for one in REASONS if one in held)
-        if any(not one.files for one in answers):
+        with_files = [one for one in answers if one.files]
+        if not with_files:
             return LogFiles((), (), reasons)
+        floor = PARTLY if len(with_files) != len(answers) else FOLLOWED  # D1: a fileless record makes the rest partly
         hows: dict[str, str] = {}
-        for answer in answers:
+        for answer in with_files:
             for name in answer.files:
-                hows[name] = max(hows.get(name, FOLLOWED), answer.how, key=HOWS.index)
-        keys = {key for one in answers if one.how != MODULE for key in one.premises}
+                hows[name] = max(hows.get(name, FOLLOWED), answer.how, floor, key=HOWS.index)
+        keys = {key for one in with_files if one.how != MODULE for key in one.premises}
         premises = tuple((key, ASSUMED if key in ASSUMED_TEXTS else census.HOLDS)
                          for key in PREMISE_KEYS if key in keys)  # fmt: skip
         files = tuple(LogFile(name, hows[name]) for name in sorted(hows))
@@ -229,7 +233,8 @@ class LogFilesReader:
         followed = [one for one in answers if one.how == FOLLOWED]
         reasons = [*fills, *(reason for one in answers if one.how != FOLLOWED for reason in one.reasons)]
         if not followed:
-            answer = self._module(module, reasons[0] if reasons else "callers incomplete")
+            # every caller listed hands no logger (None) where nothing else says why (R593 1)
+            answer = self._module(module, reasons[0] if reasons else "no logger handed")
             answer.reasons = list(dict.fromkeys([*reasons, *answer.reasons]))
             return answer
         premises = {census.CALLERS_SEEN, *(key for one in followed for key in one.premises)}

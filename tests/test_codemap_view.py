@@ -57,7 +57,7 @@ def _sites(tmp_path: Path) -> tuple[view.Sites, calls_mod.Calls, Builder]:
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     index = calls.index
     builder = Builder(calls, index)
-    return view.Sites(builder.build(), index), calls, builder
+    return view.Sites(builder.build(), index, unheld={}), calls, builder
 
 
 def test_the_spec_views_read_the_records(tmp_path):
@@ -395,7 +395,7 @@ def _sites_of(tmp_path: Path, source: str) -> view.Sites:
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(textwrap.dedent(source))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
-    return view.Sites(Builder(calls, calls.index).build(), calls.index)
+    return view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
 
 
 def test_callers_of_says_the_calls_into_a_def_and_whether_they_are_every_one(tmp_path):
@@ -438,7 +438,7 @@ def test_callers_of_says_the_calls_into_a_def_and_whether_they_are_every_one(tmp
         )
         for one in sites.found
     ]
-    by_send = view.Sites(sent, sites.index).callers_of(_key("fed"))
+    by_send = view.Sites(sent, sites.index, unheld={}).callers_of(_key("fed"))
     assert by_send.calls == () and by_send.stops == ("request", "no-caller")
 
 

@@ -305,6 +305,72 @@ class Cache:
 
 
 fk_ref = dict.fromkeys
+
+
+class Stored:
+    def __init__(self, log):
+        self.log = log
+
+
+def local_ok():
+    cls = Stored
+    return cls(_base)
+
+
+def local_two_targets():
+    one = two = Stored
+    return one(_base), two
+
+
+def local_return():
+    cls = Stored
+    return cls
+
+
+def local_closure():
+    cls = Stored
+
+    def inner():
+        return cls(_base)
+
+    return inner
+
+
+def local_global():
+    global gcls
+    gcls = Stored
+
+
+def local_locals():
+    cls = Stored
+    cls(_base)
+    return locals()
+
+
+def local_attribute(o):
+    o.cls = Stored
+
+
+def local_checked(log):
+    cls = None
+    if log:
+        cls = Stored
+    if cls is not None:
+        log.info(f"made {cls.__name__}")
+        return cls(log)
+    return None
+
+
+def local_handed(log):
+    cls = Stored
+    return run(cls)
+
+
+def local_truth(log):
+    cls = Stored
+    if cls:
+        return cls(log)
+    return None
 """
 _N = """\
 from pkg.m import aliased as other_name
@@ -341,13 +407,13 @@ def _build(root: Path, files: dict[str, str]):  # type: ignore[no-untyped-def]
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
     builder = Builder(calls, calls.index)
     found = builder.build()
-    sites = view.Sites(found, calls.index)
     flow = view.FlowView(calls.index)
     trees = list(calls.index.trees.items())
     stores = RB.module_stores(trees, [module.path for module, _ in trees], [module for module, _ in trees])
     hits, _figures = U.unheld_references(trees, [], calls.index, calls.typed.mro, found, builder.handed_nothing,
                                          stores)  # fmt: skip
     forms = U.by_def(hits)
+    sites = view.Sites(found, calls.index, unheld=forms)  # callers_of stops on the census's forms, as the build's
     walk = LB.WrapsWalk(flow, sites, lambda cls: (cls,), unheld=forms)
     loggers = LB.LoggerBuilder(flow, sites, walk).build()
     prints = PB.build(flow, sites, walk, loggers)
@@ -693,3 +759,63 @@ def test_a_store_into_builtins_keeps_builtin_receivers_by_spelling(tmp_path: Pat
                                         builder.handed_nothing)  # fmt: skip
     assert figures["builtins stores"] == 1
     assert {one.def_.qualname for one in hits if one.line == 11} == {"Cache.fromkeys"}
+
+
+@pytest.mark.parametrize(("text", "hit"), [
+    ("    cls = Stored\n    return cls(_base)", False),     # closer.py:131's shape: read only by a placed call
+    ("    one = two = Stored", True),                       # two targets
+    ("    cls = Stored\n    return cls\n", True),           # a load that is no callee
+    ("    cls = Stored\n\n    def inner", True),            # a nested scope reads it
+    ("    gcls = Stored", True),                            # declared global
+    ("    cls = Stored\n    cls(_base)\n    return locals()", True),  # locals() may read it
+    ("    o.cls = Stored", True),                           # an attribute target
+    ("        cls = Stored\n    if cls is not None", False),  # closer.py / setupper.py: is None, x.__name__, the call
+    ("    cls = Stored\n    return run(cls)", True),         # handed as an argument
+    ("    cls = Stored\n    if cls:", True),                 # a truth test as a whole value
+])
+def test_a_local_store_read_only_by_placed_calls_is_no_hit(built, text: str, hit: bool):  # type: ignore[no-untyped-def]
+    """R595: a store into a function-local name is no hit where every load of the name is the callee of a kept call
+    naming the def; each other shape stays a store hit."""
+    start = _M.index(text)
+    line = _M.count("\n", 0, start) + 1 + text.split("\n")[0].count("\n")
+    found = {one.def_.qualname for one in built[0] if one.module == M and one.line == line and one.form == "store"}
+    assert (found == {"Stored.__init__"}) == hit, found
+
+
+@pytest.mark.parametrize(("unheld", "stops"), [
+    (None, ("reference:no-census",)),
+    ({}, ()),
+])
+def test_sites_without_a_census_fail_closed(built, unheld, stops):  # type: ignore[no-untyped-def]
+    """R597: None (no census) stops every list with reference:no-census; {} (the census ran, no hit) is today's."""
+    hits, *_rest, handed, _walk = built
+    record = _record(handed, "show")
+    sites = view.Sites([], None, unheld=unheld)
+    said = sites.callers_of(record.def_)
+    assert said.stops == ("no-caller", *stops) and not said.complete
+
+
+def test_callers_of_stops_on_a_census_hit(built):  # type: ignore[no-untyped-def]
+    """R586: a def with a hit -- stored's `cb = stored` -- gets reference:store in callers_of itself."""
+    forms = U.by_def(built[0])
+    sites = view.Sites([], None, unheld=forms)
+    assert "reference:store" in sites.callers_of(_def("stored")).stops
+
+
+def test_the_stamp_s_forms_read_back(built):  # type: ignore[no-untyped-def]
+    from bamboo.codemap.panda import censusbuild as CB
+
+    hits = built[0]
+    stamps = CB.stamps((), (), True, (), (), (), (), (), [], hits)
+    fragment = MapFragment(map_id="panda", derived_from="source-root:/pin",
+                           censuses=[C.census_json(one) for one in stamps])  # fmt: skip
+    assert U.forms_of(fragment) == U.by_def(hits)
+    assert U.forms_of(MapFragment(map_id="panda", derived_from="source-root:/pin")) is None
+
+
+def test_a_store_into_an_aliased_builtins_is_counted(tmp_path: Path):
+    """R593 2: import builtins as b; b.x = v is a store into builtins too."""
+    import ast
+
+    assert U._builtins_stores(ast.parse("import builtins as b\nb.extra = 1\n")) == 1
+    assert U._builtins_stores(ast.parse("import os as b\nb.extra = 1\n")) == 0

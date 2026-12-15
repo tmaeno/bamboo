@@ -58,7 +58,9 @@ def _record(flow: FlowView, sites: Sites, walk: WrapsWalk, def_: DefKey, param: 
             entries.append(P.HandedCaller(site, None, reasons, premises))
         else:
             entries.append(P.HandedCaller(site, tuple(dict.fromkeys(reached.makers)), (), premises))
-    stops = (*said.stops, *(f"reference:{form}" for form in unheld.get(def_, ())))
+    # callers_of stops on the census's forms where the view holds them (R586); a Sites built without them gets them here
+    stops = list(said.stops)
+    stops.extend(stop for stop in (f"reference:{form}" for form in unheld.get(def_, ())) if stop not in stops)
     return P.HandedLoggers(def_, param, tuple(entries), not stops, tuple(stops))
 
 

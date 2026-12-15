@@ -108,7 +108,7 @@ def built(tmp_path_factory: pytest.TempPathFactory):
     (root / "__init__.py").write_text("")
     (root / "m.py").write_text(textwrap.dedent(_SOURCE))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
-    sites = view.Sites(Builder(calls, calls.index).build(), calls.index)
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
     flow = view.FlowView(calls.index)
     walk = LB.WrapsWalk(flow, sites, lambda cls: (cls,))
     loggers = LB.LoggerBuilder(flow, sites, walk).build()

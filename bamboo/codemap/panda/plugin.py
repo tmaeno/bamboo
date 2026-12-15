@@ -729,6 +729,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                                                                    self._calls.typed.mro, found,
                                                                    builder.handed_nothing, module_stores)  # fmt: skip
             unheld_forms = unheld.by_def(unheld_hits)
+            # callers_of stops a definition's list on each form, for every reader of this build's view (R586)
+            view.of(fragment).sites.unheld = unheld_forms
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
                                                unheld=unheld_forms)  # fmt: skip
             # the suffix (v0.44.7): the censuses its premises rest on, over the corpus and the walked-past files --
@@ -779,8 +781,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # table facts' census ran at prepare, which refuses a pin that breaks one.
             fragment.censuses = [core_census.census_json(one) for one in censusbuild.stamps(
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
-                module_stores, made_unread, self._table_hits,
-                [one for one in unheld_hits if one.def_ in walked])]  # fmt: skip
+                module_stores, made_unread, self._table_hits, unheld_hits)]  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

@@ -20,6 +20,7 @@ from typing import (
     Iterable,
     Mapping,
     Optional,
+    Sequence,
     Union,
     cast,
 )
@@ -138,6 +139,8 @@ def sites_from_dump(
     call_sites: Iterable[Mapping[str, Any]],
     defs: Optional[Iterable[Mapping[str, Any]]] = None,
     index: Optional[DefIndex] = None,
+    *,
+    unheld: Optional[Mapping[DefKey, Sequence[str]]],
 ) -> "Sites":
     """Spec 2.3's views over a dump read: its ``call_sites`` read back, with *index* -- the reader's, from the pin tree
     (:func:`read_pin`).  With *index*, the dump's *defs* are required and checked both ways: each must be the index's
@@ -162,7 +165,7 @@ def sites_from_dump(
         if extra:
             first = min(extra, key=lambda key: (key.module.path, key.qualname, key.ordinal))
             raise SourceMismatch(f"{len(extra)} definition(s) of the tree are not the dump's, first {K.display(first)}")
-    return Sites([call_site_from_json(row) for row in call_sites], index)
+    return Sites([call_site_from_json(row) for row in call_sites], index, unheld=unheld)
 
 
 #: A Target's mode for a send: an HTTP request whose handler runs in another process (spec 2.2); a send is no caller.
@@ -187,19 +190,31 @@ class Callers:
     cause that may leave a caller out, empty where the list is whole: ``missed:<name>`` (a call spelled with the
     definition's name placed nowhere, or open beside other targets: today's ``Calls.missed``), ``no-caller`` (no call
     at all: reached from outside the corpus, or not read), ``site:<kind>`` (a site reaching it otherwise than a call
-    or a launch), ``request`` (a send reaches it: its values come over HTTP from another process)."""
+    or a launch), ``request`` (a send reaches it: its values come over HTTP from another process), ``reference:<form>``
+    (a load of its name no site holds, by the census core.unheld: a call under another spelling may reach it; R586),
+    ``reference:no-census`` (no such census recorded: every list stops, R597)."""
 
     calls: tuple[Caller, ...]
     complete: bool
     stops: tuple[str, ...]
 
 
+#: callers_of's stop where the view was built with no census of unheld references (R597).
+NO_CENSUS = "reference:no-census"
+
+
 class Sites:
     """The CallSite records with the definitions' index: spec 2.3's views."""
 
-    def __init__(self, found: Iterable[CallSite], index: Optional[DefIndex] = None) -> None:
+    def __init__(self, found: Iterable[CallSite], index: Optional[DefIndex] = None, *,
+                 unheld: Optional[Mapping[DefKey, Sequence[str]]]) -> None:  # fmt: skip
+        """*unheld* (required, R597): each definition's forms of a load its name has that no site holds
+        (core.unheld.forms_of, the stamp's census) -- :meth:`callers_of` stops a definition's list on each (R586); an
+        empty mapping where the census ran and found none; None where no census is recorded, and every list is then
+        stopped with ``reference:no-census`` (fail closed).  Kept as an attribute, so a filtered copy hands it on."""
         self.found = list(found)
         self.index = index
+        self.unheld = unheld
         self._by_scope: dict[Scope, list[CallSite]] = {}
         self._callers: dict[DefKey, list[tuple[CallSite, Outcome, Target]]] = {}
         self._by_name: Optional[dict[str, list[CallSite]]] = None
@@ -260,8 +275,9 @@ class Sites:
         ``Calls.missed``, read off the records).  A caller is a call-kind site with a target at *key* whose mode is not
         ``request``, or a handed site whose target's rule is ``python:launched``: each site once, with the first
         target's *via*.  Every other site naming *key* -- a send, a handed definition that is no launch -- is no
-        caller and stops the list (:class:`Callers`), as does a call by *key*'s name that may reach it unplaced; a
-        stop can only call a whole list incomplete, never the other way round."""
+        caller and stops the list (:class:`Callers`), as does a call by *key*'s name that may reach it unplaced, and
+        each form of a load of *key*'s name no site holds (``reference:<form>``, the census of :attr:`unheld`; R586);
+        a stop can only call a whole list incomplete, never the other way round."""
         found: dict[SiteKey, Caller] = {}
         stops: list[str] = []
         for site, _outcome, target in self._callers.get(key, ()):
@@ -283,6 +299,10 @@ class Sites:
             stops.append(f"missed:{missed}")
         if not found:
             stops.append("no-caller")
+        if self.unheld is None:
+            stops.append(NO_CENSUS)  # no census recorded: no list reads complete (R597)
+        else:
+            stops.extend(f"reference:{form}" for form in self.unheld.get(key, ()))  # a load no site holds (R586)
         return Callers(tuple(found.values()), not stops, tuple(stops))
 
     def _missed_name(self, key: DefKey) -> Optional[str]:
@@ -806,7 +826,7 @@ def edited(
 
 def empty() -> Spelled:
     """A view of no site."""
-    return Spelled(Sites([]), lambda _scope: "", {})
+    return Spelled(Sites([], unheld={}), lambda _scope: "", {})
 
 
 def pruned(
@@ -872,7 +892,7 @@ def built_view(builder: object, found: list[CallSite], index: DefIndex, spell: C
         return built_view(builder, builder.reclose(found, late), index, spell)  # type: ignore[attr-defined]
 
     return Spelled(
-        Sites(found, index),
+        Sites(found, index, unheld=None),  # no census yet: the build sets it after the census runs (R586, R597)
         spell,
         builder.texts,  # type: ignore[attr-defined]
         rebuild,
