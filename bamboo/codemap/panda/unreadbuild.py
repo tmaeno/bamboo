@@ -34,8 +34,9 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from typing import Iterable, Mapping, Optional, Sequence, Union
+from typing import Iterable, Mapping, NamedTuple, Optional, Sequence, Union
 
+from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import prints as P
 from bamboo.codemap.core import types_mypy as TM
@@ -93,6 +94,13 @@ _FLAGGED_WRITES: dict[str, tuple[tuple[int, str], tuple[int, str], object, tuple
 }
 #: Path's methods that write the file they hold.
 _PATH_METHODS = ("write_text", "write_bytes", "touch")
+#: The path writers that write exactly the file their path argument names (a closed list, R633 3: a file-write is
+#: `other` unless its writer is here).  Not here: a destination that may be a directory (shutil.copy / copy2 / move,
+#: copytree, unpack_archive, make_archive's base name plus a suffix; R631 1), a link's new name (os.link / os.symlink:
+#: a write through it lands in the old file; R633 1), writers of suffixed or backup names (sqlite3's journal / WAL
+#: files, shelve / dbm's .db / .dat / .dir, fileinput's backup; R633 2), and a descriptor (os.fdopen, os.write).
+_FILE_PATH_WRITES = frozenset({"os.open", "os.truncate", "os.mkfifo", "os.mknod", "os.rename", "os.replace",
+                               "os.renames", "shutil.copyfile", "urllib.request.urlretrieve"})  # fmt: skip
 #: Methods that create a file, by spelling, where the name is the stdlib's alone, and where the written path is:
 #: "receiver" (Path.symlink_to / hardlink_to make the path they hold) or an argument's (place, keyword) --
 #: Path.link_to makes its argument; TarFile / ZipFile.extractall fill a directory (absent: the working one).
@@ -174,6 +182,15 @@ def _stream(name: str) -> E.Expr:
     return E.Attribute(E.Name(head), attr)
 
 
+class _Tie(NamedTuple):
+    """One writer's tie (M1 step 5b-1): the Logger (a maker's key, the function's own parameter's place, or None:
+    ``unknown``), the reason its walk stopped on where it did, and the record premises the walk rests on."""
+
+    logger: Logger
+    reason: Optional[str] = None
+    premises: tuple[str, ...] = ()
+
+
 class UnreadBuilder:
     """Every UnreadWriter of one build, on its views, the 2c walk and the build's Loggers by key."""
 
@@ -189,6 +206,18 @@ class UnreadBuilder:
         #: How the walks that tied a writer to a Logger read (M1 step 5a-2's count, for 5b's tie rule; R583): ties,
         #: and those whose walk had a reason, read a module global, or read a definition's callers.  Logged only.
         self.ties: Counter[str] = Counter()
+
+    def _ties(self, reached: Reached, *, untied: bool) -> list[_Tie]:
+        """The ties a walk gives (M1 step 5b-1; the spec's v0.44.10 5b bullet): each maker or own parameter reached,
+        with the record premises the walk rests on; a walk that reached one and stopped on a reason is ``unknown``
+        with that reason (never the stand-in's makers); none reached: ``unknown`` where *untied* asks for it."""
+        premises = census.record_premises(reached.through_global, reached.through_callers)
+        found: list[Logger] = [*reached.makers, *reached.handed]
+        if found and reached.reasons:
+            return [_Tie(None, reached.reasons[0], premises)]
+        if found:
+            return [_Tie(one, None, premises) for one in found]
+        return [_Tie(None, reached.reasons[0] if reached.reasons else None, premises)] if untied else []
 
     def _walked(self, span: Span, stop: Optional[DefKey] = None) -> Reached:
         reached = self.walk.of(span, stop=stop)
@@ -218,9 +247,12 @@ class UnreadBuilder:
             self._read_on(module, tree, called)
         return self.found
 
-    def _add(self, site: Union[SiteKey, Span], form: str, logger: Logger = None,
-             target: Optional[E.Expr] = None) -> None:  # fmt: skip
-        self.found.append(P.UnreadWriter(site, form, logger, target))
+    def _add(self, site: Union[SiteKey, Span], form: str, tie: Optional[_Tie] = None,
+             target: Optional[E.Expr] = None, target_kind: Optional[str] = None) -> None:  # fmt: skip
+        if form == "file-write" and target_kind is None:
+            target_kind = "other"  # a writer not shown to write exactly its path's name (R633 3)
+        logger, reason, premises = tie if tie is not None else (None, None, ())
+        self.found.append(P.UnreadWriter(site, form, logger, target, premises, reason, target_kind))
 
     # --- one call ---
 
@@ -232,11 +264,11 @@ class UnreadBuilder:
             positional = x.args[1:] if func.attr == "log" else x.args
             keywords = {one.arg for one in x.keywords}
             if not positional:
-                for logger in self._receiver(func.value, own):
-                    self._add(site.site, "message-by-keyword", logger)
+                for tie in self._receiver(func.value, own):
+                    self._add(site.site, "message-by-keyword", tie)
             elif func.attr == "exception" or keywords & {"exc_info", "stack_info"}:
-                for logger in self._receiver(func.value, own):
-                    self._add(site.site, "traceback-appended", logger)
+                for tie in self._receiver(func.value, own):
+                    self._add(site.site, "traceback-appended", tie)
             return
         if isinstance(func, E.Attribute) and (func.attr in L.WRITER_NAMES or self._unlisted(func)):
             self._method(site, func, own)
@@ -252,26 +284,26 @@ class UnreadBuilder:
                 self._add(site.site, "stream-write", target=x.args[0])
                 return
             if not isinstance(named, E.Constant) or named.value in _LEVELS:
-                for logger in self._tied_value(getattr(x.args[0], "span", None)):
-                    self._add(site.site, "level-reference", logger)
+                for tie in self._tied_value(getattr(x.args[0], "span", None)):
+                    self._add(site.site, "level-reference", tie)
         if isinstance(func, E.Name) and func.id in _NO_WRITE_CALLEES or maker_kind(x) is not None:
             return
         for one in (*x.args, *(keyword.value for keyword in x.keywords)):
             for held in (one.elts if isinstance(one, E.Container) else (one,)):
-                for logger in self._handed(held, own):
-                    self._add(site.site, "handed-out", logger)
+                for tie in self._handed(held, own):
+                    self._add(site.site, "handed-out", tie)
 
     def _method(self, site: CallSite, func: E.Attribute, own: Optional[DefKey]) -> None:
         """A name that may write unread: per Logger the receiver may be, unless its class's table holds the name as
         read or as writing nothing (a name it does not hold may be added at run time: counted); for the function's
         own parameter or a receiver the walk does not tie, counted."""
-        for logger in self._receiver(func.value, own):
-            if isinstance(logger, SiteKey):
-                made = self.loggers.get(logger)
+        for tie in self._receiver(func.value, own):
+            if isinstance(tie.logger, SiteKey):
+                made = self.loggers.get(tie.logger)
                 table = L.METHODS_OF_KIND.get(made.kind) if made is not None else None
                 if made is not None and (table is None or table.get(func.attr) in (L.READ, L.NO_WRITE)):
                     continue  # corpus code read where it is, or a method the class holds that writes nothing unread
-            self._add(site.site, "method-outside-list", logger)
+            self._add(site.site, "method-outside-list", tie)
 
     def _unlisted(self, func: E.Attribute) -> bool:
         """Whether mypy names the receiver a logger class whose table does not hold the method's name."""
@@ -302,7 +334,8 @@ class UnreadBuilder:
         if dotted == "os.write":
             fd = x.args[0] if x.args else None
             constant = isinstance(fd, E.Constant) and fd.value in (1, 2)
-            self._add(site.site, "stream-write" if constant else "file-write", target=fd)
+            self._add(site.site, "stream-write" if constant else "file-write", target=fd,
+                      target_kind=None if constant else "other")  # a descriptor: no path
             return True
         if last in _STREAM_WRITERS and head in ("", _STREAM_MODULES[last]):
             keyword, default = _STREAM_WRITERS[last]
@@ -311,37 +344,44 @@ class UnreadBuilder:
                 self._add(site.site, "stream-write", target=_stream(default))
             else:
                 named = _dotted(given)
-                self._add(site.site, "stream-write" if named in _STREAMS else "file-write", target=given)
+                self._add(site.site, "stream-write" if named in _STREAMS else "file-write", target=given,
+                          target_kind=None if named in _STREAMS else "other")  # a file object
             return True
         if dotted in _OPENS:
             place = _OPENS[dotted]
             mode = x.args[place] if len(x.args) > place else _keyword(x, "mode")
             if _writes(mode if mode is not None else None):
-                self._add(site.site, "file-write", target=x.args[0] if x.args else _keyword(x, "file"))
+                self._add(site.site, "file-write", target=x.args[0] if x.args else _keyword(x, "file"),
+                          target_kind="other" if dotted == "os.fdopen" else "file-path")  # fdopen: a descriptor
             return True
         if dotted in _PATH_WRITES:
-            self._add(site.site, "file-write", target=_argument(x, *_PATH_WRITES[dotted]))
+            self._add(site.site, "file-write", target=_argument(x, *_PATH_WRITES[dotted]),
+                      target_kind="file-path" if dotted in _FILE_PATH_WRITES else "other")
             return True
         if dotted in _FLAGGED_WRITES:
             where, flag_at, flag_default, quiet = _FLAGGED_WRITES[dotted]
             flag = _argument(x, *flag_at)
             value = flag_default if flag is None else flag.value if isinstance(flag, E.Constant) else ...
             if value not in quiet:  # a flag not constant may write
-                self._add(site.site, "file-write", target=_argument(x, *where))
+                self._add(site.site, "file-write", target=_argument(x, *where),
+                          target_kind="file-path" if dotted in _FILE_PATH_WRITES else "other")
             return True
         if isinstance(x.func, E.Attribute) and dotted not in _OPENS:
             # Path.open's first argument is its mode: read so only on a receiver mypy names a Path (a module's open
             # not in _OPENS -- shelve's, dbm's, webbrowser's -- took its path for the mode before)
             opened = last == "open" and self._typed_as(x.func.value, _PATH_CLASSES)
             if last in _PATH_METHODS or (opened and _writes(x.args[0] if x.args else _keyword(x, "mode"))):
-                self._add(site.site, "file-write", target=x.func.value)
+                self._add(site.site, "file-write", target=x.func.value, target_kind="other")  # a Path object
                 return True
             written = _SPELLED_METHODS.get(last)
             if written is None and last in _TYPED_METHODS and self._typed_as(x.func.value, _TYPED_METHODS[last][0]):
                 written = _TYPED_METHODS[last][1]
             if written is not None:
                 target = _argument(x, *written) if isinstance(written, tuple) else x.func.value  # "receiver"
-                self._add(site.site, "file-write", target=target)
+                # only a typed Path's rename / replace writes exactly its argument's name; extractall / extract
+                # fill a directory, link_to's argument is a link's new name (R633 1), a receiver is a Path object
+                kind = "file-path" if last in ("rename", "replace") else "other"
+                self._add(site.site, "file-write", target=target, target_kind=kind)
                 return True
         return False
 
@@ -359,8 +399,8 @@ class UnreadBuilder:
                 span = span_of(module, node)
                 if span in called:
                     continue
-                for logger in self._tied_value(span_of(module, node.value)):
-                    self._add(span, "level-reference", logger)
+                for tie in self._tied_value(span_of(module, node.value)):
+                    self._add(span, "level-reference", tie)
             elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
                 if (module.path, node.lineno) in self._read_stores:
                     continue  # a corpus module's global the walk reads this store into
@@ -369,8 +409,8 @@ class UnreadBuilder:
                     if not isinstance(target, ast.Attribute) or self._corpus_holder(module, target.value):
                         continue
                     value = span_of(module, node.value)
-                    for logger in self._handed(self._expr(value), self.walk._def_around(value)):
-                        self._add(span_of(module, target), "handed-out", logger)
+                    for tie in self._handed(self._expr(value), self.walk._def_around(value)):
+                        self._add(span_of(module, target), "handed-out", tie)
 
     def _corpus_holder(self, module: Module, holder: ast.expr) -> bool:
         """Whether an attribute's object is the method's own (self / cls) or one mypy gives a corpus class (an
@@ -394,7 +434,7 @@ class UnreadBuilder:
             return TM.NOT_CHECKED
         return self.typed.receiver_classes(span)
 
-    def _receiver(self, x: Optional[E.Expr], own: Optional[DefKey]) -> list[Logger]:
+    def _receiver(self, x: Optional[E.Expr], own: Optional[DefKey]) -> list[_Tie]:
         """The Loggers a receiver may be: none where mypy gives it classes none of which is a logger class or object
         (a corpus class's methods are read where they are); else each maker or own parameter the walk reaches, or
         unknown where none is reached (R511 2)."""
@@ -405,7 +445,7 @@ class UnreadBuilder:
             return []
         return self._tied(x, own, untied=True)
 
-    def _handed(self, x: Optional[E.Expr], own: Optional[DefKey]) -> list[Logger]:
+    def _handed(self, x: Optional[E.Expr], own: Optional[DefKey]) -> list[_Tie]:
         """The Loggers a value handed out may be: none where mypy gives it classes none of which is a logger class or
         object; where it names a logger class, each maker or own parameter the walk reaches, or unknown where none;
         where it gives object or no class, each maker the walk reaches, through the callers."""
@@ -417,7 +457,7 @@ class UnreadBuilder:
         if named:
             return self._tied(x, own, untied=True)
         if anything and span is not None:
-            return list(self._walked(span).makers)
+            return self._tied_value(span)
         return []
 
     @staticmethod
@@ -425,22 +465,22 @@ class UnreadBuilder:
         """Whether mypy names a logger class: an outside class whose last name is one of :data:`_LOGGER_CLASSES`."""
         return isinstance(one, OutsideType) and one.fqname.rpartition(".")[2] in _LOGGER_CLASSES
 
-    def _tied(self, x: Optional[E.Expr], own: Optional[DefKey], *, untied: bool) -> list[Logger]:
-        """The Loggers *x* may be, by the walk stopping at *own*'s parameters: each maker reached, each parameter
-        reached; ``[None]`` where none is reached and *untied* asks for it."""
+    def _tied(self, x: Optional[E.Expr], own: Optional[DefKey], *, untied: bool) -> list[_Tie]:
+        """The ties *x* may be, by the walk stopping at *own*'s parameters: each maker reached, each parameter
+        reached; ``unknown`` where none is reached and *untied* asks for it, or where the walk stopped on a reason."""
         span = getattr(x, "span", None)
-        found: list[Logger] = []
-        if span is not None:
-            reached = self._walked(span, stop=own)
-            found = [*reached.makers, *reached.handed]
-        if not found and untied:
-            return [None]
-        return found
+        if span is None:
+            return [_Tie(None)] if untied else []
+        return self._ties(self._walked(span, stop=own), untied=untied)
 
-    def _tied_value(self, span: Optional[Span]) -> list[Logger]:
+    def _tied_value(self, span: Optional[Span]) -> list[_Tie]:
         """The makers a receiver's value may come from, the walk followed through the callers (no stop): a
-        reference counts only where a Logger is reached."""
-        return [] if span is None else list(self._walked(span).makers)
+        reference counts only where a Logger is reached (``unknown`` where that walk also stopped on a reason)."""
+        if span is None:
+            return []
+        reached = self._walked(span)
+        return self._ties(Reached(makers=reached.makers, reasons=reached.reasons, through_global=reached.through_global,
+                                  through_callers=reached.through_callers), untied=False)  # fmt: skip
 
 
 def build(flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Sequence[L.Logger],

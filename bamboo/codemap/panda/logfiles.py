@@ -301,3 +301,194 @@ def counts(reader: LogFilesReader, sites: Optional[Iterable[SiteKey]] = None) ->
         reasons.update(answer.reasons)
     return {"sites by how": dict(hows.most_common()), "answers naming an assumed key": dict(assumed.most_common()),
             "reasons": dict(reasons.most_common())}  # fmt: skip
+
+
+# --- unread_writers_of (spec 11.3; M1 step 5b-1, design_5b.md and R631) ---------------------------------------------
+
+#: Why an unread writer counts for every file (R603 / R604): a closed list, in this order, each class once -- a file
+#: write to a path whose last component is not known; a writer whose files are not known (log_files_of unknown, partly
+#: or module; no tie, a parameter's tie); one resting on an assumed premise.
+PATH_UNKNOWN, FILES_NOT_KNOWN = "path-unknown", "files-not-known"
+WHY = (PATH_UNKNOWN, FILES_NOT_KNOWN, f"assumed:{HANDLERS_READ}", f"assumed:{STREAM_PROCESS}")
+#: The censuses the answer's `[]` rests on (the harness's C1: any absent, the answer is None).
+_RESTS_ON = (census.UNREAD_WRITERS, census.MEMORY_PROFILE_TURNS, census.SUFFIX_MAKERS, census.CHOSEN_NAME_LOADS,
+             census.MODULE_STORES)  # fmt: skip
+#: The census premises every answer names (its `[]` rests on them), beside the counted writers' own.
+_BASE_PREMISES = (census.MEMORY_PROFILING_OFF, census.SUFFIX_MAKERS_READ, census.MODULE_NAME, census.MODULE_STORES_SEEN)
+_STREAMS = ("sys.stdout", "sys.stderr", "sys.__stdout__", "sys.__stderr__")
+
+
+@dataclass(frozen=True)
+class UnreadEntry:
+    """The unread writers of one *form* counted for a file for one reason (*why*, :data:`WHY`'s order; empty: the
+    writer names this file itself): their *sites* and *count*, and *files*, the files a followed or stream writer's own
+    reading names -- what step 5b-2 narrows a followed writer to once handlers-read is a census."""
+
+    form: str
+    why: tuple[str, ...]
+    sites: tuple[Any, ...]
+    count: int
+    files: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if list(self.why) != [one for one in WHY if one in self.why]:
+            raise ValueError(f"a writer's why is {WHY} keys, each once, in order: {self.why}")
+        if self.count != len(self.sites):
+            raise ValueError("an entry's count is its sites'")
+
+
+@dataclass(frozen=True)
+class UnreadWriters:
+    """unread_writers_of's answer for one table *file*: the *writers* that may write it and no PrintSite reads, and the
+    *premises* the answer rests on as (key, verdict) -- a census key's verdict, ``assumed`` for an assumed key."""
+
+    file: str
+    writers: tuple[UnreadEntry, ...]
+    premises: tuple[tuple[str, str], ...]
+
+
+def unread_writers_of(fragment: Any, file: str) -> Optional[UnreadWriters]:
+    """The corpus writers no PrintSite reads that may write *file*, a deployment table's file (spec 11.3); None where
+    the map cannot answer (the harness's C1): a census the answer rests on is absent, the stamp holds no deployment
+    table, or *file* is none of its rows.  A Mapping raises (R608)."""
+    return UnreadWritersReader(fragment).of(file)
+
+
+class UnreadWritersReader:
+    """unread_writers_of over one fragment, each writer read once."""
+
+    def __init__(self, fragment: Any) -> None:
+        from bamboo.codemap.core import deployment
+
+        store.require_fragment(fragment, "UnreadWritersReader")  # R608
+        self.fragment = fragment
+        self.logs = LogFilesReader(fragment)
+        stamp = deployment.deployment_of(fragment)
+        self.table = frozenset(row.file for row in stamp.rows) if stamp is not None else None
+        self.ready = self.table is not None and all(census.census_of(fragment, one) is not None for one in _RESTS_ON)
+        self.read = [self._read(P.unread_writer_from_json(one)) for one in getattr(fragment, "unread_writers", None)
+                     or []] if self.ready else []  # fmt: skip
+
+    def of(self, file: str) -> Optional[UnreadWriters]:
+        if not self.ready or self.table is None or file not in self.table:
+            return None
+        grouped: dict[tuple[str, tuple[str, ...], tuple[str, ...]], list[Any]] = {}
+        premises: set[str] = set(_BASE_PREMISES)
+        for writer, names, why, own, rests in self.read:
+            if names is not None and file not in names:
+                continue
+            grouped.setdefault((writer.form, why, own), []).append(writer.site)
+            premises |= rests
+        writers = tuple(UnreadEntry(form, why, tuple(sites), len(sites), own)
+                        for (form, why, own), sites in grouped.items())  # fmt: skip
+        named: list[tuple[str, str]] = []
+        for key in PREMISE_KEYS:
+            if key not in premises:
+                continue
+            if key in ASSUMED_TEXTS:
+                named.append((key, ASSUMED))
+                continue
+            verdict = self.logs._verdict(key)
+            if verdict is None:
+                return None  # a premise whose census is not recorded: no answer (C1; R633 4), never a "None" verdict
+            named.append((key, verdict))
+        return UnreadWriters(file, writers, tuple(named))
+
+    def _read(self, writer: P.UnreadWriter) -> tuple[P.UnreadWriter, Optional[frozenset[str]], tuple[str, ...],
+                                                     tuple[str, ...], set[str]]:  # fmt: skip
+        """(*writer*, the table files it counts for -- None: every file --, why, its own reading's files, the premises
+        it rests on)."""
+        rests = set(writer.premises)
+        if writer.form in P.LOGGER_FORMS:
+            if not isinstance(writer.logger, SiteKey):
+                return writer, None, (FILES_NOT_KNOWN,), (), rests  # no tie, a stopped tie, a parameter's tie
+            module = writer.logger.span.module
+            answer = self.logs._checked(self.logs._logger(writer.logger, module))
+            if answer.how == FOLLOWED:
+                rests |= {one for one in answer.premises if one not in ASSUMED_TEXTS}
+                return writer, None, (f"assumed:{HANDLERS_READ}",), tuple(sorted(answer.files)), rests | {HANDLERS_READ}
+            return writer, None, (FILES_NOT_KNOWN,), (), rests
+        if writer.form == "stream-write":
+            std = _stream_target(writer.target)
+            if std and self.logs.streams:
+                return (writer, None, (f"assumed:{STREAM_PROCESS}",), tuple(sorted(self.logs.streams)),
+                        rests | {STREAM_PROCESS})  # fmt: skip
+            why = (FILES_NOT_KNOWN, f"assumed:{STREAM_PROCESS}") if std else (FILES_NOT_KNOWN,)
+            return writer, None, why, (), rests | ({STREAM_PROCESS} if std else set())
+        device = _device(writer.target)
+        if device == "null":
+            return writer, frozenset(), (), (), rests  # /dev/null writes nothing
+        if device is not None:
+            # a device or a process's descriptor is a stream, not a file in the log directory (R632)
+            if device == "std" and self.logs.streams:
+                return (writer, None, (f"assumed:{STREAM_PROCESS}",), tuple(sorted(self.logs.streams)),
+                        rests | {STREAM_PROCESS})  # fmt: skip
+            return writer, None, (FILES_NOT_KNOWN, f"assumed:{STREAM_PROCESS}"), (), rests | {STREAM_PROCESS}
+        name = _last_component(writer.target) if writer.target_kind == "file-path" else None
+        if name is None:
+            return writer, None, (PATH_UNKNOWN,), (), rests
+        return writer, frozenset({name}) & (self.table or frozenset()), (), (), rests
+
+
+def _stream_target(target: Optional[Any]) -> bool:
+    """Whether a stream-write's target is the process's own stdout or stderr: sys.stdout / sys.stderr (or their
+    originals), or descriptor 1 / 2."""
+    from bamboo.codemap.core import expr as E
+
+    if isinstance(target, E.Constant):
+        return target.value in (1, 2)
+    parts: list[str] = []
+    while isinstance(target, E.Attribute):
+        parts.append(target.attr)
+        target = target.value
+    if isinstance(target, E.Name):
+        parts.append(target.id)
+    return ".".join(reversed(parts)) in _STREAMS
+
+
+#: A process's own stdout / stderr by a device path (R632).
+_STD_DEVICES = ("/dev/stdout", "/dev/stderr", "/dev/fd/1", "/dev/fd/2", "/proc/self/fd/1", "/proc/self/fd/2")
+
+
+def _device(target: Optional[Any]) -> Optional[str]:
+    """What a file-write's target is where its path's head is known to be a device or a process's descriptor (R632):
+    ``null`` (/dev/null, os.devnull: nothing written), ``std`` (the process's stdout / stderr), ``other`` (any other
+    path under /dev/ or /proc/); None for a path not known to be one."""
+    from bamboo.codemap.core import expr as E
+
+    if isinstance(target, E.Attribute) and target.attr == "devnull" and isinstance(target.value, E.Name) and (
+            target.value.id == "os"):  # fmt: skip
+        return "null"
+    if isinstance(target, E.Constant) and isinstance(target.value, int) and not isinstance(target.value, bool):
+        return "std" if target.value in (1, 2) else None  # open(1, "w"), os.fdopen(2, ...): the process's own streams
+    if isinstance(target, E.Constant) and isinstance(target.value, str):
+        text = target.value
+        if text == "/dev/null":
+            return "null"
+        if text in _STD_DEVICES:
+            return "std"
+    elif isinstance(target, E.Template) and target.parts and isinstance(target.parts[0], E.Literal):
+        text = target.parts[0].text
+    else:
+        return None
+    return "other" if text.startswith(("/dev/", "/proc/")) else None
+
+
+def _last_component(target: Optional[Any]) -> Optional[str]:
+    """A written file's name where its path's last component is known (R631 3): a str constant's text after its last
+    '/', or a Template whose text after its last '/' lies wholly in its trailing literal parts -- none where a hole
+    may fall in the last component (``f"{d}/{name}.log"``)."""
+    from bamboo.codemap.core import expr as E
+
+    if isinstance(target, E.Constant):
+        return target.value.rsplit("/", 1)[-1] or None if isinstance(target.value, str) else None
+    if not isinstance(target, E.Template):
+        return None
+    tail = ""
+    for part in reversed(target.parts):
+        if not isinstance(part, E.Literal):
+            break
+        tail = part.text + tail
+        if "/" in tail:
+            return tail.rsplit("/", 1)[-1] or None
+    return None

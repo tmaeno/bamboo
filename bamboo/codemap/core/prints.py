@@ -461,6 +461,11 @@ UNREAD_FORMS = ("method-outside-list", "stream-write", "handed-out", "level-refe
 LOGGER_FORMS = ("method-outside-list", "handed-out", "level-reference", "traceback-appended", "message-by-keyword")
 #: The forms that write into a target the record names: a stream's Expr, a file's path or file object's Expr.
 TARGET_FORMS = ("stream-write", "file-write")
+#: What a file-write's target is (M1 step 5b-1; R631 1): ``file-path``, the written file's own path (open's, os.open's,
+#: shutil.copyfile's, os.rename's destination ...), whose known last component names the file; ``other``, a target
+#: that may be a directory (shutil.copy / move / copytree, make_archive, unpack_archive, extractall / extract) or is a
+#: file object, a descriptor or a Path object -- no file by its last component.
+TARGET_KINDS = ("file-path", "other")
 
 
 @dataclass(frozen=True)
@@ -475,6 +480,12 @@ class UnreadWriter:
     form: str
     logger: Union[SiteKey, int, None] = None
     target: Optional[E.Expr] = None
+    #: M1 step 5b-1 (the spec's v0.44.10 5b bullet): the record premises the tie's walk rests on (module-stores-seen,
+    #: callers-seen), as a PrintSite's; the reason the tie's walk stopped on, where it did -- the writer is then
+    #: ``unknown`` (logger None), never a stand-in's makers; for a file-write, what its target is (TARGET_KINDS).
+    premises: tuple[str, ...] = ()
+    reason: Optional[str] = None
+    target_kind: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.form not in UNREAD_FORMS:
@@ -483,6 +494,17 @@ class UnreadWriter:
             raise ValueError(f"{self.form} writes through no logger")
         if self.target is not None and self.form not in TARGET_FORMS:
             raise ValueError(f"{self.form} names no target")
+        if (self.premises or self.reason is not None) and self.form not in LOGGER_FORMS:
+            raise ValueError(f"{self.form} ties no logger: no premises, no reason")
+        if self.reason is not None and self.logger is not None:
+            raise ValueError("a tie that stopped on a reason is unknown")
+        if self.reason is not None and self.reason not in WALK_REASONS:
+            raise ValueError(f"a tie's reason is one of the walk's {WALK_REASONS}: {self.reason!r}")
+        if self.target_kind is not None and (self.form != "file-write" or self.target_kind not in TARGET_KINDS):
+            # None on a file-write: not said (a dump before step 5b-1), read as `other` -- no file by its name
+            raise ValueError(f"only a file-write says what its target is, one of {TARGET_KINDS}: {self.target_kind!r}")
+        if list(self.premises) != [one for one in census.PREMISE_KEYS if one in self.premises]:
+            raise ValueError(f"premises are census keys, each once, in order: {self.premises}")
 
 
 def unread_writer_json(writer: UnreadWriter) -> dict[str, Any]:
@@ -495,13 +517,20 @@ def unread_writer_json(writer: UnreadWriter) -> dict[str, Any]:
                          {"parameter": logger} if isinstance(logger, int) else K.to_json(logger))  # fmt: skip
     if writer.form in TARGET_FORMS:
         out["target"] = None if writer.target is None else E.to_json(writer.target)
+    if writer.target_kind is not None:
+        out["target_kind"] = writer.target_kind
+    if writer.premises:
+        out["premises"] = list(writer.premises)
+    if writer.reason is not None:
+        out["reason"] = writer.reason
     return out
 
 
 def unread_writer_from_json(value: Any) -> UnreadWriter:
     """The UnreadWriter *value* writes (the inverse of :func:`unread_writer_json`); raises ValueError on another
     form."""
-    if not isinstance(value, dict) or not {"site", "form"} <= set(value) <= {"site", "form", "logger", "target"}:
+    if not isinstance(value, dict) or not {"site", "form"} <= set(value) <= {"site", "form", "logger", "target",
+                                                                              "target_kind", "premises", "reason"}:
         raise ValueError("not an unread writer's fields")
     form = value["form"]
     if form not in UNREAD_FORMS or ("logger" in value) != (form in LOGGER_FORMS) or (
@@ -520,7 +549,8 @@ def unread_writer_from_json(value: Any) -> UnreadWriter:
             logger = read
     target = E.from_json(value["target"]) if value.get("target") is not None else None
     assert isinstance(site, (SiteKey, Span))
-    return UnreadWriter(site, form, logger, target)
+    return UnreadWriter(site, form, logger, target, tuple(value.get("premises", ())), value.get("reason"),
+                        value.get("target_kind"))  # fmt: skip
 
 
 def reading(template: E.Template) -> str:
@@ -606,6 +636,8 @@ def print_site_from_json(value: Any) -> PrintSite:
 #: there (core cannot import panda) -- and ``no argument`` (a spread fills the parameter, or nothing says what does).
 HANDED_REASONS = ("depth", "caller unresolved", "walked past", "outside", "no caller", "rebound elsewhere",
                   "scope not read", "no argument")  # fmt: skip
+#: The walk's own reasons (HANDED_REASONS but a caller's ``no argument``): what an UnreadWriter's stopped tie names.
+WALK_REASONS = tuple(one for one in HANDED_REASONS if one != "no argument")
 
 
 @dataclass(frozen=True)
