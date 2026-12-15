@@ -298,7 +298,7 @@ def origin(tmp_path_factory) -> Origin:
     (root / "h.py").write_text(textwrap.dedent(_SOURCE))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: FsPath(root)}), {}))
     index = calls.index
-    sites = view.Sites(Builder(calls, index).build(), index)
+    sites = view.Sites(Builder(calls, index).build(), index, unheld={})
     flow = FlowView(index)
     return Origin(Entry(flow, sites))
 
@@ -405,7 +405,7 @@ def _with_send(sites, to: DefKey, send) -> view.Sites:
         else one
         for one in sites.found
     ]
-    return view.Sites(found, sites.index)
+    return view.Sites(found, sites.index, unheld=sites.unheld)
 
 
 def test_a_send_is_no_call_into_its_handler(origin: Origin) -> None:
