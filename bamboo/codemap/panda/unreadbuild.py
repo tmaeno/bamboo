@@ -54,14 +54,16 @@ _LEVELS = frozenset({*LEVEL_OF, "log"})
 _STREAMS = ("sys.stdout", "sys.stderr", "sys.__stdout__", "sys.__stderr__")
 #: Writers to a stream by default, by their last name: the keyword that names another target, the default stream.
 _STREAM_WRITERS = {
-    **dict.fromkeys(("print_exc", "print_exception", "print_stack", "print_tb", "print_last"), ("file", "sys.stderr")),
+    **dict.fromkeys(("print_exc", "print_exception", "print_last", "print_list", "print_stack", "print_tb"),
+                    ("file", "sys.stderr")),
     "pprint": ("stream", "sys.stdout"),
     "pp": ("stream", "sys.stdout"),
     **dict.fromkeys(("enable", "dump_traceback", "dump_traceback_later", "register"), ("file", "sys.stderr")),
 }  # fmt: skip
 #: The module each of those belongs to, where spelled with it.
-_STREAM_MODULES = {"print_exc": "traceback", "print_exception": "traceback", "print_stack": "traceback",
-                   "print_tb": "traceback", "print_last": "traceback", "pprint": "pprint", "pp": "pprint",
+_STREAM_MODULES = {"print_exc": "traceback", "print_exception": "traceback", "print_last": "traceback",
+                   "print_list": "traceback", "print_stack": "traceback", "print_tb": "traceback",
+                   "pprint": "pprint", "pp": "pprint",
                    "enable": "faulthandler", "dump_traceback": "faulthandler", "dump_traceback_later": "faulthandler",
                    "register": "faulthandler"}  # fmt: skip
 #: The calls that open a file, by spelling, and the place of their mode (1: the second positional).

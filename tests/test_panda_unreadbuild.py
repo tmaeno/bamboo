@@ -86,6 +86,7 @@ def streams(f: int):
     traceback.print_exc()
     traceback.print_exc(file=sys.stdout)
     traceback.print_exc(file=f)
+    traceback.print_list(traceback.extract_stack())
     pprint.pprint({"a": 1})
 
 
@@ -203,7 +204,17 @@ def test_stream_writes_and_the_writes_a_file_keyword_turns_into_file_writes(foun
     assert _at(found, "traceback.print_exc()") == [("stream-write", None, "sys.stderr")]
     assert _at(found, "traceback.print_exc(file=sys.stdout)") == [("stream-write", None, "sys.stdout")]
     assert _at(found, "traceback.print_exc(file=f)") == [("file-write", None, "f")]
+    assert _at(found, "traceback.print_list(traceback.extract_stack())") == [("stream-write", None, "sys.stderr")]
     assert _at(found, 'pprint.pprint({"a": 1})') == [("stream-write", None, "sys.stdout")]
+
+
+def test_every_traceback_printer_is_a_stream_writer():
+    """The table holds each of traceback's print_* functions (the auditor's v0.44.7 "traceback's print_*"): Python's
+    own list, so a printer the table lacks fails here."""
+    import traceback
+
+    printers = {name for name in dir(traceback) if name.startswith("print_") and callable(getattr(traceback, name))}
+    assert printers and printers <= {name for name, module in UB._STREAM_MODULES.items() if module == "traceback"}
 
 
 def test_file_writes_name_their_path_and_a_read_is_none(found):

@@ -168,8 +168,9 @@ WRITER_NAMES = frozenset(name for table in (LOGWRAPPER_METHODS, STDLIB_METHODS)
 #: wraps), or a maker handed no name.  prefix: an in-corpus maker's body has not the shape the builder reads (it fails
 #: closed), or the mark comes by keyword or by a spread the builder does not place.  wraps: not every path from the
 #: wrapped logger's value was followed -- the walk's depth, a call whose callees are not resolved, a value from a file
-#: the corpus walks past or from outside it, a parameter no call hands, a module global another file stores in a way
-#: the walk cannot read ("rebound elsewhere": a name not constant, a value in a file walked past; R512) -- so the list
+#: the corpus walks past or from outside it, a parameter no call hands, a module global a store rebinds in a way the
+#: walk cannot read ("rebound elsewhere": a name not constant, or a value not read -- in a file walked past, an
+#: augmented store's, a tuple target's not against a display of as many items; R512 / R522) -- so the list
 #: may lack a maker (a stand-in, as log_files_of's ``partly``: no reader filters on it or rests an absence on it).
 UNREAD: dict[str, tuple[str, ...]] = {
     "name": ("through wraps", "no name argument", "loaded under another name"),
