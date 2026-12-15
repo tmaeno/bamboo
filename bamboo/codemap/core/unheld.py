@@ -113,7 +113,8 @@ def unheld_references(trees: Iterable[tuple[Module, ast.Module]], past: Iterable
         census.module(module, tree, walked_past=True)
     return census.hits, {"unknown orders": len(census.unknown_orders), "super fallbacks": len(census.super_fallbacks),
                          "stored receivers": census.stored_receivers, "super widened": census.super_widened,
-                         "unreadable bases": census.unreadable_bases()}  # fmt: skip
+                         "unreadable bases": census.unreadable_bases(),
+                         "builtins stores": census.builtins_stores}  # fmt: skip
 
 
 def by_def(hits: Iterable[Unheld]) -> dict[DefKey, tuple[str, ...]]:
@@ -189,6 +190,9 @@ class _Census:
         self._globals: dict[int, set[str]] = {}
         self._stars: dict[str, list[str]] = {module.path: self._star_modules(module, tree)
                                              for module, tree in [*trees, *past]}  # fmt: skip
+        # a builtin name is an outside receiver only while no code the census reads stores into builtins (R588)
+        self.builtins_stores = sum(_stores_builtins(node) for _module, tree in [*trees, *past]
+                                   for node in ast.walk(tree))  # fmt: skip
         # the classes, corpus (by DefKey) and walked past (by place): what their class statements name as bases
         self._class_of_node: dict[int, object] = {}
         self._class_info: dict[object, tuple[Module, ast.ClassDef]] = {}
@@ -317,7 +321,12 @@ class _Census:
         if not isinstance(receiver, ast.Name):
             return False
         holders = self._holders(receiver)
-        return bool(holders) and all(self._outside_import(holder, receiver.id) for holder in holders)
+        if not holders:
+            # a builtin name no binding names (dict.get), unless a * import of a corpus module binds it, or code the
+            # census reads stores into builtins (R588)
+            return (hasattr(builtins, receiver.id) and not self.builtins_stores
+                    and not any(self._top.get((path, receiver.id)) for path in self._stars.get(self._module.path, ())))
+        return all(self._outside_import(holder, receiver.id) for holder in holders)
 
     def _outside_import(self, holder: ast.AST, name: str) -> bool:
         if isinstance(holder, ast.Import):
@@ -383,10 +392,20 @@ class _Census:
         return sum(not self._bases_of(one)[1] for one in self._class_info)
 
     def _rebound_global(self, receiver: ast.Name) -> bool:
-        """Whether *receiver* reads a module global the module-stores census lists as rebound from another file."""
-        if (self._module.path, receiver.id) not in self._stored and self._module.path not in self._rebound:
-            return False
-        return any(isinstance(_scope_of(holder), ast.Module) for holder in self._holders(receiver))
+        """Whether *receiver* reads a module global the module-stores census lists as rebound from another file, or a
+        from-import copy of one (R588: by import order the copy may hold the rebinding class, a stand-in by R525)."""
+        holders = self._holders(receiver)
+        if ((self._module.path, receiver.id) in self._stored or self._module.path in self._rebound) and any(
+                isinstance(_scope_of(holder), ast.Module) for holder in holders):  # fmt: skip
+            return True
+        for holder in holders:
+            if isinstance(holder, ast.ImportFrom):
+                source = self._module_path(self._module.path, holder.module, holder.level)
+                for alias in holder.names:
+                    if (alias.asname or alias.name) == receiver.id and source is not None and (
+                            (source, alias.name) in self._stored or source in self._rebound):  # fmt: skip
+                        return True
+        return False
 
     def _super_targets(self, node: ast.Attribute) -> Optional[list[DefKey]]:
         """``super().f`` in a walked-past class K: the corpus definitions f of the classes that may follow K in the
@@ -759,6 +778,17 @@ class _Census:
         if isinstance(given, ast.Constant) and isinstance(given.value, str):
             return given.value.rpartition(".")[2]
         return None
+
+
+def _stores_builtins(node: ast.AST) -> bool:
+    """Whether *node* stores into the builtins module: ``builtins.x = v``, ``__builtins__.x = v``,
+    ``__builtins__[k] = v``, ``setattr(builtins, ...)`` (by spelling: an upper bound)."""
+    names = ("builtins", "__builtins__")
+    if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, ast.Store):
+        return isinstance(node.value, ast.Name) and node.value.id in names
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr" and node.args:
+        return isinstance(node.args[0], ast.Name) and node.args[0].id in names
+    return False
 
 
 def _is_super(node: ast.expr) -> bool:

@@ -297,6 +297,14 @@ class Turner:
 
 
 rebound_ref = Rebound.turn
+
+
+class Cache:
+    def fromkeys(self):
+        return 4
+
+
+fk_ref = dict.fromkeys
 """
 _N = """\
 from pkg.m import aliased as other_name
@@ -317,6 +325,11 @@ _Q = """\
 from pkg import m
 
 m.Rebound = m.Turner
+"""
+_R = """\
+from pkg.m import Rebound
+
+copy_ref = Rebound.turn
 """
 
 
@@ -344,7 +357,8 @@ def _build(root: Path, files: dict[str, str]):  # type: ignore[no-untyped-def]
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
-    return _build(tmp_path_factory.mktemp("handed") / PACKAGE, {"m.py": _M, "n.py": _N, "o.py": _O, "q.py": _Q})
+    return _build(tmp_path_factory.mktemp("handed") / PACKAGE, {"m.py": _M, "n.py": _N, "o.py": _O, "q.py": _Q,
+                                                                 "r.py": _R})  # fmt: skip
 
 
 def _def(name: str) -> DefKey:
@@ -650,3 +664,32 @@ def test_a_corpus_def_named_as_a_non_keeping_decorator_is_refused(tmp_path: Path
 def test_a_receiver_another_file_rebinds_is_read_by_spelling(built):  # type: ignore[no-untyped-def]
     """R586 1: q.py stores m.Rebound = m.Turner, so Rebound.turn in m.py may be Turner's at run time -- spelling."""
     assert _at(built[0], "rebound_ref = Rebound.turn") == {"Rebound.turn", "Turner.turn"}
+
+
+def test_a_from_import_copy_of_a_rebound_global_is_read_by_spelling(built):  # type: ignore[no-untyped-def]
+    """R588 1: r.py copies Rebound from m, which q.py rebinds -- by import order the copy may hold Turner."""
+    line = next(i for i, one in enumerate(_R.splitlines(), start=1) if "copy_ref" in one)
+    assert {one.def_.qualname for one in built[0] if one.module.path == "pkg/r.py" and one.line == line} == {
+        "Rebound.turn", "Turner.turn"}
+
+
+def test_a_builtin_name_receiver_is_outside(built):  # type: ignore[no-untyped-def]
+    """R588 2: dict.fromkeys names no corpus def (Cache.fromkeys) while no code stores into builtins."""
+    assert _at(built[0], "fk_ref = dict.fromkeys") == set()
+
+
+def test_a_store_into_builtins_keeps_builtin_receivers_by_spelling(tmp_path: Path):
+    root = tmp_path / PACKAGE
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    source = ("import builtins\n\nbuiltins.extra = 1\n\n\nclass Cache:\n    def fromkeys(self):\n        return 1\n\n\n"
+              "fk = dict.fromkeys\n")
+    (root / "m.py").write_text(source)
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    builder = Builder(calls, calls.index)
+    found = builder.build()
+    view.FlowView(calls.index)
+    hits, figures = U.unheld_references(calls.index.trees.items(), [], calls.index, calls.typed.mro, found,
+                                        builder.handed_nothing)  # fmt: skip
+    assert figures["builtins stores"] == 1
+    assert {one.def_.qualname for one in hits if one.line == 11} == {"Cache.fromkeys"}
