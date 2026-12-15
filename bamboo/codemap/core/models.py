@@ -7562,6 +7562,13 @@ class DistributionStamp(BaseModel):
     distribution: str
     packages: list[str]
     version: Optional[str] = None
+    #: Where the version or range comes from (spec 1.5 v0.44, M1 step 4b): a clone's HEAD the files were matched
+    #: against, or how a version was given ("given at build, not checked against a clone").
+    basis: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
+    #: The commits whose files equal the pin's -- {first, last, count} (core.deployment.distribution_of).
+    range: Optional[dict[str, Any]] = Field(default=None, exclude_if=lambda value: value is None)
+    #: Why the version is null where the build can name it ("no clone at build").
+    reason: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class MapFragment(BaseModel):
@@ -7614,6 +7621,10 @@ class MapFragment(BaseModel):
     #: :func:`bamboo.codemap.core.census.census_json` object, read by core.census.census_of / premise_of; ``None`` in
     #: a dump that recorded none (before step 4, or a build without the logger stage) -- no census, not "none found".
     censuses: Optional[list[dict[str, Any]]] = Field(default=None, exclude_if=lambda value: value is None)
+    #: The deployment premises (spec 1.5 / 11.1 / 11.3, M1 step 4b): the harness's log-file table as a pinned build
+    #: input and the database's dialect, a :func:`bamboo.codemap.core.deployment.deployment_json` object read by
+    #: core.deployment.deployment_of; ``None`` without the input -- every deployment premise unknown.
+    deployment: Optional[dict[str, Any]] = Field(default=None, exclude_if=lambda value: value is None)
     subjects: list[SubjectNode] = Field(default_factory=list)
     entities: list[EntityNode] = Field(default_factory=list)
     junctions: list[JunctionNode] = Field(default_factory=list)
@@ -7915,13 +7926,14 @@ class MapFragment(BaseModel):
     def extend(self, other: "MapFragment") -> None:
         """Merge *other* into this fragment in place.
 
-        Every part but the six that name the build and its inputs, read off
+        Every part but the seven that name the build and its inputs, read off
         the model rather than listed here: a list of fields written out by hand
         is a second copy of the model, and the part added next is the one it
         drops.
         """
         for part in type(self).model_fields:
-            if part in ("map_id", "derived_from", "instance_record", "types_from", "distributions", "censuses"):
+            if part in ("map_id", "derived_from", "instance_record", "types_from", "distributions", "censuses",
+                        "deployment"):
                 continue
             held = getattr(self, part)
             if isinstance(held, dict):

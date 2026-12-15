@@ -719,6 +719,38 @@ instance_record_option = click.option(
     ),
 )
 
+#: The stamp's deployment inputs (M1 step 4b), shared the same way.
+deploy_facts_option = click.option(
+    "--deploy-facts",
+    default=None,
+    metavar="FILE",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help=(
+        "The harness's log-file table (format 1), copied into the stamp as the deployment premises "
+        "(panda.deployfacts).  Without it every deployment premise is unknown."
+    ),
+)
+schema_commit_option = click.option(
+    "--schema-commit",
+    default=None,
+    metavar="SHA",
+    help=(
+        "panda-database's commit the --schema-root was taken from, as given: checked for its form and against a hex "
+        "token in the schema root's name, not against a clone."
+    ),
+)
+common_clone_option = click.option(
+    "--panda-common-clone",
+    "common_clone",
+    default=None,
+    metavar="PATH",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help=(
+        "A panda-common clone, read with git's read-only commands to name the commits whose pandacommon files equal "
+        "the pin's."
+    ),
+)
+
 
 @click.command("build-map")
 @click.option(
@@ -740,6 +772,9 @@ instance_record_option = click.option(
 )
 @schema_root_option
 @instance_record_option
+@deploy_facts_option
+@schema_commit_option
+@common_clone_option
 @click.option(
     "--dump",
     "dump_to",
@@ -765,6 +800,9 @@ def main(
     source_root: Optional[Path],
     schema_root: Optional[Path],
     instance_record: Optional[Path],
+    deploy_facts: Optional[Path],
+    schema_commit: Optional[str],
+    common_clone: Optional[Path],
     dump_to: Optional[Path],
     strict: bool,
     top: int,
@@ -781,8 +819,9 @@ def main(
         ) from exc
 
     try:
-        plugin.prepare(source_root, schema_root, instance_record)
-    except FileNotFoundError as exc:
+        plugin.prepare(source_root, schema_root, instance_record, deploy_facts=deploy_facts,
+                       schema_commit=schema_commit, common_clone=common_clone)  # fmt: skip
+    except (FileNotFoundError, ValueError) as exc:  # ValueError: a deployment input refused (deployfacts)
         raise click.ClickException(str(exc)) from exc
 
     fragment = plugin.run()

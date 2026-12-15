@@ -41,6 +41,10 @@ class CodeMapPlugin(ABC):
         source_root: Path | None = None,
         schema_root: Path | None = None,
         instance_record: Path | None = None,
+        *,
+        deploy_facts: Path | None = None,
+        schema_commit: str | None = None,
+        common_clone: Path | None = None,
     ) -> str:
         """Resolve the source snapshot and return its version stamp.
 
@@ -62,6 +66,11 @@ class CodeMapPlugin(ABC):
                 cannot say (:func:`bamboo.codemap.core.calls.read_recorded`).
                 Another deployment may configure other values; without a
                 record the names are read as the code says them.
+            deploy_facts, schema_commit, common_clone: the stamp's deployment
+                inputs (M1 step 4b) -- a log-file table taken from the
+                deployment, the table definitions' commit as given, and a clone
+                of a library the corpus walks past, read only to match its
+                files -- each left out of the stamp where not given.
 
         Returns:
             Version stamp, e.g. ``"panda-server-source 1.0.2"``.

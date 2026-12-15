@@ -37,6 +37,7 @@ from bamboo.codemap.core import (
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import census as core_census
 from bamboo.codemap.core import declared as declared_mod
+from bamboo.codemap.core import deployment as core_deployment
 from bamboo.codemap.core import prints as core_prints
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.base import CodeMapPlugin
@@ -76,6 +77,7 @@ from bamboo.codemap.panda import (
     corpora,
     ddl,
     deploy,
+    deployfacts,
     endpoints,
     entered,
     exitkeeps,
@@ -322,6 +324,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._schema_stamp = "none"
         self._recorded: Optional[calls_mod.Recorded] = None
         self._record_stamp = "none"
+        # the stamp's deployment inputs (M1 step 4b), set by prepare
+        self._deploy_stamp: Optional[core_deployment.DeploymentStamp] = None
+        self._database_stamp = deployfacts.database_stamp(None, None)
+        self._common_clone: Optional[Path] = None
         self._deployment: Optional[deploy.Deployment] = None
 
     @property
@@ -333,8 +339,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         source_root: Optional[Path] = None,
         schema_root: Optional[Path] = None,
         instance_record: Optional[Path] = None,
+        *,
+        deploy_facts: Optional[Path] = None,
+        schema_commit: Optional[str] = None,
+        common_clone: Optional[Path] = None,
     ) -> str:
-        """Resolve the source snapshot, parse it, and return the version stamp."""
+        """Resolve the source snapshot, parse it, and return the version stamp.  The deployment inputs (M1 step 4b):
+        the harness's log-file table (deployfacts.read_table), panda-database's commit as given (checked against the
+        schema root's name), and a panda-common clone matched against the pin's files -- read here, refused here."""
+        self._deploy_stamp = deployfacts.read_table(Path(deploy_facts)) if deploy_facts is not None else None
+        self._database_stamp = deployfacts.database_stamp(schema_commit, schema_root)
+        self._common_clone = common_clone
         if schema_root is not None:
             self._schema = ddl.read_schema(schema_root)
             self._keys = ddl.read_keys(schema_root)
@@ -417,9 +432,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             derived_from=self._version,
             instance_record="" if self._recorded is None else self._record_stamp,
             types_from=types_mypy.STAMP if self._calls is not None else "",
-            distributions=corpora.distribution_stamp(corpora.panda_roots(self._roots))
+            distributions=deployfacts.stamp_distributions(
+                corpora.distribution_stamp(corpora.panda_roots(self._roots)), self._database_stamp,
+                deployfacts.common_range(Path(self._common_clone), Path(self._source_root))
+                if self._common_clone is not None and self._source_root is not None
+                else None,
+            )
             if self._calls is not None
             else None,
+            deployment=(
+                core_deployment.deployment_json(self._deploy_stamp) if self._deploy_stamp is not None else None
+            ),
             types_missed=self._calls.missed_corpus_modules()
             if self._calls is not None
             else [],

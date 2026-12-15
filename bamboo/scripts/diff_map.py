@@ -43,7 +43,10 @@ from bamboo.codemap.core import diff
 from bamboo.codemap.core.factory import available_map_ids, get_code_map_plugin
 from bamboo.codemap.core.models import MapFragment
 from bamboo.scripts.build_map import (
+    common_clone_option,
+    deploy_facts_option,
     instance_record_option,
+    schema_commit_option,
     schema_root_option,
     write_dump,
 )
@@ -56,9 +59,12 @@ def _build(
     source_root: Optional[Path],
     schema_root: Optional[Path],
     instance_record: Optional[Path],
+    deployment: tuple[Optional[Path], Optional[str], Optional[Path]] = (None, None, None),
 ) -> MapFragment:
     plugin = get_code_map_plugin(map_id)
-    plugin.prepare(source_root, schema_root, instance_record)
+    deploy_facts, schema_commit, common_clone = deployment
+    plugin.prepare(source_root, schema_root, instance_record, deploy_facts=deploy_facts, schema_commit=schema_commit,
+                   common_clone=common_clone)  # fmt: skip
     return plugin.run()
 
 
@@ -149,6 +155,9 @@ def _report(result: diff.MapDiff, top: int) -> None:
 )
 @schema_root_option
 @instance_record_option
+@deploy_facts_option
+@schema_commit_option
+@common_clone_option
 @click.option(
     "--against",
     default=None,
@@ -187,6 +196,9 @@ def main(
     source_root: Optional[Path],
     schema_root: Optional[Path],
     instance_record: Optional[Path],
+    deploy_facts: Optional[Path],
+    schema_commit: Optional[str],
+    common_clone: Optional[Path],
     against: Optional[Path],
     baseline: Optional[Path],
     dump_to: Optional[Path],
@@ -217,12 +229,12 @@ def main(
     try:
         # The side this run builds.  With --against that is the newer source;
         # otherwise it is this code's reading of the source it already has.
-        args = (map_id, against if against is not None else source_root, schema_root, instance_record)
-        new = _build(*args)
+        deployment = (deploy_facts, schema_commit, common_clone)
+        new = _build(map_id, against if against is not None else source_root, schema_root, instance_record, deployment)
         old = _load(baseline) if baseline is not None else (
-            _build(map_id, source_root, schema_root, instance_record) if against is not None else None
+            _build(map_id, source_root, schema_root, instance_record, deployment) if against is not None else None
         )
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:  # ValueError: a deployment input refused (deployfacts)
         raise click.ClickException(str(exc)) from exc
 
     if dump_to is not None:

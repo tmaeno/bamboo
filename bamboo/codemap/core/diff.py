@@ -365,6 +365,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the censuses the build ran and the premises resting on them (spec 1.5's stamp, M1 step 4a) -- why the records "
         "are as they are, read with them (core.census)"
     ),
+    "deployment": (
+        "the deployment premises the build read (spec 1.5's stamp, M1 step 4b): the harness's log-file table and the "
+        "dialect, inputs of the build like the instance record (core.deployment)"
+    ),
     "diagnostics": _REPORT,
     "enumeration_writes": _REPORT,
     "coverage": _REPORT,
