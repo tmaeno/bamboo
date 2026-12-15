@@ -23,7 +23,7 @@ R506 and R511), found through the build's views -- callees by their CallSite out
 - handed-out: a Logger given to a callee that is no corpus def -- as an argument, by keyword or inside a container
   display -- unless the callee is a builtin that writes nothing through it or a maker (what a wrapper wraps is read
   through its wraps); or stored as an attribute of an object mypy gives no corpus class, unless the store is one the
-  2c walk reads as a binding of a corpus module's global (loggerbuild.module_stores; R512).  A value counts where
+  2c walk reads as a binding of a corpus module's global (core.rebound.module_stores; R512).  A value counts where
   mypy's classes allow a logger: one it names a logger class counts as each maker or own parameter the walk reaches,
   or unknown where none; one it gives object or no class counts as each maker the walk reaches through the callers.
 
@@ -42,9 +42,10 @@ from bamboo.codemap.core.callsites import CallSite
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import DefKey, Module, OutsideType, SiteKey, Span
+from bamboo.codemap.core.rebound import ModuleStore
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import loggers as L
-from bamboo.codemap.panda.loggerbuild import ModuleStore, WrapsWalk, maker_kind
+from bamboo.codemap.panda.loggerbuild import WrapsWalk, maker_kind
 from bamboo.codemap.panda.printbuild import LEVEL_OF
 
 Logger = Union[SiteKey, int, None]

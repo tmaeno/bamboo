@@ -40,6 +40,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
+    Any,
     Callable,
     Iterable,
     Iterator,
@@ -1078,6 +1079,13 @@ class Calls:
         self.typed_report: Counter[str] = Counter()
         #: By the call, and by the classes ``self`` is bound to where the call reads it.
         self._placed: dict[object, Placed] = {}
+        #: Stores that rebind a module's global -- from another file, or a function's ``global`` store -- by (the
+        #: module's file, the name): (the storing file, the stored value's node, None where unread)
+        #: (:meth:`set_rebound`; the auditor's R521 / R522).  *_rebound_unread*: the files a store rebinds by a name
+        #: not read.  *_rebinding*: the globals being read now (a store met again on the way is a cycle).
+        self._rebound: dict[tuple[str, str], list[tuple[str, Optional[ast.expr]]]] = {}
+        self._rebound_unread: set[str] = set()
+        self._rebinding: set[tuple[str, str]] = set()
         #: :meth:`_generic_self` per function.
         self._generic: dict[int, bool] = {}
         self._by_name: Optional[dict[str, list[CallSite]]] = None
@@ -1414,9 +1422,9 @@ class Calls:
         if isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Name) and receiver.func.id == "super":
             cls = self.types.method_class(file, func)
             return self._after(cls, value.attr, bound).targets if cls is not None else ()
-        module = self.types.module_named(file, receiver)
-        if module is not None:
-            return self._module_member(module, value.attr).targets
+        through = self._module_called(file, receiver, value.attr)
+        if through is not None:
+            return through.targets
         answer = self.receiver_types(file, receiver)
         if isinstance(answer, types_mypy.Unknown):
             return ()
@@ -1480,7 +1488,11 @@ class Calls:
         if isinstance(called, ast.Name):
             named = self._called_name(file, func, call, called)
             if named.unplaced == UNPLACED_NAME and func is not None:
-                return self._constructed(file, func, called) or self._handed_in(file, func, called) or named
+                named = self._constructed(file, func, called) or self._handed_in(file, func, called) or named
+            if not self._global_name(file, func, called.id):
+                return named
+            for holder, name in self._held_globals(file, called):  # its own global, then a from-import's source
+                named = self._rebound_name(holder, name, named)
             return named
         if not isinstance(called, ast.Attribute):
             return Placed((), UNPLACED_DYNAMIC)
@@ -1519,10 +1531,115 @@ class Calls:
             # off the class runs the builtin's slot, not a method of the corpus of the name (JobSpec.addFile's read
             # of its raw PandaID is no call of ConBridge.__getattribute__).
             return Placed((), UNPLACED_OUTSIDE)
-        module = self.types.module_named(file, receiver)
-        if module is not None:
-            return self._module_member(module, called.attr)
+        through = self._module_called(file, receiver, called.attr)
+        if through is not None:
+            return through
         return self._on_receiver(file, func, call, called, bound)
+
+    # --- a module global another store rebinds (the auditor's R521 / R522) ---
+
+    def set_rebound(self, stores: Iterable[Any]) -> None:
+        """The stores that rebind a module's global (core.rebound.module_stores: from another file, or a function's
+        ``global`` store), each read as one more binding of the global by a callee through it, in every process: a
+        constructor ``X(...)`` through a rebound ``X`` also runs the stored class's ``__init__``, ``M.f(...)``
+        through a rebound module ``M`` also its ``f`` -- wherever the call reaches the global: its bare name, a
+        from-import of it, a module member or a dotted chain (:meth:`_module_member`, :meth:`_held_globals`; R523).
+        A store whose name or value is not read leaves such a call open (UNPLACED_OPEN), never the old binding alone.
+        Set before any call is placed."""
+        self._rebound, self._rebound_unread = {}, set()
+        for one in stores:
+            if one.name is None:
+                self._rebound_unread.add(one.target)
+            else:
+                self._rebound.setdefault((one.target, one.name), []).append((one.module.path, one.node))
+        self._placed.clear()
+
+    def _global_name(self, file: str, func: Optional[ast.AST], name: str) -> bool:
+        """Whether *name* read in *func* is *file*'s module global: no enclosing function binds it (an import alone
+        aside), or the nearest one that names it declares it ``global`` (its own stores write the module's name)."""
+        if not self._rebound and not self._rebound_unread:
+            return False
+        scope = func
+        while scope is not None and not isinstance(scope, ast.Module):
+            if any(isinstance(node, ast.Global) and name in node.names for node in own_nodes(scope)):
+                return True
+            if name in _scope_names(scope) and not _bound_by_import_only(scope, name):
+                return False
+            scope = self.types.enclosing_function(file, scope)
+        return True
+
+    def _rebound_name(self, file: str, name: str, base: Placed, member: Optional[str] = None) -> Placed:
+        """*base* -- where a callee through *file*'s global *name* lands by its own binding -- with every store that
+        rebinds it: the stored value called (*member* None), or its member *member* (a module stored)."""
+        stored = self._rebound.get((file, name), ())
+        unread = file in self._rebound_unread
+        if (not stored and not unread) or (file, name) in self._rebinding:
+            return base
+        self._rebinding.add((file, name))
+        try:
+            targets, built = list(base.targets), base.built
+            for storing, node in stored:
+                placed = self._stored_value(storing, node, member) if node is not None else None
+                if placed is None or not placed.targets:
+                    unread = True  # a value not read, or one that names no definition here
+                    continue
+                built = built or placed.built
+                targets += [one for one in placed.targets if one not in targets]
+        finally:
+            self._rebinding.discard((file, name))
+        widened = len(targets) > len(base.targets)
+        unplaced = UNPLACED_OPEN if unread or (base.unplaced and widened) else base.unplaced
+        return base._replace(targets=tuple(targets), unplaced=unplaced, built=built)
+
+    def _stored_value(self, file: str, node: ast.expr, member: Optional[str]) -> Optional[Placed]:
+        """Where a call lands through a value stored in *file*: the value itself called -- a name as *file*'s module
+        binds it, a module's member --, or a module's member *member*."""
+        if member is not None:
+            module = self.types.module_named(file, node)
+            return self._module_member(module, member) if module is not None else None
+        if isinstance(node, ast.Name):
+            return self._named(file, None, node.id)
+        if isinstance(node, ast.Attribute):
+            module = self.types.module_named(file, node.value)
+            return self._module_member(module, node.attr) if module is not None else None
+        return None
+
+    def _module_called(self, file: str, receiver: ast.expr, member: str) -> Optional[Placed]:
+        """Where ``receiver.member`` lands where *receiver* names a module in *file* (None where it names none): the
+        module's member (:meth:`_module_member`), and the member of every module a census store puts into a global
+        the receiver reads (:meth:`_held_globals`)."""
+        module = self.types.module_named(file, receiver)
+        if module is None:
+            return None
+        placed = self._module_member(module, member)
+        for holder, name in self._held_globals(file, receiver):
+            placed = self._rebound_name(holder, name, placed, member)
+        return placed
+
+    def _held_globals(self, file: str, receiver: ast.expr) -> list[tuple[str, str]]:
+        """The module globals a name called or a module receiver reads, as (file, name): a name, *file*'s own; an
+        attribute chain ``a.b``, the global ``b`` of the module ``a`` names; then, where that global is a from-import
+        (``from M import b``), M's ``b``, on along re-exports (R523: the import copies the stored value where the
+        storing file ran first).  A plain ``import M`` binds no global of another module.  A module held by another
+        module's global (``from M import impl``, ``M.impl``) is no module :meth:`Types.module_named` names: such a
+        call is unplaced, open, with or without a store."""
+        if isinstance(receiver, ast.Name):
+            here, name = file, receiver.id
+        elif isinstance(receiver, ast.Attribute):
+            holder = self.types.module_named(file, receiver.value)
+            if holder is None:
+                return []
+            here, name = holder, receiver.attr
+        else:
+            return []
+        found = [(here, name)]
+        while (held := self.types.imports(here).get(name)) is not None and held[0] and held[1]:
+            target = self.types.module_file(held[0])
+            if target is None or (target, held[1]) in found:
+                break
+            here, name = target, held[1]
+            found.append((here, name))
+        return found
 
     def _on_receiver(
         self,
@@ -2731,7 +2848,7 @@ class Calls:
         placed = self._method_of_any(built, "__init__", opened)
         return placed._replace(built=True, rule=RULE_CONSTRUCTED) if placed.targets else None
 
-    def _named(self, file: str, func: ast.AST, name: str) -> Placed:
+    def _named(self, file: str, func: Optional[ast.AST], name: str) -> Placed:
         # A function or a class defined inside this one, or inside one that
         # holds it: ``datasetManager.main`` defines ``setTobeDeletedToDis`` and
         # ``FinisherThr``, and builds one with ``FinisherThr(...)``.
@@ -2743,6 +2860,10 @@ class Calls:
             if node is not None:
                 return Placed((Target(file, node, None),))
             scope = self.types.enclosing_function(file, scope)
+        return self._rebound_name(file, name, self._module_named(file, name))
+
+    def _module_named(self, file: str, name: str) -> Placed:
+        """*name* as *file*'s module binds it: a function, a class, an import."""
         tree = self.types.tree(file)
         if tree is None:
             return Placed((), UNPLACED_OUTSIDE)
@@ -2762,6 +2883,12 @@ class Calls:
         return Placed((), UNPLACED_NAME)
 
     def _module_member(self, file: str, name: str) -> Placed:
+        """*name* as the module *file* binds it (:meth:`_module_own_member`), with every census store into that
+        global (:meth:`_rebound_name`; the auditor's R523): whether the call got here by a name, a from-import or an
+        attribute chain."""
+        return self._rebound_name(file, name, self._module_own_member(file, name))
+
+    def _module_own_member(self, file: str, name: str) -> Placed:
         tree = self.types.tree(file)
         if tree is None:
             return Placed((), UNPLACED_OUTSIDE)

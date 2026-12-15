@@ -29,6 +29,7 @@ from bamboo.codemap.core import (
     pathcond,
     reach,
     reading,
+    rebound,
     trace,
     types_mypy,
     view,
@@ -685,13 +686,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         [(m.path, line, form) for m, line, form in corpus_loads],
                         [(m.path, line, form) for m, line, form in past_loads], sorted(wsgi))  # fmt: skip
             related = loggerbuild.related_of(self._calls.typed, index)
-            # a corpus module's global stored from another file (JEDI's OraDBProxy._logger): read as one more binding
-            # of it by the walk (the auditor's R512 / R514)
-            module_stores = loggerbuild.module_stores(
-                [*index.trees.items(), *past_trees], [m.path for m in index.trees], list(index.trees))
-            logger.info("PandaCodeMapPlugin: module globals stored from another file: %s",
-                        [(one.module.path, one.line, one.form, one.target, one.name, one.value is not None)
-                         for one in module_stores])  # fmt: skip
+            # the module-global stores the resolver read (_call_sites): one more binding each for the walk too
+            module_stores = self._module_stores
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores)
             # the suffix (v0.44.7): the censuses its premises rest on, over the corpus and the walked-past files --
             # every maker that may write the memory figure (R506 (b)) and every form that may turn make_logger's
@@ -1700,6 +1696,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         assert self._calls is not None
         trees = {module.rel_path: module.tree for module in self._modules}
         index = self._calls.index
+        # a corpus module's global another file stores, or a function's `global` store (JEDI's OraDBProxy._logger,
+        # DBProxyPool.DBProxy): read as one more binding of it by the resolver before any call is placed, and by the
+        # logger walk after (the auditor's R512 / R521 / R522)
+        self._module_stores = rebound.module_stores(
+            [*index.trees.items(), *declared_mod.walked_past(self._calls.types)], [m.path for m in index.trees],
+            list(index.trees))  # fmt: skip
+        self._calls.set_rebound(self._module_stores)
+        logger.info("PandaCodeMapPlugin: module globals stored elsewhere: %s",
+                    [(one.module.path, one.line, one.form, one.target, one.name, one.value is not None)
+                     for one in self._module_stores])  # fmt: skip
         builder = callsites.Builder(
             self._calls,
             index,

@@ -21,14 +21,14 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
-from typing import Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
+from typing import Callable, Collection, Iterable, Optional, Sequence
 
 from bamboo.codemap.core import expr as E
-from bamboo.codemap.core.calls import imports_of
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, evaluate
 from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import Binding, DefKey, Module, ModuleBody, SiteKey, Span
+from bamboo.codemap.core.rebound import ModuleStore
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import loggers as L
 from bamboo.codemap.panda.loggers import KIND_STDLIB, MAKERS
@@ -94,7 +94,10 @@ class WrapsWalk:
         """*stores*: :func:`module_stores` over the corpus and the walked-past files -- a module global another
         module stores is read with each such store as one more binding (the auditor's R512 / R513 / R514): a store
         the walk reads gives its value; one it cannot (a name not constant, a value in a file walked past) leaves
-        every global of that module a stand-in, ``rebound elsewhere``."""
+        every global of that module a stand-in, ``rebound elsewhere``.  A function's ``global`` store is one of them
+        (R522 / R524).  The walk reads a global by its bare name in its own module only: a from-import copy of another
+        module's global, or a member chain (``M._logger``, ``pkg.M._logger``), is a stand-in (OUTSIDE), with or
+        without a store into it, so never a name set the store would widen (R525; planted)."""
         self.flow, self.sites, self.related, self.walked_past = flow, sites, related, walked_past
         self._global_stores: dict[tuple[str, str], list[Span]] = {}
         self._rebound: set[str] = set()
@@ -990,108 +993,6 @@ def _spelled(x: ast.AST) -> Optional[str]:
 def _spells(x: ast.AST, names: Collection[str]) -> bool:
     """Whether *x* is a load of one of *names*, bare or as an attribute (``LogWrapper.LogWrapper``)."""
     return isinstance(x, (ast.Name, ast.Attribute)) and _spelled(x) in names
-
-
-@dataclass(frozen=True)
-class ModuleStore:
-    """A store into a corpus module's global from another file (the census of the auditor's R512): where it is
-    (*module*, *line*), its *form*, the *target* module's path, the global's *name* (None where not a constant), and
-    the stored value's Span (None where the walk cannot read it: a file walked past, a name not constant)."""
-
-    module: Module
-    line: int
-    form: str
-    target: str
-    name: Optional[str]
-    value: Optional[Span]
-
-
-def module_stores(trees: Iterable[tuple[Module, ast.AST]], corpus: Collection[str],
-                  readable: Collection[Module] = ()) -> list[ModuleStore]:  # fmt: skip
-    """The census of stores into a corpus module's global from another file, over *trees* (the corpus and the walked-
-    past files): ``M.name = v`` (annotated; augmented, its value unread; a tuple or list target, each item against a
-    display of as many, else unread), ``setattr(M, "name", v)``, ``M.__dict__["name"] = v``, ``vars(M)["name"] = v``
-    and ``sys.modules["a.b"].name = v``, where M is a name or an attribute chain the file's imports resolve to a
-    module of *corpus* (paths) -- relative ones against the file's package, a package alias's chain followed (the
-    auditor's R518).  *readable*: the files whose values the walk reads (the corpus); a value elsewhere is None.
-
-    Not counted (the boundary): a ``for`` or ``with`` target ``M.x``; a store through a module object no import binds
-    (importlib.import_module(...), a parameter, sys.modules.get(...)).  A name a function declares ``global`` has no
-    binding there (FlowView._binders: its stores write the outer name), so a read in that function gets the module's
-    bindings and these stores; the function's own store of it is no module binding the walk reads -- no such
-    ``global`` of a Logger-holding global on pins s and j."""
-    dotted = {path[:-3].replace("/", "."): path for path in corpus if path.endswith(".py")}
-    dotted.update({path[: -len("/__init__.py")].replace("/", "."): path for path in corpus
-                   if path.endswith("/__init__.py")})  # fmt: skip
-    readable = set(readable)
-    return [one for module, tree in trees for one in _stores_in(module, tree, dotted, module in readable)]
-
-
-def _stores_in(module: Module, tree: ast.AST, dotted: Mapping[str, str], readable: bool) -> list[ModuleStore]:
-    """:func:`module_stores` in one file: each store whose holder resolves, through the file's imports
-    (calls.imports_of, relative ones against the file's package; a package alias's attribute chain followed), to a
-    corpus module."""
-    imports = imports_of(module.path, tree)
-
-    def resolved(x: ast.expr) -> Optional[str]:
-        """The dotted name an attribute chain spells through the imports, its head bound by one."""
-        if isinstance(x, ast.Name):
-            held = imports.get(x.id)
-            return None if held is None else (f"{held[0]}.{held[1]}" if held[1] else held[0])
-        if isinstance(x, ast.Attribute):
-            head = resolved(x.value)
-            return None if head is None else f"{head}.{x.attr}"
-        return None
-
-    def held(x: ast.expr) -> Optional[str]:
-        if isinstance(x, ast.Subscript) and ast.unparse(x.value) == "sys.modules" \
-                and isinstance(x.slice, ast.Constant) and isinstance(x.slice.value, str):  # fmt: skip
-            return dotted.get(x.slice.value)
-        name = resolved(x)
-        return None if name is None else dotted.get(name)
-
-    found: list[ModuleStore] = []
-
-    def add(node: ast.AST, form: str, target: str, name: Optional[str], value: Optional[ast.expr]) -> None:
-        if target == module.path:
-            return  # the module's own global: its own binding
-        span = span_of(module, value) if value is not None and readable else None
-        found.append(ModuleStore(module, getattr(node, "lineno", 0), form, target, name, span))
-
-    def paired(target: ast.expr, value: Optional[ast.expr]) -> Iterator[tuple[ast.expr, Optional[ast.expr]]]:
-        """Each single target of a store with its value: a tuple or list target against a display of as many items
-        (no starred one), else with no value read."""
-        if isinstance(target, (ast.Tuple, ast.List)):
-            items = value.elts if isinstance(value, (ast.Tuple, ast.List)) else None
-            same = items is not None and len(items) == len(target.elts) and not any(
-                isinstance(one, ast.Starred) for one in [*target.elts, *items])  # fmt: skip
-            for i, one in enumerate(target.elts):
-                yield from paired(one.value if isinstance(one, ast.Starred) else one,
-                                  items[i] if same and items is not None else None)  # fmt: skip
-        else:
-            yield target, value
-
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and node.value is not None:
-            # an augmented store's new value is not its operand: not read
-            value = None if isinstance(node, ast.AugAssign) else node.value
-            for whole in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                for target, one in paired(whole, value):
-                    if isinstance(target, ast.Attribute) and (path := held(target.value)) is not None:
-                        add(node, "attribute store", path, target.attr, one)
-                    elif isinstance(target, ast.Subscript):
-                        inner = target.value
-                        holder = (inner.value if isinstance(inner, ast.Attribute) and inner.attr == "__dict__" else
-                                  inner.args[0] if isinstance(inner, ast.Call) and ast.unparse(inner.func) == "vars"
-                                  and inner.args else None)  # fmt: skip
-                        if holder is not None and (path := held(holder)) is not None:
-                            key = target.slice.value if isinstance(target.slice, ast.Constant) else None
-                            add(node, "dict store", path, key if isinstance(key, str) else None, one)
-        elif isinstance(node, ast.Call) and ast.unparse(node.func) == "setattr" and len(node.args) >= 3:
-            if (path := held(node.args[0])) is not None:
-                key = node.args[1].value if isinstance(node.args[1], ast.Constant) else None
-                add(node, "setattr", path, key if isinstance(key, str) else None, node.args[2])
-    return found
 
 
 def counts(found: Sequence[L.Logger]) -> dict[str, int]:
