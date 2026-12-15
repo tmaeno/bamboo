@@ -13,7 +13,7 @@ import pytest
 from bamboo.codemap.core import census as C
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import prints as P
-from bamboo.codemap.core.keys import Module, Span
+from bamboo.codemap.core.keys import Module, SiteKey, Span
 from bamboo.codemap.core.models import MapFragment
 from bamboo.codemap.core.rebound import ModuleStore
 from bamboo.codemap.panda import censusbuild as CB
@@ -250,3 +250,76 @@ def test_the_recorded_blobs_are_git_s_hash_of_a_file():
     """The recorded blobs are 40 hex digits, and the hash the census computes is git's blob hash."""
     assert all(len(one) == 40 and set(one) <= set("0123456789abcdef") for one in CB.FACT_SOURCES.values())
     assert _blob("") == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"  # git's empty blob
+
+
+def test_the_fact_kinds_are_the_table_makers_and_logwrapper_s_methods():
+    """R578 (a): the Logger kinds resting on FACT_SOURCES' code, derived from the tables -- a change to MAKERS or to
+    METHODS_OF_KIND that moves a kind shows here."""
+    assert CB.FACT_KINDS == {"LogWrapper", "make_logger", "create_tagged_logger", "getLogger", "setup_logger"}
+
+
+_TABLE_MAKER = """\
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+
+def f(log):
+    tmp = LogWrapper(log, "x")
+    tmp.info("hi")
+"""
+_STDLIB_ONLY = """\
+import logging
+
+_logger = logging.getLogger(__name__)
+
+
+def f():
+    _logger.info("hi")
+"""
+
+
+@pytest.mark.parametrize(("module", "common", "refused"), [
+    (_TABLE_MAKER, False, True),
+    (_STDLIB_ONLY, False, False),
+    (_TABLE_MAKER, True, False),
+], ids=["no pandacommon, a LogWrapper: refused", "no pandacommon, stdlib only: passes", "pandacommon: passes"])
+def test_a_build_reading_no_pandacommon_refuses_a_table_maker_s_logger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                       module: str, common: bool, refused: bool):
+    """R578 (a): a build that reads no pandacommon refuses once some Logger is of a FACT_KINDS kind -- its readings rest
+    on table facts no census checked, some under no key; stdlib loggers alone pass, and so does a build reading
+    pandacommon (its census ran: no table-facts left out with such a Logger)."""
+    from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
+    from tests.codemap_roots import write_pin_pyproject
+
+    monkeypatch.setattr(CB, "FACT_SOURCES", {f"pandacommon/pandalogger/{name}": _blob(text)
+                                             for name, text in _SOURCES.items()})  # fmt: skip
+    if common:
+        _pandacommon(tmp_path)
+    (tmp_path / "pandaserver").mkdir()
+    (tmp_path / "pandaserver" / "__init__.py").write_text("")
+    (tmp_path / "pandaserver" / "m.py").write_text(module)
+    write_pin_pyproject(tmp_path)
+    plugin = PandaCodeMapPlugin()
+    plugin.prepare(tmp_path)
+    if refused:
+        with pytest.raises(CB.TableFactsUnchecked, match="LogWrapper 1"):
+            plugin.run()
+        return
+    built = plugin.run()
+    kinds = {one["kind"] for one in built.loggers or []}
+    assert kinds == ({"LogWrapper"} if common else {"stdlib"})
+    assert (C.census_of(built, C.TABLE_FACTS) is not None) == common
+
+
+def test_the_unchecked_kinds_refusal_reads_only_a_census_not_run():
+    """refuse_unchecked_kinds: a census that ran passes whatever the kinds; one not run refuses a FACT_KINDS Logger and
+    passes the others."""
+    from bamboo.codemap.panda import loggers as L
+
+    def logger(kind: str, line: int) -> L.Logger:
+        return L.Logger(SiteKey(_span(line), "call"), kind, E.Constant("n", "str"), E.Template("concat", ()))
+
+    table, stdlib = logger("getLogger", 1), logger(L.KIND_STDLIB, 2)
+    CB.refuse_unchecked_kinds([], [table])
+    CB.refuse_unchecked_kinds(None, [stdlib])
+    with pytest.raises(CB.TableFactsUnchecked, match="getLogger 1"):
+        CB.refuse_unchecked_kinds(None, [table, stdlib])

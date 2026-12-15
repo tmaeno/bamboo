@@ -8,12 +8,13 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from pathlib import Path
-from typing import Collection, Optional, Sequence
+from typing import Collection, Iterable, Optional, Sequence
 
 from bamboo.codemap.core import census as C
 from bamboo.codemap.core import prints as P
 from bamboo.codemap.core.keys import Corpus, Module
 from bamboo.codemap.core.rebound import MODULE_STORE_FORMS, ModuleStore
+from bamboo.codemap.panda import loggers as L
 from bamboo.codemap.panda.loggerbuild import (
     CHOSEN_NAME_ALL_FORMS,
     PROFILE_FORMS,
@@ -38,6 +39,14 @@ FACT_FILES: dict[str, tuple[str, ...]] = {
        for fact in ("wrapped-name", "none-prints-nothing")},
 }  # fmt: skip
 TABLE_FACT_FORMS = ("blob differs", "file missing")
+#: The Logger kinds whose readings rest on FACT_SOURCES' code (R578 (a)): a table maker whose MAKERS row is read from
+#: one of those files (LogWrapper, make_logger, PandaLogger's getLogger, setup_logger), and a kind whose methods are
+#: LogWrapper's table (create_tagged_logger's Loggers are LogWrappers).  Not the standard library's getLogger, nor
+#: MsgWrapper, whose body the build reads.  A receiver mypy types as LogWrapper needs pandacommon among the sources (the
+#: build's mypy reads no site-packages), so a build reading no pandacommon holds such a reading only through these.
+FACT_KINDS = frozenset(kind for kind, facts in L.MAKERS.items()
+                       if facts.where == L.TABLE and facts.path in FACT_SOURCES) \
+    | frozenset(kind for kind, table in L.METHODS_OF_KIND.items() if table is L.LOGWRAPPER_METHODS)  # fmt: skip
 
 
 def table_fact_hits(pandacommon: Optional[Path], corpus: Corpus) -> Optional[list[Hit]]:
@@ -77,6 +86,30 @@ def refuse_broken_facts(hits: Optional[Sequence[Hit]]) -> None:
     found none passes."""
     if hits:
         raise TableFactsBroken(hits)
+
+
+class TableFactsUnchecked(ValueError):
+    """A build that reads no pandacommon made a Logger of a :data:`FACT_KINDS` kind: its readings rest on table facts
+    no census checked, some of them under no premise key (the logger argument, the marks, the clock, seeMem's place), so
+    a reader's fail-closed rule cannot reach them -- the build refuses (R578 (a)).  A dump without table-facts holds no
+    Logger of these kinds."""
+
+    def __init__(self, kinds: dict[str, int]) -> None:
+        self.kinds = dict(kinds)
+        super().__init__("the build reads no pandacommon, yet makes Loggers whose readings rest on its code, unchecked "
+                         "(build on a source root holding pandacommon): "
+                         + ", ".join(f"{kind} {count}" for kind, count in sorted(kinds.items())))
+
+
+def refuse_unchecked_kinds(hits: Optional[Sequence[Hit]], loggers: Iterable[L.Logger]) -> None:
+    """Raise :class:`TableFactsUnchecked` where the table facts' census did not run (*hits* None: no pandacommon read)
+    and some Logger is of a :data:`FACT_KINDS` kind; a census that ran passes (:func:`refuse_broken_facts` has refused
+    any hit), and so does a build whose Loggers are all of other kinds."""
+    if hits is not None:
+        return
+    kinds = Counter(one.kind for one in loggers if one.kind in FACT_KINDS)
+    if kinds:
+        raise TableFactsUnchecked(dict(kinds))
 
 
 def _hits(found: Sequence[Hit]) -> tuple[dict[str, object], ...]:

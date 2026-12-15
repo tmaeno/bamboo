@@ -733,6 +733,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger_builder = loggerbuild.LoggerBuilder(flow_view, view.of(fragment).sites, wraps_walk, elsewhere,
                                                        suffix_hits, bool(profile_turns))  # fmt: skip
             made_loggers = logger_builder.build()
+            # a build that read no pandacommon holds no Logger resting on its code unchecked (R578 (a))
+            censusbuild.refuse_unchecked_kinds(self._table_hits, made_loggers)
             fragment.loggers.extend(panda_loggers.logger_json(one) for one in made_loggers)
             fragment.carried_suffixes = core_prints.carried_json(logger_builder.carried)
             logger.info("PandaCodeMapPlugin: %d logger(s); %s; carried suffixes %s", len(made_loggers),
