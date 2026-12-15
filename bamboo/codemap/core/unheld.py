@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import json
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
@@ -924,6 +925,9 @@ def forms_of(fragment: Any) -> Optional[dict[DefKey, tuple[str, ...]]]:
 
 
 def hits_json(hits: Sequence[Unheld], key_json: Callable[[DefKey], object]) -> tuple[Mapping[str, object], ...]:
-    """The census's hits as the stamp holds them: {module, line, form, def}, in the order found."""
-    return tuple({"module": one.module.path, "line": one.line, "form": one.form, "def": key_json(one.def_)}
-                 for one in hits)  # fmt: skip
+    """The census's hits as the stamp holds them: {module, line, form, def}, sorted by those four -- the order found
+    rides on set walks (a load's several definitions), which differ between two builds of one pin, and a dump is
+    compared byte for byte (the auditor's R629)."""
+    found = [{"module": one.module.path, "line": one.line, "form": one.form, "def": key_json(one.def_)} for one in hits]
+    return tuple(sorted(found, key=lambda one: (one["module"], one["line"], one["form"],
+                                                json.dumps(one["def"], sort_keys=True))))  # fmt: skip

@@ -20,8 +20,9 @@ the walk says why, one of :data:`~bamboo.codemap.panda.loggers.UNREAD` ``["wraps
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import Callable, Collection, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
@@ -38,7 +39,7 @@ from bamboo.codemap.core.keys import (
     Span,
 )
 from bamboo.codemap.core.rebound import ModuleStore
-from bamboo.codemap.core.view import Sites
+from bamboo.codemap.core.view import Caller, Sites
 from bamboo.codemap.panda import loggers as L
 from bamboo.codemap.panda.loggers import KIND_STDLIB, MAKERS
 
@@ -131,6 +132,12 @@ class WrapsWalk:
         # callers it read -- the census's population in the stamp
         self.unheld: Mapping[DefKey, Sequence[str]] = unheld or {}
         self.read_callers: set[DefKey] = set()
+        #: the receiver of the ``self.<attr>`` read under way, with the depth its store is read at (M1 step 5a-4): a
+        #: storing method's callers that run on another class's ``self`` are not this receiver's (R627: per branch --
+        #: a forward past a caller that is no self-call clears it; a hop, at another depth, is past it)
+        self._receiver: Optional[tuple[DefKey, int]] = None
+        #: the callers dropped by it, by (receiver class, caller class) -- the step's count
+        self.dropped: Counter = Counter()
 
     def of(self, value: Span, stop: Optional[DefKey] = None) -> Reached:
         """The makers of the logger the expression at *value* holds.  *stop*: a function whose own parameters end the
@@ -252,12 +259,24 @@ class WrapsWalk:
             return reached.stop(NO_CALLER)
         if not callers.complete or self.unheld.get(def_):
             reached.stop(UNRESOLVED)
+        receiver = self._receiver[0] if self._receiver is not None and self._receiver[1] == depth else None
+        kept = 0
         for caller in callers.calls:
             try:
                 handed = self.flow.arguments_at(caller.site.site, def_, caller.via, launched=caller.launched)
             except ViewError:
                 reached.stop(UNRESOLVED)
+                kept += 1
                 continue
+            on_self = receiver is not None and self._on_own_self(caller, def_, handed)
+            if on_self and receiver is not None:
+                held_by = self._class_of(caller)
+                if held_by is not None and held_by not in self.related(receiver):
+                    # the call runs on its caller's self, a held_by object, which no class below the receiver's is:
+                    # not this receiver's (M1 step 5a-4; R606 section 3, R627)
+                    self.dropped[(receiver, held_by)] += 1
+                    continue
+            kept += 1
             arg = handed.get(binding.name)
             if arg is None or arg.expr is None:
                 reached.stop(UNRESOLVED)  # a spread fills it, or nothing says what
@@ -266,10 +285,64 @@ class WrapsWalk:
                 continue  # met again on this walk: a cycle of forwards adds nothing
             forwarded = self._bare_parameter(arg.expr)
             if forwarded is not None:
-                reached.add(self._parameter(forwarded, depth, seen | {arg.expr}, forwards + 1))
+                outer = self._receiver
+                if not on_self:
+                    self._receiver = None  # past a call that is no self-call: another object's chain (R627)
+                try:
+                    reached.add(self._parameter(forwarded, depth, seen | {arg.expr}, forwards + 1))
+                finally:
+                    self._receiver = outer
             else:
                 reached.add(self._value(arg.expr, depth + 1, seen))  # a default is the def's own expression: read it
+        if not kept:
+            reached.stop(NO_CALLER)  # every caller ran on another class's object
         return reached
+
+    def _class_of(self, caller: Caller) -> Optional[DefKey]:
+        def_ = self._def_around(caller.site.site.span)
+        record = self.flow.index.records.get(def_) if def_ is not None else None
+        return record.cls if record is not None else None
+
+    def _on_own_self(self, caller: Caller, def_: DefKey, handed: Mapping[str, Any]) -> bool:
+        """Whether *caller*'s call into *def_* runs on the caller's own ``self`` (M1 step 5a-4, R627 Q1): the caller is
+        an instance method (no staticmethod / classmethod), and the call is ``B.f(self, ...)`` (via class: *def_*'s
+        first parameter handed the bare first parameter of the caller), ``self.f(...)`` or ``super().f(...)`` /
+        ``super(X, self).f(...)`` -- ``self`` read as the parameter itself, not rebound."""
+        held_in = self._def_around(caller.site.site.span)
+        if held_in is None or self._class_of(caller) is None:
+            return False
+        node = self.flow.node_of(held_in)
+        if any(isinstance(one, ast.Name) and one.id in ("staticmethod", "classmethod")
+               for one in getattr(node, "decorator_list", ())):  # fmt: skip
+            return False
+        own = self.flow.params_of(held_in)
+        if not own:
+            return False
+        first = own[0].name
+
+        def is_self(span: Optional[Span]) -> bool:
+            bound = self._bare_parameter(span) if span is not None else None
+            return bound is not None and bound.name == first and self._def_at(bound.stmt) == held_in
+
+        if caller.via == "class":
+            params = self.flow.params_of(def_)
+            arg = handed.get(params[0].name) if params else None
+            return arg is not None and is_self(arg.expr)
+        try:
+            call = self.flow.expr_of(caller.site.site.span)
+        except ViewError:
+            return False
+        func = call.func if isinstance(call, E.Call) else None
+        receiver = func.value if isinstance(func, E.Attribute) else None
+        if isinstance(receiver, E.Name):
+            return is_self(receiver.span)
+        if (isinstance(receiver, E.Call) and isinstance(receiver.func, E.Name) and receiver.func.id == "super"
+                and not receiver.func.bindings
+                and (receiver.func.span is None or self.flow.name_stop(receiver.func.span) is None)):  # the builtin
+            if not receiver.args:
+                return True
+            return len(receiver.args) == 2 and is_self(receiver.args[1].span)
+        return False
 
     def _bare_parameter(self, span: Span) -> Optional[Binding]:
         """The caller's parameter the argument at *span* is, bare -- a name its one reaching binding binds as a
@@ -299,8 +372,13 @@ class WrapsWalk:
         stores = [one for cls in self.related(record.cls) for one in self._stores(cls, x.attr)]
         if not stores:
             return reached.stop(OUTSIDE)  # set where the walk does not see it (setattr, a dict installed as fields)
+        outer = self._receiver
         for store in stores:
-            reached.add(self._value(store, depth + 1, seen))
+            self._receiver = (record.cls, depth + 1)
+            try:
+                reached.add(self._value(store, depth + 1, seen))
+            finally:
+                self._receiver = outer
         return reached
 
     def _stores(self, cls: DefKey, attr: str) -> list[Span]:

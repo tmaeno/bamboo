@@ -819,3 +819,17 @@ def test_a_store_into_an_aliased_builtins_is_counted(tmp_path: Path):
 
     assert U._builtins_stores(ast.parse("import builtins as b\nb.extra = 1\n")) == 1
     assert U._builtins_stores(ast.parse("import os as b\nb.extra = 1\n")) == 0
+
+
+def test_the_unheld_stamp_s_hits_are_written_in_one_order_whatever_the_order_found():
+    """R629: the order the census finds its hits rides on set walks, which differ between two builds of one pin; the
+    stamp writes them sorted (module, line, form, def), so two builds write the same bytes."""
+    from bamboo.codemap.core import keys as K
+
+    a, b = DefKey(Module(FIXTURE, "pkg/a.py"), "f", 0), DefKey(Module(FIXTURE, "pkg/b.py"), "g", 0)
+    hits = [U.Unheld(b, Module(FIXTURE, "pkg/m.py"), 3, "store", "Assign"),
+            U.Unheld(a, Module(FIXTURE, "pkg/m.py"), 3, "store", "Assign"),
+            U.Unheld(a, Module(FIXTURE, "pkg/l.py"), 9, "return", "Return")]  # fmt: skip
+    written = U.hits_json(hits, K.to_json)
+    assert written == U.hits_json(list(reversed(hits)), K.to_json)
+    assert [(one["module"], one["line"]) for one in written] == [("pkg/l.py", 9), ("pkg/m.py", 3), ("pkg/m.py", 3)]
