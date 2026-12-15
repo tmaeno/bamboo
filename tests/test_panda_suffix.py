@@ -343,3 +343,16 @@ def test_an_unread_suffix_maker_leaves_no_one_set(tmp_path: Path):
     (one,) = _records(found, source, 'x.logger.warning("who")')
     assert one.template.suffix == (E.Hole(None),)
 
+
+
+def test_the_suffix_maker_by_a_constant_name_getattr_is_counted_and_by_a_computed_one_is_the_boundary():
+    """R549: ``getattr(lw, "LogWrapper")(...)`` is the maker's call; a false seeMem is the control; a computed name is
+    unseen (computed-names, the boundary)."""
+    found = _census(B.suffix_makers, """\
+        import pandacommon.pandalogger.LogWrapper as lw
+        a = getattr(lw, "LogWrapper")(log, "a", seeMem=True)
+        b = getattr(lw, "LogWrapper")(log, "b", seeMem=False)
+        c = getattr(lw, name)(log, "c", seeMem=True)
+        register(getattr(lw, "LogWrapper"))
+    """)
+    assert sorted(found) == [(2, "seeMem"), (5, "handed on")]

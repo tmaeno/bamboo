@@ -67,7 +67,7 @@ _STREAM_MODULES = {"print_exc": "traceback", "print_exception": "traceback", "pr
                    "enable": "faulthandler", "dump_traceback": "faulthandler", "dump_traceback_later": "faulthandler",
                    "register": "faulthandler"}  # fmt: skip
 #: The calls that open a file, by spelling, and the place of their mode (1: the second positional).
-_OPENS = {"open": 1, "io.open": 1, "gzip.open": 1, "bz2.open": 1, "lzma.open": 1, "codecs.open": 1,
+_OPENS = {"open": 1, "builtins.open": 1, "io.open": 1, "gzip.open": 1, "bz2.open": 1, "lzma.open": 1, "codecs.open": 1,
           "tarfile.open": 1, "os.fdopen": 1, "zipfile.ZipFile": 1}
 #: The calls that write a file named by an argument, by spelling, and that argument's place.
 _PATH_WRITES = {"os.open": 0, "shutil.copy": 1, "shutil.copy2": 1, "shutil.copyfile": 1, "shutil.move": 1,
@@ -84,13 +84,38 @@ _ANY_CLASS = "builtins.object"
 
 
 def _dotted(x: E.Expr) -> Optional[str]:
-    """A callee's spelling as a dotted name, where it is names and attributes only."""
+    """A callee's spelling as a dotted name, where it is names and attributes only -- a constant-name getattr read as
+    the attribute it names (``getattr(sys, "stderr")`` is ``sys.stderr``; R549)."""
     if isinstance(x, E.Name):
         return x.id
     if isinstance(x, E.Attribute):
         head = _dotted(x.value)
         return None if head is None else f"{head}.{x.attr}"
+    named = _getattr_constant(x)
+    if named is not None:
+        assert isinstance(x, E.Call)
+        head = _dotted(x.args[0])
+        return None if head is None else f"{head}.{named}"
     return None
+
+
+def _getattr_constant(x: E.Expr) -> Optional[str]:
+    """The name of ``getattr(X, "c")`` -- a getattr by a str constant --, else None."""
+    if not (isinstance(x, E.Call) and isinstance(x.func, E.Name) and x.func.id == "getattr" and len(x.args) >= 2):
+        return None
+    named = x.args[1]
+    return named.value if isinstance(named, E.Constant) and isinstance(named.value, str) else None
+
+
+def _as_spelled(x: E.Call) -> E.Call:
+    """``getattr(X, "c")(...)`` read as ``X.c(...)``: a constant-name getattr is the spelled attribute wherever a census
+    matches spellings (the auditor's R549) -- a stream's write, a file-write's callee, a Path method, a bound Logger's
+    method by its kind's table."""
+    named = _getattr_constant(x.func)
+    if named is None:
+        return x
+    assert isinstance(x.func, E.Call)
+    return E.Call(E.Attribute(x.func.args[0], named, span=x.func.span), x.args, x.keywords, x.site, x.span)
 
 
 def _keyword(call: E.Call, name: str) -> Optional[E.Expr]:
@@ -150,6 +175,7 @@ class UnreadBuilder:
     # --- one call ---
 
     def _call(self, site: CallSite, x: E.Call, scope: object) -> None:
+        x = _as_spelled(x)
         func = x.func
         own = scope if isinstance(scope, DefKey) else None
         if isinstance(func, E.Attribute) and func.attr in _LEVELS:
@@ -171,6 +197,10 @@ class UnreadBuilder:
             return
         if isinstance(func, E.Name) and func.id == "getattr" and len(x.args) >= 2:
             named = x.args[1]
+            if not isinstance(named, E.Constant) and _dotted(x.args[0]) in _STREAMS:
+                # a stream's method by a name not constant: any may write (the auditor's R550)
+                self._add(site.site, "stream-write", target=x.args[0])
+                return
             if not isinstance(named, E.Constant) or named.value in _LEVELS:
                 for logger in self._tied_value(getattr(x.args[0], "span", None)):
                     self._add(site.site, "level-reference", logger)

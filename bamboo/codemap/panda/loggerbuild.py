@@ -840,7 +840,7 @@ def chosen_name_loads(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[Mod
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            name = _spelled(node.func) or ""  # a loader by a constant-name getattr too (R549)
             if name in CHOSEN_NAME_FORMS:
                 found.append((module, node.lineno, name))
             elif name == "exec" and _names_module(node.args[1:]):
@@ -992,19 +992,34 @@ def suffix_makers(trees: Iterable[tuple[Module, ast.AST]]) -> list[tuple[Module,
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 continue
         for node in ast.walk(tree):
-            if isinstance(node, (ast.Name, ast.Attribute)) and _spells(node, names) \
-                    and isinstance(node.ctx, ast.Load) and id(node) not in placed:  # fmt: skip
+            loaded = isinstance(node, ast.Call) or isinstance(getattr(node, "ctx", None), ast.Load)
+            if isinstance(node, ast.expr) and _spells(node, names) and loaded and id(node) not in placed:
                 found.append((module, node.lineno, "handed on"))
     return found
 
 
 def _spelled(x: ast.AST) -> Optional[str]:
-    return x.attr if isinstance(x, ast.Attribute) else x.id if isinstance(x, ast.Name) else None
+    """A name as written: a Name's id, an Attribute's attr, a constant-name getattr's name -- ``getattr(X, "c")`` reads
+    as ``X.c`` wherever a census matches spellings (the auditor's R549)."""
+    if isinstance(x, ast.Attribute):
+        return x.attr
+    if isinstance(x, ast.Name):
+        return x.id
+    return getattr_name(x)
+
+
+def getattr_name(x: ast.AST) -> Optional[str]:
+    """The name of ``getattr(X, "c")`` -- a getattr by a str constant --, else None."""
+    if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id == "getattr" and len(x.args) >= 2 \
+            and isinstance(x.args[1], ast.Constant) and isinstance(x.args[1].value, str):  # fmt: skip
+        return x.args[1].value
+    return None
 
 
 def _spells(x: ast.AST, names: Collection[str]) -> bool:
-    """Whether *x* is a load of one of *names*, bare or as an attribute (``LogWrapper.LogWrapper``)."""
-    return isinstance(x, (ast.Name, ast.Attribute)) and _spelled(x) in names
+    """Whether *x* is a load of one of *names*: bare, as an attribute (``LogWrapper.LogWrapper``) or by a constant-name
+    getattr (``getattr(lw, "LogWrapper")``)."""
+    return isinstance(x, (ast.Name, ast.Attribute, ast.Call)) and _spelled(x) in names
 
 
 def counts(found: Sequence[L.Logger]) -> dict[str, int]:

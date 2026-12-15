@@ -21,6 +21,10 @@ chosen-name-loads (log_files_of follows a ``__name__`` Logger's file by a name t
 querier's 65c49e28, R544), module-stores joining at step 5 with module-stores-seen: it fails closed per census, not
 only on a missing list.
 
+Every census that matches spellings reads a constant-name getattr as the spelled attribute -- ``getattr(X, "c")`` as
+``X.c``, ``getattr(X, "c")(...)`` as the call ``X.c(...)`` (the auditor's R549): what syntax shows is counted, and only
+what it cannot show is named in the boundary.
+
 A rule this names and step 5 carries (R532 3): the names and the callees read through a module global are complete
 only for the stores the module-stores census sees; step 5 gives the PrintSite and wraps records the premise key
 ``module-stores-seen`` (an 11.1 field), and the tests hold a strict xfail for it.  Readers go through
@@ -75,12 +79,14 @@ VERDICTS = (HOLDS, BROKEN, ASSUMED)
 BOUNDARY_TEXTS: dict[str, str] = {
     "unbound-module-objects": "a module object no import binds (importlib.import_module, a parameter, "
                               "sys.modules.get)",
-    "computed-names": "a name computed at run time (getattr / setattr with a name that is not constant)",
+    "computed-names": "a name computed at run time -- getattr / setattr with a name that is not constant -- on a "
+                      "receiver the census does not already count (a tied Logger's and a stream's are counted)",
     "exec-eval": "code run by exec or eval",
     "outside-the-pin": "code outside the pin's files",
     "test-modules": "test modules, which the corpus leaves out",
     "untyped-receivers": "a receiver mypy does not name as a logger class, read by the writing names alone",
-    "stream-aliases": "a stream reached through an alias (err = sys.stderr)",
+    "stream-aliases": "a stream reached through another name: an alias, a parameter or an attribute holding it "
+                      "(err = sys.stderr; out: TextIO)",
     "stream-rebinding": "a store to sys.stdout / sys.stderr or os.dup2 onto fd 1 / 2 (step 5's stream census)",
     "runtime-writes": "what the runtime writes for corpus code (handleError, warnings; step 5's runtime form)",
 }  # fmt: skip
@@ -90,7 +96,8 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     SUFFIX_MAKERS: ("computed-names", "exec-eval", *_EVERY),
     CHOSEN_NAME_LOADS: ("computed-names", "exec-eval", *_EVERY),
     MODULE_STORES: ("unbound-module-objects", "computed-names", "exec-eval", *_EVERY),
-    UNREAD_WRITERS: ("untyped-receivers", "stream-aliases", "stream-rebinding", "runtime-writes", *_EVERY),
+    UNREAD_WRITERS: ("untyped-receivers", "stream-aliases", "stream-rebinding", "runtime-writes", "computed-names",
+                     "exec-eval", *_EVERY),
 }
 
 

@@ -23,6 +23,7 @@ from tests.codemap_roots import fixture_roots
 PACKAGE = "pkg"
 
 _SOURCE = """\
+import builtins
 import logging
 import os
 import pprint
@@ -127,6 +128,22 @@ def handed(log: logging.Logger, n: int, record):
     Box(_logger)
     some_outside_lib.holder.logger = _logger
     Box.default = _logger
+
+
+def reflected(path: str, name: str, level: str):
+    getattr(sys.stderr, "write")("constant name")
+    getattr(sys.stderr, name)("computed name")
+    getattr(sys.stderr, "fileno")()
+    getattr(sys, "stderr").write("through a constant-name receiver")
+    getattr(builtins, "open")(path, "w")
+    builtins.open(path, "w")
+    getattr(shutil, "copy")(path, "/tmp/z")
+    getattr(os, "write")(2, b"y")
+    getattr(Path(path), "write_text")("y")
+    getattr(_logger, "_log")(10, "m", ())
+    getattr(_logger, level)("by a computed level")
+    getattr(_std, "addFilter")(None)
+    exec("sys.stderr.write('in exec')")
 """
 
 
@@ -281,3 +298,26 @@ def test_the_stdlib_logger_s_table_holds_every_method_of_the_running_python_s_lo
                and getattr(value, "__module__", "logging") == "logging"}  # fmt: skip
     assert methods == set(L.STDLIB_METHODS)
     assert L.WRITER_NAMES == {"_log", "callHandlers", "handle", "sendMsg"}
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ('getattr(sys.stderr, "write")("constant name")', [("stream-write", None, "sys.stderr")]),
+    ('getattr(sys.stderr, name)("computed name")', [("stream-write", None, "sys.stderr")]),  # any method may write
+    ('getattr(sys.stderr, "fileno")()', []),  # the control: a stream method that writes nothing
+    ('getattr(sys, "stderr").write("through a constant-name receiver")',
+     [("stream-write", None, "getattr(sys, 'stderr')")]),
+    ('getattr(builtins, "open")(path, "w")', [("file-write", None, "path")]),
+    ('builtins.open(path, "w")', [("file-write", None, "path")]),
+    ('getattr(shutil, "copy")(path, "/tmp/z")', [("file-write", None, "'/tmp/z'")]),
+    ('getattr(os, "write")(2, b"y")', [("stream-write", None, "2")]),
+    ('getattr(Path(path), "write_text")("y")', [("file-write", None, "Path(path)")]),
+    ('getattr(_logger, "_log")(10, "m", ())', [("method-outside-list", "Logger", None)]),
+    ('getattr(_logger, level)("by a computed level")', [("level-reference", "Logger", None)]),
+    ('getattr(_std, "addFilter")(None)', []),  # the control: the table's no-write method
+    ("exec(\"sys.stderr.write('in exec')\")", []),  # the boundary: exec-eval, named, not seen
+])
+def test_a_constant_name_getattr_reads_as_the_spelled_attribute(found, text, expected):
+    """R549 / R550: ``getattr(X, "c")(...)`` is the call ``X.c(...)`` -- a stream's write, a file-write's callee, a Path
+    method, a bound Logger's method by its kind's table; a stream's method by a computed name is a stream-write; a
+    tied Logger's by a computed name a level-reference (the call form too); exec stays in the boundary."""
+    assert _at(found, text) == expected

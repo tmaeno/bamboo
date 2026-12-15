@@ -492,3 +492,16 @@ def test_a_chosen_name_load_in_the_corpus_or_a_walked_past_file_makes_every_modu
     assert B.loaded_elsewhere(hit, [], corpus, wsgi) == set(corpus)
     assert B.loaded_elsewhere([], hit, corpus, wsgi) == set(corpus)  # a walked-past hit
 
+
+
+def test_a_loader_by_a_constant_name_getattr_is_counted_and_by_a_computed_one_is_the_boundary():
+    """R549: ``getattr(importlib.util, "spec_from_file_location")(...)`` is the loader's call; a computed name is unseen
+    (computed-names, the boundary)."""
+    tree = ast.parse(textwrap.dedent("""\
+        import importlib.util, runpy
+        getattr(importlib.util, "spec_from_file_location")("x", "/p/x.py")
+        getattr(runpy, "run_path")("/p/y.py")
+        getattr(importlib.util, name)("z", "/p/z.py")
+    """))
+    found = B.chosen_name_loads([(MODULE, tree)])
+    assert [(line, form) for _module, line, form in found] == [(2, "spec_from_file_location"), (3, "run_path")]
