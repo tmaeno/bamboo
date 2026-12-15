@@ -128,7 +128,7 @@ def path(tmp_path_factory) -> Path:
     (root / "m.py").write_text(textwrap.dedent(_SOURCE))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: FsPath(root)}), {}))
     index = calls.index
-    sites = view.Sites(Builder(calls, index).build(), index)
+    sites = view.Sites(Builder(calls, index).build(), index, unheld={})
     flow = FlowView(index)
     prints = []
     for _key, record in index.records.items():
