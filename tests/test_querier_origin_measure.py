@@ -153,7 +153,7 @@ def sends():
 
 def _build(root: FsPath) -> tuple[view.Sites, FlowView]:
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
-    return view.Sites(Builder(calls, calls.index).build(), calls.index), FlowView(
+    return view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={}), FlowView(
         calls.index
     )
 
@@ -307,7 +307,7 @@ def _with_send(sites: view.Sites, to: DefKey, send) -> view.Sites:
         else one
         for one in sites.found
     ]
-    return view.Sites(found, sites.index)
+    return view.Sites(found, sites.index, unheld=sites.unheld)
 
 
 def test_a_send_rules_nothing_out_and_its_parameter_end_stops(built):
