@@ -2144,18 +2144,101 @@ def test_statement_records_read_the_cover_where_the_renderings_are_set_bound() -
             return self.answer
 
         def cover_at(self, func, call, module):  # type: ignore[no-untyped-def]
-            return ["covering 1", "covering 2"], False, (rendering_module.COVER,)
+            return [_said("covering 1"), _said("covering 2")], False, (rendering_module.COVER,)
 
-    drawn = Reader((["one", "two"], True, ()))
+    drawn = Reader(([_said("one"), _said("two")], True, ()))
     capped = Reader(([], False, (rendering_module.SET_BOUND,)))
     other = Reader(([], False, ("a runner call with no text argument",)))
     # switch (1): texts_at's texts where they are every one; past set-bound the cover's, never complete; any other
     # incomplete answer as it is, labelled apart -- no cover (R314 3)
-    assert drawn.records_texts(None, None, None) == (["one", "two"], True, "rendered")  # type: ignore[arg-type]
+    assert drawn.records_texts(None, None, None) == (  # type: ignore[arg-type]
+        [_said("one"), _said("two")], True, "rendered"
+    )
     assert capped.records_texts(None, None, None) == (  # type: ignore[arg-type]
-        ["covering 1", "covering 2"], False, "rendered covering"
+        [_said("covering 1"), _said("covering 2")], False, "rendered covering"
     )
     assert other.records_texts(None, None, None) == ([], False, "rendered incomplete")  # type: ignore[arg-type]
+
+
+def _said(text: str):  # type: ignore[no-untyped-def]
+    """A drawn text that is one literal stretch."""
+    from bamboo.codemap.panda import renderedtexts
+
+    return renderedtexts.Built(text, ((0, len(text), "literal", None),), ())
+
+
+def test_statement_records_leave_out_a_text_whose_leading_keyword_is_a_hole() -> None:
+    """R703, R713: a text whose leading keyword is a hole (``{}``: a value the renderings know nothing of --
+    ``statement.sql``, a mapping's item, a loaded JSON's -- alone, with a comment after it, or with its tail) says
+    nothing of the statement: left out, and the answer short of every text.  Kept, it was a statement of no table in a
+    run said complete (``_read_unprocessed_inputs``' three ``{}`` and job_complex_module 4607's ``{} /* ... */`` on
+    each pin)."""
+    from bamboo.codemap.panda import renderedtexts
+
+    class Reader(renderedtexts.TextsReader):
+        def __init__(self, answer: tuple) -> None:  # the readings stubbed: only records_texts' choice is read
+            self.answer = answer
+
+        def texts_at(self, func, call, module):  # type: ignore[no-untyped-def]
+            return self.answer
+
+        def cover_at(self, func, call, module):  # type: ignore[no-untyped-def]
+            return [_said("covering"), blank], False, (rendering_module.COVER,)
+
+    def built(*parts: tuple[str, str]):  # type: ignore[no-untyped-def]
+        pieces, at = [], 0
+        for kind, text in parts:
+            if kind != "mark":  # a repeat mark is in no stretch
+                pieces.append((at, at + len(text), kind, None))
+            at += len(text)
+        return renderedtexts.Built("".join(text for _kind, text in parts), tuple(pieces), ())
+
+    hole = built(("hole", "{}"))
+    blank = built(("hole", "{}"), ("literal", " "))
+    for none in (
+        hole,
+        blank,
+        built(("hole", "{}"), ("literal", " /* DBProxy.get_job_statistics_per_site_label_resource */")),
+        built(("hole", "{}"), ("literal", " WHERE PandaID=:PandaID")),
+        built(("literal", "  /* a tag */ "), ("hole", "{}"), ("literal", " AND x=:x")),
+        built(("literal", "-- a line\n"), ("hole", "{}")),
+    ):
+        assert not renderedtexts.says_text(none), none.reading
+    for some in (
+        built(("literal", "SELECT "), ("hole", "{}")),
+        built(("literal", "/* a tag */ SELECT a FROM "), ("hole", "{}"), ("literal", ".T")),
+        built(("literal", "SET LOCAL statement_timeout TO "), ("hole", "{}")),
+    ):
+        assert renderedtexts.says_text(some), some.reading
+
+    # R714: each mark T.reading writes that can open a text, through the producer itself
+    def read(*parts):  # type: ignore[no-untyped-def]
+        one = T.reading(T.SqlTemplate(parts))
+        return renderedtexts.Built(one.text, tuple((p.start, p.end, p.kind, p.span) for p in one.pieces), one.via)
+
+    select = (T.Literal("SELECT PandaID FROM ", None), T.Hole(None, "table"))
+    for kind, text, says in (
+        # task_standalone_module 1493: a loop's passes, each a SELECT: the pass is the text
+        ("repeat open, a literal pass", read(T.Repeat((select,))), True),
+        ("repeat open, a pass led by a hole", read(T.Repeat(((T.Hole(None, "x"), T.Literal(" AND y=:y", None)),))), False),
+        ("two repeats open", read(T.Repeat(((T.Repeat((select,)),),))), True),
+        ("a repeat of blanks closed, then a literal", read(T.Repeat(((T.Literal(" ", None),),)), *select), True),
+        ("a repeat with no alternatives: any text", read(T.Repeat(()), T.Literal(" AND x=:x", None)), False),
+        ("a joiner after a pass that wrote nothing", read(T.Repeat(((), select), listed=True, joiner=" UNION ALL ")), False),
+        ("a comment, then a repeat", read(T.Literal("/* tag */ ", None), T.Repeat((select,))), True),
+    ):
+        assert text.reading.startswith(("/*", T.REPEAT_OPEN)), (kind, text.reading)
+        assert renderedtexts.says_text(text) is says, (kind, text.reading)
+    alone = Reader(([hole], True, ()))
+    among = Reader(([_said("UPDATE T SET a=1"), hole], True, ()))
+    capped = Reader(([], False, (rendering_module.SET_BOUND,)))
+    assert alone.records_texts(None, None, None) == ([], False, "rendered incomplete")  # type: ignore[arg-type]
+    assert among.records_texts(None, None, None) == (  # type: ignore[arg-type]
+        [_said("UPDATE T SET a=1")], False, "rendered incomplete"
+    )
+    assert capped.records_texts(None, None, None) == (  # type: ignore[arg-type]
+        [_said("covering")], False, "rendered covering"
+    )
 
 
 def test_the_renderings_envs_answer_not_known_for_an_attribute_key() -> None:

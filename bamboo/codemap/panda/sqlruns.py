@@ -703,11 +703,15 @@ def statement_records(
 
 
 def corpus_runs(
-    modules: Iterable[Any], index: Any, executions: Callable[[Any], list[Any]]
+    modules: Iterable[Any], index: Any, executions: Callable[..., list[Any]]
 ) -> Iterator[tuple[ast.AST, ast.Call, Module]]:
     """Every call of the corpus's functions that runs a statement, once each, with its function and module: the calls
-    today's ``sql.executions`` reads (the database's runner names).  A store read as a run of a stored statement
-    (``sqleval.DeferredCall``) is no call of the source, and is not one here."""
+    today's ``sql.executions`` reads (the database's runner names), a store read as a run of a stored statement
+    (``sqleval.DeferredCall``, standing where the store is) among them; then each runner call it skipped whose text
+    is this function's and no reading here has (``Skip.unread``: past the reading's cap, a name or a text it cannot
+    render).  That call is a run the texts reader draws or says is incomplete; before R699 it was no run at all --
+    ``duplicateFilesForReuse_JEDI``'s copy on pin j.  A forwarder's call (its text is its callers') and a call no
+    statement reaches are not runs here."""
     for source in modules:
         module = index.module_at(source.rel_path)
         if not isinstance(module, Module):
@@ -716,9 +720,15 @@ def corpus_runs(
             if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             seen: set[int] = set()
-            for run in executions(func):
+            skipped: list[Any] = []
+            for run in executions(func, skipped):
                 call = run.call
                 if isinstance(call, ast.Call) and id(call) not in seen:
+                    seen.add(id(call))
+                    yield func, call, module
+            for skip in skipped:
+                call = skip.call
+                if skip.unread and isinstance(call, ast.Call) and id(call) not in seen:
                     seen.add(id(call))
                     yield func, call, module
 

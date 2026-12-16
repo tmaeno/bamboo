@@ -7,6 +7,8 @@ import ast
 import json
 import textwrap
 
+import pytest
+
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
 from bamboo.codemap.core.callsites import CallSite, Outcome, Target
 from bamboo.codemap.core.corpus import read_modules, span_of
@@ -987,3 +989,370 @@ def test_the_scope_stop_is_no_seed_and_may_change_the_map():
     reader = _reader(view)
     assert reader.lines(run, statement, ":status") == [3]
     assert reader._map_may_change(run, statement)
+
+
+# --- R699: a runner call the reading cannot read is still a run (corpus_runs), marked, not dropped ---------------
+
+_SPEC_COLUMNS = '''\
+from typing import Any
+
+
+class FileSpec:
+    _attributes = ("taskID", "datasetID", "fileID", "lfn", "status", "PandaID", "attemptNr")
+    _seqAttrMap = {"fileID": "SEQ.nextval"}
+
+    @classmethod
+    def columnNames(cls, useSeq: bool = False, defaultVales: dict[str, Any] | None = None,
+                    skipDefaultAttr: bool = False) -> str:
+        if defaultVales is None:
+            defaultVales = {}
+        ret = ""
+        for attr in cls._attributes:
+            if skipDefaultAttr and (attr in cls._seqAttrMap or attr in defaultVales):
+                continue
+            if ret != "":
+                ret += ","
+            if useSeq and attr in cls._seqAttrMap:
+                ret += f"{cls._seqAttrMap[attr]}"
+                continue
+            if attr in defaultVales:
+                arg = defaultVales[attr]
+                if arg is None:
+                    ret += "NULL"
+                elif isinstance(arg, str):
+                    ret += f"'{arg}'"
+                else:
+                    ret += f"{arg}"
+                continue
+            ret += attr
+        return ret
+'''
+
+_COPIES = '''\
+import json
+from typing import Any
+from pkg.spec import FileSpec
+
+SCHEMA = "S"
+
+
+def joined(cur, random):
+    defaults: dict[str, Any] = {}
+    defaults["status"] = "ready"
+    defaults["PandaID"] = None
+    defaults["attemptNr"] = 0
+    sql = (
+        f"INSERT INTO {SCHEMA}.CONTENTS ({FileSpec.columnNames()}) "
+        f"SELECT {FileSpec.columnNames(useSeq=True, defaultVales=defaults)} FROM ( "
+        f"SELECT {FileSpec.columnNames(defaultVales=defaults, skipDefaultAttr=True)} "
+        f"FROM {SCHEMA}.CONTENTS WHERE taskID=:taskID "
+    )
+    if not random:
+        sql += "ORDER BY fileID) t "
+    else:
+        sql += "ORDER BY DBMS_RANDOM.value) t "
+    cur.execute(sql, {":taskID": 1})
+
+
+def one_of_two(cur, flag):
+    defaults: dict[str, Any] = {}
+    defaults["status"] = "ready"
+    if flag:
+        sql = (
+            f"INSERT INTO {SCHEMA}.CONTENTS ({FileSpec.columnNames()}) "
+            f"SELECT {FileSpec.columnNames(useSeq=True, defaultVales=defaults)} FROM {SCHEMA}.OTHER "
+        )
+    else:
+        sql = "UPDATE S.DATASETS SET nFiles=:n WHERE taskID=:taskID"
+    cur.execute(sql, {":taskID": 1})
+
+
+def renderable(cur):
+    sql = (
+        f"INSERT INTO {SCHEMA}.CONTENTS (taskID,lfn) "
+        f"SELECT taskID,lfn FROM {SCHEMA}.OTHER WHERE taskID=:taskID "
+    )
+    cur.execute(sql, {":taskID": 1})
+
+
+def dead(cur):
+    dry_run = False
+    if dry_run:
+        cur.execute("SELECT 1 FROM dual")
+
+
+def inline(cur):
+    defaults: dict[str, Any] = {}
+    defaults["status"] = "ready"
+    defaults["PandaID"] = None
+    defaults["attemptNr"] = 0
+    cur.execute(
+        f"INSERT INTO {SCHEMA}.CONTENTS ({FileSpec.columnNames()}) "
+        f"SELECT {FileSpec.columnNames(useSeq=True, defaultVales=defaults)} FROM ( "
+        f"SELECT {FileSpec.columnNames(defaultVales=defaults, skipDefaultAttr=True)} "
+        f"FROM {SCHEMA}.CONTENTS WHERE taskID=:taskID) t",
+        {":taskID": 1},
+    )
+
+
+def looped(cur, items):
+    defaults: dict[str, Any] = {}
+    defaults["status"] = "ready"
+    defaults["PandaID"] = None
+    defaults["attemptNr"] = 0
+    sql = "UPDATE S.DATASETS SET nFiles=:n WHERE taskID=:taskID"
+    for item in items:
+        cur.execute(sql, {":taskID": item})
+        sql = (
+            f"INSERT INTO {SCHEMA}.CONTENTS ({FileSpec.columnNames()}) "
+            f"SELECT {FileSpec.columnNames(useSeq=True, defaultVales=defaults)} FROM ( "
+            f"SELECT {FileSpec.columnNames(defaultVales=defaults, skipDefaultAttr=True)} "
+            f"FROM {SCHEMA}.CONTENTS WHERE taskID=:taskID) t"
+        )
+
+
+def part5(flag):
+    if flag == 0:
+        return "c0"
+    if flag == 1:
+        return "c1"
+    if flag == 2:
+        return "c2"
+    if flag == 3:
+        return "c3"
+    if flag == 4:
+        return "c4"
+    return "cz"
+
+
+def part8(flag):
+    if flag == 0:
+        return "c0"
+    if flag == 1:
+        return "c1"
+    if flag == 2:
+        return "c2"
+    if flag == 3:
+        return "c3"
+    if flag == 4:
+        return "c4"
+    if flag == 5:
+        return "c5"
+    if flag == 6:
+        return "c6"
+    if flag == 7:
+        return "c7"
+    return "cz"
+
+
+def cheap_every(cur, x, y, z):
+    sql = f"INSERT INTO S.T (a,b,c) SELECT {part5(x)},{part5(y)},{part5(z)} FROM S.U"
+    cur.execute(sql)
+
+
+def cheap_cover(cur, x, y, z):
+    sql = f"INSERT INTO S.T (a,b,c) SELECT {part8(x)},{part8(y)},{part8(z)} FROM S.U"
+    cur.execute(sql)
+
+
+def answer(cur, statement):
+    cur.execute(statement.sql, {})
+
+
+def bulk(cur, extracted_sqls):
+    for target_key in extracted_sqls:
+        sql = extracted_sqls[target_key]["sql"]
+        cur.executemany(sql, extracted_sqls[target_key]["vars"])
+
+
+def queued(cur, tmp_data):
+    comment = " /* queued */"
+    sql, var_map = json.loads(tmp_data)
+    cur.execute(sql + comment, var_map)
+
+
+class WrappedCursor:
+    def execute(self, sql, varDict=None):
+        return self.cur.execute(sql, varDict)
+'''
+
+
+def _copies(tmp_path):
+    from types import SimpleNamespace
+
+    from bamboo.codemap.core import calls as calls_mod
+    from tests.codemap_roots import fixture_roots
+
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "spec.py").write_text(_SPEC_COLUMNS)
+    (root / "copies.py").write_text(_COPIES)
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
+    modules = [SimpleNamespace(rel_path=module.path, tree=tree) for module, tree in calls.index.trees.items()]
+    return calls, modules
+
+
+def _run_lines(calls, modules) -> dict[str, list[int]]:
+    from bamboo.codemap.panda import sql
+    from bamboo.codemap.panda.sqlruns import corpus_runs
+
+    found: dict[str, list[int]] = {}
+    with sql.across_calls(calls):
+        for func, call, _module in corpus_runs(modules, calls.index, sql.executions):
+            found.setdefault(func.name, []).append(call.lineno)
+    return found
+
+
+def test_a_call_whose_reading_overflows_is_still_a_run_and_says_why(tmp_path):
+    """R699 (ii) + (i): read across calls, the one-JoinedStr copy (three columnNames parts) overflows the reading's
+    product cap.  The call's Skip says so (SKIP_OVERFLOW, not "no statement reaches"), and corpus_runs still yields
+    it, so the statement records have a run there (the texts reader reads it, or marks it incomplete) -- before the
+    fix it was dropped with no run and no mark (j's duplicateFilesForReuse_JEDI copy)."""
+    from bamboo.codemap.panda import sql
+
+    calls, modules = _copies(tmp_path)
+    tree = next(module.tree for module in modules if module.rel_path.endswith("copies.py"))
+    joined = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "joined")
+    skipped: list = []
+    with sql.across_calls(calls):
+        assert sql.executions(joined, skipped) == []
+    assert [(one.reason, one.detail.startswith("sql:")) for one in skipped] == [(sql.SKIP_OVERFLOW, True)]
+    lines = _run_lines(calls, modules)
+    assert lines.get("joined") == [joined.body[-1].lineno]
+
+
+def test_a_text_written_into_the_call_that_overflows_says_so_and_is_a_run(tmp_path):
+    """Written into the call, the text overflows at the call itself, the line reached: it read as "does not render"
+    (SKIP_UNRENDERED) and was no run; now the Skip says the cap, and the call is a run."""
+    from bamboo.codemap.panda import sql
+
+    calls, modules = _copies(tmp_path)
+    tree = next(module.tree for module in modules if module.rel_path.endswith("copies.py"))
+    inline = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "inline")
+    skipped: list = []
+    with sql.across_calls(calls):
+        assert sql.executions(inline, skipped) == []
+    assert [one.reason for one in skipped] == [sql.SKIP_OVERFLOW]
+    assert _run_lines(calls, modules).get("inline") == [inline.body[-1].lineno]
+
+
+def test_a_text_drawn_before_the_cap_says_the_call_may_run_others(tmp_path):
+    """R703 3: in a loop, the first pass runs the plain UPDATE and a later one rebinds the name to the copy's text,
+    past the cap.  The UPDATE is drawn -- before, as every text the call runs, with no stop -- and now carries
+    DRAWN_PAST_CAP, which the stops list and a read site's ``unresolved`` (gates: partial) read."""
+    from bamboo.codemap.panda import sql
+
+    calls, modules = _copies(tmp_path)
+    tree = next(module.tree for module in modules if module.rel_path.endswith("copies.py"))
+    looped = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "looped")
+    skipped: list = []
+    with sql.across_calls(calls):
+        runs = sql.executions(looped, skipped)
+    assert skipped == []
+    assert [run.sql.split()[0] for run in runs] == ["UPDATE"]
+    assert [(stop.source, stop.reason) for stop in runs[0].unresolved] == [("sql", sql.DRAWN_PAST_CAP)]
+
+
+def _records_of(tmp_path, name: str) -> tuple[list, list]:
+    """The statement records of *name*'s calls as the build makes them: corpus_runs, then statement_records over the
+    texts reader (renderedtexts.TextsReader on the fixture's call sites), read across calls."""
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.callsites import Builder
+    from bamboo.codemap.panda import renderedtexts, sql
+    from bamboo.codemap.panda.sqlruns import corpus_runs, statement_records
+
+    calls, modules = _copies(tmp_path)
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
+    flow = FlowView(calls.index)
+    reader = renderedtexts.TextsReader(flow, sites)
+    tree = next(module.tree for module in modules if module.rel_path.endswith("copies.py"))
+    func = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name)
+    skipped: list = []
+    with sql.across_calls(calls):
+        sql.executions(func, skipped)
+        picked = [one for one in corpus_runs(modules, calls.index, sql.executions) if one[0] is func]
+        _statements, records, _counts = statement_records(flow, iter(picked), reader.records_texts, lambda col: None)
+    return skipped, records
+
+
+def test_an_overflowed_call_the_texts_reader_reads_whole_is_a_complete_run(tmp_path):
+    """R703 1: what statement_records makes of a call skipped past the cap is the texts reader's answer.  Three parts
+    of six texts each: past sqleval's cap (a Skip, SKIP_OVERFLOW), within the renderings' (EVERY_CAP): every text,
+    complete -- no "incomplete" label where the reader has them all.  Before the fix: no record."""
+    from bamboo.codemap.panda import sql
+
+    skipped, records = _records_of(tmp_path, "cheap_every")
+    assert [one.reason for one in skipped] == [sql.SKIP_OVERFLOW]
+    assert [(run.complete, run.source, len(run.statements)) for run in records] == [(True, "rendered", 216)]
+
+
+def test_an_overflowed_call_past_set_bound_is_a_covering_run(tmp_path):
+    """R703 1: nine texts a part is past the renderings' cap too: the cover's texts, never complete -- the copy's
+    outcome (its own fixture reads "rendered covering", 32-33 texts, in 78-200 s: measured, too slow for the suite;
+    pin s's copy at task_utils_module 1716 reads the same, 33).  Before the fix: no record."""
+    from bamboo.codemap.panda import sql
+
+    skipped, records = _records_of(tmp_path, "cheap_cover")
+    assert [one.reason for one in skipped] == [sql.SKIP_OVERFLOW]
+    assert [(run.complete, run.source, len(run.statements)) for run in records] == [(False, "rendered covering", 9)]
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    [
+        ("answer", "SKIP_UNRENDERED"),  # db_read_handlers.answer 289: the queued statement's object
+        ("bulk", "SKIP_UNREAD_NAME"),  # bulk_insert_new_jobs 3732 / j 3739: a mapping's item
+        ("queued", "SKIP_UNREAD_NAME"),  # async_update_datasets 3483 / j 3329: a loaded JSON's
+    ],
+)
+def test_a_call_running_a_text_held_in_data_is_an_incomplete_run_with_no_statement(tmp_path, name, reason):
+    """R703: the texts reader draws such a text as holes only (``{}``); statement_records keeps the run, short of every
+    text, with no statement -- not a statement of no table in a run said complete."""
+    from bamboo.codemap.panda import sql
+
+    skipped, records = _records_of(tmp_path, name)
+    assert [one.reason for one in skipped] == [getattr(sql, reason)]
+    assert [(run.complete, run.source, len(run.statements)) for run in records] == [(False, "rendered incomplete", 0)]
+
+
+def test_a_call_lost_with_its_other_text_is_still_a_run(tmp_path):
+    """The overflow takes the call's whole reading, the plain UPDATE of the other branch too: the call is a run."""
+    calls, modules = _copies(tmp_path)
+    tree = next(module.tree for module in modules if module.rel_path.endswith("copies.py"))
+    one_of_two = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "one_of_two")
+    assert _run_lines(calls, modules).get("one_of_two") == [one_of_two.body[-1].lineno]
+
+
+def test_a_readable_call_and_a_dead_one_are_as_before(tmp_path):
+    """Controls: a JoinedStr whose parts are all readable is one run, read as before; a call under `if dry_run` with
+    dry_run False is reached by no statement (SKIP_UNREACHED) and is no run -- not a call the reading could not read."""
+    calls, modules = _copies(tmp_path)
+    lines = _run_lines(calls, modules)
+    assert len(lines.get("renderable", [])) == 1
+    assert "dead" not in lines
+
+
+def test_a_forwarder_is_no_run_here_as_before(tmp_path):
+    """A runner handing on its callers' statement (SKIP_CALLERS) runs no text of its own: corpus_runs yields nothing
+    there, before the fix and after."""
+    from bamboo.codemap.panda import sql
+
+    calls, modules = _copies(tmp_path)
+    tree = next(module.tree for module in modules if module.rel_path.endswith("copies.py"))
+    execute = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "execute")
+    skipped: list = []
+    with sql.across_calls(calls):
+        assert sql.executions(execute, skipped) == []
+    assert [(one.reason, one.detail) for one in skipped] == [(sql.SKIP_CALLERS, "sql")]
+    assert "execute" not in _run_lines(calls, modules)
+
+
+def test_unread_reasons_are_the_ones_whose_text_no_reading_has():
+    """The reasons corpus_runs turns into runs: the text runs here and no reading has it.  A forwarder's (the text is
+    its callers') and a statement handed in are read where the callers run them; an unreached call runs nothing."""
+    from bamboo.codemap.panda import sql
+
+    assert sql.SKIP_UNREAD == frozenset({sql.SKIP_OVERFLOW, sql.SKIP_UNREAD_NAME, sql.SKIP_UNRENDERED, sql.SKIP_UNBOUND})
+    assert not {sql.SKIP_CALLERS, sql.SKIP_HANDED_IN, sql.SKIP_UNREACHED} & sql.SKIP_UNREAD
+    assert sql.SKIP_OVERFLOW in sql.SKIP_REASONS

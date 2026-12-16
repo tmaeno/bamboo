@@ -59,6 +59,31 @@ class Built(NamedTuple):
     holes: tuple[str, ...] = ()
 
 
+#: What may come before a statement's leading keyword: blanks and comments.
+_LEADING = re.compile(r"(?:\s+|/\*.*?\*/|--[^\n]*(?:\n|$))*", re.S)
+
+
+def says_text(built: Built) -> bool:
+    """Whether *built*'s leading keyword is literal text: past blanks, comments and the repeat marks T.reading writes
+    (in no stretch), its first character is in a literal stretch.  The reading holds literal stretches, holes
+    (``{}``), and three marks (R714): REPEAT_OPEN and REPEAT_CLOSE around a repeated part, stepped over -- the pass is
+    the text (``for tableName in tables: sqlP += f"SELECT ..."``, task_standalone_module 1493); a repeat with no
+    alternatives (OPEN then CLOSE: any text), read as a hole; a listed repeat's joiner, between passes, at the start
+    only after a pass that wrote nothing, and then in no stretch: not literal.  A hole there -- holes only, a hole
+    and a comment (``{} /* DBProxy.... */``, job_complex_module 4607), a hole and its tail -- says nothing of which
+    statement the call runs (:meth:`TextsReader.records_texts`; R703, R713, R714)."""
+    text, at = built.reading, 0
+    while True:
+        leading = _LEADING.match(text, at)
+        at = leading.end() if leading is not None else at
+        if text.startswith(T.REPEAT_OPEN + T.REPEAT_CLOSE, at):
+            return False
+        if text[at : at + 1] in (T.REPEAT_OPEN, T.REPEAT_CLOSE) and at < len(text):
+            at += 1
+            continue
+        return any(kind == "literal" and start <= at < end for start, end, kind, _span in built.pieces)
+
+
 class TextsReader:
     """The texts each runner call of the corpus runs, read by core's renderings over one FlowView and the CallSite
     records."""
@@ -111,14 +136,22 @@ class TextsReader:
         are every one, and the source written for them -- texts_at's, "rendered", where they are every one; where
         texts_at answers set-bound, cover_at's covering texts, never complete, "rendered covering" (the stand-in's
         "stand-in covering" past EVERY_CAP before the switch); any other answer short of every text (no text
-        argument, several) as it is, "rendered incomplete": no cover (R314 3)."""
+        argument, several) as it is, "rendered incomplete": no cover (R314 3).
+
+        A text whose leading keyword is a hole says nothing of the statement -- the call runs a value the renderings
+        know nothing of: ``statement.sql``, a mapping's item, a loaded JSON's (:func:`says_text`; R703, R713): it is
+        left out, and the answer is short of every text.  Kept, it was a statement of no table and nothing
+        unresolved, in a run said complete (``_read_unprocessed_inputs``' three ``{}`` and
+        ``get_job_statistics_per_site_label_resource``'s ``{} /* ... */`` on each pin; the calls R699 reads as
+        runs)."""
         built, complete, why = self.texts_at(func, call, module)
-        if complete:
+        said = [one for one in built if says_text(one)]
+        if complete and len(said) == len(built):
             return built, True, "rendered"
         if SET_BOUND in why:
             covering, _complete, _why = self.cover_at(func, call, module)
-            return covering, False, "rendered covering"
-        return built, False, "rendered incomplete"
+            return [one for one in covering if says_text(one)], False, "rendered covering"
+        return said, False, "rendered incomplete"
 
     def cover_at(self, func: ast.AST, call: ast.Call, module: Module) -> tuple[list[Built], bool, tuple[str, ...]]:
         """The covering texts of *call* past set-bound (b1c; switch (1) asks for them after texts_at answers

@@ -165,6 +165,11 @@ CONDITION_IS_A_HOLE = "the WHERE takes whole conditions through an interpolation
 #: are not all its tables (:attr:`ReadingStop.reads_known`).
 FROM_IS_A_HOLE = "the FROM takes its tables through an interpolation"
 
+#: The reading of the call passed its cap on combinations (``sqleval.MAX_VALUES``) after it drew these texts -- a
+#: call in a loop whose name a later pass rebinds to a text past the cap: the texts drawn may be some of those the
+#: call runs (R703).  Where nothing was drawn, the call is a Skip instead (:data:`SKIP_OVERFLOW`).
+DRAWN_PAST_CAP = "the reading passed its cap after drawing this text: the call may run others"
+
 #: Where the binds go, as opposed to where the schema does.  ``{}.JEDI_Tasks``
 #: is a hole too and is not a gap: the reading blanks the schema on purpose.
 _HOLE = re.compile(r"\{\d*\}")
@@ -2400,6 +2405,14 @@ class Skip(NamedTuple):
     line: int
     reason: str
     detail: str
+    #: The runner call skipped: :func:`sqlruns.corpus_runs` reads one skipped for a reason of
+    #: :data:`SKIP_UNREAD` as a run (R699).
+    call: Optional[ast.Call] = None
+
+    @property
+    def unread(self) -> bool:
+        """Whether the call runs a text of this function that no reading here has (:data:`SKIP_UNREAD`)."""
+        return self.reason in SKIP_UNREAD
 
 
 #: The ways an execution is seen and not read.  Spelled for a reader of the
@@ -2412,13 +2425,24 @@ SKIP_UNBOUND = "the statement is a name this function does not bind"
 SKIP_UNREAD_NAME = "the statement is a name bound here to text this build cannot render"
 SKIP_UNRENDERED = "the statement written into the call does not render"
 SKIP_UNREACHED = "no statement this function builds reaches this call"
+#: The reading's cap on combinations (``sqleval.MAX_VALUES``) passed on the way to the call: a fact of this build, not
+#: of the code -- before R699 it read as :data:`SKIP_UNREACHED`, and ``duplicateFilesForReuse_JEDI``'s copy, one text
+#: of three ``columnNames`` parts, as a call nothing reaches.
+SKIP_OVERFLOW = "the texts reaching this call are more combinations than the reading holds"
 SKIP_REASONS = (
     SKIP_HANDED_IN,
     SKIP_UNBOUND,
     SKIP_UNREAD_NAME,
     SKIP_UNRENDERED,
     SKIP_UNREACHED,
+    SKIP_OVERFLOW,
 )
+#: The skips whose call runs a text of this function that no reading here has: :func:`sqlruns.corpus_runs` reads each
+#: as a run (R699), so the statement records hold it -- the texts reader draws it or says it is incomplete -- where
+#: before there was no run and no mark.  Not a forwarder's (:data:`SKIP_CALLERS`) nor a statement handed in: their
+#: text is the callers', read where they run it; nor a call no statement reaches (:data:`SKIP_UNREACHED`), which runs
+#: nothing -- on pins s and j one each, under ``dry_run = False``.
+SKIP_UNREAD = frozenset({SKIP_OVERFLOW, SKIP_UNBOUND, SKIP_UNREAD_NAME, SKIP_UNRENDERED})
 #: A runner handing on the statement its function was handed: not read here, and no gap -- the text is the
 #: callers', read where they run it.  Said all the same, so a reader of this function knows a statement runs
 #: here whose rows it does not see: ``queryTasksToBePending_JEDI`` updates the tasks the ``SELECT`` it is handed
@@ -2451,7 +2475,7 @@ def _skip_without_text(
     """
     if isinstance(head, ast.Name):
         if _is_parameter(func, head.id):
-            return Skip(call.lineno, SKIP_CALLERS if func.name in runners() else SKIP_HANDED_IN, head.id)
+            return Skip(call.lineno, SKIP_CALLERS if func.name in runners() else SKIP_HANDED_IN, head.id, call)
         # ``sql = sql1_0 % (JobSpec.columnNames(), table) + sql1_1`` binds the
         # name to something no rendering here follows -- a different fact from
         # a name that came from nowhere in this function, and a different
@@ -2460,8 +2484,8 @@ def _skip_without_text(
             isinstance(node, ast.Name) and node.id == head.id and isinstance(node.ctx, ast.Store)
             for node in walk(func)
         )
-        return Skip(call.lineno, SKIP_UNREAD_NAME if bound else SKIP_UNBOUND, head.id)
-    return Skip(call.lineno, SKIP_UNRENDERED, _clipped(_unparsed(head)))
+        return Skip(call.lineno, SKIP_UNREAD_NAME if bound else SKIP_UNBOUND, head.id, call)
+    return Skip(call.lineno, SKIP_UNRENDERED, _clipped(_unparsed(head)), call)
 
 
 def _is_parameter(func: ast.AST, name: str) -> bool:
@@ -4404,10 +4428,16 @@ def _executions_read(
         operands = _concatenated(statement)
         held = operands[0].id if isinstance(operands[0], ast.Name) else ""
         line = node.lineno
-        if line not in reading.reached:
-            skips.append(Skip(line, SKIP_UNREACHED, held or _clipped(_unparsed(operands[0]))))
+        # A call nothing is drawn at whose reading passed the cap says so, reached or not: the cap is this build's,
+        # and the text may be any (R699).  Reached, it stopped at the call's own text.  A text that is the callers'
+        # is theirs all the same: a fact of the code, before one of this build.
+        overflow = reading.overflow_at.get(line)
+        if line not in reading.reached and not overflow:
+            skips.append(Skip(line, SKIP_UNREACHED, held or _clipped(_unparsed(operands[0])), node))
             continue
-        if held:
+        if line not in reading.reached:
+            drawn = []
+        elif held:
             drawn = reading.heads(line, held)
         else:
             drawn = [(one, []) for one in reading.cover(line)[0]]
@@ -4418,6 +4448,8 @@ def _executions_read(
         ]
         if not drawn:
             skip = _skip_without_text(func, node, operands[0])
+            if overflow and (skip is None or skip.reason not in (SKIP_CALLERS, SKIP_HANDED_IN)):
+                skip = Skip(line, SKIP_OVERFLOW, f"{held or _clipped(_unparsed(operands[0]))}: {overflow}", node)
             if skip is not None:
                 skips.append(skip)
             continue
@@ -4431,6 +4463,8 @@ def _executions_read(
             # What a stop names is what the code wrote: a repeated part as its passes.
             unmarked = sqltext.unmarked(read_as)
             unresolved = _fragment_stops(one, func) + _hole_stops(unmarked, line) + _from_stops(unmarked, line)
+            if overflow:
+                unresolved += (Stop(line, held or _clipped(_unparsed(operands[0])), DRAWN_PAST_CAP),)
             found.append(
                 Execution(
                     sql=run.text,
