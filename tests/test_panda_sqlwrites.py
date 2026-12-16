@@ -317,7 +317,7 @@ class Proxy:
         if ":status" in varMap:
             tmp_log.debug(varMap.get(":status"))
         self.cur.execute(SQL, varMap)
-        tmp_log.debug(varMap)
+        tmp_log.debug(str(varMap))
         varMap = {}
         varMap[":other"] = x
         self.helper(varMap)
@@ -418,12 +418,29 @@ class Proxy:
             self.cur.execute(SQL, varMap)
             varMap[":other"] = item
 
+    def logged(self):
+        varMap = {}
+        varMap[":status"] = "done"
+        tmp_log.debug(varMap)
+        self.cur.execute(SQL, varMap)
+
+    def named_like_a_runner(self):
+        varMap = {}
+        varMap[":status"] = "done"
+        self.cur.execute(SQL, varMap)
+        Helper().execute(SQL, varMap)
+
     def looped_fresh(self, items):
         for item in items:
             varMap = {}
             varMap[":status"] = "done"
             self.cur.execute(SQL, varMap)
             varMap[":status"] = item
+
+
+class Helper:
+    def execute(self, sql, d):
+        d[":status"] = "other"
 """
 
 
@@ -469,6 +486,8 @@ def test_a_dict_let_out_nowhere_keeps_closed_and_any_other_use_opens(binds) -> N
         "joined_get": None,  # the branch's helper has the branch's dict; the read after the join is judged: get
         "joined_helper": "handed to helper",  # reached by the run's binding and the branch's: judged, not skipped
         "looped": None, "looped_other": None, "looped_fresh": None,  # the run's dict let out nowhere
+        "logged": "handed to debug",  # a logger is no reader since R779
+        "named_like_a_runner": None,  # Helper.execute fills the dict, but a callee is read by its name (the limit)
     }
     # a store of the bind's key (case ignored) after the run in a loop holding the run, not the binding (R776 2)
     carried = {name: S._let_out_at(flow, runs[name][1], runs[name][0], ":status")

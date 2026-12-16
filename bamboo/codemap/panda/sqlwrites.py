@@ -326,10 +326,12 @@ def _literal(text: str) -> Optional[E.Constant]:
 
 # --- the bind stand-in's closure rule (M2 step 3b, R773 / R775) ---
 
-#: The calls that read a dict handed them as an argument and do not change it: the DB runners, the logger methods, a few
-#: builtins.  The bind stand-in's closure rule allows the dict only there among calls.
-DICT_READERS = frozenset({"execute", "executemany", "executemanySQL", "debug", "info", "warning", "error", "exception",
-                          "critical", "str", "repr", "len", "print", "sorted", "dumps", "format"})  # fmt: skip
+#: The calls that read a dict handed them as an argument and do not change it: the DB runners and str / repr / len
+#: (R778 / R779: the names the closed lists' dicts reach on the pins).  Matched by the callee's name, not its resolved
+#: definition: the premise "a callee named execute / executemany / executemanySQL only reads the dict it is handed"
+#: (the DB runner's contract) -- a writer of that name would leave a list closed (the stated limit).  The bind
+#: stand-in's closure rule allows the dict only there among calls.
+DICT_READERS = frozenset({"execute", "executemany", "executemanySQL", "str", "repr", "len"})
 #: The methods of a dict that do not change it.
 DICT_READ_METHODS = frozenset({"get", "keys", "items", "values", "copy", "__contains__"})
 _NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp,
@@ -350,7 +352,7 @@ def dict_let_out(func: ast.AST, call: ast.Call,
     The dict is the one binding reaching the run (*reaching*: a name's reaching bindings, FlowView's; *binder*: a
     binding's statement), which binds it from a dict display or ``dict()`` (``varMap: dict = {}`` too).  Each read of
     the name that binding reaches is allowed only as: a subscript store under a constant key; a subscript load;
-    ``in`` / ``not in``; an argument of a call in DICT_READERS (the run itself among them); a method in
+    ``in`` / ``not in``; an argument of a call in DICT_READERS (the run itself among them; by name); a method in
     DICT_READ_METHODS.  A read another binding reaches is another dict's (PanDA binds ``varMap`` afresh for each
     statement).  Any use of the name in a nested scope (a closure, a lambda, a comprehension, a class) opens.  Without
     *reaching*, every binding of the name in *func* must be that one."""
