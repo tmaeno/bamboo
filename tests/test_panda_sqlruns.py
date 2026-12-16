@@ -1288,9 +1288,9 @@ def test_an_overflowed_call_the_texts_reader_reads_whole_is_a_complete_run(tmp_p
 
 
 def test_an_overflowed_call_past_set_bound_is_a_covering_run(tmp_path):
-    """R703 1: nine texts a part is past the renderings' cap too: the cover's texts, never complete -- the copy's
-    outcome (its own fixture reads "rendered covering", 32-33 texts, in 78-200 s: measured, too slow for the suite;
-    pin s's copy at task_utils_module 1716 reads the same, 33).  Before the fix: no record."""
+    """R703 1: nine texts a part is past the renderings' cap too: the cover's texts, never complete.  Before the fix:
+    no record.  (The copy took this road until M2 step 1: the column-method census now answers its columnNames parts,
+    see test_the_copy_reads_whole_once_the_census_answers_its_column_lists.)"""
     from bamboo.codemap.panda import sql
 
     skipped, records = _records_of(tmp_path, "cheap_cover")
@@ -1314,6 +1314,22 @@ def test_a_call_running_a_text_held_in_data_is_an_incomplete_run_with_no_stateme
     skipped, records = _records_of(tmp_path, name)
     assert [one.reason for one in skipped] == [getattr(sql, reason)]
     assert [(run.complete, run.source, len(run.statements)) for run in records] == [(False, "rendered incomplete", 0)]
+
+
+def test_the_copy_reads_whole_once_the_census_answers_its_column_lists(tmp_path):
+    """M2 step 1 (step 0 folded in): the fixture's columnNames body is JediFileSpec's, which the census knows, so its
+    three parts come from the class's constants rather than a walk of the body: the copy is every text (its `if
+    random` gives two), at once.  Before: past set-bound, a cover of 33 texts in 78-200 s (225-250 s a build on the
+    pins).  The INSERT's columns are the class's; the SELECT's places are holes, defaultVales being a name."""
+    import time
+
+    from bamboo.codemap.panda import sql
+
+    start = time.monotonic()
+    skipped, records = _records_of(tmp_path, "joined")
+    assert time.monotonic() - start < 30
+    assert [one.reason for one in skipped] == [sql.SKIP_OVERFLOW]
+    assert [(run.complete, run.source, len(run.statements)) for run in records] == [(True, "rendered", 2)]
 
 
 def test_a_call_lost_with_its_other_text_is_still_a_run(tmp_path):

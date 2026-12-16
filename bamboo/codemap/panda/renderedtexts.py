@@ -43,7 +43,7 @@ from bamboo.codemap.core.keys import (
     Span,
     StmtKey,
 )
-from bamboo.codemap.panda import sql, sqleval
+from bamboo.codemap.panda import columnmethods, sql, sqleval
 
 #: What a tracing tag may hold besides holes: comments and blanks (today's sqleval._SQL_COMMENT).
 _SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
@@ -84,6 +84,16 @@ def says_text(built: Built) -> bool:
         return any(kind == "literal" and start <= at < end for start, end, kind, _span in built.pieces)
 
 
+def _classes_by_name(trees: dict) -> dict[str, DefKey]:
+    """The corpus's module-level classes by name, one DefKey a name; a name two classes share is left out."""
+    found: dict[str, list[DefKey]] = {}
+    for module, tree in trees.items():
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                found.setdefault(node.name, []).append(DefKey(module, node.name))
+    return {name: keys[0] for name, keys in found.items() if len(keys) == 1}
+
+
 class TextsReader:
     """The texts each runner call of the corpus runs, read by core's renderings over one FlowView and the CallSite
     records."""
@@ -106,6 +116,19 @@ class TextsReader:
                     held = self._targets.setdefault(site.site, [])
                     if (target.def_, target.via) not in held:  # one def placed for several classes: one target
                         held.append((target.def_, target.via))
+        #: Each call site's targets with the classes each runs as (the CallSite records'), for the column methods.
+        self._runs_as: dict[SiteKey, list[tuple[DefKey, tuple[DefKey, ...]]]] = {}
+        for site in sites.found:
+            for outcome in site.outcomes:
+                for target in outcome.targets:
+                    pairs = self._runs_as.setdefault(site.site, [])
+                    if (target.def_, tuple(target.runs_as)) not in pairs:
+                        pairs.append((target.def_, tuple(target.runs_as)))
+        #: The spec classes' column methods, answered by the census (columnmethods; M2 step 1, spec v0.45).
+        self.columns = columnmethods.ColumnMethods(
+            view.node_of, view.index.trees.get, _classes_by_name(view.index.trees), self._column_targets,
+            trees=view.index.trees, types=types,
+        )
 
     def texts_at(self, func: ast.AST, call: ast.Call, module: Module) -> tuple[list[Built], bool, tuple[str, ...]]:
         """The texts *call* (in *func*) runs, whether they are every one, and why not."""
@@ -117,7 +140,7 @@ class TextsReader:
         run = self.view.function_of(stmt)
         lists = sql.in_lists(func)
         joins = {id(one.join): one for one in sql.all_in_lists(func) if one.join is not None}
-        hooks = Hooks(run, self._callees, self._known_call(joins), self._known_name(lists), self._known_unpacked(lists),
+        hooks = Hooks(run, self._callees, self._known_calls(joins), self._known_name(lists), self._known_unpacked(lists),
                       self._name_types)  # fmt: skip
         kept = self._untagged(text, module, hooks)
         if isinstance(kept, list):  # an f-string's head, less its tag: each part read, then run together
@@ -167,7 +190,7 @@ class TextsReader:
         run = self.view.function_of(stmt)
         lists = sql.in_lists(func)
         joins = {id(one.join): one for one in sql.all_in_lists(func) if one.join is not None}
-        hooks = Hooks(run, self._callees, self._known_call(joins), self._known_name(lists), self._known_unpacked(lists),
+        hooks = Hooks(run, self._callees, self._known_calls(joins), self._known_name(lists), self._known_unpacked(lists),
                       self._name_types)  # fmt: skip
         kept = self._untagged(text, module, hooks)
         if isinstance(kept, list):
@@ -244,6 +267,18 @@ class TextsReader:
 
     def _callees(self, site: SiteKey) -> list[tuple[DefKey, str]]:
         return self._targets.get(site, [])
+
+    def _column_targets(self, site: SiteKey) -> list[tuple[DefKey, tuple[DefKey, ...]]]:
+        return self._runs_as.get(site, [])
+
+    def _known_calls(self, joins: dict):
+        """A call the panda layer reads itself: the IN-list helper's join, then a spec class's column method."""
+        listed = self._known_call(joins)
+
+        def known(node: E.Call) -> Optional[T.SqlTemplate]:
+            return listed(node) or self.columns.known_call(node)
+
+        return known
 
     def _at(self, node: ast.AST) -> StmtKey:
         """The statement holding *node*, in *node*'s own module (an imported list's site is another module's)."""

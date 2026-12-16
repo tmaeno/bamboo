@@ -1,0 +1,587 @@
+"""The spec classes' column methods, read by a census (spec v0.45, 11.1, the column-method rule; the map's M2 design
+3.1).
+
+A class with columns keeps its data as class constants -- ``_attributes`` (or ``attributes``, or the SpecBase family's
+``attributes = tuple([attr.attribute for attr in attributes_with_types])``), ``_seqAttrMap`` -- and builds its SQL
+text in a few methods: ``columnNames``, ``bindValuesExpression``, ``bindUpdateChangesExpression``.  The methods differ
+by class in a dozen ways (a prefix, ``withMod``, ``useSeq`` and its default, a copy's defaults, a trailing blank, ...),
+so each body this census has read is known by its hash (:func:`body_hash`), with what it does as a :class:`Shape`.
+
+The texts reader asks :meth:`ColumnMethods.known_call` at every call it renders (the renderings' ``known_call`` hook,
+as for the IN-list helper).  A call of a known body, on classes whose constants the census reads, with arguments it
+can read, is answered with a Template built from the class's own constants, read from the source each build:
+
+- a column list or a ``VALUES(...)`` as literal text;
+- a sequence's position as a hole ("a DB-assigned value": the body writes the sequence's text, or NULL where the
+  backend is mysql; neither backend is assumed, spec v0.45);
+- the changed columns of ``bindUpdateChangesExpression`` as a Repeat over the class's columns, one pass at least
+  (which columns changed is runtime state; an empty change set writes no SET, zero passes are not represented);
+- a copy's ``defaultVales`` the census cannot read as a hole at each position it may take, or over the whole list
+  where ``skipDefaultAttr`` drops an unknown set.
+
+Anything else gets no answer, and the renderings walk the body as before: a body the table lacks (a new PanDA
+version), arguments not constant, a receiver class not known, a method overridden in a corpus subclass the call may
+run as, or receivers whose answers differ.  Before this, the renderings walked every such body; at the
+JEDI_Dataset_Contents copy (three columnNames parts in one text) that walk took about 225-250 s a build (M2 step 0).
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+from dataclasses import dataclass
+from typing import Any, Callable, Optional, Sequence
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core import texts as T
+from bamboo.codemap.core.corpus import span_of
+from bamboo.codemap.core.keys import DefKey, Span
+
+#: The methods whose text the census answers.
+TEXT_METHODS = ("columnNames", "bindValuesExpression", "bindUpdateChangesExpression")
+#: A hole where a sequence's value goes: the body writes the sequence's text, or NULL on mysql (spec v0.45: neither).
+DB_ASSIGNED = "a DB-assigned value: the sequence's next value, or NULL for an auto-increment column"
+#: A hole where a copy's defaults may stand at a position the census cannot read.
+COPY_DEFAULT = "the column, or a default the copy writes in its place (defaultVales not read)"
+#: A hole for a whole list the census cannot read (skipDefaultAttr over defaults it does not know).
+COPY_COLUMNS = "the columns a copy keeps once its defaults are dropped (defaultVales not read)"
+#: Methods a call's targets may also name besides the method: the attribute lookup the class overrides.
+_LOOKUP = ("__getattribute__", "__getattr__")
+
+
+def body_hash(func: ast.FunctionDef, class_name: str) -> str:
+    """The hash a method body is known by: its def re-parsed from its text (decorators and signature included), its
+    docstring dropped, its own class's name read as ``CLS``.  Hashed over this Python's ``ast.dump``: another Python
+    may re-key a body, which then is unknown (no answer), never misread."""
+    node = ast.parse(ast.unparse(func)).body[0]
+    assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    if node.body and isinstance(node.body[0], ast.Expr) and isinstance(getattr(node.body[0], "value", None), ast.Constant):
+        node.body = node.body[1:] or [ast.Pass()]
+    for one in ast.walk(node):
+        if isinstance(one, ast.Name) and one.id == class_name:
+            one.id = "CLS"
+    return hashlib.sha256(ast.dump(node, annotate_fields=False).encode()).hexdigest()[:8]
+
+
+@dataclass(frozen=True)
+class Shape:
+    """What a known body writes, by its knobs.  ``source``: the class constant its columns come from.  ``prefix``:
+    takes a prefix (positional or keyword) put before each column with a dot.  ``with_mod``: takes ``withMod``, which
+    adds ``modificationTime``.  ``seq``: the default of its ``useSeq`` (None: no sequence form).  ``defaults``: takes a
+    copy's ``defaultVales`` / ``skipDefaultAttr``.  ``changed``: writes only the changed columns (a Repeat).
+    ``trailing``: the text it writes after the list."""
+
+    method: str
+    source: str
+    prefix: bool = False
+    with_mod: bool = False
+    seq: Optional[bool] = None
+    defaults: bool = False
+    changed: bool = False
+    trailing: str = ""
+
+
+#: The bodies read (pins s and j are the same, M2 walk 16 / 18), by (method, body hash), with the classes seen.
+KNOWN: dict[tuple[str, str], Shape] = {
+    # columnNames
+    ("columnNames", "3658c41e"): Shape("columnNames", "_attributes"),  # DatasetSpec, JobSpec
+    ("columnNames", "e5d83ccf"): Shape("columnNames", "_attributes", prefix=True),  # JediDatasetSpec, WorkerSpec
+    ("columnNames", "75be9205"): Shape("columnNames", "attributes", prefix=True),  # SpecBase
+    ("columnNames", "89d4d3df"): Shape("columnNames", "_attributes", with_mod=True),  # FileSpec
+    ("columnNames", "d056e0a7"): Shape("columnNames", "_attributes"),  # HarvesterMetricsSpec
+    ("columnNames", "3c5d8947"): Shape("columnNames", "attributes", prefix=True),  # JediCacheSpec
+    ("columnNames", "b616c581"): Shape("columnNames", "_attributes", seq=False, defaults=True),  # JediFileSpec
+    ("columnNames", "ac1d359d"): Shape("columnNames", "attributes", prefix=True),  # JediTaskSpec
+    # bindValuesExpression
+    ("bindValuesExpression", "698a96fe"): Shape("bindValuesExpression", "_attributes"),  # Dataset/HarvesterMetrics/Worker
+    ("bindValuesExpression", "68b99567"): Shape("bindValuesExpression", "_attributes", seq=True),  # JediDataset/JediFile
+    ("bindValuesExpression", "793d83c7"): Shape("bindValuesExpression", "attributes", seq=True, trailing=" "),  # SpecBase
+    ("bindValuesExpression", "bb6ca0c4"): Shape("bindValuesExpression", "_attributes", with_mod=True, seq=False),  # File
+    ("bindValuesExpression", "4a5c57e6"): Shape("bindValuesExpression", "attributes"),  # JediCacheSpec
+    ("bindValuesExpression", "3caff2b7"): Shape("bindValuesExpression", "attributes", seq=True),  # JediTaskSpec
+    ("bindValuesExpression", "8a8a4a9d"): Shape("bindValuesExpression", "_attributes", seq=False),  # JobSpec
+    # bindUpdateChangesExpression
+    ("bindUpdateChangesExpression", "bc7aa485"): Shape("bindUpdateChangesExpression", "_attributes", changed=True,
+                                                       trailing=" "),  # File/JediDataset/JediFile/Job  # fmt: skip
+    ("bindUpdateChangesExpression", "2ed9a8fc"): Shape("bindUpdateChangesExpression", "_attributes",
+                                                       changed=True),  # HarvesterMetrics/Worker  # fmt: skip
+    ("bindUpdateChangesExpression", "cee4938d"): Shape("bindUpdateChangesExpression", "attributes", changed=True,
+                                                       trailing=" "),  # SpecBase  # fmt: skip
+    ("bindUpdateChangesExpression", "36a961e5"): Shape("bindUpdateChangesExpression", "attributes"),  # JediCacheSpec
+    ("bindUpdateChangesExpression", "0f8fbe39"): Shape("bindUpdateChangesExpression", "attributes", changed=True,
+                                                       trailing=" "),  # JediTaskSpec  # fmt: skip
+}
+
+
+class _Unread(Exception):
+    """A constant or argument the census does not read: no answer."""
+
+
+@dataclass(frozen=True)
+class _Columns:
+    names: tuple[str, ...]
+    seq: frozenset[str]
+
+
+class ColumnMethods:
+    """The census over one build's classes.  *node_of* gives a def's or class's node (FlowView.node_of); *tree_of* a
+    module's tree; *classes* the corpus's classes by name (one DefKey a name, names two classes share left out);
+    *targets* a call site's ``(def, runs_as)`` pairs (the CallSite records)."""
+
+    def __init__(
+        self,
+        node_of: Callable[[DefKey], ast.AST],
+        tree_of: Callable[[Any], Optional[ast.Module]],
+        classes: dict[str, DefKey],
+        targets: Callable[[Any], Sequence[tuple[DefKey, tuple[DefKey, ...]]]],
+        trees: Optional[dict[Any, ast.Module]] = None,
+        types: Optional[Callable[[Span], Any]] = None,
+    ) -> None:
+        self._node_of = node_of
+        self._tree_of = tree_of
+        self._classes = classes
+        self._targets = targets
+        self._trees = trees or {}
+        self._types = types
+        self._columns: dict[DefKey, Optional[_Columns]] = {}
+        self._stores: Optional[dict[str, list[Optional[frozenset[DefKey]]]]] = None
+
+    # --- the hook ---
+
+    def known_call(self, node: E.Call) -> Optional[T.SqlTemplate]:
+        """The Template a call of a known column method writes, or None (see the module)."""
+        func = node.func
+        if not isinstance(func, E.Attribute) or func.attr not in TEXT_METHODS or node.site is None:
+            return None
+        method = func.attr
+        defs = {def_ for def_, _runs in self._targets(node.site) if def_.qualname.rsplit(".", 1)[-1] not in _LOOKUP}
+        if len(defs) != 1:
+            return None
+        (target,) = defs
+        if target.qualname.rsplit(".", 1)[-1] != method:
+            return None
+        receivers = self._receivers(node, target)
+        if not receivers:
+            return None
+        answers = []
+        for cls in receivers:
+            if self._resolve(cls, method) != target:
+                return None  # a corpus class the call may run as overrides the method, or it does not resolve
+            answer = self._answer(node, target, cls, method)
+            if answer is None:
+                return None
+            answers.append(answer)
+        first = T.reading(answers[0]).text
+        if any(T.reading(one).text != first for one in answers[1:]):
+            return None
+        return answers[0]
+
+    def _receivers(self, node: E.Call, target: DefKey) -> list[DefKey]:
+        """The classes the call runs the method as: a class read off its name (``JobSpec.columnNames()``: the Name's
+        ref, or the corpus's one class of that name), kept only where the method resolves on it to the call's own
+        target; else the CallSite records' runs_as for an instance."""
+        func = node.func
+        assert isinstance(func, E.Attribute)
+        value = func.value
+        if isinstance(value, E.Name):
+            named = value.ref if isinstance(value.ref, DefKey) else self._classes.get(value.id)
+            if named is not None and isinstance(self._node_or_none(named), ast.ClassDef):
+                return [named] if self._resolve(named, func.attr) == target else []
+        found: list[DefKey] = []
+        for def_, runs in self._targets(node.site):
+            if def_ == target:
+                found.extend(one for one in runs if one not in found)
+        return found
+
+    # --- classes ---
+
+    def _node_or_none(self, def_: DefKey) -> Optional[ast.AST]:
+        try:
+            return self._node_of(def_)
+        except Exception:  # noqa: BLE001 -- a key the view does not hold
+            return None
+
+    def _bases(self, cls: DefKey) -> Optional[list[DefKey]]:
+        node = self._node_or_none(cls)
+        if not isinstance(node, ast.ClassDef):
+            return None
+        found = []
+        for base in node.bases:
+            name = ast.unparse(base).rsplit(".", 1)[-1]
+            if name == "object":
+                continue
+            key = self._classes.get(name)
+            if key is None:
+                return None  # a base outside the corpus, or a name two classes share
+            found.append(key)
+        return found
+
+    def mro(self, cls: DefKey) -> Optional[list[DefKey]]:
+        """*cls*'s method resolution order over the corpus's classes (C3), or None where a base does not resolve."""
+        return self._mro(cls, ())
+
+    def _mro(self, cls: DefKey, seen: tuple[DefKey, ...]) -> Optional[list[DefKey]]:
+        if cls in seen:
+            return None
+        bases = self._bases(cls)
+        if bases is None:
+            return None
+        lines = []
+        for base in bases:
+            line = self._mro(base, (*seen, cls))
+            if line is None:
+                return None
+            lines.append(list(line))
+        lines.append(list(bases))
+        merged = [cls]
+        while any(lines):
+            for line in lines:
+                if line and not any(line[0] in other[1:] for other in lines):
+                    head = line[0]
+                    break
+            else:
+                return None
+            merged.append(head)
+            lines = [[one for one in line if one != head] for line in lines]
+        return merged
+
+    def _resolve(self, cls: DefKey, method: str) -> Optional[DefKey]:
+        """The def *method* runs as on *cls*: the first class of its MRO defining it."""
+        order = self.mro(cls)
+        if order is None:
+            return None
+        for one in order:
+            node = self._node_or_none(one)
+            if isinstance(node, ast.ClassDef) and any(
+                isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)) and st.name == method for st in node.body
+            ):
+                return DefKey(one.module, f"{one.qualname}.{method}")
+        return None
+
+    def _constant(self, cls: DefKey, name: str) -> Any:
+        """The value of class constant *name* on *cls* (its MRO's first assignment), read from the source."""
+        order = self.mro(cls)
+        if order is None:
+            raise _Unread(name)
+        for one in order:
+            node = self._node_or_none(one)
+            if not isinstance(node, ast.ClassDef):
+                raise _Unread(name)
+            for st in node.body:
+                targets = st.targets if isinstance(st, ast.Assign) else [st.target] if isinstance(st, ast.AnnAssign) else []
+                if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                    value = st.value if isinstance(st, (ast.Assign, ast.AnnAssign)) else None
+                    if value is None:
+                        continue  # a declaration with no value: read further up
+                    self._only_store(cls, one, node, name)
+                    return self._value(one, node, value)
+        raise _Unread(name)
+
+    # --- no other store (R733 1) ---
+
+    def _only_store(self, cls: DefKey, owner: DefKey, owner_node: ast.ClassDef, name: str) -> None:
+        """Raise _Unread unless the class constant *name* read on *cls* from *owner*'s body is its only binding there
+        (no second assignment, no augmented one, no del), and no store elsewhere may reach *cls*: ``self.name`` /
+        ``cls.name`` in a method of a class on *cls*'s MRO, ``C.name`` for such a class, any other receiver whose
+        class (mypy's) is on *cls*'s MRO or is not known, a setattr naming it."""
+        bound = 0
+        for st in owner_node.body:
+            if isinstance(st, ast.Assign):
+                targets: list[ast.expr] = list(st.targets)
+            elif isinstance(st, (ast.AnnAssign, ast.AugAssign)):
+                targets = [st.target] if not (isinstance(st, ast.AnnAssign) and st.value is None) else []
+            elif isinstance(st, ast.Delete):
+                targets = list(st.targets)
+            else:
+                continue
+            bound += sum(1 for t in targets for n in ast.walk(t) if isinstance(n, ast.Name) and n.id == name)
+        if bound != 1:
+            raise _Unread(f"{name}: {bound} bindings in {owner.qualname}")
+        order = self.mro(cls)
+        if order is None:
+            raise _Unread(name)
+        for classes in self._stores_of(name):
+            if classes is None or classes & set(order):
+                raise _Unread(f"{name}: stored elsewhere")
+
+    def _stores_of(self, name: str) -> list[Optional[frozenset[DefKey]]]:
+        if self._stores is None:
+            self._stores = self._store_census()
+        return self._stores.get(name, [])
+
+    def _store_census(self) -> dict[str, list[Optional[frozenset[DefKey]]]]:
+        """Every store to an attribute or through setattr with a constant name, outside class bodies' own
+        bindings, by name, with the classes it may reach (None: not known)."""
+        found: dict[str, list[Optional[frozenset[DefKey]]]] = {}
+        for module, tree in self._trees.items():
+            owners: dict[int, DefKey] = {}
+            for top in tree.body:
+                if isinstance(top, ast.ClassDef):
+                    for st in top.body:
+                        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            for one in ast.walk(st):
+                                owners.setdefault(id(one), DefKey(module, top.name))
+            for node in ast.walk(tree):
+                stored: list[tuple[str, ast.expr, ast.AST]] = []
+                if isinstance(node, (ast.Assign, ast.Delete)):
+                    targets = list(node.targets)
+                elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                    targets = [node.target]
+                else:
+                    targets = []
+                for t in targets:
+                    for a in ast.walk(t):
+                        if isinstance(a, ast.Attribute) and isinstance(a.ctx, (ast.Store, ast.Del)):
+                            stored.append((a.attr, a.value, node))
+                if (isinstance(node, ast.Call) and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)
+                        and isinstance(node.args[1].value, str)
+                        and getattr(node.func, "id", getattr(node.func, "attr", "")) in ("setattr", "__setattr__")):  # fmt: skip
+                    stored.append((node.args[1].value, node.args[0], node))
+                for attr, receiver, at in stored:
+                    found.setdefault(attr, []).append(self._receiver_classes(module, receiver, owners.get(id(at))))
+        return found
+
+    def _receiver_classes(self, module: Any, receiver: ast.expr, owner: Optional[DefKey]) -> Optional[frozenset[DefKey]]:
+        if isinstance(receiver, ast.Name) and receiver.id in ("self", "cls") and owner is not None:
+            return frozenset({owner})
+        if isinstance(receiver, ast.Name) and receiver.id in self._classes:
+            return frozenset({self._classes[receiver.id]})
+        if self._types is None:
+            return None
+        try:
+            answer = self._types(span_of(module, receiver))
+        except Exception:  # noqa: BLE001 -- a span the types do not hold
+            return None
+        if not isinstance(answer, tuple):
+            return None
+        keys = frozenset(one for one in answer if isinstance(one, DefKey))
+        if any(not isinstance(one, DefKey) and type(one).__name__ != "OutsideType" for one in answer):
+            return None  # a class object or anything not an instance's class: not known
+        return keys
+
+    def _value(self, cls: DefKey, cls_node: ast.ClassDef, value: ast.expr) -> Any:
+        try:
+            return ast.literal_eval(value)
+        except (ValueError, SyntaxError, TypeError):
+            pass
+        listed = self._fields_of(cls, cls_node, value)
+        if listed is not None:
+            return listed
+        raise _Unread("not a literal")
+
+    def _fields_of(self, cls: DefKey, cls_node: ast.ClassDef, value: ast.expr) -> Optional[tuple[str, ...]]:
+        """The SpecBase family's census form: ``NAME = tuple([V.F for V in SRC])``, SRC a class constant tuple of
+        calls to a module-level ``T = namedtuple("T", [fields])``, F one of the fields; each call's literal argument at
+        F's position or keyword F.  Any other shape is not read."""
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "tuple"
+                and len(value.args) == 1 and not value.keywords):  # fmt: skip
+            return None
+        comp = value.args[0]
+        if not (isinstance(comp, ast.ListComp) and len(comp.generators) == 1):
+            return None
+        gen = comp.generators[0]
+        if gen.ifs or gen.is_async or not isinstance(gen.target, ast.Name) or not isinstance(gen.iter, ast.Name):
+            return None
+        elt = comp.elt
+        if not (isinstance(elt, ast.Attribute) and isinstance(elt.value, ast.Name) and elt.value.id == gen.target.id):
+            return None
+        source = None
+        for st in cls_node.body:
+            if isinstance(st, ast.Assign) and any(isinstance(t, ast.Name) and t.id == gen.iter.id for t in st.targets):
+                source = st.value
+        if not isinstance(source, ast.Tuple):
+            return None
+        out = []
+        for item in source.elts:
+            if not isinstance(item, ast.Call) or not isinstance(item.func, ast.Name):
+                return None
+            fields = self._namedtuple_fields(cls, item.func.id)
+            if fields is None or elt.attr not in fields:
+                return None
+            at = fields.index(elt.attr)
+            keyed = [k.value for k in item.keywords if k.arg == elt.attr]
+            got = keyed[0] if keyed else item.args[at] if at < len(item.args) else None
+            if not (isinstance(got, ast.Constant) and isinstance(got.value, str)):
+                return None
+            out.append(got.value)
+        return tuple(out)
+
+    def _namedtuple_fields(self, cls: DefKey, name: str) -> Optional[list[str]]:
+        module = self._tree_of(cls.module)
+        if module is None:
+            return None
+        for st in module.body:
+            if (isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name)
+                    and st.targets[0].id == name and isinstance(st.value, ast.Call)
+                    and isinstance(st.value.func, ast.Name) and st.value.func.id == "namedtuple"
+                    and len(st.value.args) == 2):  # fmt: skip
+                try:
+                    fields = ast.literal_eval(st.value.args[1])
+                except (ValueError, SyntaxError, TypeError):
+                    return None
+                if isinstance(fields, (list, tuple)) and all(isinstance(one, str) for one in fields):
+                    return list(fields)
+        return None
+
+    def columns(self, cls: DefKey, source: str) -> _Columns:
+        """*cls*'s columns from its constant *source*, and which take a sequence: the keys of ``_seqAttrMap`` (its
+        values -- a sequence's text, often an f-string over the schema -- are never read: the place is a hole)."""
+        names = self._constant(cls, source)
+        if not (isinstance(names, (tuple, list)) and all(isinstance(one, str) for one in names)):
+            raise _Unread(source)
+        return _Columns(tuple(names), self._seq_keys(cls))
+
+    def _seq_keys(self, cls: DefKey) -> frozenset[str]:
+        """The keys of ``_seqAttrMap`` along *cls*'s MRO: a dict display with string keys; none assigned is empty;
+        any other form is not read."""
+        order = self.mro(cls)
+        if order is None:
+            raise _Unread("_seqAttrMap")
+        for one in order:
+            node = self._node_or_none(one)
+            if not isinstance(node, ast.ClassDef):
+                raise _Unread("_seqAttrMap")
+            for st in node.body:
+                targets = st.targets if isinstance(st, ast.Assign) else [st.target] if isinstance(st, ast.AnnAssign) else []
+                if not any(isinstance(t, ast.Name) and t.id == "_seqAttrMap" for t in targets):
+                    continue
+                value = getattr(st, "value", None)
+                if value is None:
+                    continue
+                if not isinstance(value, ast.Dict) or any(
+                    not (isinstance(key, ast.Constant) and isinstance(key.value, str)) for key in value.keys
+                ):
+                    raise _Unread("_seqAttrMap")
+                self._only_store(cls, one, node, "_seqAttrMap")
+                return frozenset(key.value for key in value.keys)  # type: ignore[union-attr]
+        return frozenset()
+
+    # --- the answers ---
+
+    def _answer(self, node: E.Call, target: DefKey, cls: DefKey, method: str) -> Optional[T.SqlTemplate]:
+        body = self._node_or_none(target)
+        if not isinstance(body, ast.FunctionDef):
+            return None
+        owner = target.qualname.rsplit(".", 1)[0]
+        shape = KNOWN.get((method, body_hash(body, owner)))
+        if shape is None:
+            return None
+        try:
+            args = _arguments(node, body)
+            cols = self.columns(cls, shape.source)
+        except _Unread:
+            return None
+        at = node.span
+        try:
+            if method == "columnNames":
+                return _column_names(shape, cols, args, at)
+            if method == "bindValuesExpression":
+                return _bind_values(shape, cols, args, at)
+            return _bind_update(shape, cols, args, at)
+        except _Unread:
+            return None
+
+
+_UNKNOWN = object()
+
+
+def _arguments(node: E.Call, body: ast.FunctionDef) -> dict[str, Any]:
+    """The call's arguments by the body's parameter names (cls / self left out): a constant's value; a name or any
+    other expression as _UNKNOWN; an argument the body does not take raises _Unread."""
+    params = [a.arg for a in body.args.args]
+    if params and params[0] in ("cls", "self"):
+        params = params[1:]
+    out: dict[str, Any] = {}
+    for i, arg in enumerate(node.args):
+        if i >= len(params):
+            raise _Unread("positional")
+        out[params[i]] = arg.value if isinstance(arg, E.Constant) else _UNKNOWN
+    known = {a.arg for a in body.args.args} | {a.arg for a in body.args.kwonlyargs}
+    for kw in node.keywords:
+        if kw.arg is None or kw.arg not in known:
+            raise _Unread("keyword")
+        out[kw.arg] = kw.value.value if isinstance(kw.value, E.Constant) else _UNKNOWN
+    return out
+
+
+def _flag(args: dict[str, Any], name: str, default: Optional[bool]) -> bool:
+    value = args.get(name, default)
+    if value is _UNKNOWN or not isinstance(value, bool):
+        raise _Unread(name)
+    return value
+
+
+def _template(items: Sequence[object], at: Optional[Span], before: str = "", after: str = "") -> T.SqlTemplate:
+    """Items joined by commas, each a text or a Hole, with *before* and *after*; adjacent texts one Literal."""
+    parts: list[T.Part] = []
+    pending = before
+
+    def flush() -> None:
+        nonlocal pending
+        if pending:
+            parts.append(T.Literal(pending, at))  # type: ignore[arg-type]
+            pending = ""
+
+    for i, item in enumerate(items):
+        if i:
+            pending += ","
+        if isinstance(item, T.Hole):
+            flush()
+            parts.append(item)
+        else:
+            pending += str(item)
+    pending += after
+    flush()
+    return T.SqlTemplate(tuple(parts))
+
+
+def _column_names(shape: Shape, cols: _Columns, args: dict[str, Any], at: Optional[Span]) -> T.SqlTemplate:
+    prefix = args.get("prefix") if shape.prefix else None
+    if prefix is _UNKNOWN or (prefix is not None and not isinstance(prefix, str)):
+        raise _Unread("prefix")
+    names = list(cols.names)
+    if shape.with_mod and _flag(args, "withMod", False):
+        names.append("modificationTime")
+    if not shape.defaults:
+        return _template([f"{prefix}.{one}" if prefix is not None else one for one in names], at)
+    use_seq = _flag(args, "useSeq", False)
+    skip = _flag(args, "skipDefaultAttr", False)
+    defaults = args.get("defaultVales", None)
+    if defaults is _UNKNOWN:
+        if skip:
+            return T.SqlTemplate((T.Hole(None, COPY_COLUMNS),))
+        items: list[object] = []
+        for one in names:
+            if use_seq and one in cols.seq:
+                items.append(T.Hole(None, DB_ASSIGNED))
+            else:
+                items.append(T.Hole(None, COPY_DEFAULT))
+        return _template(items, at)
+    if defaults is not None:
+        raise _Unread("defaultVales")  # a constant mapping is not an E.Constant: not read
+    items = []
+    for one in names:
+        if skip and one in cols.seq:
+            continue
+        items.append(T.Hole(None, DB_ASSIGNED) if use_seq and one in cols.seq else one)
+    return _template(items, at)
+
+
+def _bind_values(shape: Shape, cols: _Columns, args: dict[str, Any], at: Optional[Span]) -> T.SqlTemplate:
+    use_seq = _flag(args, "useSeq", shape.seq) if shape.seq is not None else False
+    items: list[object] = [T.Hole(None, DB_ASSIGNED) if use_seq and one in cols.seq else f":{one}" for one in cols.names]
+    if shape.with_mod and _flag(args, "withMod", False):
+        items.append(":modificationTime")
+    return _template(items, at, before="VALUES(", after=")" + shape.trailing)
+
+
+def _bind_update(shape: Shape, cols: _Columns, args: dict[str, Any], at: Optional[Span]) -> T.SqlTemplate:
+    if args:
+        raise _Unread("arguments")
+    if not shape.changed:
+        return _template([f"{one}=:{one}" for one in cols.names], at)
+    alternatives = tuple((T.Literal(f"{one}=:{one}", at),) for one in cols.names)  # type: ignore[arg-type]
+    parts: list[T.Part] = [T.Repeat(alternatives, listed=True, joiner=",")]
+    if shape.trailing:
+        parts.append(T.Literal(shape.trailing, at))  # type: ignore[arg-type]
+    return T.SqlTemplate(tuple(parts))
