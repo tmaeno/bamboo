@@ -386,6 +386,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records keys (read through sql.view)"
     ),
     "statement_runs": "the statements each call runs, keyed by spans: compared with the Statement records at step 9",
+    "writes": (
+        "the Write records (spec 11.1), keyed by site and attribute: compared across pins with the other records once "
+        "step 9 gives them keys (read through panda.writes)"
+    ),
     "loggers": (
         "the Logger records (spec 11.1), keyed by the maker call's SiteKey: compared across pins with the other "
         "records once step 9 gives them keys (read through panda.loggers)"

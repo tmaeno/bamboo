@@ -343,6 +343,50 @@ def tamper(x):
     assert named.call("RequestSpec", "columnNames", "SpecBase.columnNames") is None
 
 
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        'x.__setattr__("attributes", ())',  # the name is the first argument (b4adca54 read the second)
+        'object.__setattr__(x, "attributes", ())',
+        'x._orig_setattr("attributes", ())',  # SpecBase's alias
+        'x.__dict__["attributes"] = ()',
+        "x.attributes, y = (), 1",
+        "x.attributes += ()",
+    ],
+)
+def test_every_store_form_naming_a_constant_blocks_it(store: str) -> None:
+    """R736: the shared store-form reader (panda/stores.py) is the census's: each form naming `attributes` through a
+    receiver of no known class reaches RequestSpec (whose list source it is), which then is not read."""
+    census = _Census(f"""
+
+def tamper(x, y):
+    {store}
+""")
+    assert census.call("RequestSpec", "columnNames", "SpecBase.columnNames") is None
+
+
+def test_super_and_context_stores_block_it_too() -> None:
+    census = _Census('''
+
+class Loud(SpecBase):
+    attributes = ("a",)
+
+    def reset(self):
+        super().__setattr__("attributes", ())
+''')
+    assert census.call("Loud", "columnNames", "SpecBase.columnNames") is None
+    for form in ("with open(p) as x.attributes:\n        pass", "for x.attributes in xs:\n        pass"):
+        census = _Census(f"""
+
+def tamper(x, p, xs):
+    {form}
+""")
+        assert census.call("RequestSpec", "columnNames", "SpecBase.columnNames") is None, form
+
+
 def test_the_census_keys_are_this_pythons_hashes_of_the_bodies() -> None:
     tree = ast.parse(_SOURCE)
     job = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "JobSpec")

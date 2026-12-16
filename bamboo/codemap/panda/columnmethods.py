@@ -36,6 +36,7 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import texts as T
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.keys import DefKey, Span
+from bamboo.codemap.panda import stores
 
 #: The methods whose text the census answers.
 TEXT_METHODS = ("columnNames", "bindValuesExpression", "bindUpdateChangesExpression")
@@ -145,6 +146,7 @@ class ColumnMethods:
         self._types = types
         self._columns: dict[DefKey, Optional[_Columns]] = {}
         self._stores: Optional[dict[str, list[Optional[frozenset[DefKey]]]]] = None
+        self._read_only: dict[str, bool] = {}
 
     # --- the hook ---
 
@@ -274,8 +276,17 @@ class ColumnMethods:
                     if value is None:
                         continue  # a declaration with no value: read further up
                     self._only_store(cls, one, node, name)
-                    return self._value(one, node, value)
+                    found = self._value(one, node, value)
+                    if isinstance(found, (list, dict, set)) and not self.read_only(name):
+                        raise _Unread(f"{name}: a mutable constant used other than read-only")
+                    return found
         raise _Unread(name)
+
+    def read_only(self, name: str) -> bool:
+        """Whether every reference to *name* over the corpus reads it and changes nothing (R740 2; stores.py)."""
+        if name not in self._read_only:
+            self._read_only[name] = stores.read_only_everywhere(self._trees.values(), name)
+        return self._read_only[name]
 
     # --- no other store (R733 1) ---
 
@@ -310,8 +321,11 @@ class ColumnMethods:
         return self._stores.get(name, [])
 
     def _store_census(self) -> dict[str, list[Optional[frozenset[DefKey]]]]:
-        """Every store to an attribute or through setattr with a constant name, outside class bodies' own
-        bindings, by name, with the classes it may reach (None: not known)."""
+        """Every store naming a constant attribute (the shared reader, panda/stores.py: assignments, setattr,
+        ``obj.__setattr__``, ``object.__setattr__``, ``super().__setattr__``, ``_orig_setattr``, ``obj.__dict__[k]``),
+        by name, with the classes it may reach (None: not known).  Before M2 step 2 this read ``obj.__setattr__``'s name
+        from its second argument and missed the last four forms (no effect on pins s and j: no knob name is stored by
+        them)."""
         found: dict[str, list[Optional[frozenset[DefKey]]]] = {}
         for module, tree in self._trees.items():
             owners: dict[int, DefKey] = {}
@@ -321,24 +335,11 @@ class ColumnMethods:
                         if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
                             for one in ast.walk(st):
                                 owners.setdefault(id(one), DefKey(module, top.name))
-            for node in ast.walk(tree):
-                stored: list[tuple[str, ast.expr, ast.AST]] = []
-                if isinstance(node, (ast.Assign, ast.Delete)):
-                    targets = list(node.targets)
-                elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
-                    targets = [node.target]
-                else:
-                    targets = []
-                for t in targets:
-                    for a in ast.walk(t):
-                        if isinstance(a, ast.Attribute) and isinstance(a.ctx, (ast.Store, ast.Del)):
-                            stored.append((a.attr, a.value, node))
-                if (isinstance(node, ast.Call) and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)
-                        and isinstance(node.args[1].value, str)
-                        and getattr(node.func, "id", getattr(node.func, "attr", "")) in ("setattr", "__setattr__")):  # fmt: skip
-                    stored.append((node.args[1].value, node.args[0], node))
-                for attr, receiver, at in stored:
-                    found.setdefault(attr, []).append(self._receiver_classes(module, receiver, owners.get(id(at))))
+            for site in stores.store_sites(tree):
+                if site.name is None:
+                    continue  # a computed name: R733 reads the stores naming a constant
+                receiver = site.receiver if site.receiver is not None else ast.Name("self", ast.Load())
+                found.setdefault(site.name, []).append(self._receiver_classes(module, receiver, owners.get(id(site.node))))
         return found
 
     def _receiver_classes(self, module: Any, receiver: ast.expr, owner: Optional[DefKey]) -> Optional[frozenset[DefKey]]:
@@ -364,6 +365,8 @@ class ColumnMethods:
             return ast.literal_eval(value)
         except (ValueError, SyntaxError, TypeError):
             pass
+        if isinstance(value, ast.Dict) and all(isinstance(k, ast.Constant) and isinstance(k.value, str) for k in value.keys):
+            return dict.fromkeys(k.value for k in value.keys)  # type: ignore[union-attr]  # keys read, values never
         listed = self._fields_of(cls, cls_node, value)
         if listed is not None:
             return listed
@@ -431,6 +434,25 @@ class ColumnMethods:
             raise _Unread(source)
         return _Columns(tuple(names), self._seq_keys(cls))
 
+    def constant(self, cls: DefKey, name: str) -> Optional[Any]:
+        """The class constant *name* on *cls* as the census reads it (only-store check; a mutable one used read-only
+        everywhere, R740 2), or None where it is not read: the Write records' column lists and listed names."""
+        try:
+            return self._constant(cls, name)
+        except _Unread:
+            return None
+
+    def column_list(self, cls: DefKey, source: str) -> Optional[tuple[str, ...]]:
+        """*cls*'s column list *source* as the census reads it (a constant of strings, its only-store check holding),
+        or None where it is not read: the Write records' birth / load / fill (M2 step 2, R737)."""
+        try:
+            names = self._constant(cls, source)
+        except _Unread:
+            return None
+        if not (isinstance(names, (tuple, list)) and all(isinstance(one, str) for one in names)):
+            return None
+        return tuple(names)
+
     def _seq_keys(self, cls: DefKey) -> frozenset[str]:
         """The keys of ``_seqAttrMap`` along *cls*'s MRO: a dict display with string keys; none assigned is empty;
         any other form is not read."""
@@ -453,6 +475,8 @@ class ColumnMethods:
                 ):
                     raise _Unread("_seqAttrMap")
                 self._only_store(cls, one, node, "_seqAttrMap")
+                if not self.read_only("_seqAttrMap"):
+                    raise _Unread("_seqAttrMap: used other than read-only")  # R740 2: a dict changed in place
                 return frozenset(key.value for key in value.keys)  # type: ignore[union-attr]
         return frozenset()
 

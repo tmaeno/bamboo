@@ -84,7 +84,7 @@ def says_text(built: Built) -> bool:
         return any(kind == "literal" and start <= at < end for start, end, kind, _span in built.pieces)
 
 
-def _classes_by_name(trees: dict) -> dict[str, DefKey]:
+def classes_by_name(trees: dict) -> dict[str, DefKey]:
     """The corpus's module-level classes by name, one DefKey a name; a name two classes share is left out."""
     found: dict[str, list[DefKey]] = {}
     for module, tree in trees.items():
@@ -126,7 +126,7 @@ class TextsReader:
                         pairs.append((target.def_, tuple(target.runs_as)))
         #: The spec classes' column methods, answered by the census (columnmethods; M2 step 1, spec v0.45).
         self.columns = columnmethods.ColumnMethods(
-            view.node_of, view.index.trees.get, _classes_by_name(view.index.trees), self._column_targets,
+            view.node_of, view.index.trees.get, classes_by_name(view.index.trees), self._column_targets,
             trees=view.index.trees, types=types,
         )
 

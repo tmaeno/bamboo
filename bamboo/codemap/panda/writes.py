@@ -1,0 +1,746 @@
+"""The Write records of every attribute store, and writers_of (spec v0.45 11.1 Write, 11.3 writers_of; M2 step 2).
+
+Every store the shared reader finds (panda/stores.py) is a Write -- R717 1: every attribute store, not only those on a
+class with columns -- one per (site, class) where the receiver's class is known, else one with ``attribute`` absent
+and the stored ``name`` kept (v0.45.1).  Fields set here (step 2): site, scope, attribute, name, kind, many, value
+(WriteValue), via; columns / table are left empty on these Writes and resolved by writers_of until M3 (R735 4);
+co_writes / records_history come with step 3, persisted_by with step 4 -- until then ``persisted_open`` says
+"not-read-yet", so no reader takes the empty list for "none".
+
+A store whose name is computed is placed by where it sits (the querier's R735 ask; R737's conditions), so that
+writers_of is open only where a store may truly write any attribute:
+- ``setattr-impl``: in a class's own ``__setattr__`` (or SpecBase's ``_orig_setattr``, the same store past it),
+  on the method's own object, the stored name its own name parameter, never rebound -- the mechanism of every store
+  on the class, each of which is a Write already;
+- ``birth``: in ``__init__``, on the method's own object, inside ``for V in self.<list>`` with V the stored name (bound
+  once) and <list> the column list the census reads (its only-store check holding): one Write per column, the store's
+  value (W10's birth values);
+- ``pickle-load``: in ``__setstate__``, on the method's own object, the name the column list's
+  (``self.<list>[i]``, or a loop over it) and the value the state parameter's (``state[i]``) or a constant: the
+  pickle hop's arrival, one Write per column;
+- ``fill``: in ``pack``, on the method's own object, a body the census knows (its hash), the name the column list's
+  (``self.<list>[i]``, a local bound once to it, or a loop over it): a row put on the object, one Write per column,
+  recorded as a load ("load: Fill, M2b") until M2b's Fill;
+- ``listed`` (R740): anywhere else, the stored name exactly a loop variable (bound once, not derived) of a loop
+  holding the store, over a constant the census reads -- a class constant through the method's own object, a class
+  named or an object of known classes; a module constant bound once at the module's level (no ``global`` of it, no
+  ``mod.name`` store); a display; their ``+``; ``enumerate`` of one, a dict's keys (``.items()`` / ``.keys()`` / the
+  dict).  A mutable one (a list, a dict) is read only where every reference to its name over the corpus is a read
+  (stores.read_only_everywhere: no alias, no call taking it).  One Write per name, on the receiver's classes, or with
+  the name alone where they are not known;
+- ``open``: anywhere else, or where a condition fails -- every attribute of its classes, or of every class where none
+  is known.
+
+A method runs as its class and as every corpus class below it, each with its own column list: a birth / load / fill
+(and a listed store on the method's own object) is read per class -- a class whose list is not read, or whose MRO does
+not resolve while a base's name leads to the method's class, is ``open`` for that class.  A computed-name Write keeps
+its class in ``owner`` (v0.45.1).  writers_of answers the attribute-known, birth, listed and open Writes; setattr-impl,
+pickle-load and fill stay in the dump, no writer of it and nothing kept open (R741 2).
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Optional, Union
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.corpus import span_of
+from bamboo.codemap.core.flowview import UNSET
+from bamboo.codemap.core.keys import (
+    AttributeKey,
+    DefKey,
+    ModuleBody,
+    SiteKey,
+    StmtKey,
+    to_json,
+)
+from bamboo.codemap.panda import stores
+
+NOT_READ_YET = "not-read-yet"
+ROLES = ("setattr-impl", "birth", "pickle-load", "fill", "listed", "open")
+
+
+@dataclass(frozen=True)
+class WriteValue:
+    """Spec 7.3's WriteValue: ``literal`` (a constant), ``runtime`` (anything else, its Expr where written alone),
+    ``passthrough`` (another attribute's value, ``a.x = b.y``), ``no_transition`` (not made in step 2)."""
+
+    kind: str
+    value: Optional[E.Expr] = None
+    attr: Optional[AttributeKey] = None
+
+
+@dataclass(frozen=True)
+class Write:
+    site: Union[StmtKey, SiteKey]
+    scope: Union[DefKey, ModuleBody]
+    attribute: Optional[AttributeKey]
+    name: Optional[str]
+    kind: str
+    value: WriteValue
+    via: Optional[str] = None
+    role: Optional[str] = None
+    owner: Optional[Any] = None
+    many: bool = False
+    columns: tuple = ()
+    table: Optional[Any] = None
+    co_writes: tuple = ()
+    records_history: tuple = ()
+    persisted_by: tuple = ()
+    persisted_open: tuple = field(default_factory=lambda: ({"cause": NOT_READ_YET},))
+
+
+class WriteBuilder:
+    """The Writes of a corpus.  *view*: the FlowView (statement_of, function_of, node_of, constant_value, expr_of);
+    *trees*: the corpus's modules; *classes*: its classes by name; *types*: mypy's receiver classes by Span, or
+    None; *constant*: a class constant as the census reads it, or None where not read
+    (panda/columnmethods.ColumnMethods.constant); *mro*: a class's MRO over the corpus, or None; *read_only*: whether
+    every reference to a name over the corpus reads it only (ColumnMethods.read_only; R740 2)."""
+
+    def __init__(self, view: Any, trees: dict, classes: dict[str, DefKey], types: Optional[Callable[[Any], Any]],
+                 constant: Optional[Callable[[DefKey, str], Any]] = None,
+                 mro: Optional[Callable[[DefKey], Optional[list[DefKey]]]] = None,
+                 read_only: Optional[Callable[[str], bool]] = None) -> None:  # fmt: skip
+        self.view = view
+        self.trees = trees
+        self.classes = classes
+        self.types = types
+        self.constant = constant
+        self.mro = mro
+        self.read_only = read_only
+        self._all: Optional[list[tuple[DefKey, list[str]]]] = None
+        self._runs: dict[DefKey, tuple[list[DefKey], list[DefKey]]] = {}
+        self._stored: Optional[set[str]] = None
+        #: The stores of a form the reader does not read (R742 2), as (module path, line, form): each an open Write.
+        self.unread: list[tuple[str, int, str]] = []
+
+    def writes(self) -> list[Write]:
+        out: list[Write] = []
+        for module, tree in self.trees.items():
+            parents = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+            for site in stores.store_sites(tree):
+                out.extend(self._writes_of(module, site, parents))
+            for site in stores.unread_sites(tree):
+                self.unread.append((getattr(module, "path", str(module)), getattr(site.node, "lineno", 0), site.form))
+                out.extend(self._writes_of(module, site, parents))
+        return out
+
+    # --- one store ---
+
+    def _writes_of(self, module: Any, site: stores.StoreSite, parents: dict[int, ast.AST]) -> list[Write]:
+        statement = _statement(site.node, parents)
+        try:
+            stmt = self.view.statement_of(span_of(module, statement))
+        except Exception:  # noqa: BLE001 -- a node the view does not place (synthetic): not read
+            return []
+        key: Union[StmtKey, SiteKey] = SiteKey(span_of(module, site.node), "call") if isinstance(site.node, ast.Call) else stmt
+        func = self.view.function_of(stmt)
+        scope: Union[DefKey, ModuleBody] = func if func is not None else ModuleBody(module)
+        owner_class = _owner_class(self.view, func)
+        if site.unread:
+            # R742 2: a form not read -- open on its object's classes; an object not known opens every class
+            known = self._classes_of(module, site.receiver, owner_class) if site.receiver is not None else None
+            if known is None:
+                return [Write(key, scope, None, None, site.kind, WriteValue("runtime"), site.via, "open")]
+            return [Write(key, scope, None, None, site.kind, WriteValue("runtime"), site.via, "open", one) for one in known]
+        classes = self._classes_of(module, site.receiver, owner_class)
+        value = self._value(module, site, owner_class)
+        if site.name is not None:
+            if classes is None:
+                return [Write(key, scope, None, site.name, site.kind, value, site.via)]
+            return [Write(key, scope, AttributeKey(owner, site.name), None, site.kind, value, site.via) for owner in classes]
+        role, source = self._role(site, func, owner_class)
+        if role in ("birth", "pickle-load", "fill") and owner_class is not None and source is not None:
+            listed_source = source
+            got = self._class_writes(key, scope, site, value, role, owner_class,
+                                     lambda cls: _strings(self._constant(cls, listed_source), "item"))  # fmt: skip
+            if got is not None:
+                return got
+            role = "open"
+        if role == "open":
+            found = self._listed(module, key, scope, site, value, func, owner_class, classes, parents)
+            if found is not None:
+                return found
+        if classes is None:
+            return [Write(key, scope, None, None, site.kind, value, site.via, role)]
+        return [Write(key, scope, None, None, site.kind, value, site.via, role, owner) for owner in classes]
+
+    def _class_writes(self, key: Union[StmtKey, SiteKey], scope: Union[DefKey, ModuleBody], site: stores.StoreSite,
+                      value: WriteValue, role: str, owner_class: DefKey,
+                      names_of: Callable[[DefKey], Optional[tuple[str, ...]]]) -> Optional[list[Write]]:  # fmt: skip
+        """A store on the method's own object over names that may differ by class: per class the method runs as, a
+        Write per name of that class (*names_of*), or an ``open`` Write where its names are not read or its MRO does
+        not resolve; None where no class's names are read (the store is open, on its own class)."""
+        out: list[Write] = []
+        read = False
+        below, unresolved = self.runs_as(owner_class)
+        for cls in below:
+            names = names_of(cls)
+            if names is None:
+                out.append(Write(key, scope, None, None, site.kind, value, site.via, "open", cls))
+                continue
+            read = True
+            out.extend(Write(key, scope, AttributeKey(cls, name), None, site.kind, value, site.via, role) for name in names)
+        out.extend(Write(key, scope, None, None, site.kind, value, site.via, "open", cls) for cls in unresolved)
+        return out if read else None
+
+    def runs_as(self, cls: DefKey) -> tuple[list[DefKey], list[DefKey]]:
+        """The classes a method of *cls* may run as: *cls* and the corpus classes whose MRO holds it; and those whose
+        MRO does not resolve while a base's name leads, by names, to *cls* (they may hold it)."""
+        if cls not in self._runs:
+            self._runs[cls] = self._runs_as_read(cls)
+        return self._runs[cls]
+
+    def _runs_as_read(self, cls: DefKey) -> tuple[list[DefKey], list[DefKey]]:
+        if self._all is None:
+            self._all = [
+                (DefKey(module, node.name), [ast.unparse(base).rsplit(".", 1)[-1] for base in node.bases])
+                for module, tree in self.trees.items() for node in tree.body if isinstance(node, ast.ClassDef)
+            ]  # fmt: skip
+        names = {cls.qualname}
+        grew = True
+        while grew:
+            grew = False
+            for one, bases in self._all:
+                if one.qualname not in names and any(base in names for base in bases):
+                    names.add(one.qualname)
+                    grew = True
+        below, unresolved = [cls], []
+        for one, _bases in self._all:
+            if one == cls or one.qualname not in names:
+                continue
+            order = self.mro(one) if self.mro is not None else None
+            if order is None:
+                unresolved.append(one)
+            elif cls in order:
+                below.append(one)
+        return below, unresolved
+
+    def _classes_of(self, module: Any, receiver: Optional[ast.expr], owner_class: Optional[DefKey]) -> Optional[list[Any]]:
+        """The classes the object *receiver* may be: the method's own class for self / cls / super() (None), a class
+        named, mypy's classes (corpus DefKeys and outside types) -- None where none is known."""
+        if receiver is None or (isinstance(receiver, ast.Name) and receiver.id in ("self", "cls")):
+            return [owner_class] if owner_class is not None else None
+        if isinstance(receiver, ast.Name) and receiver.id in self.classes:
+            return [self.classes[receiver.id]]
+        if self.types is None:
+            return None
+        try:
+            answer = self.types(span_of(module, receiver))
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(answer, tuple) or not answer:
+            return None
+        if any(not isinstance(one, DefKey) and type(one).__name__ != "OutsideType" for one in answer):
+            return None
+        return list(dict.fromkeys(answer))
+
+    def _value(self, module: Any, site: stores.StoreSite, owner_class: Optional[DefKey]) -> WriteValue:
+        """Spec 7.3's WriteValue of the store: what the attribute gets.  An augmented store's is the BinOp of the old
+        value and the operand (R740 5a: never the bare operand, which a value fit would read as the value), runtime
+        with no Expr where the old value is not an attribute read the view holds; a read of another object's attribute
+        is a passthrough where its object's class is one (the store's own rule), else runtime."""
+        node = site.value
+        if node is None:
+            return WriteValue("runtime")
+        span = span_of(module, node)
+        try:
+            expr = self.view.expr_of(span)
+        except Exception:  # noqa: BLE001 -- an expression the view does not hold
+            return WriteValue("runtime")
+        if site.augmented:
+            statement = site.node
+            if not isinstance(statement, ast.AugAssign) or not isinstance(statement.target, ast.Attribute):
+                return WriteValue("runtime")
+            try:
+                receiver = self.view.expr_of(span_of(module, statement.target.value))
+            except Exception:  # noqa: BLE001 -- a receiver the view does not hold
+                return WriteValue("runtime")
+            old = E.Attribute(receiver, statement.target.attr, None, span_of(module, statement.target))
+            return WriteValue("runtime", E.BinOp(type(statement.op).__name__, old, expr, span_of(module, statement)))
+        try:
+            constant = self.view.constant_value(span)
+        except Exception:  # noqa: BLE001
+            constant = UNSET
+        if constant is not UNSET:
+            return WriteValue("literal", expr)
+        if isinstance(expr, E.Attribute) and expr.key is not None:
+            return WriteValue("passthrough", expr, expr.key)
+        if isinstance(node, ast.Attribute) and isinstance(expr, E.Attribute):
+            classes = self._classes_of(module, node.value, owner_class)
+            if classes is not None and len(classes) == 1:
+                return WriteValue("passthrough", expr, AttributeKey(classes[0], node.attr))
+        return WriteValue("runtime", expr)
+
+    def _role(self, site: stores.StoreSite, func: Optional[DefKey],
+              owner_class: Optional[DefKey]) -> tuple[str, Optional[str]]:  # fmt: skip
+        """The computed-name store's role (R737's conditions) and, for a birth / load / fill, its column list's name."""
+        if func is None or owner_class is None:
+            return "open", None
+        node = self.view.node_of(func)
+        if not isinstance(node, ast.FunctionDef):
+            return "open", None
+        method = func.qualname.rsplit(".", 1)[-1]
+        params = [a.arg for a in node.args.args]
+        if not params or not _on_self(site, params[0]):
+            return "open", None
+        name = site.name_expr
+        if method == "__setattr__" or method in stores.OBJECT_ALIASES:
+            if len(params) > 1 and isinstance(name, ast.Name) and name.id == params[1] and _bound(node, params[1]) == 0:
+                return "setattr-impl", None
+            return "open", None
+        if method == "__init__":
+            source = _loop_list(node, site.node, name, params[0], wrapped=False)
+            return ("birth", source) if source is not None else ("open", None)
+        if method == "__setstate__":
+            if not _from_state(site.value, params[1] if len(params) > 1 else None):
+                return "open", None
+            source = _list_name(node, site.node, name, params[0])
+            return ("pickle-load", source) if source is not None else ("open", None)
+        if method == "pack":
+            from bamboo.codemap.panda.columnmethods import body_hash
+
+            if body_hash(node, owner_class.qualname.rsplit(".", 1)[-1]) not in PACK_HASHES:
+                return "open", None
+            source = _list_name(node, site.node, name, params[0])
+            return ("fill", source) if source is not None else ("open", None)
+        return "open", None
+
+
+    # --- listed (R740) ---
+
+    def _listed(self, module: Any, key: Union[StmtKey, SiteKey], scope: Union[DefKey, ModuleBody],
+                site: stores.StoreSite, value: WriteValue, func: Optional[DefKey], owner_class: Optional[DefKey],
+                classes: Optional[list[Any]], parents: dict[int, ast.AST]) -> Optional[list[Write]]:  # fmt: skip
+        """R740's ``listed``: the stored name exactly a loop variable, bound once in its function, of a loop holding
+        the store, over a constant the census reads -- one Write per name; None where any of it fails (open)."""
+        name = site.name_expr
+        if func is None or not isinstance(name, ast.Name):
+            return None
+        node = self.view.node_of(func)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or _bound(node, name.id) != 1:
+            return None
+        loop = _loop_source(node, site.node, name.id)
+        if loop is None:
+            return None
+        source, how = loop
+        params = [a.arg for a in node.args.args]
+        self_name = params[0] if owner_class is not None and params else None
+        if self_name is not None and _on_self(site, self_name):
+            assert owner_class is not None
+            return self._class_writes(key, scope, site, value, "listed", owner_class,
+                                      lambda cls: self._names(module, node, source, how, self_name, [cls], owner_class,
+                                                              parents))  # fmt: skip
+        as_classes: Optional[list[DefKey]] = None
+        if owner_class is not None:
+            below, unresolved = self.runs_as(owner_class)
+            as_classes = None if unresolved else below
+        names = self._names(module, node, source, how, self_name, as_classes, owner_class, parents)
+        if names is None:
+            return None
+        if classes is None:
+            return [Write(key, scope, None, one, site.kind, value, site.via, "listed") for one in names]
+        return [Write(key, scope, AttributeKey(cls, one), None, site.kind, value, site.via, "listed")
+                for cls in classes for one in names]  # fmt: skip
+
+    def _names(self, module: Any, func: ast.AST, source: ast.expr, how: str, self_name: Optional[str],
+               as_classes: Optional[list[DefKey]], owner_class: Optional[DefKey],
+               parents: dict[int, ast.AST]) -> Optional[tuple[str, ...]]:  # fmt: skip
+        """The names a loop over *source* gives (*how*: ``item`` iterates it, ``key`` its keys), or None."""
+        if isinstance(source, ast.BinOp) and isinstance(source.op, ast.Add) and how == "item":
+            left = self._names(module, func, source.left, how, self_name, as_classes, owner_class, parents)
+            right = self._names(module, func, source.right, how, self_name, as_classes, owner_class, parents)
+            return None if left is None or right is None else tuple(dict.fromkeys(left + right))
+        values = self._values(module, func, source, self_name, as_classes, owner_class, parents)
+        if values is None:
+            return None
+        out: list[str] = []
+        for one in values:
+            got = _strings(one, how)
+            if got is None:
+                return None
+            out.extend(got)
+        return tuple(dict.fromkeys(out))
+
+    def _values(self, module: Any, func: ast.AST, source: ast.expr, self_name: Optional[str],
+                as_classes: Optional[list[DefKey]], owner_class: Optional[DefKey],
+                parents: dict[int, ast.AST]) -> Optional[list[Any]]:  # fmt: skip
+        """The constant(s) *source* is: a display; a class constant through the method's own object (each class in
+        *as_classes*), a class named, or an object of known classes (each and every class below); a module constant
+        (R740 3) -- None where any is not read."""
+        if isinstance(source, (ast.Tuple, ast.List, ast.Dict, ast.Set)):
+            found = display_value(source)
+            return None if found is NOT_READ else [found]
+        if isinstance(source, ast.Attribute):
+            receiver = source.value
+            owners: Optional[list[DefKey]]
+            if self_name is not None and isinstance(receiver, ast.Name) and receiver.id == self_name:
+                owners = as_classes
+            elif isinstance(receiver, ast.Name) and receiver.id in self.classes and not _local(func, receiver.id):
+                owners = [self.classes[receiver.id]]
+            else:
+                got = self._classes_of(module, receiver, owner_class)
+                if got is None or any(not isinstance(one, DefKey) for one in got):
+                    return None
+                owners = []
+                for one in got:
+                    below, unresolved = self.runs_as(one)
+                    if unresolved:
+                        return None
+                    owners.extend(below)
+            if owners is None:
+                return None
+            out = []
+            for one in owners:
+                found = self._constant(one, source.attr)
+                if found is None:
+                    return None
+                out.append(found)
+            return out
+        if isinstance(source, ast.Name):
+            found = self._module_constant(module, func, source.id, parents)
+            return None if found is None else [found]
+        return None
+
+    def _constant(self, cls: DefKey, name: str) -> Any:
+        return self.constant(cls, name) if self.constant is not None else None
+
+    def _module_constant(self, module: Any, func: ast.AST, name: str, parents: dict[int, ast.AST]) -> Any:
+        """A module constant read by R740 3: the name no binding of the function or an enclosing one; bound once at the
+        module's level, by a one-target assignment of a literal; no ``global`` of it in the module; no attribute
+        store of the name anywhere (``mod.name = ...``); a mutable one read-only everywhere (R740 2, its
+        ``from ... import`` aliases too).  None where any fails."""
+        tree = self.trees.get(module)
+        if tree is None:
+            return None
+        scope: Optional[ast.AST] = func
+        while scope is not None:
+            if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and _local(scope, name):
+                return None
+            scope = parents.get(id(scope))
+        binds, assigns = _module_bindings(tree, name)
+        if len(binds) != 1 or len(assigns) != 1 or assigns[0].targets[0] is not binds[0]:
+            return None
+        if any(isinstance(n, ast.Global) and name in n.names for n in ast.walk(tree)):
+            return None
+        if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in tree.body):
+            return None
+        if name in self._store_names():
+            return None
+        found = display_value(assigns[0].value)
+        if found is NOT_READ:
+            return None
+        if isinstance(found, (list, dict, set)) and not (self.read_only is not None and self.read_only(name)):
+            return None
+        return found
+
+    def _store_names(self) -> set[str]:
+        """The names every attribute store of the corpus writes as a constant (the shared reader)."""
+        if self._stored is None:
+            self._stored = {site.name for tree in self.trees.values() for site in stores.store_sites(tree)
+                            if site.name is not None}  # fmt: skip
+        return self._stored
+
+
+#: What display_value gives for an expression it does not read.
+NOT_READ = object()
+
+
+def display_value(node: ast.expr) -> Any:
+    """A constant display's value: a literal; else a dict display whose keys are all string literals, by its keys (its
+    values never read: None); else NOT_READ."""
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        pass
+    if isinstance(node, ast.Dict) and all(isinstance(k, ast.Constant) and isinstance(k.value, str) for k in node.keys):
+        return dict.fromkeys(k.value for k in node.keys)  # type: ignore[union-attr]
+    return NOT_READ
+
+
+def _strings(value: Any, how: str) -> Optional[tuple[str, ...]]:
+    """The names a loop over *value* gives: a dict's keys; a tuple's / list's items where *how* is ``item``; each a
+    string, else None."""
+    if isinstance(value, dict):
+        items = list(value)
+    elif isinstance(value, (tuple, list)) and how == "item":
+        items = list(value)
+    else:
+        return None
+    return tuple(items) if all(isinstance(one, str) for one in items) else None
+
+
+def _loop_source(func: ast.AST, store: ast.AST, name: str) -> Optional[tuple[ast.expr, str]]:
+    """The iterable of the for loop of *func* whose body holds *store* and whose target binds *name*, and how the
+    name comes off it: ``for V in X`` (item; a dict's keys), ``for i, V in enumerate(X)`` (item), ``for V, v in
+    X.items()`` and ``for V in X.keys()`` (key)."""
+    for node in ast.walk(func):
+        if not isinstance(node, (ast.For, ast.AsyncFor)):
+            continue
+        if not any(one is store for st in node.body for one in ast.walk(st)):
+            continue
+        target, it = node.target, node.iter
+        call = it if isinstance(it, ast.Call) and not it.keywords else None
+        if isinstance(target, ast.Name) and target.id == name:
+            if call is not None and isinstance(call.func, ast.Attribute) and call.func.attr == "keys" and not call.args:
+                return call.func.value, "key"
+            return it, "item"
+        if isinstance(target, ast.Tuple) and len(target.elts) == 2 and call is not None:
+            first, second = target.elts
+            if (isinstance(second, ast.Name) and second.id == name and isinstance(call.func, ast.Name)
+                    and call.func.id == "enumerate" and len(call.args) == 1):  # fmt: skip
+                return call.args[0], "item"
+            if (isinstance(first, ast.Name) and first.id == name and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "items" and not call.args):  # fmt: skip
+                return call.func.value, "key"
+    return None
+
+
+def _local(func: ast.AST, name: str) -> bool:
+    """Whether *name* is *func*'s own (a parameter, bound in it, or declared global / nonlocal there)."""
+    args = getattr(func, "args", None)
+    if args is not None:
+        every = [*args.posonlyargs, *args.args, *args.kwonlyargs, *([args.vararg] if args.vararg else []),
+                 *([args.kwarg] if args.kwarg else [])]  # fmt: skip
+        if any(one.arg == name for one in every):
+            return True
+    return _bound(func, name) > 0 or any(
+        isinstance(n, (ast.Global, ast.Nonlocal)) and name in n.names for n in ast.walk(func)
+    )
+
+
+def _module_bindings(tree: ast.Module, name: str) -> tuple[list[ast.AST], list[ast.Assign]]:
+    """*name*'s bindings at *tree*'s module level (functions', classes' and comprehensions' own scopes left out), and
+    its one-target assignments among them."""
+    binds: list[ast.AST] = []
+    assigns: list[ast.Assign] = []
+
+    def visit(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if child.name == name:
+                    binds.append(child)
+                continue
+            if isinstance(child, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                continue
+            if isinstance(child, ast.Name) and child.id == name and not isinstance(child.ctx, ast.Load):
+                binds.append(child)
+            elif isinstance(child, (ast.Import, ast.ImportFrom)) and any(
+                (one.asname or one.name.split(".")[0]) == name for one in child.names
+            ):
+                binds.append(child)
+            if (isinstance(child, ast.Assign) and len(child.targets) == 1 and isinstance(child.targets[0], ast.Name)
+                    and child.targets[0].id == name):  # fmt: skip
+                assigns.append(child)
+            visit(child)
+
+    visit(tree)
+    return binds, assigns
+
+
+def _on_self(site: stores.StoreSite, self_name: str) -> bool:
+    """Whether *site* stores on the method's own object (its first parameter, or ``super()``)."""
+    return site.receiver is None or (isinstance(site.receiver, ast.Name) and site.receiver.id == self_name)
+
+
+def _from_state(value: Optional[ast.expr], state: Optional[str]) -> bool:
+    """Whether a load's stored value is the state parameter's (``state[i]``) or a constant."""
+    return isinstance(value, ast.Constant) or (
+        isinstance(value, ast.Subscript) and isinstance(value.value, ast.Name) and value.value.id == state
+    )
+
+
+def _bound(func: ast.AST, name: str) -> int:
+    """How many times *func*'s body binds *name* (its parameters left out)."""
+    return sum(1 for n in ast.walk(func) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
+
+
+def _self_list(node: ast.expr, self_name: str) -> Optional[str]:
+    """``self.<list>``'s list name."""
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == self_name:
+        return node.attr
+    return None
+
+
+def _loop_list(func: ast.AST, store: ast.AST, name: Optional[ast.expr], self_name: str, wrapped: bool) -> Optional[str]:
+    """The column list a for loop of *func* holding *store* iterates with *name* -- bound nowhere else -- as its
+    target: ``for V in self.<list>``; and where *wrapped*, ``for i, V in enumerate(self.<list>)``."""
+    if not isinstance(name, ast.Name) or _bound(func, name.id) != 1:
+        return None
+    for node in ast.walk(func):
+        if not isinstance(node, ast.For) or not any(one is store for one in ast.walk(node)):
+            continue
+        target, it = node.target, node.iter
+        if isinstance(target, ast.Name) and target.id == name.id:
+            source = _self_list(it, self_name)
+            if source is not None:
+                return source
+        if (wrapped and isinstance(target, ast.Tuple) and len(target.elts) == 2 and isinstance(target.elts[1], ast.Name)
+                and target.elts[1].id == name.id and isinstance(it, ast.Call) and isinstance(it.func, ast.Name)
+                and it.func.id == "enumerate" and len(it.args) == 1 and not it.keywords):  # fmt: skip
+            source = _self_list(it.args[0], self_name)
+            if source is not None:
+                return source
+    return None
+
+
+def _list_name(func: ast.AST, store: ast.AST, name: Optional[ast.expr], self_name: str) -> Optional[str]:
+    """The column list the stored name is an item of: ``self.<list>[i]``, a local bound once to it, or a loop's
+    target over it (``enumerate`` too)."""
+    if isinstance(name, ast.Subscript):
+        return _self_list(name.value, self_name)
+    if not isinstance(name, ast.Name):
+        return None
+    if _bound(func, name.id) == 1:
+        for node in ast.walk(func):
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id == name.id and isinstance(node.value, ast.Subscript)):  # fmt: skip
+                return _self_list(node.value.value, self_name)
+    return _loop_list(func, store, name, self_name, wrapped=True)
+
+
+def _statement(node: ast.AST, parents: dict[int, ast.AST]) -> ast.AST:
+    """The statement holding *node* (a call's own statement)."""
+    while not isinstance(node, ast.stmt):
+        parent = parents.get(id(node))
+        if parent is None:
+            return node
+        node = parent
+    return node
+
+
+def _owner_class(view: Any, func: Optional[DefKey]) -> Optional[DefKey]:
+    """The class whose method *func* is (``C.m``'s ``C``), where that is a class."""
+    if func is None or "." not in func.qualname:
+        return None
+    owner = DefKey(func.module, func.qualname.rsplit(".", 1)[0])
+    try:
+        node = view.node_of(owner)
+    except Exception:  # noqa: BLE001
+        return None
+    return owner if isinstance(node, ast.ClassDef) else None
+
+
+# --- writers_of (11.3) ---
+
+
+@dataclass(frozen=True)
+class Writers:
+    writes: tuple[Write, ...]
+    complete: bool
+    premises: tuple[str, ...]
+
+
+#: The pack bodies the census has read (pins s and j: M2 walk 16 / 18), by body hash.
+PACK_HASHES = frozenset({"a9ecdf61", "1c3b866d", "f5d55181", "4c63b926", "f6dfc2ae", "98cdf1f4"})
+
+#: The premises writers_of rests on (named until the contract revision gives them PremiseKeys).
+PREMISES = (
+    "the walked-past files write no column of a class with columns and no table",
+    "plugin_factory sets only plugin instances of classes the deployment's plugin config names",
+)
+
+
+#: The roles that are no Write of writers_of's answer (R741 2): the class's own store mechanism (its callers' stores
+#: are the Writes), the pickle hop's same state put back, and a row loaded onto the object (M2b's Fill).  They stay in
+#: the dump and keep nothing open.
+NOT_WRITERS = ("setattr-impl", "pickle-load", "fill")
+
+
+def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[DefKey], Optional[list[DefKey]]],
+               runs_as: Optional[Callable[[DefKey], tuple[list[DefKey], list[DefKey]]]] = None) -> Writers:  # fmt: skip
+    """The Writes of *attribute* (v0.45 11.3; R741 2, R742 1).  An object of the attribute's class may be of a corpus
+    class below it (*runs_as*: WriteBuilder.runs_as), so the classes read are the MROs of the class and of each class
+    below it; then the Writes whose attribute is the name on one of them; a store of no known class with the name; an
+    ``open`` computed-name store of one of them or of none known.  Not complete where one of the last two is there, or
+    an MRO does not resolve, or a class below may not be known (its MRO not resolved while a base's name leads to the
+    class).  Without *runs_as* the classes below a corpus class are not known: not complete (R744 1).  A ``setattr-impl``
+    / ``pickle-load`` / ``fill`` Write is none of them; birth and listed Writes come in by their attribute, or by their
+    name where their class is not known."""
+    owner = attribute.owner
+    below: list[Any] = [owner]
+    complete = True
+    if isinstance(owner, DefKey):
+        if runs_as is None:
+            complete = False
+        else:
+            below, unresolved = runs_as(owner)
+            if unresolved:
+                complete = False
+    family: set[Any] = set()
+    for one in below:
+        order = mro(one) if isinstance(one, DefKey) else [one]
+        if order is None:
+            complete = False
+            family.add(one)
+        else:
+            family.update(order)
+    found: list[Write] = []
+    for one in writes:
+        if one.role in NOT_WRITERS:
+            continue
+        if one.attribute is not None:
+            if one.attribute.name == attribute.name and one.attribute.owner in family:
+                found.append(one)
+        elif one.name is not None:
+            if one.name == attribute.name:
+                found.append(one)
+                complete = False
+        elif one.role in (None, "open") and (one.owner is None or one.owner in family):
+            found.append(one)
+            complete = False
+    return Writers(tuple(found), complete, PREMISES)
+
+
+# --- JSON ---
+
+
+def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
+    """*write* as the dump writes it (spec 11.1 with v0.45.1's asks: ``name``, ``owner``, ``role``); a module as its
+    number in *table* where one is given."""
+
+    def key(one: Any) -> Any:
+        return to_json(one, table)
+
+    out: dict[str, Any] = {
+        "site": key(write.site),
+        "scope": key(write.scope),
+        "kind": write.kind,
+        "many": write.many,
+        "value": {"kind": write.value.kind},
+        "columns": list(write.columns),
+        "co_writes": list(write.co_writes),
+        "records_history": list(write.records_history),
+        "persisted_by": list(write.persisted_by),
+        "persisted_open": list(write.persisted_open),
+    }
+    if write.value.value is not None:
+        out["value"]["value"] = E.to_json(write.value.value)
+    if write.value.attr is not None:
+        out["value"]["attr"] = key(write.value.attr)
+    if write.attribute is not None:
+        out["attribute"] = key(write.attribute)
+    elif write.name is not None:
+        out["name"] = write.name
+    if write.owner is not None:
+        out["owner"] = key(write.owner)
+    if write.via is not None:
+        out["via"] = write.via
+    if write.role is not None:
+        out["role"] = write.role
+    if write.table is not None:
+        out["table"] = key(write.table)
+    return out
+
+
+def counts(writes: Iterable[Write]) -> dict[str, int]:
+    """The build log's tally: Writes by kind, by how the class came (attribute / name only / owner only / none), by
+    role."""
+    found: dict[str, int] = {}
+    for one in writes:
+        how = "attribute" if one.attribute is not None else "name" if one.name is not None else (
+            "owner" if one.owner is not None else "none")  # fmt: skip
+        for tag in (f"kind={one.kind}", f"class={how}", f"role={one.role or '-'}"):
+            found[tag] = found.get(tag, 0) + 1
+    return dict(sorted(found.items()))

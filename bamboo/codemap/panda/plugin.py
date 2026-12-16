@@ -124,6 +124,7 @@ from bamboo.codemap.panda import (
 )
 from bamboo.codemap.panda import closing as panda_closing
 from bamboo.codemap.panda import loggers as panda_loggers
+from bamboo.codemap.panda import writes as store_writes
 from bamboo.codemap.panda.attribution import (
     SpecAttributor,
     annotation_readings,
@@ -705,6 +706,20 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.statement_runs.extend(sqlruns.run_json(one) for one in statement_runs)
             logger.info("PandaCodeMapPlugin: %d statement(s) over %d runner call(s); %s", len(statements),
                         len(statement_runs), statement_counts)  # fmt: skip
+            # Every attribute store's Write (spec 11.1 Write, v0.45; M2 step 2): the shared store reader
+            # (panda.stores), one per class the stored-on object may be (the method's own, a class named, mypy's), a
+            # computed name placed by where it sits (R737: setattr-impl / birth / pickle-load / fill; R740: listed; else
+            # open).
+            # A store of a form the reader does not read (R742 2) is an open Write, named in the log.
+            store_builder = store_writes.WriteBuilder(
+                flow_view, index.trees, renderedtexts.classes_by_name(index.trees),
+                self._calls.typed.receiver_classes, rendered.columns.constant, rendered.columns.mro,
+                rendered.columns.read_only,
+            )  # fmt: skip
+            store_list = store_builder.writes()
+            fragment.writes.extend(store_writes.write_json(one) for one in store_list)
+            logger.info("PandaCodeMapPlugin: %d write(s); %s; stores of a form not read: %s", len(store_list),
+                        store_writes.counts(store_list), store_builder.unread)  # fmt: skip
             # One Logger per call of a logger maker (spec 11.1 v0.44.4, M1 step 2c): what each wraps by the walk over
             # the CallSite records and the views (self's stores through the classes' orders, mypy's), its prefix by
             # the maker's form.
