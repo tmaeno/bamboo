@@ -63,6 +63,18 @@ ROLES = ("setattr-impl", "birth", "pickle-load", "fill", "listed", "open")
 
 
 @dataclass(frozen=True)
+class BindValues:
+    """What a bind may hold, as a reading other than the map's own says (spec 7.3 v0.45.4; M2 step 3b, R773): typed
+    constants, *closed* where they are every value (a V outside is no value of the Write), else open (a V outside is
+    unknown); *by* names the reading, "set_froms" (the old map's SetFrom sources, the stand-in until the map reads
+    binds itself)."""
+
+    values: tuple = ()
+    closed: bool = False
+    by: str = "set_froms"
+
+
+@dataclass(frozen=True)
 class WriteValue:
     """Spec 7.3's WriteValue: ``literal`` (a constant), ``runtime`` (anything else, its Expr where written alone),
     ``passthrough`` (another attribute's value, ``a.x = b.y``), ``no_transition`` (not made in step 2).  v0.45.3 (M2
@@ -76,6 +88,8 @@ class WriteValue:
     bind: Optional[str] = None
     clock: Optional[str] = None
     offset: Optional[E.Expr] = None
+    #: v0.45.4 (M2 step 3b): a bind's values as the stand-in reads them; None where it says nothing.
+    bind_values: Optional[BindValues] = None
 
 
 @dataclass(frozen=True)
@@ -922,6 +936,9 @@ def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
             found["clock"] = value.clock
         if value.offset is not None:
             found["offset"] = E.to_json(value.offset)
+        if value.bind_values is not None:
+            found["bind_values"] = {"values": [E.to_json(one) for one in value.bind_values.values],
+                                    "closed": value.bind_values.closed, "by": value.bind_values.by}  # fmt: skip
         return found
 
     def co_write_json(item: dict[str, Any]) -> dict[str, Any]:

@@ -305,3 +305,221 @@ def test_a_table_from_a_parameters_default_every_call_leaves_is_read(defaults) -
 def test_a_passed_table_a_name_bound_again_or_no_caller_leave_it_open(defaults) -> None:  # type: ignore[no-untyped-def]
     for name in ("passedByPosition", "passedByKeyword", "boundAgain", "notCalled"):
         assert _read(defaults[name]) == [("insert", "open", None, None, None)], name
+
+
+# --- the bind stand-in and its closure rule (M2 step 3b, R773 / R775) ---
+
+_BINDS = """\
+class Proxy:
+    def kept(self, x):
+        varMap: dict = {}
+        varMap[":status"] = "done"
+        if ":status" in varMap:
+            tmp_log.debug(varMap.get(":status"))
+        self.cur.execute(SQL, varMap)
+        tmp_log.debug(varMap)
+        varMap = {}
+        varMap[":other"] = x
+        self.helper(varMap)
+        self.cur.execute(SQL, varMap)
+
+    def handed(self):
+        varMap = {}
+        varMap[":status"] = "done"
+        self.helper(varMap)
+        self.cur.execute(SQL, varMap)
+
+    def updated(self, extra):
+        varMap = {}
+        varMap[":status"] = "done"
+        varMap.update(extra)
+        self.cur.execute(SQL, varMap)
+
+    def computed(self, k):
+        varMap = {}
+        varMap[":status"] = "done"
+        varMap[k] = 1
+        self.cur.execute(SQL, varMap)
+
+    def spread(self, extra):
+        varMap = {**extra, ":status": "done"}
+        self.cur.execute(SQL, varMap)
+
+    def parameter(self, varMap):
+        varMap[":status"] = "done"
+        self.cur.execute(SQL, varMap)
+
+    def from_call(self, job):
+        varMap = job.valuesMap()
+        varMap[":status"] = "done"
+        self.cur.execute(SQL, varMap)
+
+    def aliased(self):
+        varMap = {}
+        other = varMap
+        other[":status"] = "other"
+        varMap[":status"] = "done"
+        self.cur.execute(SQL, varMap)
+
+    def attribute(self):
+        varMap = {}
+        self.vm = varMap
+        varMap[":status"] = "done"
+        self.cur.execute(SQL, varMap)
+
+    def returned(self):
+        varMap = {}
+        varMap[":status"] = "done"
+        self.cur.execute(SQL, varMap)
+        return varMap
+
+    def closure(self):
+        varMap = {}
+        fill = lambda: varMap.update(status="other")
+        varMap[":status"] = "done"
+        self.cur.execute(SQL, varMap)
+
+    def two_reach(self, c):
+        if c:
+            varMap = {":status": "a"}
+        else:
+            varMap = {":status": "b"}
+        self.cur.execute(SQL, varMap)
+
+    def joined_get(self, c):
+        varMap = {}
+        varMap[":status"] = "done"
+        self.cur.execute(SQL, varMap)
+        if c:
+            varMap = {}
+            self.helper(varMap)
+        tmp_log.debug(varMap.get(":status"))
+
+    def joined_helper(self, c):
+        varMap = {}
+        varMap[":status"] = "done"
+        self.cur.execute(SQL, varMap)
+        if c:
+            varMap = {}
+        self.helper(varMap)
+
+    def looped(self, items):
+        varMap = {}
+        varMap[":status"] = "done"
+        for item in items:
+            self.cur.execute(SQL, varMap)
+            varMap[":other"] = item
+            varMap[":STATUS"] = item
+
+    def looped_other(self, items):
+        varMap = {}
+        varMap[":status"] = "done"
+        for item in items:
+            self.cur.execute(SQL, varMap)
+            varMap[":other"] = item
+
+    def looped_fresh(self, items):
+        for item in items:
+            varMap = {}
+            varMap[":status"] = "done"
+            self.cur.execute(SQL, varMap)
+            varMap[":status"] = item
+"""
+
+
+@pytest.fixture(scope="module")
+def binds(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
+    """The real FlowView over _BINDS, and each method's first run (its DefKey, the run's SiteKey)."""
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.corpus import span_of
+    from tests.codemap_roots import FIXTURE, fixture_roots
+
+    root = tmp_path_factory.mktemp("binds") / "pkg"
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(_BINDS)
+    module = Module(FIXTURE, "pkg/m.py")
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
+    flow = view.FlowView(calls.index)
+    runs = {}
+    for func in calls.index.trees[module].body[0].body:  # type: ignore[attr-defined]
+        call = next(node for node in ast.walk(func)
+                    if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "execute")  # fmt: skip
+        runs[func.name] = (DefKey(module, f"Proxy.{func.name}"), SiteKey(span_of(module, call), "call"))
+    return flow, runs
+
+
+def test_a_dict_let_out_nowhere_keeps_closed_and_any_other_use_opens(binds) -> None:  # type: ignore[no-untyped-def]
+    flow, runs = binds
+    said = {name: S._let_out_at(flow, site, scope) for name, (scope, site) in runs.items()}
+    assert said == {
+        "kept": None,  # a constant-key store, `in`, get, the run, a logger; the later dict is another binding's
+        "handed": "handed to helper",
+        "updated": "its update",
+        "computed": "a store under a computed key",
+        "spread": "the binding reaching the run is no dict display",
+        "parameter": "the binding reaching the run is no dict display",
+        "from_call": "the binding reaching the run is no dict display",
+        "aliased": "used in Assign",
+        "attribute": "used in Assign",
+        "returned": "used in Return",
+        "closure": "used in a nested scope",
+        "two_reach": "not one binding reaches the run",
+        "joined_get": None,  # the branch's helper has the branch's dict; the read after the join is judged: get
+        "joined_helper": "handed to helper",  # reached by the run's binding and the branch's: judged, not skipped
+        "looped": None, "looped_other": None, "looped_fresh": None,  # the run's dict let out nowhere
+    }
+    # a store of the bind's key (case ignored) after the run in a loop holding the run, not the binding (R776 2)
+    carried = {name: S._let_out_at(flow, runs[name][1], runs[name][0], ":status")
+               for name in ("looped", "looped_other", "looped_fresh", "kept")}  # fmt: skip
+    assert carried == {"looped": "a store a loop carries to the run", "looped_other": None, "looped_fresh": None,
+                       "kept": None}  # fmt: skip
+
+
+def _bind_write(site: SiteKey, scope: DefKey, bind: str = ":status"):  # type: ignore[no-untyped-def]
+    table = "jobsactive4"
+    column = K.ColumnKey(K.TableKey(table), "status")
+    value = W.WriteValue("runtime", bind=bind)
+    return W.Write(site, scope, None, None, "update", value, None, None, None, False, (column,), K.TableKey(table),
+                   statement=K.StatementKey(site, "0" * 32), persisted_open=())  # fmt: skip
+
+
+def _set_from(site: SiteKey, func: str, names: tuple, kinds: Optional[tuple] = None, stops: tuple = (),
+              text: str = ":status"):  # type: ignore[no-untyped-def]
+    kinds = kinds or ("constant",) * len(names)
+    sources = [SimpleNamespace(kind=kind, name=name) for name, kind in zip(names, kinds, strict=True)]
+    return SimpleNamespace(value="bind", owner=f"{site.span.module.path}::{func}", statement=site.span.line,
+                           table="ATLAS_PANDA.jobsActive4", column="jobsactive4.status", text=text, sources=sources,
+                           stops=list(stops))  # fmt: skip
+
+
+def test_bind_values_unite_typed_constants_closed_where_every_way_is_one(binds) -> None:  # type: ignore[no-untyped-def]
+    flow, runs = binds
+    kept, handed = runs["kept"], runs["handed"]
+    writes = [_bind_write(kept[1], kept[0]), _bind_write(handed[1], handed[0])]
+    froms = [_set_from(kept[1], "kept", ("1",)), _set_from(kept[1], "kept", ("'1'", "None")),
+             _set_from(handed[1], "handed", ("'done'",))]  # fmt: skip
+    out, counts, missed = S.with_bind_values(writes, froms, flow)
+    closed, opened = (one.value.bind_values for one in out)
+    assert closed == W.BindValues((E.Constant(1, "int"), E.Constant("1", "str"), E.Constant(None, "none")), True)
+    assert opened == W.BindValues((E.Constant("done", "str"),), False)  # the dict is handed to a helper
+    assert counts["closed"] == 1 and counts["open"] == 1 and counts["opened: handed to helper"] == 1 and missed == []
+    one = W.write_json(out[0])["value"]["bind_values"]
+    assert one["closed"] is True and one["by"] == "set_froms" and len(one["values"]) == 3
+    assert "bind_values" not in W.write_json(writes[0])["value"]
+
+
+def test_a_way_not_constant_a_stop_or_no_setfrom_leaves_it_open(binds) -> None:  # type: ignore[no-untyped-def]
+    flow, runs = binds
+    scope, site = runs["kept"]
+    write = _bind_write(site, scope)
+    for froms in ([_set_from(site, "kept", ("'done'", "status"), ("constant", "parameter"))],
+                  [_set_from(site, "kept", ("'done'",), stops=(SimpleNamespace(kind="no_bind"),))],
+                  [_set_from(site, "kept", ("'done'", "object()"))]):
+        (out,), _, _ = S.with_bind_values([write], froms, flow)
+        assert out.value.bind_values == W.BindValues((E.Constant("done", "str"),), False)
+    # an exact bind only: a case-different one holds nothing, and is named among the keys no Write holds
+    (out,), counts, missed = S.with_bind_values([write], [_set_from(site, "kept", ("'done'",), text=":STATUS")], flow)
+    assert out.value.bind_values is None and counts["bind writes no SetFrom holds"] == 1
+    assert missed == [(site.span.module.path, site.span.line, "jobsactive4", "status", ":STATUS")]

@@ -751,7 +751,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             else:
                 logger.info("PandaCodeMapPlugin: 0 SQL write sites whose table is not read")
             store_list = [*store_list, *sql_list]
-            fragment.writes.extend(store_writes.write_json(one) for one in store_list)
             logger.info("PandaCodeMapPlugin: %d write(s); %s; stores of a form not read: %s", len(store_list),
                         store_writes.counts(store_list), store_builder.unread)  # fmt: skip
             # The premises writers_of rests on, each checked by its census over the corpus and the walked-past files
@@ -1178,6 +1177,15 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             ),
         )
         logger.info("PandaCodeMapPlugin: %d SetFrom(s) read of %d written", len(fragment.set_froms), len(writes))
+        # The Writes (spec 11.1), written once the old map's SetFroms are read: a bind's values stand in from them,
+        # closed only where every way ends at a constant and the run's dict is let out nowhere in its function (M2
+        # step 3b, R773 / R775; sqlwrites.with_bind_values).  Nothing reads fragment.writes before the dump.
+        if self._calls is not None:
+            store_list, bind_counts, unheld_binds = sqlwrites.with_bind_values(store_list, fragment.set_froms,
+                                                                              flow_view)  # fmt: skip
+            fragment.writes.extend(store_writes.write_json(one) for one in store_list)
+            logger.info("PandaCodeMapPlugin: bind values (stand-in, set_froms): %s; SetFrom keys no Write holds: %s",
+                        bind_counts, unheld_binds[:20])  # fmt: skip
         # What is set on the object a changed-attributes write writes, in its function and on each way in: which
         # columns a run of it can write.
         if self._calls is not None:

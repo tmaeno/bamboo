@@ -31,12 +31,14 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
+from dataclasses import replace
 from typing import Any, Callable, Iterable, Optional, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.keys import DefKey, ModuleBody, SiteKey, StmtKey
-from bamboo.codemap.panda.writes import Write, WriteValue
+from bamboo.codemap.panda.writes import BindValues, Write, WriteValue
 from bamboo.codemap.sql import statement as sqlstatement
 from bamboo.codemap.sql import text as sqltext
 from bamboo.codemap.sql.keys import StatementKey, TableKey
@@ -322,6 +324,264 @@ def _literal(text: str) -> Optional[E.Constant]:
     return E.Constant(number, "int" if isinstance(number, int) else "float")
 
 
+# --- the bind stand-in's closure rule (M2 step 3b, R773 / R775) ---
+
+#: The calls that read a dict handed them as an argument and do not change it: the DB runners, the logger methods, a few
+#: builtins.  The bind stand-in's closure rule allows the dict only there among calls.
+DICT_READERS = frozenset({"execute", "executemany", "executemanySQL", "debug", "info", "warning", "error", "exception",
+                          "critical", "str", "repr", "len", "print", "sorted", "dumps", "format"})  # fmt: skip
+#: The methods of a dict that do not change it.
+DICT_READ_METHODS = frozenset({"get", "keys", "items", "values", "copy", "__contains__"})
+_NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp,
+           ast.GeneratorExp)  # fmt: skip
+
+
+def _dict_display(node: Optional[ast.AST]) -> bool:
+    return (isinstance(node, ast.Dict) and None not in node.keys) or (
+        isinstance(node, ast.Call) and getattr(node.func, "id", "") == "dict" and not node.args and not node.keywords)
+
+
+def dict_let_out(func: ast.AST, call: ast.Call,
+                 reaching: Optional[Callable[[ast.Name], Optional[tuple[Any, ...]]]] = None,
+                 binder: Optional[Callable[[Any], Optional[ast.AST]]] = None) -> Optional[str]:  # fmt: skip
+    """Why the dict *call* (a run in *func*) hands as its second argument may hold a value its function's own
+    constant stores do not say, else None -- an allow-list (R775): every other use of the dict opens.
+
+    The dict is the one binding reaching the run (*reaching*: a name's reaching bindings, FlowView's; *binder*: a
+    binding's statement), which binds it from a dict display or ``dict()`` (``varMap: dict = {}`` too).  Each read of
+    the name that binding reaches is allowed only as: a subscript store under a constant key; a subscript load;
+    ``in`` / ``not in``; an argument of a call in DICT_READERS (the run itself among them); a method in
+    DICT_READ_METHODS.  A read another binding reaches is another dict's (PanDA binds ``varMap`` afresh for each
+    statement).  Any use of the name in a nested scope (a closure, a lambda, a comprehension, a class) opens.  Without
+    *reaching*, every binding of the name in *func* must be that one."""
+    if len(call.args) < 2 or not isinstance(call.args[1], ast.Name):
+        return "the run's dict is no bare name"
+    name = call.args[1].id
+    parents: dict[int, ast.AST] = {}
+    stack = [func]
+    while stack:
+        here = stack.pop()
+        for child in ast.iter_child_nodes(here):
+            parents[id(child)] = here
+            stack.append(child)
+    the_binding: Any = None
+    if reaching is not None:
+        found = reaching(call.args[1])
+        if not found or len(found) != 1:
+            return "not one binding reaches the run"
+        the_binding = found[0]
+        stmt = binder(the_binding) if binder is not None else None
+        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 or isinstance(stmt, ast.AnnAssign)) \
+                or not _dict_display(getattr(stmt, "value", None)):  # fmt: skip
+            return "the binding reaching the run is no dict display"
+    made = 0
+    for node in ast.walk(func):
+        if not isinstance(node, ast.Name) or node.id != name:
+            continue
+        up = parents.get(id(node))
+        scope = up
+        while scope is not None and scope is not func:
+            if isinstance(scope, _NESTED):
+                return "used in a nested scope"
+            scope = parents.get(id(scope))
+        if not isinstance(node.ctx, ast.Load):
+            if reaching is not None:
+                continue  # another binding, or the one: what is read is judged at its reads
+            if isinstance(node.ctx, ast.Store) and isinstance(up, (ast.Assign, ast.AnnAssign)) \
+                    and getattr(up, "targets", [getattr(up, "target", None)]) == [node] and _dict_display(up.value):
+                made += 1
+                continue
+            return "bound otherwise than by one dict display"
+        if reaching is not None and node is not call.args[1]:
+            read = reaching(node)
+            if read is None:
+                return "a read the view does not place"
+            if the_binding not in read:
+                continue  # another dict
+        if isinstance(up, ast.Subscript) and up.value is node:
+            if isinstance(up.ctx, ast.Load) or (isinstance(up.ctx, ast.Store) and isinstance(up.slice, ast.Constant)):
+                continue
+            return "a store under a computed key" if isinstance(up.ctx, ast.Store) else "a subscript deleted"
+        if isinstance(up, ast.Compare) and node in up.comparators and all(
+                isinstance(op, (ast.In, ast.NotIn)) for op in up.ops):  # fmt: skip
+            continue
+        if isinstance(up, ast.Call) and node in up.args:
+            callee = up.func.attr if isinstance(up.func, ast.Attribute) else getattr(up.func, "id", None)
+            if up is call or callee in DICT_READERS:
+                continue
+            return f"handed to {callee or 'a call'}"
+        if isinstance(up, ast.Attribute) and up.value is node:
+            outer = parents.get(id(up))
+            if up.attr in DICT_READ_METHODS and isinstance(outer, ast.Call) and outer.func is up:
+                continue
+            return f"its {up.attr}"
+        return f"used in {type(up).__name__}"
+    if reaching is None and made != 1:
+        return f"{made} dict displays bind it"
+    return None
+
+
+_LOOPS = (ast.For, ast.AsyncFor, ast.While)
+
+
+def loop_carried(func: ast.AST, call: ast.Call, bind: str,
+                 reaching: Callable[[ast.Name], Optional[tuple[Any, ...]]],
+                 binder: Callable[[Any], Optional[ast.AST]]) -> bool:  # fmt: skip
+    """Whether a store of *bind*'s key (its case ignored) through the dict *call* runs with may reach the run on a
+    later pass of a loop (R776 2): a subscript store the run's one binding reaches, after the run inside a loop that
+    holds the run but not that binding (the dict is not made afresh each pass).  Whether the old reading's ways see
+    such a store is not checked, so the stand-in opens the list (fail-closed).  True also where the run's binding is
+    not one."""
+    if len(call.args) < 2 or not isinstance(call.args[1], ast.Name):
+        return True
+    found = reaching(call.args[1])
+    if not found or len(found) != 1:
+        return True
+    made = binder(found[0])
+    parents: dict[int, ast.AST] = {}
+    stack = [func]
+    while stack:
+        here = stack.pop()
+        for child in ast.iter_child_nodes(here):
+            parents[id(child)] = here
+            stack.append(child)
+    loops = []
+    up = parents.get(id(call))
+    while up is not None and up is not func:
+        if isinstance(up, _LOOPS) and not any(one is made for one in ast.walk(up)):
+            loops.append(up)
+        up = parents.get(id(up))
+    name, after = call.args[1].id, (call.lineno, call.col_offset)
+    for loop in loops:
+        for node in ast.walk(loop):
+            if not (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+                    and isinstance(node.value, ast.Name) and node.value.id == name
+                    and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)
+                    and node.slice.value.lower() == bind.lower()):  # fmt: skip
+                continue
+            if (node.lineno, node.col_offset) <= after:
+                continue
+            read = reaching(node.value)
+            if read is None or found[0] in read:
+                return True
+    return False
+
+
+# --- the bind stand-in (M2 step 3b, R773 / R775) ---
+
+_TYPES = ((bool, "bool"), (str, "str"), (int, "int"), (float, "float"), (type(None), "none"))
+
+
+def _typed(text: str) -> Optional[E.Constant]:
+    """A constant source's repr (the SetFrom sources write a constant so) as a typed Constant, else None."""
+    try:
+        value = ast.literal_eval(text)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return None
+    kind = next((name for type_, name in _TYPES if isinstance(value, type_)), None)
+    return E.Constant(value, kind) if kind is not None else None
+
+
+def _bind_key(one: Write) -> Optional[tuple[str, int, str, str, str]]:
+    """An SQL Write's bind set as a SetFrom names it: (file, the run's line, table, column, bind)."""
+    if one.statement is None or not one.value.bind or one.table is None or len(one.columns) != 1:
+        return None
+    if not isinstance(one.site, SiteKey):
+        return None
+    span = one.site.span
+    return (span.module.path, span.line, one.table.name, one.columns[0].column, one.value.bind)
+
+
+def _let_out_at(view: Any, site: SiteKey, scope: Any, bind: Optional[str] = None) -> Optional[str]:
+    """dict_let_out at the run *site* in *scope*, with the view's reaching bindings; with *bind*, also loop_carried
+    for its key."""
+    try:
+        call = view._expr(site.span)
+        func = view.node_of(scope) if isinstance(scope, DefKey) else None
+    except Exception:  # noqa: BLE001 -- a site the view does not hold
+        return "a run the view does not place"
+    if not isinstance(call, ast.Call) or func is None:
+        return "a run that is no call in a function"
+    module = site.span.module
+
+    def reaching(node: ast.Name) -> Optional[tuple[Any, ...]]:
+        try:
+            read = view.expr_of(span_of(module, node))
+        except Exception:  # noqa: BLE001
+            return None
+        return tuple(read.bindings) if isinstance(read, E.Name) else None
+
+    def binder(binding: Any) -> Optional[ast.AST]:
+        try:
+            found = view._stmt(binding.stmt)
+        except Exception:  # noqa: BLE001
+            return None
+        return found if isinstance(found, ast.AST) else None
+
+    why = dict_let_out(func, call, reaching, binder)
+    if why is None and bind is not None and loop_carried(func, call, bind, reaching, binder):
+        return "a store a loop carries to the run"
+    return why
+
+
+def with_bind_values(writes: list[Write], set_froms: Iterable[Any], view: Any
+                     ) -> tuple[list[Write], dict[str, int], list[tuple[str, int, str, str, str]]]:  # fmt: skip
+    """*writes* with each SQL Write's bind values as the old map's SetFroms (value "bind") read them: the stand-in
+    until the map reads binds itself (spec 7.3 v0.45.4; M2 step 3b, R773 / R775).
+
+    A SetFrom holds the Writes of its key: the owner's file, its statement line (the run's call), its table without
+    schema, its column, its bind exactly as written.  The SetFroms on one key are united: their constant sources'
+    values, typed; *closed* only where every SetFrom has sources, every source is a constant whose repr reads, none
+    stops, the run's dict is let out nowhere in its function (dict_let_out) and no loop carries a store of the bind's
+    key to the run (loop_carried); else open, with the constants found.
+    A Write no SetFrom holds keeps ``bind`` alone.  Also the counts, and the SetFroms' keys no Write holds."""
+    held: dict[tuple[str, int, str, str, str], list[Any]] = {}
+    for one in set_froms:
+        if getattr(one, "value", None) != "bind":
+            continue
+        place = (one.owner.split("::", 1)[0], one.statement, one.table.rsplit(".", 1)[-1].lower(),
+                 one.column.split(".", 1)[-1], one.text)  # fmt: skip
+        held.setdefault(place, []).append(one)
+    counts: Counter = Counter()
+    used: set[tuple[str, int, str, str, str]] = set()
+    let_out: dict[tuple[SiteKey, str], Optional[str]] = {}
+    out: list[Write] = []
+    for one in writes:
+        key = _bind_key(one)
+        froms = held.get(key) if key is not None else None
+        if key is None or not froms:
+            counts["bind writes no SetFrom holds"] += key is not None
+            out.append(one)
+            continue
+        used.add(key)
+        values: list[E.Constant] = []
+        closed = True
+        for each in froms:
+            if each.stops or not each.sources:
+                closed = False
+            for source in each.sources:
+                constant = _typed(source.name) if source.kind == "constant" else None
+                if constant is None:
+                    closed = False
+                elif constant not in values:
+                    values.append(constant)
+        if closed and isinstance(one.site, SiteKey) and one.value.bind:
+            run = (one.site, one.value.bind)
+            if run not in let_out:
+                let_out[run] = _let_out_at(view, one.site, one.scope, one.value.bind)
+            why = let_out[run]
+            if why is not None:
+                closed = False
+                counts[f"opened: {why}"] += 1
+        counts["closed" if closed else "open"] += 1
+        out.append(replace(one, value=replace(one.value, bind_values=BindValues(tuple(values), closed))))
+    missed = sorted(key for key in held if key not in used)
+    counts["set_froms"] = sum(len(froms) for froms in held.values())
+    counts["set_froms holding a Write"] = sum(len(held[key]) for key in used)
+    counts["set_froms holding none"] = sum(len(held[key]) for key in missed)
+    return out, dict(sorted(counts.items())), missed
+
+
 def tableless_sites(writes: Iterable[Write]) -> list[str]:
     """Where the SQL Writes whose table is not read run (``path:line``, sorted): each opens every class's columns
     (writes.on_tables), so the build warns on any (R772 4)."""
@@ -342,4 +602,5 @@ def many_sites(runs: Iterable[tuple[ast.AST, ast.AST, Any]], span_of: Callable[[
     return out
 
 
-__all__ = ["HISTORY_TABLES", "SqlWriteBuilder", "many_sites", "tableless_sites", "StmtKey"]
+__all__ = ["HISTORY_TABLES", "SqlWriteBuilder", "dict_let_out", "many_sites", "tableless_sites", "with_bind_values",
+           "StmtKey"]
