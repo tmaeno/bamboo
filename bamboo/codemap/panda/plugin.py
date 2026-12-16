@@ -43,6 +43,7 @@ from bamboo.codemap.core import deployment as core_deployment
 from bamboo.codemap.core import prints as core_prints
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.base import CodeMapPlugin
+from bamboo.codemap.core.corpus import span_of as corpus_span_of
 from bamboo.codemap.core.excluded import Excluder
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.gitsource import blob_sha
@@ -113,6 +114,7 @@ from bamboo.codemap.panda import (
     spreads,
     sql,
     sqlruns,
+    sqlwrites,
     standin_sql,
     streamfiles,
     timing,
@@ -699,9 +701,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             stand = standin_sql.SqlStandIns(index, attributor)
             flow_view = FlowView(index)
             rendered = renderedtexts.TextsReader(flow_view, view.of(fragment).sites, self._calls.typed.receiver_classes)
+            run_list = list(sqlruns.corpus_runs(self._modules, index, sql.executions))
             statements, statement_runs, statement_counts = sqlruns.statement_records(
-                flow_view, sqlruns.corpus_runs(self._modules, index, sql.executions), rendered.records_texts,
-                stand.attribute_of,
+                flow_view, iter(run_list), rendered.records_texts, stand.attribute_of,
             )  # fmt: skip
             fragment.statements.extend(statement_json(one) for one in statements)
             fragment.statement_runs.extend(sqlruns.run_json(one) for one in statement_runs)
@@ -718,6 +720,14 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 rendered.columns.read_only,
             )  # fmt: skip
             store_list = store_builder.writes()
+            # The SQL Writes (M2 step 3): one per (run, write statement, set), the run's call its site; an open one
+            # where a SET's column is a hole or a write is not read (panda.sqlwrites).
+            sql_list = sqlwrites.SqlWriteBuilder(
+                flow_view, {one.key: one for one in statements}, statement_runs,
+                sqlwrites.many_sites(run_list, corpus_span_of), sqltext.table_columns, view.of(fragment).sites.calls_from,
+            ).writes()  # fmt: skip
+            logger.info("PandaCodeMapPlugin: %d SQL write(s); %s", len(sql_list), store_writes.counts(sql_list))
+            store_list = [*store_list, *sql_list]
             fragment.writes.extend(store_writes.write_json(one) for one in store_list)
             logger.info("PandaCodeMapPlugin: %d write(s); %s; stores of a form not read: %s", len(store_list),
                         store_writes.counts(store_list), store_builder.unread)  # fmt: skip

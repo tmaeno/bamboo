@@ -22,8 +22,8 @@ call complete (panda/writes.py):
   instance of a class the deployment's message-processor agent can run -- one whose MRO has ``initialize``,
   ``process`` and ``terminate``, which the agent calls on it, ``initialize`` first and unguarded -- or whose MRO is
   not read (R754 B).  It holds where every caller of get_plugin, in the corpus and the walked-past files, is
-  MsgProcAgentBase._setup_instances, whose instances go only to the agent's threads; else the site is a hit on every
-  class.  The census cannot see a configured class outside the corpus that subclasses a corpus class.
+  MsgProcAgentBase._setup_instances, whose instances go only to the agent's threads, and the factory it makes is used
+  there only as get_plugin's receiver (R758); else the site is a hit on every class.  The census cannot see a configured class outside the corpus that subclasses a corpus class.
 """
 
 from __future__ import annotations
@@ -290,6 +290,8 @@ class Census:
                 func, _cls = _enclosing(node, parents)
                 if func is None or _qualname(func, parents) != PLUGIN_CALLER:
                     return False
+                if not _factory_kept(func):
+                    return False
         return True
 
     def _capable(self) -> list[DefKey]:
@@ -373,6 +375,29 @@ def _names_factory(node: ast.AST) -> bool:
     return (isinstance(node, ast.Name) and node.id == "PluginFactory") or (
         isinstance(node, ast.Attribute) and node.attr == "PluginFactory"
     )
+
+
+def _factory_kept(func: ast.AST) -> bool:
+    """Whether every name *func* binds to a ``PluginFactory()`` is used there only as the receiver of
+    ``.get_plugin(...)`` (R758): a factory handed out could reach a get_plugin call in a module that never names it."""
+    parents = {id(child): node for node in ast.walk(func) for child in ast.iter_child_nodes(node)}
+    names: set[str] = set()
+    for node in ast.walk(func):
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                and ((isinstance(node.value.func, ast.Name) and node.value.func.id == "PluginFactory")
+                     or (isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "PluginFactory"))):  # fmt: skip
+            for target in node.targets:
+                if not isinstance(target, ast.Name):
+                    return False  # stored on an object or unpacked: handed out
+                names.add(target.id)
+    for node in ast.walk(func):
+        if isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, ast.Load):
+            attribute = parents.get(id(node))
+            call = parents.get(id(attribute)) if attribute is not None else None
+            if not (isinstance(attribute, ast.Attribute) and attribute.attr == "get_plugin" and attribute.value is node
+                    and isinstance(call, ast.Call) and call.func is attribute):  # fmt: skip
+                return False
+    return True
 
 
 def _dotted(path: str) -> str:

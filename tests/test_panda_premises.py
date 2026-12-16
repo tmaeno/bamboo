@@ -300,3 +300,10 @@ def prose():
     sql = c.premises[P.WALKED_PAST_SQL]
     assert sql.state == "fails" and len(sql.hits) == 2
     assert {hit.why for hit in sql.hits} == {"a table write's text", "a text ending in a table write's keyword (joined to another)"}
+
+
+def test_a_factory_handed_out_of_setup_instances_opens_every_class() -> None:
+    # R758: the factory _setup_instances makes is used there only as get_plugin's receiver
+    handed = _AGENT.replace("        return factory.get_plugin({})", "        self.kept = factory\n        return factory.get_plugin({})")
+    c = _Census({P.PLUGIN_FILE: _FACTORY, "pandacommon/pandamsgbkr/msg_processor.py": handed})
+    assert c.premises[P.PLUGIN_INTERFACE].state == "fails"

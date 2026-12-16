@@ -26,8 +26,13 @@ PACKAGE = "wpkg"
 MODULE = Module(FIXTURE, f"{PACKAGE}/m.py")
 
 _SOURCE = '''
+import datetime
 from json import JSONDecoder
 from typing import Any, Sequence
+
+
+def naive_utcnow():
+    return datetime.datetime.utcnow()
 
 
 class Spec(object):
@@ -276,6 +281,29 @@ def set_leaf(x: Leaf) -> None:
 
 def open_leaf2(x: Leaf2, k: str) -> None:
     setattr(x, k, 1)
+
+
+class SideSpec(object):
+    def __setattr__(self, name: str, value: Any) -> None:
+        oldVal = getattr(self, name)
+        object.__setattr__(self, name, value)
+        newVal = getattr(self, name)
+        if name == "status":
+            if oldVal != newVal:
+                self.changed = 1
+        elif name == "dialog":
+            object.__setattr__(self, "origDialog", value)
+
+
+def side(s: SideSpec) -> None:
+    s.status = "x"
+    s.dialog = "y"
+    s.other = 1
+
+
+def clocks(s: Sink) -> None:
+    s.stamp = naive_utcnow()
+    s.later = datetime.datetime.now() + datetime.timedelta(1)
 
 
 def use_derived(s: Sink) -> None:
@@ -626,3 +654,38 @@ def test_writers_of_without_the_premises_census_is_never_complete(built: _Built)
     found = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Req"), "x"), built.mro, built.builder.runs_as)
     assert not found.complete and found.opened == (W.NOT_CHECKED,)
     assert built.of("Req", "x").complete and built.of("Req", "x").opened == ()
+
+
+def test_a_store_through_its_class_setattr_carries_the_side_writes_as_co_writes(built: _Built) -> None:
+    # W6, M2 step 3: JobSpec's jobStatus -> stateChangeTime shape
+    found = {one.attribute.name: one for one in built.scoped("side") if one.attribute is not None}
+    (status_side,) = found["status"].co_writes
+    assert status_side["attribute"] == AttributeKey(DefKey(MODULE, "SideSpec"), "changed") and status_side["if_changed"]
+    (dialog_side,) = found["dialog"].co_writes
+    assert dialog_side["attribute"].name == "origDialog" and "if_changed" not in dialog_side
+    assert found["other"].co_writes == ()
+
+
+def test_a_python_clock_value_carries_clock_and_offset(built: _Built) -> None:
+    found = {one.attribute.name: one.value for one in built.scoped("clocks") if one.attribute is not None}
+    assert found["stamp"].clock == "local-utc" and found["stamp"].offset is None  # naive_utcnow
+    assert found["later"].clock == "local" and isinstance(found["later"].offset, E.Call)  # datetime.now() + ...
+
+
+def test_a_write_with_side_writes_is_json_and_round_trips(built: _Built) -> None:
+    # R763 1: each co_write item written as {attribute, value, if_changed?}, the value by Write.value's own writer
+    import json
+
+    status = next(one for one in built.scoped("side") if one.attribute is not None and one.attribute.name == "status")
+    out = W.write_json(status)
+    text = json.dumps(out)
+    assert json.loads(text) == out
+    (item,) = out["co_writes"]
+    assert item["attribute"]["name"] == "changed" and item["if_changed"] is True and item["value"]["kind"] == "literal"
+    assert all(json.loads(json.dumps(W.write_json(one))) == W.write_json(one) for one in built.writes)
+
+
+def test_without_runs_as_the_owner_is_the_cause(built: _Built) -> None:
+    # R756
+    found = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, premises=[])
+    assert not found.complete and found.unresolved == (DefKey(MODULE, "Root"),)

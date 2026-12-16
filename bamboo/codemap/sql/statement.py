@@ -158,12 +158,15 @@ class Limit:
 @dataclass(frozen=True, slots=True)
 class SetItem:
     """A column a write sets (spec 11.1 ``sets``), and what with, as :class:`bamboo.codemap.sql.text.ColumnValue` reads
-    it: ``bind``, ``literal``, ``column`` or ``expression``."""
+    it: ``bind``, ``literal``, ``column`` or ``expression``.  *may* (spec v0.45.3; M2 step 3, R760 2): the set stands
+    in a repeated part of the text (between sqltext's REPEAT_OPEN and REPEAT_CLOSE: a loop of unknown length, the
+    column-method census's changed columns), so a run may not write it; written to the record only where true."""
 
     subject: Subject
     column: ColumnKey
     kind: str
     value: Optional[TextSpan]
+    may: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -401,13 +404,43 @@ def _limits(reading: str, text: _Text) -> tuple[Limit, ...]:
 
 def _sets(reading: str, text: _Text, subject_of: SubjectOf) -> tuple[SetItem, ...]:
     found: list[SetItem] = []
+    repeated = _repeated(text.text)
+    set_part = re.search(r"\bset\b(.*?)(\bwhere\b|$)", text.text, re.I | re.S) if repeated else None
     for write in sqltext.writes(reading):
         for name, value in write.columns.items():
             column = _column(write.table, name)
             if column is None:
                 continue
-            found.append(SetItem(_subject(column, subject_of), column, value.kind, text.find(value.text)))
+            at = text.find(value.text)
+            may = False
+            if repeated and set_part is not None:
+                # an UPDATE's set is may where every `name =` of its SET part stands in a repeated part
+                places = [set_part.start(1) + one.start() for one in
+                          re.finditer(rf"(?<![\w]){re.escape(name)}\s*=", set_part.group(1), re.I)]  # fmt: skip
+                may = bool(places) and all(any(lo <= place < hi for lo, hi in repeated) for place in places)
+            elif repeated and at is not None:
+                may = any(lo <= at.start < hi for lo, hi in repeated)
+            found.append(SetItem(_subject(column, subject_of), column, value.kind, at, may))
     return tuple(found)
+
+
+def _repeated(text: str) -> list[tuple[int, int]]:
+    """The stretches of *text* inside a repeated part: each REPEAT_OPEN to its REPEAT_CLOSE (nested ones inside their
+    outer one; an unmatched mark runs to the end)."""
+    out: list[tuple[int, int]] = []
+    depth, start = 0, 0
+    for at, char in enumerate(text):
+        if char == sqltext.REPEAT_OPEN:
+            if depth == 0:
+                start = at
+            depth += 1
+        elif char == sqltext.REPEAT_CLOSE and depth:
+            depth -= 1
+            if depth == 0:
+                out.append((start, at))
+    if depth:
+        out.append((start, len(text)))
+    return out
 
 
 def _items(reading: str) -> Optional[tuple[Item, ...]]:
@@ -463,6 +496,9 @@ def read_statement(
 # --- JSON ---------------------------------------------------------------------------------------------------------
 
 _RECORDS = (TextSpan, Piece, UsedTable, Pair, Value, Rows, Cond, Limit, SetItem, Item, BindUse, Statement)
+#: Fields added after a form was fixed: written only where they differ from their default, read as the default where
+#: absent, so no record without them moves (SetItem.may, spec v0.45.3).
+_ADDITIVE = {(SetItem, "may")}
 _CORE_KEYS = {Span: "Span", AttributeKey: "AttributeKey"}
 _SQL_KEYS = {TableKey: "TableKey", ColumnKey: "ColumnKey", StatementKey: "StatementKey"}
 
@@ -477,7 +513,11 @@ def _encode(value: Any, table: Optional[ModuleTable]) -> Any:
     if type(value) in _SQL_KEYS:
         return sql_keys.to_json(value, table)
     if isinstance(value, _RECORDS):
-        return {name: _encode(getattr(value, name), table) for name in value.__dataclass_fields__}
+        return {
+            name: _encode(getattr(value, name), table)
+            for name, spec in value.__dataclass_fields__.items()
+            if (type(value), name) not in _ADDITIVE or getattr(value, name) != spec.default
+        }
     raise KeyFormError(f"not a statement record part: {type(value).__name__}")
 
 
@@ -516,10 +556,13 @@ def _decode(value: Any, hint: Any, table: Optional[ModuleTable]) -> Any:
     if hint in _SQL_KEYS:
         return sql_keys.from_json(value, _SQL_KEYS[hint], table)  # type: ignore[arg-type]
     if hint in _RECORDS:
-        if not isinstance(value, dict) or set(value) != set(hint.__dataclass_fields__):
+        fields = hint.__dataclass_fields__
+        if not isinstance(value, dict) or set(value) - set(fields) or any(
+            name not in value and (hint, name) not in _ADDITIVE for name in fields
+        ):
             raise KeyFormError(f"not a {hint.__name__}: {sorted(value) if isinstance(value, dict) else value!r}")
         hints = _hints(hint)
-        return hint(**{name: _decode(value[name], hints[name], table) for name in hint.__dataclass_fields__})
+        return hint(**{name: _decode(value[name], hints[name], table) for name in fields if name in value})
     if hint in (str, int, float, bool):
         if not isinstance(value, hint) or (hint is int and isinstance(value, bool)):
             if not (hint is float and isinstance(value, int) and not isinstance(value, bool)):

@@ -41,7 +41,7 @@ pickle-load and fill stay in the dump, no writer of it and nothing kept open (R7
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Optional, Union
 
 from bamboo.codemap.core import expr as E
@@ -65,11 +65,17 @@ ROLES = ("setattr-impl", "birth", "pickle-load", "fill", "listed", "open")
 @dataclass(frozen=True)
 class WriteValue:
     """Spec 7.3's WriteValue: ``literal`` (a constant), ``runtime`` (anything else, its Expr where written alone),
-    ``passthrough`` (another attribute's value, ``a.x = b.y``), ``no_transition`` (not made in step 2)."""
+    ``passthrough`` (another attribute's value, ``a.x = b.y``), ``no_transition`` (not made in step 2).  v0.45.3 (M2
+    step 3, R760 1 / 6): *bind*, an SQL set's bind name (its value read later); *clock* (ClockUse's: "db", "local-utc",
+    "local") and *offset*
+    (its added term's Expr, kept whether it resolves or not) where the value is a clock's."""
 
     kind: str
     value: Optional[E.Expr] = None
     attr: Optional[AttributeKey] = None
+    bind: Optional[str] = None
+    clock: Optional[str] = None
+    offset: Optional[E.Expr] = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +96,10 @@ class Write:
     records_history: tuple = ()
     persisted_by: tuple = ()
     persisted_open: tuple = field(default_factory=lambda: ({"cause": NOT_READ_YET},))
+    #: v0.45.3 (M2 step 3): an SQL Write's statement (the Writes with the same one on its table are its co-writes,
+    #: R760 1 / R762 1); whether it is written only where its column changed (a repeated SET part, R760 2).
+    statement: Optional[Any] = None
+    if_changed: bool = False
 
 
 class WriteBuilder:
@@ -125,6 +135,62 @@ class WriteBuilder:
             for site in stores.unread_sites(tree):
                 self.unread.append((getattr(module, "path", str(module)), getattr(site.node, "lineno", 0), site.form))
                 out.extend(self._writes_of(module, site, parents))
+        return self._with_side_writes(out)
+
+    # --- the class's own __setattr__'s side writes (W6, M2 step 3) ---
+
+    def _with_side_writes(self, writes: list[Write]) -> list[Write]:
+        """Each Write through a class's own ``__setattr__`` (no ``via``) gains as co_writes the stores that body
+        makes on its own object under ``name == "X"`` for the Write's name X: ``{attribute, value, if_changed?}``,
+        if_changed where the store is also under ``old != new`` (JobSpec: jobStatus -> stateChangeTime)."""
+        sides: dict[DefKey, dict[str, list[dict[str, Any]]]] = {}
+        for one in writes:
+            if one.role == "setattr-impl" and isinstance(one.scope, DefKey) and one.owner is not None:
+                if one.owner not in sides:
+                    sides[one.owner] = self._side_writes(one.owner, one.scope, writes)
+        if not any(sides.values()):
+            return writes
+        out = []
+        for one in writes:
+            owner = one.attribute.owner if one.attribute is not None else None
+            if one.via is None and isinstance(owner, DefKey) and one.role is None:
+                assert one.attribute is not None
+                order = (self.mro(owner) if self.mro is not None else None) or [owner]
+                for cls in order:
+                    found = sides.get(cls, {}).get(one.attribute.name)
+                    if found:
+                        one = replace(one, co_writes=tuple(found))
+                        break
+            out.append(one)
+        return out
+
+    def _side_writes(self, cls: DefKey, impl: DefKey, writes: list[Write]) -> dict[str, list[dict[str, Any]]]:
+        node = self.view.node_of(impl)
+        if not isinstance(node, ast.FunctionDef):
+            return {}
+        params = [a.arg for a in node.args.args]
+        if len(params) < 2:
+            return {}
+        me, name = params[0], params[1]
+        stored = [w for w in writes if w.scope == impl and w.attribute is not None]
+        out: dict[str, list[dict[str, Any]]] = {}
+        for test in ast.walk(node):
+            if not isinstance(test, ast.If):
+                continue
+            named = _name_equals(test.test, name)
+            if named is None:
+                continue
+            for inner in (node for st in test.body for node in ast.walk(st)):  # the body only: an elif is its own test
+                if not isinstance(inner, (ast.Assign, ast.Call)):
+                    continue
+                for one in stored:
+                    if _site_line(one.site) == getattr(inner, "lineno", -1) and one.attribute is not None:
+                        changed = _under_change_test(test, inner, me)
+                        item: dict[str, Any] = {"attribute": one.attribute, "value": one.value}
+                        if changed:
+                            item["if_changed"] = True
+                        if item not in out.setdefault(named, []):
+                            out[named].append(item)
         return out
 
     # --- one store ---
@@ -266,6 +332,9 @@ class WriteBuilder:
             constant = UNSET
         if constant is not UNSET:
             return WriteValue("literal", expr)
+        clocked = _python_clock(expr)
+        if clocked is not None:
+            return clocked
         if isinstance(expr, E.Attribute) and expr.key is not None:
             return WriteValue("passthrough", expr, expr.key)
         if isinstance(node, ast.Attribute) and isinstance(expr, E.Attribute):
@@ -540,6 +609,79 @@ def _module_bindings(tree: ast.Module, name: str) -> tuple[list[ast.AST], list[a
     return binds, assigns
 
 
+def _site_line(site: Any) -> int:
+    """A WriterKey's first line: a SiteKey's span's, a StmtKey's own."""
+    span = site.span if isinstance(site, SiteKey) else site
+    return int(getattr(span, "line", -1))
+
+
+def _name_equals(test: ast.expr, name: str) -> Optional[str]:
+    """``name == "X"`` (either side) -> X."""
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq):
+        left, right = test.left, test.comparators[0]
+        if isinstance(left, ast.Name) and left.id == name and isinstance(right, ast.Constant) and isinstance(right.value, str):
+            return right.value
+        if isinstance(right, ast.Name) and right.id == name and isinstance(left, ast.Constant) and isinstance(left.value, str):
+            return left.value
+    return None
+
+
+def _under_change_test(outer: ast.If, node: ast.AST, me: str) -> bool:
+    """Whether *node* sits, inside *outer*, under an ``if a != b`` test (the old value against the new)."""
+    for one in ast.walk(outer):
+        if (isinstance(one, ast.If) and isinstance(one.test, ast.Compare) and len(one.test.ops) == 1
+                and isinstance(one.test.ops[0], ast.NotEq) and any(inner is node for inner in ast.walk(one))):  # fmt: skip
+            return True
+    return False
+
+
+class CoWrites:
+    """The co-writes view over a build's Writes (R760 1, the querier's 3.15 answer): an SQL Write's are the Writes
+    with the same statement and the same table; an assign / setattr Write's are its co_writes (its class's
+    ``__setattr__`` side writes)."""
+
+    def __init__(self, writes: Iterable[Write]) -> None:
+        self.by_statement: dict[tuple[Any, Any], list[Write]] = {}
+        for one in writes:
+            if one.statement is not None:
+                self.by_statement.setdefault((one.statement, one.table), []).append(one)
+
+    def of(self, write: Write) -> list[Any]:
+        if write.statement is not None:
+            return [one for one in self.by_statement.get((write.statement, write.table), []) if one is not write]
+        return list(write.co_writes)
+
+
+#: The calls that read the Python clock (by their last two names), each with its ClockUse clock (spec 11.1 ClockUse,
+#: R764 1: local-utc, a UTC time off the machine's clock; local, the machine's own zone).  time.time is none: an
+#: epoch's seconds bound nothing a column holds.
+PY_CLOCKS = {"naive_utcnow": "local-utc", "datetime.utcnow": "local-utc",
+             "datetime.now": "local", "datetime.today": "local", "date.today": "local"}  # fmt: skip
+
+
+def _python_clock(expr: E.Expr) -> Optional[WriteValue]:
+    """A clock call's value, or one plus / minus a term (the term its ``offset``), else None."""
+
+    def clock_of(one: E.Expr) -> Optional[str]:
+        if not isinstance(one, E.Call) or one.args:
+            return None
+        try:
+            name = E.render(one.func)
+        except Exception:  # noqa: BLE001 -- a callee render cannot spell
+            return None
+        return PY_CLOCKS.get(".".join(name.split(".")[-2:])) or PY_CLOCKS.get(name)
+
+    clock = clock_of(expr)
+    if clock is not None:
+        return WriteValue("runtime", expr, clock=clock)
+    if isinstance(expr, E.BinOp) and expr.op in ("Add", "Sub"):
+        clock = clock_of(expr.left)
+        if clock is not None:
+            offset = expr.right if expr.op == "Add" else E.UnaryOp("USub", expr.right)
+            return WriteValue("runtime", expr, clock=clock, offset=offset)
+    return None
+
+
 def _on_self(site: stores.StoreSite, self_name: str) -> bool:
     """Whether *site* stores on the method's own object (its first parameter, or ``super()``)."""
     return site.receiver is None or (isinstance(site.receiver, ast.Name) and site.receiver.id == self_name)
@@ -649,6 +791,8 @@ PREMISES = tuple(premises_mod.TEXTS)
 
 #: writers_of's cause where it is not given the census's premises: nothing checked them.
 NOT_CHECKED = "premises not checked"
+#: writers_of's cause where SQL Writes are there but it is not given the tables to read them by (M2 step 3).
+SQL_NOT_READ = "sql writes not read"
 
 
 #: The roles that are no Write of writers_of's answer (R741 2): the class's own store mechanism (its callers' stores
@@ -659,13 +803,19 @@ NOT_WRITERS = ("setattr-impl", "pickle-load", "fill")
 
 def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[DefKey], Optional[list[DefKey]]],
                runs_as: Optional[Callable[[DefKey], tuple[list[DefKey], list[DefKey]]]] = None,
-               premises: Optional[Iterable[premises_mod.Premise]] = None) -> Writers:  # fmt: skip
+               premises: Optional[Iterable[premises_mod.Premise]] = None,
+               sql_tables: Optional[Callable[[DefKey], Iterable[str]]] = None) -> Writers:  # fmt: skip
     """The Writes of *attribute* (v0.45 11.3; R741 2, R742 1).  An object of the attribute's class may be of a corpus
     class below it (*runs_as*: WriteBuilder.runs_as), so the classes read are the MROs of the class and of each class
     below it; then the Writes whose attribute is the name on one of them; a store of no known class with the name; an
     ``open`` computed-name store of one of them or of none known.  Not complete where one of the last two is there, or
     an MRO does not resolve, or a class below may not be known (its MRO not resolved while a base's name leads to the
-    class).  Without *runs_as* the classes below a corpus class are not known: not complete (R744 1).  *premises*: the
+    class).  Without *runs_as* the classes below a corpus class are not known: not complete (R744 1); the owner is then
+    in ``unresolved`` (R756).  *sql_tables* (M2 step 3): the tables a class's rows are in (the stand-in's tables_of
+    until M3); an SQL Write comes in where its table is one of the family's and its column is the attribute's name, or
+    with no column where it is open (it may write any column: not complete).  A DELETE is moving_off's, not a writer
+    (R760 8).  Without *sql_tables* the
+    SQL Writes are not read: not complete, "sql writes not read" in ``opened``.  *premises*: the
     build's census (panda/premises.py); a premise whose hit may write the attribute makes it not complete, and is
     named in ``opened``; without them nothing checked the premises: not complete (step 2b).  A ``setattr-impl``
     / ``pickle-load`` / ``fill`` Write is none of them; birth and listed Writes come in by their attribute, or by their
@@ -677,6 +827,7 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
     if isinstance(owner, DefKey):
         if runs_as is None:
             complete = False
+            unread.append(owner)  # its classes below are not known (R756)
         else:
             below, unresolved = runs_as(owner)
             unread.extend(unresolved)
@@ -691,8 +842,28 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
     if unread:
         complete = False
     found: list[Write] = []
+    tables: Optional[set[str]] = None
+    if sql_tables is not None:
+        tables = {t.lower() for one in family if isinstance(one, DefKey) for t in sql_tables(one)}
+    sql_unread = False
     for one in writes:
         if one.role in NOT_WRITERS:
+            continue
+        if one.statement is not None:  # an SQL Write
+            if tables is None:
+                sql_unread = True
+                continue
+            name = getattr(one.table, "name", None)
+            if name is None or name not in tables:
+                continue
+            if one.kind == "delete":
+                continue  # a delete ends the row: moving_off's, not a writer of A (the querier, R760 8)
+            if one.columns:
+                if any(getattr(col, "column", None) == attribute.name.lower() for col in one.columns):
+                    found.append(one)
+            else:
+                found.append(one)  # open: any column of its table
+                complete = False
             continue
         if one.attribute is not None:
             if one.attribute.name == attribute.name and one.attribute.owner in family:
@@ -708,6 +879,8 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
         opened: tuple[str, ...] = (NOT_CHECKED,)
     else:
         opened = tuple(premises_mod.opening(premises, attribute.name, owner, family))
+    if sql_unread:
+        opened = (*opened, SQL_NOT_READ)
     if opened:
         complete = False
     return Writers(tuple(found), complete, PREMISES, opened, tuple(dict.fromkeys(unread)))
@@ -720,25 +893,50 @@ def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
     """*write* as the dump writes it (spec 11.1 with v0.45.1's asks: ``name``, ``owner``, ``role``); a module as its
     number in *table* where one is given."""
 
+    from bamboo.codemap.sql import keys as sql_keys
+
     def key(one: Any) -> Any:
+        if isinstance(one, (sql_keys.TableKey, sql_keys.ColumnKey, sql_keys.StatementKey)):
+            return sql_keys.to_json(one, table)
         return to_json(one, table)
+
+    def value_json(value: WriteValue) -> dict[str, Any]:
+        found: dict[str, Any] = {"kind": value.kind}
+        if value.value is not None:
+            found["value"] = E.to_json(value.value)
+        if value.attr is not None:
+            found["attr"] = key(value.attr)
+        if value.bind is not None:
+            found["bind"] = value.bind
+        if value.clock is not None:
+            found["clock"] = value.clock
+        if value.offset is not None:
+            found["offset"] = E.to_json(value.offset)
+        return found
+
+    def co_write_json(item: dict[str, Any]) -> dict[str, Any]:
+        found = {"attribute": key(item["attribute"]), "value": value_json(item["value"])}
+        if item.get("if_changed"):
+            found["if_changed"] = True
+        return found
 
     out: dict[str, Any] = {
         "site": key(write.site),
         "scope": key(write.scope),
         "kind": write.kind,
         "many": write.many,
-        "value": {"kind": write.value.kind},
-        "columns": list(write.columns),
-        "co_writes": list(write.co_writes),
-        "records_history": list(write.records_history),
+        "value": value_json(write.value),
+        "columns": [key(one) for one in write.columns],
+        "co_writes": [co_write_json(one) for one in write.co_writes],
+        "records_history": [key(one) for one in write.records_history],
         "persisted_by": list(write.persisted_by),
         "persisted_open": list(write.persisted_open),
     }
-    if write.value.value is not None:
-        out["value"]["value"] = E.to_json(write.value.value)
-    if write.value.attr is not None:
-        out["value"]["attr"] = key(write.value.attr)
+    if write.statement is not None:
+        out["statement"] = key(write.statement)
+    if write.if_changed:
+        out["if_changed"] = True
+
     if write.attribute is not None:
         out["attribute"] = key(write.attribute)
     elif write.name is not None:
