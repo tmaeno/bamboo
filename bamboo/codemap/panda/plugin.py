@@ -694,6 +694,20 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             found = view.of(fragment).sites.found
             fragment.call_sites.extend(callsites.site_json(one) for one in found)
             fragment.defs.extend(callsites.def_json(one) for one in callsites.defs_in_order(index))
+            # the files the walk passes (declared.walked_past): read by the census below and the write premises
+            past_trees = declared_mod.walked_past(self._calls.types)
+            # the module-global stores the resolver read (_call_sites): one more binding each for the walk too
+            module_stores = self._module_stores
+            # the references no site holds (core.unheld; M1 step 5a-2, R580 / R583): a walk through the callers of a
+            # definition with a hit is unresolved
+            unheld_hits, unheld_figures = unheld.unheld_references(index.trees.items(), past_trees, index,
+                                                                   self._calls.typed.mro, found,
+                                                                   builder.handed_nothing, module_stores)  # fmt: skip
+            unheld_forms = unheld.by_def(unheld_hits)
+            # callers_of stops a definition's list on each form, for every reader of this build's view (R586): set
+            # here, before the first reader (the SQL Writes' default-table read; a list read before it stopped on
+            # reference:no-census)
+            view.of(fragment).sites.unheld = unheld_forms
             # Each runner call's statements (spec 11.1 Statement) and its run record, on the definitions' index: the
             # 7.5 increment.  A text that is one literal is read through the core views; an assembled one through
             # the rebuilt renderings (core.evaluator.renderings by panda.renderedtexts; past set-bound, their cover:
@@ -725,15 +739,23 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             sql_list = sqlwrites.SqlWriteBuilder(
                 flow_view, {one.key: one for one in statements}, statement_runs,
                 sqlwrites.many_sites(run_list, corpus_span_of), sqltext.table_columns, view.of(fragment).sites.calls_from,
+                view.of(fragment).sites.callers_of,
             ).writes()  # fmt: skip
             logger.info("PandaCodeMapPlugin: %d SQL write(s); %s", len(sql_list), store_writes.counts(sql_list))
+            # a Write whose table is not read opens every class's columns (writes.on_tables): fail-closed, and loud,
+            # so a new hole no parameter's default fills is seen (R772 4)
+            tableless = sqlwrites.tableless_sites(sql_list)
+            if tableless:
+                logger.warning("PandaCodeMapPlugin: %d SQL write site(s) whose table is not read, each opening every "
+                               "class: %s", len(tableless), tableless)  # fmt: skip
+            else:
+                logger.info("PandaCodeMapPlugin: 0 SQL write sites whose table is not read")
             store_list = [*store_list, *sql_list]
             fragment.writes.extend(store_writes.write_json(one) for one in store_list)
             logger.info("PandaCodeMapPlugin: %d write(s); %s; stores of a form not read: %s", len(store_list),
                         store_writes.counts(store_list), store_builder.unread)  # fmt: skip
             # The premises writers_of rests on, each checked by its census over the corpus and the walked-past files
             # (spec v0.45.2; M2 step 2b, R745-R754): walked-past stores, walked-past SQL texts, the plugin interface.
-            past_trees = declared_mod.walked_past(self._calls.types)
             write_premises = premises_mod.Census(
                 index.trees, past_trees, rendered.columns.mro, store_builder.runs_as
             ).premises()
@@ -760,16 +782,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         [(m.path, line, form) for m, line, form in corpus_loads],
                         [(m.path, line, form) for m, line, form in past_loads], sorted(wsgi))  # fmt: skip
             related = loggerbuild.related_of(self._calls.typed, index)
-            # the module-global stores the resolver read (_call_sites): one more binding each for the walk too
-            module_stores = self._module_stores
-            # the references no site holds (core.unheld; M1 step 5a-2, R580 / R583): a walk through the callers of a
-            # definition with a hit is unresolved
-            unheld_hits, unheld_figures = unheld.unheld_references(index.trees.items(), past_trees, index,
-                                                                   self._calls.typed.mro, found,
-                                                                   builder.handed_nothing, module_stores)  # fmt: skip
-            unheld_forms = unheld.by_def(unheld_hits)
-            # callers_of stops a definition's list on each form, for every reader of this build's view (R586)
-            view.of(fragment).sites.unheld = unheld_forms
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
                                                unheld=unheld_forms)  # fmt: skip
             # the suffix (v0.44.7): the censuses its premises rest on, over the corpus and the walked-past files --

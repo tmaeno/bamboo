@@ -14,7 +14,9 @@ holds alternatives that do not happen together), so an SQL Write carries no co_w
 - if_changed: the set stands in a repeated part of the text (SetItem.may: the census's changed columns, a loop).
 - Open, fail-closed (role ``open``, no column: every column of its table): a SET whose column is a hole (``{}=``,
   R761 B), an INSERT's column list with a hole (R763 2), a SET form the reader does not read (``SET (a, b) = (SELECT ...)``), a MERGE (its clauses not read), an
-  INSERT with no column list on a table the DDL does not hold.  An INSERT with no column list on a known table writes
+  INSERT with no column list on a table the DDL does not hold.  A table the text names by a hole is read from the
+  filling parameter's default where every call passes none and the callers are every one (R767 2); else the Write is
+  open with no table, which writers_of reads as every table.  An INSERT with no column list on a known table writes
   each of its DDL columns (d4's premise: it leaves no column unset).  ``UPDATE ... SET WHERE`` (an empty changed set)
   writes nothing: the DB refuses the text.
 - A DELETE is one Write on its table with no column: it ends the row.
@@ -32,8 +34,10 @@ import re
 from typing import Any, Callable, Iterable, Optional, Union
 
 from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.keys import DefKey, ModuleBody, SiteKey, StmtKey
 from bamboo.codemap.panda.writes import Write, WriteValue
+from bamboo.codemap.sql import statement as sqlstatement
 from bamboo.codemap.sql import text as sqltext
 from bamboo.codemap.sql.keys import StatementKey, TableKey
 from bamboo.codemap.sql.statement import SetItem, Statement
@@ -52,6 +56,9 @@ _EMPTY_SET = re.compile(r"\bset\s+where\b", re.I)
 _HOLE_COLUMN = re.compile(r"\{\}\s*=")
 _COPY = re.compile(r"^\s*insert\s+into\s+\S+\s*(\([^)]*\))?\s*select\b", re.I | re.S)
 _MARKS = re.compile(f"[{sqltext.REPEAT_OPEN}{sqltext.REPEAT_CLOSE}]")
+#: A write whose table the text names by a hole (``INSERT INTO {}``), not a schema (``{}.T``).
+_TABLE_HOLE = re.compile(r"\s*(insert\s+into|update|delete\s+from)\s+\{\}(?![\w.$#])", re.I)
+_TABLE_NAME = re.compile(r"[A-Za-z_$#][\w$#]*(\.[A-Za-z_$#][\w$#]*)?")
 
 
 class SqlWriteBuilder:
@@ -61,13 +68,15 @@ class SqlWriteBuilder:
 
     def __init__(self, view: Any, statements: dict[StatementKey, Statement], runs: Iterable[Any], many: set[SiteKey],
                  table_columns: Callable[[str], frozenset[str]],
-                 calls_from: Optional[Callable[[Any], list[Any]]] = None) -> None:  # fmt: skip
+                 calls_from: Optional[Callable[[Any], list[Any]]] = None,
+                 callers_of: Optional[Callable[[DefKey], Any]] = None) -> None:  # fmt: skip
         self.view = view
         self.statements = statements
         self.runs = list(runs)
         self.many = many
         self.table_columns = table_columns
         self.calls_from = calls_from
+        self.callers_of = callers_of
         self._recorders: Optional[set[DefKey]] = None
         self._history: dict[Any, tuple[SiteKey, ...]] = {}
 
@@ -92,8 +101,13 @@ class SqlWriteBuilder:
     def _of(self, site: SiteKey, scope: Union[DefKey, ModuleBody], key: StatementKey, statement: Statement) -> list[Write]:
         many = site in self.many
         history = self._records_history(scope)
-        text = _MARKS.sub("", statement.text)
-        tables = [one.table for one in statement.tables]
+        marked, used, sets = statement.text, statement.tables, statement.sets
+        if not used:
+            filled = self._filled(statement, scope)
+            if filled is not None:
+                marked, used, sets = filled  # the table's hole read as the filling parameter's default (R767 2)
+        text = _MARKS.sub("", marked)
+        tables = [one.table for one in used]
         table = tables[0] if tables else None
         op = statement.op
         kind = "copy" if op == "insert" and _COPY.search(text) else op
@@ -109,14 +123,14 @@ class SqlWriteBuilder:
             return [write((), WriteValue("runtime"))]
         if op == "merge":
             return [write((), WriteValue("runtime"), "open", one) for one in tables] or [write((), WriteValue("runtime"), "open")]
-        for one in statement.sets:
-            out.append(write((one.column,), _value(statement, one), None, one.column.table, one.may))
+        for one in sets:
+            out.append(write((one.column,), _value(marked, one), None, one.column.table, one.may))
         set_part = _set_part(text) if op == "update" else ""
         if op == "update" and _HOLE_COLUMN.search(set_part):
             out.append(write((), WriteValue("runtime"), "open"))  # a column the text does not name (R761 B)
         if op == "insert" and "{}" in _column_list(text):
             out.append(write((), WriteValue("runtime"), "open"))  # an INSERT's column list with a hole (R763 2)
-        if not statement.sets:
+        if not sets:
             if op == "update" and _EMPTY_SET.search(text):
                 return out  # the empty changed set: no column, the DB refuses the text
             if op == "insert" and table is not None and not _COPY.search(text):
@@ -127,6 +141,81 @@ class SqlWriteBuilder:
                     return [write((ColumnKey(table, one),), WriteValue("runtime")) for one in columns]
             out.append(write((), WriteValue("runtime"), "open"))  # a write the reader does not read
         return out
+
+    # --- a table named by a parameter's default (R767 2) ---
+
+    def _filled(self, statement: Statement, scope: Any) -> Optional[tuple[str, tuple, tuple[SetItem, ...]]]:
+        """The text, tables and sets of a write whose text names its table by a hole (``f"INSERT INTO {tablename}
+        "``), the hole filled with the filling parameter's default and the text read again as the statement reader
+        reads one -- where the hole is a bare parameter of the run's own function (its one reaching binding), whose
+        default is a constant table name, and every call into the function leaves it to that default (callers_of
+        complete, arguments_at ``default`` at each); else None: the Write stays open with no table, every table."""
+        lead = _TABLE_HOLE.match(statement.text)
+        if lead is None or not isinstance(scope, DefKey) or self.callers_of is None:
+            return None
+        hole = [one for one in statement.text_spans if one.kind == "hole" and one.at.start == lead.end() - 2]
+        before = [one.span for one in statement.text_spans if hole and one.kind == "literal"
+                  and one.span is not None and one.at.end == hole[0].at.start]  # fmt: skip
+        name = self._filling_parameter(before[0], lead.group(1), scope) if len(before) == 1 else None
+        if name is None:
+            return None
+        default = self._constant_default(scope, name)
+        if default is None or not self._every_call_leaves(scope, name):
+            return None
+        text, used, sets = sqlstatement.filled(
+            statement.text[: hole[0].at.start] + default + statement.text[hole[0].at.end :], lambda column: None
+        )
+        return (text, used, sets) if len(used) == 1 else None
+
+    def _filling_parameter(self, span: Any, keyword: str, scope: DefKey) -> Optional[str]:
+        """The parameter of *scope* an f-string fills right after *keyword*, in the statement (or expression) at
+        *span* that wrote the text before the hole -- a bare name whose one reaching binding is *scope*'s parameter;
+        else None (a name bound again, a closure's, another function's)."""
+        try:
+            node: ast.AST = self.view._stmt(span)
+        except Exception:  # noqa: BLE001 -- an expression's span, not a statement's
+            try:
+                node = self.view._expr(span)
+            except Exception:  # noqa: BLE001 -- a span the view does not hold
+                return None
+        names = [one for joined in ast.walk(node) if isinstance(joined, ast.JoinedStr)
+                 for one in [_filled_after(joined, keyword)] if one is not None]  # fmt: skip
+        record = self.view.index.records.get(scope)
+        if len(names) != 1 or record is None:
+            return None
+        try:
+            read = self.view.expr_of(span_of(span.module, names[0]))
+            binding = read.binding if isinstance(read, E.Name) else None
+            value = self.view.value_of(binding) if binding is not None and binding.stmt == record.span else None
+        except Exception:  # noqa: BLE001 -- a name the view does not read
+            return None
+        return binding.name if binding is not None and getattr(value, "kind", None) == "parameter" else None
+
+    def _constant_default(self, scope: DefKey, name: str) -> Optional[str]:
+        """*scope*'s parameter *name*'s default, where it is a constant table name (``"ATLAS_PANDA.Datasets"``)."""
+        param = next((one for one in self.view.params_of(scope) if one.name == name), None)
+        try:
+            node = self.view._expr(param.default) if param is not None and param.default is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and _TABLE_NAME.fullmatch(node.value):
+            return node.value
+        return None
+
+    def _every_call_leaves(self, scope: DefKey, name: str) -> bool:
+        """Whether every call into *scope* is known (callers_of complete, at least one) and leaves *name* to its
+        default, as Python binds the call (arguments_at: positional, keyword, ``*`` / ``**`` spreads, the via)."""
+        callers = self.callers_of(scope) if self.callers_of is not None else None
+        if callers is None or not callers.complete or not callers.calls:
+            return False
+        for caller in callers.calls:
+            try:
+                bound = self.view.arguments_at(caller.site.site, scope, caller.via, launched=caller.launched)
+            except Exception:  # noqa: BLE001 -- a call the view does not bind
+                return False
+            if getattr(bound.get(name), "how", None) != "default":
+                return False
+        return True
 
     # --- records_history ---
 
@@ -180,19 +269,31 @@ def _column_list(text: str) -> str:
     return match.group(1) if match else ""
 
 
+def _filled_after(node: ast.JoinedStr, keyword: str) -> Optional[ast.Name]:
+    """The bare name an f-string fills right after *keyword* (``f"INSERT INTO {tablename} ..."``), else None."""
+    words = keyword.lower().split()
+    for before, part in zip(node.values, node.values[1:]):  # noqa: B905 -- pairs of neighbours
+        if (isinstance(before, ast.Constant) and isinstance(before.value, str)
+                and before.value.lower().split()[-len(words):] == words and before.value[-1:].isspace()
+                and isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name)
+                and part.conversion == -1 and part.format_spec is None):  # fmt: skip
+            return part.value
+    return None
+
+
 def _set_part(text: str) -> str:
     match = re.search(r"\bset\b(.*?)(\bwhere\b|$)", text, re.I | re.S)
     return match.group(1) if match else ""
 
 
-def _value(statement: Statement, one: SetItem) -> WriteValue:
-    """The WriteValue of a set, by its kind (R760 6 (a))."""
-    text = statement.text[one.value.start : one.value.end] if one.value is not None else ""
+def _value(marked: str, one: SetItem) -> WriteValue:
+    """The WriteValue of a set, by its kind (R760 6 (a)), off the text its spans are of."""
+    text = marked[one.value.start : one.value.end] if one.value is not None else ""
     text = _MARKS.sub("", text).strip()
     if one.kind == "bind":
         return WriteValue("runtime", bind=text or None)  # as the text names it (":jobStatus"), the varMap's key
     if one.kind == "literal":
-        quoted = one.value is not None and one.value.start > 0 and statement.text[one.value.start - 1] == "'"
+        quoted = one.value is not None and one.value.start > 0 and marked[one.value.start - 1] == "'"
         constant = E.Constant(text, "str") if quoted else _literal(text)
         if constant is not None:
             return WriteValue("literal", constant)
@@ -221,6 +322,17 @@ def _literal(text: str) -> Optional[E.Constant]:
     return E.Constant(number, "int" if isinstance(number, int) else "float")
 
 
+def tableless_sites(writes: Iterable[Write]) -> list[str]:
+    """Where the SQL Writes whose table is not read run (``path:line``, sorted): each opens every class's columns
+    (writes.on_tables), so the build warns on any (R772 4)."""
+    found = set()
+    for one in writes:
+        if one.statement is not None and one.table is None:
+            at = one.site.span if isinstance(one.site, SiteKey) else one.site
+            found.add(f"{at.module.path}:{at.line}")
+    return sorted(found)
+
+
 def many_sites(runs: Iterable[tuple[ast.AST, ast.AST, Any]], span_of: Callable[[Any, ast.AST], Any]) -> set[SiteKey]:
     """The sites of the runs whose call is an executemany (the corpus_runs triples)."""
     out: set[SiteKey] = set()
@@ -230,4 +342,4 @@ def many_sites(runs: Iterable[tuple[ast.AST, ast.AST, Any]], span_of: Callable[[
     return out
 
 
-__all__ = ["HISTORY_TABLES", "SqlWriteBuilder", "many_sites", "StmtKey"]
+__all__ = ["HISTORY_TABLES", "SqlWriteBuilder", "many_sites", "tableless_sites", "StmtKey"]

@@ -801,6 +801,14 @@ SQL_NOT_READ = "sql writes not read"
 NOT_WRITERS = ("setattr-impl", "pickle-load", "fill")
 
 
+def on_tables(one: Write, tables: set[str]) -> Optional[bool]:
+    """Whether the SQL Write *one* writes a row of one of *tables* (lowered names): True or False, or None where its
+    table is not read -- a hole no parameter's default fills (panda.sqlwrites): any table, so writers_of reads it as
+    a writer of every class's columns, and moving_off a DELETE of it as one on A's table (R768, R770 3)."""
+    name = getattr(one.table, "name", None)
+    return None if name is None else name in tables
+
+
 def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[DefKey], Optional[list[DefKey]]],
                runs_as: Optional[Callable[[DefKey], tuple[list[DefKey], list[DefKey]]]] = None,
                premises: Optional[Iterable[premises_mod.Premise]] = None,
@@ -853,11 +861,13 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
             if tables is None:
                 sql_unread = True
                 continue
-            name = getattr(one.table, "name", None)
-            if name is None or name not in tables:
+            on = on_tables(one, tables)
+            if on is False or one.kind == "delete":
+                continue  # another table's; a delete ends the row: moving_off's, not A's writer (R760 8)
+            if on is None:
+                found.append(one)  # a table not read: any table, so any column (the querier's step 3 note, R768)
+                complete = False
                 continue
-            if one.kind == "delete":
-                continue  # a delete ends the row: moving_off's, not a writer of A (the querier, R760 8)
             if one.columns:
                 if any(getattr(col, "column", None) == attribute.name.lower() for col in one.columns):
                     found.append(one)

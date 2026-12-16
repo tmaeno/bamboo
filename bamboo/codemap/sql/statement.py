@@ -402,6 +402,22 @@ def _limits(reading: str, text: _Text) -> tuple[Limit, ...]:
     return tuple(found)
 
 
+def filled(reading: str, subject_of: SubjectOf) -> tuple[str, tuple[UsedTable, ...], tuple[SetItem, ...]]:
+    """The text, tables and sets of *reading* as :func:`read_statement` reads them, for a text its caller filled: a
+    write whose text names its table by a hole, read as the filling parameter's default (panda.sqlwrites, R767 2).
+    Run inside :func:`bamboo.codemap.sql.text.with_schema`, as every reading of a text is."""
+    text = _Text(reading)
+    return text.text, _tables(text.text), _sets(text.text, text, subject_of)
+
+
+def _tables(reading: str) -> tuple[UsedTable, ...]:
+    return tuple(
+        UsedTable(index, TableKey(name.lower()))
+        for index, name in enumerate(sqltext.tables_named(reading))
+        if _column(name, "x") is not None
+    )
+
+
 def _sets(reading: str, text: _Text, subject_of: SubjectOf) -> tuple[SetItem, ...]:
     found: list[SetItem] = []
     repeated = _repeated(text.text)
@@ -476,11 +492,7 @@ def read_statement(
         text=text.text,
         text_spans=pieces,
         op=_op(reading, read),
-        tables=tuple(
-            UsedTable(index, TableKey(name.lower()))
-            for index, name in enumerate(sqltext.tables_named(reading))
-            if _column(name, "x") is not None
-        ),
+        tables=_tables(reading),
         sets=_sets(reading, text, subject_of),
         items=_items(reading),
         where=where,

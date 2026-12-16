@@ -7,6 +7,8 @@ import ast
 from types import SimpleNamespace
 from typing import Optional
 
+import pytest
+
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import AttributeKey, Corpus, DefKey, Module, SiteKey, Span
@@ -185,3 +187,121 @@ def test_a_hole_in_an_inserts_column_list_is_open() -> None:
     writes, _ = _build({10: f"INSERT INTO ATLAS_PANDA.JEDI_Output_Template (outTempID,{_OPEN}{{}}{_CLOSE}) VALUES (:outTempID,{_OPEN}{{}}{_CLOSE})"})
     assert [one.role for one in writes if not one.columns] == ["open"]
     assert [one.columns[0].column for one in writes if one.columns] == ["outtempid"]
+
+
+def test_a_write_whose_table_is_not_read_opens_every_class() -> None:
+    # the querier's step 3 note: insertDataset's `INSERT INTO {tablename} (...)` was dropped by writers_of
+    writes, _ = _build({10: "INSERT INTO {} (vuid, name) VALUES (:vuid, :name)"})
+    assert [(one.role, one.table) for one in writes] == [("open", None)]
+    found = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [],
+                         lambda c: ("jobsActive4",))  # fmt: skip
+    assert not found.complete and [one.role for one in found.writes] == ["open"]
+    # a DELETE whose table is not read is no writer of A, and a DELETE on every table for moving_off (R770 3)
+    (delete,), _ = _build({20: "DELETE FROM {} WHERE vuid=:vuid"})
+    assert delete.table is None and W.on_tables(delete, {"jobsactive4"}) is None
+    assert W.on_tables(writes[0], set()) is None
+    found = W.writers_of([*writes, delete], AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [],
+                         lambda c: ("jobsActive4",))  # fmt: skip
+    assert [one.kind for one in found.writes] == ["insert"]
+    assert S.tableless_sites([*writes, delete]) == [f"{_M.path}:10", f"{_M.path}:20"]
+
+
+# --- a table named by a parameter's default (R767 2, R768 3) ---
+
+_DEFAULTS = """\
+class Proxy:
+    def insertDataset(self, dataset, tablename="ATLAS_PANDA.Datasets"):
+        sql1 = f"INSERT INTO {tablename} "
+        sql1 += "(vuid,name) VALUES(:vuid,:name)"
+        self.cur.execute(sql1, {})
+
+    def deleteDataset(self, vuid, tablename="ATLAS_PANDA.Datasets"):
+        sql1 = f"DELETE FROM {tablename} "
+        sql1 += "WHERE vuid=:vuid"
+        self.cur.execute(sql1, {})
+
+    def passedByPosition(self, dataset, tablename="ATLAS_PANDA.Datasets"):
+        sql1 = f"INSERT INTO {tablename} "
+        sql1 += "(vuid,name) VALUES(:vuid,:name)"
+        self.cur.execute(sql1, {})
+
+    def passedByKeyword(self, dataset, tablename="ATLAS_PANDA.Datasets"):
+        sql1 = f"INSERT INTO {tablename} "
+        sql1 += "(vuid,name) VALUES(:vuid,:name)"
+        self.cur.execute(sql1, {})
+
+    def boundAgain(self, dataset, tablename="ATLAS_PANDA.Datasets"):
+        tablename = tablename + "_ARCH"
+        sql1 = f"INSERT INTO {tablename} "
+        sql1 += "(vuid,name) VALUES(:vuid,:name)"
+        self.cur.execute(sql1, {})
+
+    def notCalled(self, dataset, tablename="ATLAS_PANDA.Datasets"):
+        sql1 = f"INSERT INTO {tablename} "
+        sql1 += "(vuid,name) VALUES(:vuid,:name)"
+        self.cur.execute(sql1, {})
+
+
+def run(dataset):
+    proxy = Proxy()
+    proxy.insertDataset(dataset)
+    Proxy.insertDataset(proxy, dataset)
+    proxy.deleteDataset("v")
+    proxy.passedByPosition(dataset, "ATLAS_PANDA.Datasets_ARCH")
+    proxy.passedByKeyword(dataset, tablename="X")
+    proxy.boundAgain(dataset)
+"""
+
+
+@pytest.fixture(scope="module")
+def defaults(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
+    """The SQL Writes of _DEFAULTS' methods, on the real views; each text's pieces as the renderings make them (a
+    literal's span the statement that wrote it, a hole's none: insertDataset's on the pins)."""
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.callsites import Builder
+    from bamboo.codemap.core.corpus import span_of
+    from bamboo.codemap.sql.statement import Piece, TextSpan
+    from tests.codemap_roots import FIXTURE, fixture_roots
+
+    root = tmp_path_factory.mktemp("defaults") / "pkg"
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(_DEFAULTS)
+    module = Module(FIXTURE, "pkg/m.py")
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
+    flow = view.FlowView(calls.index)
+    found = {}
+    with sqltext.with_schema({}):
+        for func in calls.index.trees[module].body[0].body:  # type: ignore[attr-defined]
+            first, rest = [one for one in func.body if isinstance(one, (ast.Assign, ast.AugAssign))][-2:]
+            head = f"{first.value.values[0].value}"
+            text = f"{head}{{}} {rest.value.value}"
+            pieces = (Piece(TextSpan(0, len(head)), "literal", span_of(module, first)),
+                      Piece(TextSpan(len(head), len(head) + 2), "hole", None),
+                      Piece(TextSpan(len(head) + 2, len(head) + 3), "literal", span_of(module, first)),
+                      Piece(TextSpan(len(head) + 3, len(text)), "literal", span_of(module, rest)))  # fmt: skip
+            site = SiteKey(span_of(module, func.body[-1].value), "call")
+            statement = read_statement(K.StatementKey(site, K.digest(text)), text, pieces, lambda column: None)
+            run = StatementRun(site, [statement.key], {statement.key: ()}, True, "rendered")
+            found[func.name] = S.SqlWriteBuilder(flow, {statement.key: statement}, [run], set(), sqltext.table_columns,
+                                                 sites.calls_from, sites.callers_of).writes()  # fmt: skip
+    return found
+
+
+def _read(writes):  # type: ignore[no-untyped-def]
+    return [(one.kind, one.role, getattr(one.table, "name", None), one.columns[0].column if one.columns else None,
+             one.value.bind) for one in writes]  # fmt: skip
+
+
+def test_a_table_from_a_parameters_default_every_call_leaves_is_read(defaults) -> None:  # type: ignore[no-untyped-def]
+    assert _read(defaults["insertDataset"]) == [("insert", None, "datasets", "vuid", ":vuid"),
+                                                ("insert", None, "datasets", "name", ":name")]  # fmt: skip
+    assert _read(defaults["deleteDataset"]) == [("delete", None, "datasets", None, None)]
+    assert S.tableless_sites([*defaults["insertDataset"], *defaults["deleteDataset"]]) == []
+
+
+def test_a_passed_table_a_name_bound_again_or_no_caller_leave_it_open(defaults) -> None:  # type: ignore[no-untyped-def]
+    for name in ("passedByPosition", "passedByKeyword", "boundAgain", "notCalled"):
+        assert _read(defaults[name]) == [("insert", "open", None, None, None)], name
