@@ -16,7 +16,6 @@ from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
     Anchor,
     Branch,
-    EntityNode,
     ExitKeeps,
     FallOff,
     FunctionPrintsNode,
@@ -226,17 +225,18 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
             ],
         )
     ]
-    # A table whose rows ``forget`` deletes: a write of no column, no arm.
-    entities = [
-        EntityNode(name="t", map_id="m", derived_from="v", spec_class="Job", tables=["t"], deleted_by=[f"{FILE}::forget"])
-    ]
+    # A table whose rows ``forget`` deletes: a write of no column, no arm -- its SQL Write, as the dump writes it (exit
+    # keeps read the Write records since M2 item 87; it was an entity's ``deleted_by``).
+    run = next(number for number, held in enumerate(TEXT.splitlines(), 1) if "DELETE FROM t" in held)
+    deletes = [{"kind": "delete", "statement": {"text": "0" * 32}, "table": {"name": "t"}, "columns": [],
+                "site": {"kind": "call", "span": {"module": {"path": FILE}, "line": run}}}]  # fmt: skip
     fragment = MapFragment(
         map_id="m",
         derived_from="v",
         junctions=junctions,
         function_prints=prints,
         guard_froms=guards,
-        entities=entities,
+        writes=deletes,
     )
     exitkeeps.attach(fragment, modules, record)
     return fragment
@@ -405,7 +405,7 @@ def test_a_change_of_a_key_no_literal_spells_says_the_key_as_spelled(tmp_path: P
 
 
 def test_a_callee_writing_a_table_by_no_arm_is_on_the_way_as_one_writing_an_arm_is(built: MapFragment) -> None:
-    """``forget`` deletes the row a lock holds -- an entity's ``deleted_by`` names it -- and writes no column: the
+    """``forget`` deletes the row a lock holds -- its SQL Write (a DELETE) names it -- and writes no column: the
     end of ``finish`` says it ran on some way (C6), beside the release every way runs (C7)."""
     (end,) = _fall_offs(built, "finish")
     assert (MARKERS[end.after], _named(end.before)) == ("C7", ["P12"])

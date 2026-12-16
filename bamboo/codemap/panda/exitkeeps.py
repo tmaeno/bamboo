@@ -64,6 +64,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.core.reaching import catches_all, reaching
 from bamboo.codemap.panda import flow, mapentries, mustprints, sql
+from bamboo.codemap.panda.writes import ROW_WRITES
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +104,7 @@ def attach(
     trees = {module.rel_path: module.tree for module in modules}
     functions = _functions(fragment.junctions, fragment.function_prints, trees)
     if record is not None:
-        _calls(functions, fragment.junctions, record, _writers(fragment, trees, record))
+        _calls(functions, fragment.junctions, record, _writers(fragment, record))
     found: list[ExitKeeps] = []
     loops: list[PrintLoops] = []
     ends: list[FallOff] = []
@@ -795,22 +796,25 @@ def _reaching(holding: set[str], callers: dict[str, set[str]]) -> set[str]:
     return found
 
 
-def _writers(fragment: MapFragment, trees: dict[str, ast.AST], record: reach.ReachGraph) -> set[str]:
-    """The reach record's owners of the functions a table's INSERT, UPDATE or DELETE is in
-    (:attr:`~bamboo.codemap.core.models.EntityNode.created_by`, ``updated_by``, ``deleted_by``)."""
-    named = {
-        owner for entity in fragment.entities for owner in (*entity.created_by, *entity.updated_by, *entity.deleted_by)
-    }
+def _writers(fragment: MapFragment, record: reach.ReachGraph) -> set[str]:
+    """The reach record's owners of the functions a row-writing SQL Write runs in (spec 11.1 Write, kinds
+    writes.ROW_WRITES): each Write's run, read through the record at its line -- the Write's scope.  M2 item 87: the
+    entities' ``created_by`` / ``updated_by`` / ``deleted_by`` (the old SQL slice's) gave the same owners on both pins
+    (x13_cx/p228/M2/step87).  A run no record function holds is skipped; the counts go to the build log."""
     found: set[str] = set()
-    for file in sorted({owner.partition("::")[0] for owner in named}):
-        tree = trees.get(file)
-        if tree is None:
+    rows = unplaced = 0
+    for row in fragment.writes:
+        if "statement" not in row or row.get("kind") not in ROW_WRITES:
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and f"{file}::{def_name(node)}" in named:
-                owner = record.function_at(file, node.lineno)
-                if owner is not None:
-                    found.add(owner)
+        rows += 1
+        span = row["site"]["span"]
+        owner = record.function_at(span["module"]["path"], span["line"])
+        if owner is None:
+            unplaced += 1
+        else:
+            found.add(owner)
+    logger.info("exitkeeps: %d writer function(s) from %d row-writing SQL Write(s); %d whose run no record function "
+                "holds", len(found), rows, unplaced)  # fmt: skip
     return found
 
 

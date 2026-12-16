@@ -124,3 +124,27 @@ def test_every_exit_of_a_function_holding_arms_or_prints_says_what_it_keeps_a_ru
         f"return@{LINES['X4']}",
         f"return@{LINES['X5']}",
     ]
+
+
+def test_writers_are_the_record_owners_of_row_writing_sql_writes(caplog) -> None:  # type: ignore[no-untyped-def]
+    """M2 item 87: exit keeps' writers read the SQL Write records (kinds writes.ROW_WRITES) through the record at the
+    run's line; an assign Write and a run no record function holds give none (the latter counted)."""
+    import logging
+    from types import SimpleNamespace
+
+    def row(kind: str, line: int, sql: bool = True) -> dict:
+        found = {"kind": kind, "site": {"kind": "call", "span": {"module": {"path": "pkg/m.py"}, "line": line}}}
+        if sql:
+            found["statement"] = {"text": "0" * 32}
+        return found
+
+    owners = {10: "m::insert_it", 20: "m::update_it", 30: "m::delete_it", 40: "m::copy_it", 50: "m::merge_it",
+              60: "m::assigns"}  # fmt: skip
+    record = SimpleNamespace(function_at=lambda file, line: owners.get(line) if file == "pkg/m.py" else None)
+    fragment = MapFragment(map_id="m", derived_from="v")
+    fragment.writes = [row("insert", 10), row("update", 20), row("delete", 30), row("copy", 40), row("merge", 50),
+                       row("assign", 60, sql=False), row("insert", 70)]  # fmt: skip
+    with caplog.at_level(logging.INFO, logger="bamboo.codemap.panda.exitkeeps"):
+        found = exitkeeps._writers(fragment, record)  # type: ignore[arg-type]
+    assert found == {"m::insert_it", "m::update_it", "m::delete_it", "m::copy_it", "m::merge_it"}
+    assert "5 writer function(s) from 6 row-writing SQL Write(s); 1 whose run no record function holds" in caplog.text

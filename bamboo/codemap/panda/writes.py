@@ -809,6 +809,9 @@ NOT_CHECKED = "premises not checked"
 SQL_NOT_READ = "sql writes not read"
 
 
+#: The SQL Write kinds that write rows (spec 11.1): exit keeps' writers read them (M2 item 87).
+ROW_WRITES = ("insert", "copy", "update", "delete", "merge")
+
 #: The roles that are no Write of writers_of's answer (R741 2): the class's own store mechanism (its callers' stores
 #: are the Writes), the pickle hop's same state put back, and a row loaded onto the object (M2b's Fill).  They stay in
 #: the dump and keep nothing open.
