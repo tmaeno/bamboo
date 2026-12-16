@@ -55,6 +55,7 @@ from bamboo.codemap.core.keys import (
     StmtKey,
     to_json,
 )
+from bamboo.codemap.panda import premises as premises_mod
 from bamboo.codemap.panda import stores
 
 NOT_READ_YET = "not-read-yet"
@@ -627,19 +628,27 @@ def _owner_class(view: Any, func: Optional[DefKey]) -> Optional[DefKey]:
 
 @dataclass(frozen=True)
 class Writers:
+    """writers_of's answer: the Writes, whether they are all, the premises it rests on, and those of them whose census
+    found a store or text that may write the attribute (each makes the answer not complete)."""
+
     writes: tuple[Write, ...]
     complete: bool
     premises: tuple[str, ...]
+    opened: tuple[str, ...] = ()
+    #: the classes that make it not complete by the class order (R755 4): those of the family whose MRO is not read,
+    #: and the classes below whose MRO is not read while a base's name leads to the attribute's class
+    unresolved: tuple[Any, ...] = ()
 
 
 #: The pack bodies the census has read (pins s and j: M2 walk 16 / 18), by body hash.
 PACK_HASHES = frozenset({"a9ecdf61", "1c3b866d", "f5d55181", "4c63b926", "f6dfc2ae", "98cdf1f4"})
 
-#: The premises writers_of rests on (named until the contract revision gives them PremiseKeys).
-PREMISES = (
-    "the walked-past files write no column of a class with columns and no table",
-    "plugin_factory sets only plugin instances of classes the deployment's plugin config names",
-)
+#: The premises writers_of rests on, checked by the build's census (panda/premises.py; named until the contract
+#: revision gives them PremiseKeys).
+PREMISES = tuple(premises_mod.TEXTS)
+
+#: writers_of's cause where it is not given the census's premises: nothing checked them.
+NOT_CHECKED = "premises not checked"
 
 
 #: The roles that are no Write of writers_of's answer (R741 2): the class's own store mechanism (its callers' stores
@@ -649,33 +658,38 @@ NOT_WRITERS = ("setattr-impl", "pickle-load", "fill")
 
 
 def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[DefKey], Optional[list[DefKey]]],
-               runs_as: Optional[Callable[[DefKey], tuple[list[DefKey], list[DefKey]]]] = None) -> Writers:  # fmt: skip
+               runs_as: Optional[Callable[[DefKey], tuple[list[DefKey], list[DefKey]]]] = None,
+               premises: Optional[Iterable[premises_mod.Premise]] = None) -> Writers:  # fmt: skip
     """The Writes of *attribute* (v0.45 11.3; R741 2, R742 1).  An object of the attribute's class may be of a corpus
     class below it (*runs_as*: WriteBuilder.runs_as), so the classes read are the MROs of the class and of each class
     below it; then the Writes whose attribute is the name on one of them; a store of no known class with the name; an
     ``open`` computed-name store of one of them or of none known.  Not complete where one of the last two is there, or
     an MRO does not resolve, or a class below may not be known (its MRO not resolved while a base's name leads to the
-    class).  Without *runs_as* the classes below a corpus class are not known: not complete (R744 1).  A ``setattr-impl``
+    class).  Without *runs_as* the classes below a corpus class are not known: not complete (R744 1).  *premises*: the
+    build's census (panda/premises.py); a premise whose hit may write the attribute makes it not complete, and is
+    named in ``opened``; without them nothing checked the premises: not complete (step 2b).  A ``setattr-impl``
     / ``pickle-load`` / ``fill`` Write is none of them; birth and listed Writes come in by their attribute, or by their
     name where their class is not known."""
     owner = attribute.owner
     below: list[Any] = [owner]
     complete = True
+    unread: list[Any] = []
     if isinstance(owner, DefKey):
         if runs_as is None:
             complete = False
         else:
             below, unresolved = runs_as(owner)
-            if unresolved:
-                complete = False
+            unread.extend(unresolved)
     family: set[Any] = set()
     for one in below:
         order = mro(one) if isinstance(one, DefKey) else [one]
         if order is None:
-            complete = False
+            unread.append(one)
             family.add(one)
         else:
             family.update(order)
+    if unread:
+        complete = False
     found: list[Write] = []
     for one in writes:
         if one.role in NOT_WRITERS:
@@ -690,7 +704,13 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
         elif one.role in (None, "open") and (one.owner is None or one.owner in family):
             found.append(one)
             complete = False
-    return Writers(tuple(found), complete, PREMISES)
+    if premises is None:
+        opened: tuple[str, ...] = (NOT_CHECKED,)
+    else:
+        opened = tuple(premises_mod.opening(premises, attribute.name, owner, family))
+    if opened:
+        complete = False
+    return Writers(tuple(found), complete, PREMISES, opened, tuple(dict.fromkeys(unread)))
 
 
 # --- JSON ---

@@ -390,6 +390,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the Write records (spec 11.1), keyed by site and attribute: compared across pins with the other records once "
         "step 9 gives them keys (read through panda.writes)"
     ),
+    "write_premises": (
+        "the premises writers_of rests on, each with its census's state and hits: compared across pins with the Write "
+        "records once step 9 gives them keys (read through panda.premises)"
+    ),
     "loggers": (
         "the Logger records (spec 11.1), keyed by the maker call's SiteKey: compared across pins with the other "
         "records once step 9 gives them keys (read through panda.loggers)"

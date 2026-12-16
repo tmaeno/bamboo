@@ -124,6 +124,7 @@ from bamboo.codemap.panda import (
 )
 from bamboo.codemap.panda import closing as panda_closing
 from bamboo.codemap.panda import loggers as panda_loggers
+from bamboo.codemap.panda import premises as premises_mod
 from bamboo.codemap.panda import writes as store_writes
 from bamboo.codemap.panda.attribution import (
     SpecAttributor,
@@ -720,13 +721,22 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.writes.extend(store_writes.write_json(one) for one in store_list)
             logger.info("PandaCodeMapPlugin: %d write(s); %s; stores of a form not read: %s", len(store_list),
                         store_writes.counts(store_list), store_builder.unread)  # fmt: skip
+            # The premises writers_of rests on, each checked by its census over the corpus and the walked-past files
+            # (spec v0.45.2; M2 step 2b, R745-R754): walked-past stores, walked-past SQL texts, the plugin interface.
+            past_trees = declared_mod.walked_past(self._calls.types)
+            write_premises = premises_mod.Census(
+                index.trees, past_trees, rendered.columns.mro, store_builder.runs_as
+            ).premises()
+            fragment.write_premises.extend(premises_mod.premise_json(one) for one in write_premises)
+            logger.info("PandaCodeMapPlugin: write premises %s",
+                        [(one.premise, one.state, len(one.hits)) for one in write_premises])  # fmt: skip
             # One Logger per call of a logger maker (spec 11.1 v0.44.4, M1 step 2c): what each wraps by the walk over
             # the CallSite records and the views (self's stores through the classes' orders, mypy's), its prefix by
             # the maker's form.
             # the loading premise of a `__name__` maker's names (R496 / R497 / R501): the census of chosen-name loads
             # over the corpus and the walked-past files (a hit in either makes every `__name__` maker unknown: the file
-            # it loads is not read), and the WSGI scripts mod_wsgi loads under a name of its own.
-            past_trees = declared_mod.walked_past(self._calls.types)
+            # it loads is not read), and the WSGI scripts mod_wsgi loads under a name of its own (past_trees: read
+            # above, for the write premises).
             # the pathcond readers' premise: no nested scope stores to a variable it declares nonlocal (R622) -- a
             # corpus with one is refused before any record rests on it
             nonlocal_stores = declared_mod.nested_nonlocal_stores([*index.trees.items(), *past_trees])

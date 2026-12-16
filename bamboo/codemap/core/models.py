@@ -7655,6 +7655,9 @@ class MapFragment(BaseModel):
     #: The Write records (spec 11.1 Write, v0.45; M2 step 2): one per attribute store and class its object may be, a
     #: computed name placed by where it sits; as JSON (bamboo.codemap.panda.writes.write_json).
     writes: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The premises writers_of rests on, each with its census's state and hits (spec v0.45.2; M2 step 2b), as JSON
+    #: (bamboo.codemap.panda.premises.premise_json).
+    write_premises: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The Logger records (spec 11.1 Logger, v0.44.4; M1 step 2c): one per call of a logger maker, as JSON; read
     #: through bamboo.codemap.panda.loggers (logger_from_json, logger_names).
     loggers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)

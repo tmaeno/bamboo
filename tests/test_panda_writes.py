@@ -320,7 +320,7 @@ class _Built:
         return [one for one in self.writes if one.scope == DefKey(MODULE, qualname)]
 
     def of(self, cls: str, name: str) -> W.Writers:
-        return W.writers_of(self.writes, AttributeKey(DefKey(MODULE, cls), name), self.mro, self.builder.runs_as)
+        return W.writers_of(self.writes, AttributeKey(DefKey(MODULE, cls), name), self.mro, self.builder.runs_as, [])
 
 
 @pytest.fixture(scope="module")
@@ -531,9 +531,9 @@ def test_writers_of_takes_the_classes_below_and_their_bases(built: _Built) -> No
     found = built.of("Root", "r")
     assert found.complete
     assert {one.attribute.owner.qualname for one in found.writes} == {"Mixin", "Leaf"}
-    without = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, lambda c: ([c], []))
+    without = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, lambda c: ([c], []), [])
     assert without.writes == () and without.complete  # the old family, Root's MRO alone, missed both
-    blind = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro)
+    blind = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, premises=[])
     assert not blind.complete  # R744 1: no runs_as, the classes below not known -- never complete
 
 
@@ -544,7 +544,10 @@ def test_an_open_store_on_a_class_below_opens_the_class_above(built: _Built) -> 
 
 def test_a_class_below_whose_mro_is_not_resolved_leaves_writers_of_open(built: _Built) -> None:
     assert not built.of("Root3", "q").complete  # Leaf3(Root3, JSONDecoder): its MRO is not read
-    assert W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root3"), "q"), built.mro, lambda c: ([c], [])).complete
+    assert W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root3"), "q"), built.mro, lambda c: ([c], []), []).complete
+    # R755 4: the cause is in the answer
+    assert built.of("Root3", "q").unresolved == (DefKey(MODULE, "Leaf3"),)
+    assert built.of("Root", "r").unresolved == ()
 
 
 _UNREAD_SOURCE = """
@@ -616,3 +619,10 @@ def test_setattr_not_called_opens_every_class(unread: _Built) -> None:
         "setattr not called",
         "vars() not read-only",
     ]
+
+
+def test_writers_of_without_the_premises_census_is_never_complete(built: _Built) -> None:
+    # step 2b: nothing checked the premises it rests on
+    found = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Req"), "x"), built.mro, built.builder.runs_as)
+    assert not found.complete and found.opened == (W.NOT_CHECKED,)
+    assert built.of("Req", "x").complete and built.of("Req", "x").opened == ()
