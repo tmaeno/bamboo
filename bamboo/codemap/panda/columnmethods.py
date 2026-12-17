@@ -48,6 +48,17 @@ COPY_DEFAULT = "the column, or a default the copy writes in its place (defaultVa
 COPY_COLUMNS = "the columns a copy keeps once its defaults are dropped (defaultVales not read)"
 #: Methods a call's targets may also name besides the method: the attribute lookup the class overrides.
 _LOOKUP = ("__getattribute__", "__getattr__")
+#: The value transforms a known valuesMap or __setattr__ body applies (M2 step 4 1b, R817 / R818 / R825), a closed
+#: list: "NULL" -> 0 for a ``_zeroAttrs`` name, else None; None -> 0 for a ``_zeroAttrs`` name; ``val[:n]`` for a
+#: ``_limitLength`` name.  Any other change of the value keeps a body out of the table.
+NULL_SENTINEL = "null-sentinel"
+NONE_TO_ZERO = "none-to-zero"
+TRUNCATE = "truncate"
+#: A get-time transform (R835 1): ``__getattribute__`` returns "NULL" for an attribute holding None.
+NONE_TO_NULL = "none-to-null"
+#: The methods whose bodies decide what a valuesMap flush carries (1b): a class below the store's owner that resolves
+#: one of them to another body makes the owner's read not known (R835 2).
+CARRY_METHODS = ("valuesMap", "__setattr__", "__getattribute__", "_orig_setattr")
 
 
 def body_hash(func: ast.FunctionDef, class_name: str) -> str:
@@ -80,6 +91,17 @@ class Shape:
     defaults: bool = False
     changed: bool = False
     trailing: str = ""
+    #: valuesMap (1b): useSeq skips the ``_seqAttrMap`` keys; onlyChanged skips attributes outside ``_changedAttrs``;
+    #: the constant set whose attributes it writes as a constant, and that constant; the transforms in body order.
+    skip_seq: bool = False
+    skip_unchanged: bool = False
+    override: Optional[tuple[str, Any]] = None
+    transforms: tuple[str, ...] = ()
+    #: __setattr__ / _orig_setattr (1b): stores the value as given (after *transforms*, set-time ones from the closed
+    #: list); the constant set kept out of the changed set; the helper it stores through, itself in the table.
+    stores_given: bool = False
+    excluded: Optional[str] = None
+    via: Optional[str] = None
 
 
 #: The bodies read (pins s and j are the same, M2 walk 16 / 18), by (method, body hash), with the classes seen.
@@ -111,11 +133,81 @@ KNOWN: dict[tuple[str, str], Shape] = {
     ("bindUpdateChangesExpression", "36a961e5"): Shape("bindUpdateChangesExpression", "attributes"),  # JediCacheSpec
     ("bindUpdateChangesExpression", "0f8fbe39"): Shape("bindUpdateChangesExpression", "attributes", changed=True,
                                                        trailing=" "),  # JediTaskSpec  # fmt: skip
+    # valuesMap (1b): what a flush carries -- skips, the override, the value transforms in body order
+    ("valuesMap", "97ae2821"): Shape("valuesMap", "_attributes", skip_seq=True, skip_unchanged=True,
+                                     override=("_suppAttrs", None), transforms=(NULL_SENTINEL, TRUNCATE)),  # JobSpec
+    ("valuesMap", "2f7f25a6"): Shape("valuesMap", "_attributes", skip_seq=True, skip_unchanged=True,
+                                     transforms=(NULL_SENTINEL,)),  # FileSpec
+    ("valuesMap", "a2060327"): Shape("valuesMap", "_attributes", transforms=(NULL_SENTINEL,)),  # DatasetSpec
+    ("valuesMap", "b29374b2"): Shape("valuesMap", "attributes", skip_seq=True, skip_unchanged=True,
+                                     transforms=(NONE_TO_ZERO, TRUNCATE)),  # JediTaskSpec
+    ("valuesMap", "426161e5"): Shape("valuesMap", "_attributes", skip_seq=True, skip_unchanged=True,
+                                     transforms=(NONE_TO_ZERO,)),  # JediDatasetSpec, JediFileSpec
+    ("valuesMap", "08596019"): Shape("valuesMap", "attributes", skip_seq=True, skip_unchanged=True,
+                                     transforms=(NONE_TO_ZERO,)),  # SpecBase
+    ("valuesMap", "baf8e4b7"): Shape("valuesMap", "_attributes", skip_unchanged=True,
+                                     transforms=(NONE_TO_ZERO,)),  # HarvesterMetricsSpec, WorkerSpec
+    ("valuesMap", "387c96c0"): Shape("valuesMap", "attributes"),  # JediCacheSpec
+    # __setattr__ (1b): stores the value as given, or after a listed set-time transform; what it keeps out of the
+    # changed set.  Not here: HarvesterMetricsSpec / WorkerSpec (a 'datetime/' string parsed, _limitValue's cap).
+    ("__setattr__", "a65687c2"): Shape("__setattr__", "", stores_given=True, excluded="_suppAttrs"),  # JobSpec
+    ("__setattr__", "3dcb0084"): Shape("__setattr__", "", stores_given=True),  # FileSpec, JediFileSpec
+    ("__setattr__", "3df3ca83"): Shape("__setattr__", "", stores_given=True),  # JediDatasetSpec
+    ("__setattr__", "75ca6998"): Shape("__setattr__", "", stores_given=True,
+                                       transforms=(TRUNCATE,)),  # JediTaskSpec: cut by _limitLength at set (R826)
+    ("__setattr__", "796d6257"): Shape("__setattr__", "", stores_given=True, via="_orig_setattr"),  # SpecBase
+    ("_orig_setattr", "1fe4ca90"): Shape("_orig_setattr", "", stores_given=True),  # SpecBase: super().__setattr__
+    # __getattribute__ (R835 1): None read as "NULL" -- valuesMap's getattr(self, attr) reads through it
+    ("__getattribute__", "b78e1142"): Shape("__getattribute__", "", transforms=(NONE_TO_NULL,)),  # Dataset/File/Job
 }
 
 
 class _Unread(Exception):
     """A constant or argument the census does not read: no answer."""
+
+
+@dataclass(frozen=True)
+class ValuesMapRead:
+    """What a class's valuesMap carries (M2 step 4 1b; spec v0.45's flush rule, R814 / R815 / R824 - R826), read from
+    its known body and the class's constants: *columns* the attributes it iterates; *seq* those useSeq skips;
+    *skip_unchanged* whether onlyChanged skips attributes outside the changed set; *overridden* those it writes as a
+    constant; *zero* / *limit* the knobs its transforms read; *transforms* the valuesMap body's, in body order;
+    *params* / *defaults* its flags' positions and defaults; *excluded* what __setattr__ keeps out of the changed set
+    and *set_transforms* what it applies at set time -- None / () with *stores_given* False where __setattr__'s body
+    (or its helper) is not in the table; *get_transforms* what __getattribute__ applies when valuesMap reads A, with
+    *gets_given* False where its body is not in the table (R835 1)."""
+
+    columns: frozenset[str]
+    seq: frozenset[str]
+    skip_unchanged: bool
+    overridden: frozenset[str]
+    zero: frozenset[str]
+    limit: tuple[tuple[str, int], ...]
+    transforms: tuple[str, ...]
+    params: tuple[str, ...]
+    defaults: tuple[tuple[str, Any], ...]
+    excluded: Optional[frozenset[str]]
+    set_transforms: tuple[str, ...]
+    stores_given: bool
+    get_transforms: tuple[str, ...] = ()
+    gets_given: bool = True
+
+    def value_of(self, attr: str) -> tuple[str, ...]:
+        """The transforms applying to *attr*'s value on its way into the map -- set-time, then get-time, then the
+        valuesMap body's, each list in body order (R826 / R835): "none-to-null", "null-sentinel:zero" / ":none",
+        "none-to-zero", "truncate:<n>"; empty: as stored."""
+        limit = dict(self.limit)
+        out = []
+        for kind in (*self.set_transforms, *self.get_transforms, *self.transforms):
+            if kind == NONE_TO_NULL:
+                out.append(NONE_TO_NULL)
+            elif kind == NULL_SENTINEL:
+                out.append(f"{NULL_SENTINEL}:{'zero' if attr in self.zero else 'none'}")
+            elif kind == NONE_TO_ZERO and attr in self.zero:
+                out.append(NONE_TO_ZERO)
+            elif kind == TRUNCATE and attr in limit:
+                out.append(f"{TRUNCATE}:{limit[attr]}")
+        return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -147,6 +239,9 @@ class ColumnMethods:
         self._columns: dict[DefKey, Optional[_Columns]] = {}
         self._stores: Optional[dict[str, list[Optional[frozenset[DefKey]]]]] = None
         self._read_only: dict[str, bool] = {}
+        self._values_maps: dict[DefKey, Optional[ValuesMapRead]] = {}
+        self._mros: dict[DefKey, Optional[list[DefKey]]] = {}
+        self._all_classes: Optional[list[DefKey]] = None
 
     # --- the hook ---
 
@@ -220,7 +315,10 @@ class ColumnMethods:
 
     def mro(self, cls: DefKey) -> Optional[list[DefKey]]:
         """*cls*'s method resolution order over the corpus's classes (C3), or None where a base does not resolve."""
-        return self._mro(cls, ())
+        if cls not in self._mros:
+            self._mros[cls] = self._mro(cls, ())
+        held = self._mros[cls]
+        return list(held) if held is not None else None
 
     def _mro(self, cls: DefKey, seen: tuple[DefKey, ...]) -> Optional[list[DefKey]]:
         if cls in seen:
@@ -479,6 +577,119 @@ class ColumnMethods:
                     raise _Unread("_seqAttrMap: used other than read-only")  # R740 2: a dict changed in place
                 return frozenset(key.value for key in value.keys)  # type: ignore[union-attr]
         return frozenset()
+
+    # --- what a valuesMap flush carries (M2 step 4 1b) ---
+
+    def values_map(self, cls: DefKey) -> Optional[ValuesMapRead]:
+        """What *cls*'s valuesMap carries (:class:`ValuesMapRead`), or None: a body not in the table, a knob not read,
+        a class not known, or a class below *cls* resolving one of :data:`CARRY_METHODS` to another body (the object
+        may be of that class, R835 2)."""
+        if cls not in self._values_maps:
+            self._values_maps[cls] = None if self.differs_below(cls) else self._values_map(cls)
+        return self._values_maps[cls]
+
+    def differs_below(self, cls: DefKey) -> list[tuple[DefKey, str]]:
+        """The (class, method) pairs where a corpus class below *cls* resolves a method of :data:`CARRY_METHODS` to
+        another def than *cls* does; a class whose MRO does not resolve while a base's name is *cls*'s counts too
+        (it may be below, ``("?", ...)``)."""
+        mine = {method: self._resolve(cls, method) for method in CARRY_METHODS}
+        name = cls.qualname.rsplit(".", 1)[-1]
+        found: list[tuple[DefKey, str]] = []
+        for other in self._classes_all():
+            if other == cls:
+                continue
+            order = self.mro(other)
+            if order is None:
+                node = self._node_or_none(other)
+                bases = [ast.unparse(b).rsplit(".", 1)[-1] for b in getattr(node, "bases", ())]
+                if isinstance(node, ast.ClassDef) and name in bases:
+                    found.append((other, "?"))
+                continue
+            if cls not in order:
+                continue
+            for method in CARRY_METHODS:
+                if self._resolve(other, method) != mine[method]:
+                    found.append((other, method))
+        return found
+
+    def _classes_all(self) -> list[DefKey]:
+        """Every module-level class of the corpus's trees (names two classes share included)."""
+        if self._all_classes is None:
+            self._all_classes = [DefKey(module, node.name) for module, tree in self._trees.items()
+                                 for node in tree.body if isinstance(node, ast.ClassDef)]  # fmt: skip
+        return self._all_classes
+
+    def _values_map(self, cls: DefKey) -> Optional[ValuesMapRead]:
+        try:
+            body, shape = self._known(cls, "valuesMap")
+            if body is None or shape is None:
+                return None
+            columns = self._constant(cls, shape.source)
+            if not (isinstance(columns, (tuple, list)) and all(isinstance(one, str) for one in columns)):
+                return None
+            seq = self._seq_keys(cls) if shape.skip_seq else frozenset()
+            overridden = self._names(cls, shape.override[0]) if shape.override else frozenset()
+            zero = self._names(cls, "_zeroAttrs") if {NULL_SENTINEL, NONE_TO_ZERO} & set(shape.transforms) \
+                else frozenset()  # fmt: skip
+            excluded, set_transforms, given = self._setattr(cls)
+            get_transforms, gets = self._getattribute(cls)
+            truncating = TRUNCATE in shape.transforms or TRUNCATE in set_transforms
+            limit = self._constant(cls, "_limitLength") if truncating else {}
+            if not (isinstance(limit, dict)
+                    and all(isinstance(k, str) and isinstance(v, int) for k, v in limit.items())):  # fmt: skip
+                return None
+        except _Unread:
+            return None
+        params = tuple(one.arg for one in body.args.args[1:])
+        defaults = dict(zip(params[len(params) - len(body.args.defaults):], body.args.defaults, strict=True))
+        return ValuesMapRead(frozenset(columns), seq, shape.skip_unchanged, overridden, zero,
+                             tuple(sorted(limit.items())), shape.transforms, params,
+                             tuple((k, v.value) for k, v in defaults.items() if isinstance(v, ast.Constant)),
+                             excluded, set_transforms, given, get_transforms, gets)  # fmt: skip
+
+    def _known(self, cls: DefKey, method: str) -> tuple[Optional[ast.FunctionDef], Optional[Shape]]:
+        """The body *method* resolves to on *cls* and its table entry, if any."""
+        target = self._resolve(cls, method)
+        body = self._node_or_none(target) if target is not None else None
+        if not isinstance(body, ast.FunctionDef) or target is None:
+            return None, None
+        return body, KNOWN.get((method, body_hash(body, target.qualname.rsplit(".", 1)[0])))
+
+    def _names(self, cls: DefKey, name: str) -> frozenset[str]:
+        value = self._constant(cls, name)
+        if not (isinstance(value, (tuple, list, set, frozenset)) and all(isinstance(one, str) for one in value)):
+            raise _Unread(name)
+        return frozenset(value)
+
+    def _getattribute(self, cls: DefKey) -> tuple[tuple[str, ...], bool]:
+        """What *cls*'s __getattribute__ applies to a value read (R835 1), and whether its body is known: object's where
+        no corpus class defines one.  __getattr__ runs only where the lookup fails, so it answers no attribute a store
+        has set."""
+        if self._resolve(cls, "__getattribute__") is None:
+            return (), True
+        _body, shape = self._known(cls, "__getattribute__")
+        return (shape.transforms, True) if shape is not None else ((), False)
+
+    def _setattr(self, cls: DefKey) -> tuple[Optional[frozenset[str]], tuple[str, ...], bool]:
+        """What *cls*'s __setattr__ keeps out of the changed set, its set-time transforms, and whether it stores the
+        value as given (after those): object's where no corpus class defines one; (None, (), False) where its body,
+        or the helper it stores through (resolved along *cls*'s MRO, R826), is not in the table."""
+        if self.mro(cls) is None:
+            return None, (), False
+        if self._resolve(cls, "__setattr__") is None:
+            return frozenset(), (), True  # object's: stores as given, keeps no changed set
+        _body, shape = self._known(cls, "__setattr__")
+        if shape is None or not shape.stores_given:
+            return None, (), False
+        if shape.via is not None:
+            _helper, via = self._known(cls, shape.via)
+            if via is None or not via.stores_given:
+                return None, (), False
+        try:
+            excluded = self._names(cls, shape.excluded) if shape.excluded else frozenset()
+        except _Unread:
+            return None, (), False
+        return excluded, shape.transforms, True
 
     # --- the answers ---
 

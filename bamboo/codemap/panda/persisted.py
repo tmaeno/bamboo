@@ -87,6 +87,12 @@ SHARED = "an object from a call / a container (may be shared)"
 #: The stored attribute read again after the store (here, in a callee or a method of it): its value may reach a bind
 #: or another object, which the rule does not follow.
 READ_BACK = "the stored attribute read back (may reach a bind)"
+#: How A's value reaches a statement (1b, R817 / R825): as stored, through the listed transforms, or not known.
+AS_STORED = "as-stored"
+TRANSFORMED = "transformed"
+UNKNOWN = "unknown"
+#: A valuesMap flag given by an expression, not a constant.
+_UNREAD = object()
 
 
 @dataclass
@@ -99,6 +105,14 @@ class Reached:
     causes: set = field(default_factory=set)
     #: Diagnostic, not a record: (path, line, why) of each read-back value end found unknown (READ_BACK's ways).
     ends: set = field(default_factory=set)
+    #: The statements kept on doubt (1b, R824 1; spec v0.45's `may`): a flush whose carrying of A is not decided.
+    may: set = field(default_factory=set)
+    #: statement -> how A's value reaches it (1b, R817 / R825): (AS_STORED | TRANSFORMED | UNKNOWN, the transforms in
+    #: order).  Two ways with different values give UNKNOWN.  For the persisted_by writer; not a dump field yet.
+    values: dict = field(default_factory=dict)
+    #: Diagnostic, not a record: statement -> why its value is UNKNOWN (R830 3): "bind", "no values-map read",
+    #: "__setattr__ not known", "__getattribute__ not known", or "conflict" (two ways giving different values).
+    why: dict = field(default_factory=dict)
 
     def add(self, other: "Reached", hop: Optional[str] = None) -> None:
         self.statements |= other.statements
@@ -107,6 +121,24 @@ class Reached:
             self.hops.add(hop)
         self.causes |= other.causes
         self.ends |= other.ends
+        self.may |= other.may
+        for statement, value in other.values.items():
+            self.note(statement, value, why=other.why.get(statement))
+
+    def note(self, statement: Any, value: tuple[str, tuple[str, ...]], may: bool = False,
+             why: Optional[str] = None) -> None:  # fmt: skip
+        """Record *statement*'s value for A (and whether it is kept on doubt, why it is unknown); a second, different
+        value: unknown, a conflict."""
+        held = self.values.get(statement)
+        if held is None or held == value:
+            self.values[statement] = value
+            if value[0] == UNKNOWN and why is not None:
+                self.why.setdefault(statement, why)
+        else:
+            self.values[statement] = (UNKNOWN, ())
+            self.why[statement] = "conflict"
+        if may:
+            self.may.add(statement)
 
     def outcome(self) -> str:
         if self.statements:
@@ -117,21 +149,26 @@ class Reached:
 class Persisted:
     """persisted_by over the built views: *view* a FlowView, *calls_from* the sites' calls of a scope, *sql_writes*
     the SQL Writes (their run sites and statements).  *depth*: how many calls deep a summary follows before it is
-    open ("too deep")."""
+    open ("too deep").  *values_map*: a class's ValuesMapRead (the column-method census's, 1b), or None."""
 
     def __init__(self, view: Any, calls_from: Callable[[Any], list[Any]], sql_writes: Iterable[Any],
-                 depth: int = 12, tables_of: Optional[Callable[[Any], Iterable[str]]] = None,
-                 statement_runs: Optional[Iterable[Any]] = None) -> None:  # fmt: skip
+                 depth: int = 12, tables_of: Optional[Callable[[Any, str], Iterable[str]]] = None,
+                 statement_runs: Optional[Iterable[Any]] = None,
+                 values_map: Optional[Callable[[Any], Any]] = None) -> None:  # fmt: skip
         self.view = view
         self.calls_from = calls_from
         self.depth = depth
-        #: tables_of(owner): the tables, lowered, holding the rows of a class of the owner's family (writers_of's: the
-        #: class, its bases, the classes below -- a PickleJobSpec store reaches jobsActive4): those whose
-        #: TableRecord.rows_of is one of them, and the tables in such a table's family.  Not the learned spec_class
-        #: tables (metaTable, jobParamsTable hold a job's columns, not its rows).  A's own column is A's name in one of
-        #: them; a bind into another table's column is consumed (precision only); the open-Write check reads the same
-        #: tables.  The caller supplies it (R804 3, the querier's rows_of).
+        #: tables_of(owner, attribute): the tables, lowered, holding the rows of a class of the owner's family
+        #: (writers_of's: the class, its bases, the classes below -- a PickleJobSpec store reaches jobsActive4): those
+        #: whose TableRecord.rows_of is one of them, and the tables in such a table's family.  Not the learned
+        #: spec_class tables (metaTable, jobParamsTable hold a job's columns, not its rows) -- except for an attribute
+        #: its class's valuesMap overrides (JobSpec's _suppAttrs: jobParameters, metadata go to another table), whose
+        #: tables are those plus the spec_class tables of the family that have its column (1b, R814 1 (b)).  A's own
+        #: column is A's name in one of them; a bind into another table's column is consumed (precision only); the
+        #: open-Write check reads the same tables.  The caller supplies it (R804 3, the querier's rows_of).
         self.tables_of = tables_of
+        self.values_map = values_map
+        self._owner: Any = None
         runs: dict[SiteKey, set] = {}
         #: A run's Writes with a column: (column, table, the binds its value names (lowered: the bind, and those in an
         #: expression or a clock's offset; R803 1), or None where its value's text is not read, statement).
@@ -157,8 +194,9 @@ class Persisted:
         for site, statements in runs.items():
             for call, hop in self._flushed_maps(site):
                 self.flushes[span_of(site.span.module, call)] = (frozenset(statements), hop)
-        #: (def, parameter, items, A, A's tables) -> its summary: a read-back's bind depends on A's tables too.
-        self._summaries: dict[tuple[DefKey, str, bool, Optional[str], frozenset], Reached] = {}
+        #: (def, parameter, items, A, A's tables, A's owner) -> its summary: a read-back's bind depends on A's tables,
+        #: a flush's carrying on A's owner's valuesMap (1b).
+        self._summaries: dict[tuple[DefKey, str, bool, Optional[str], frozenset, Any], Reached] = {}
         self._parents: dict[int, dict[int, ast.AST]] = {}
         self._builtins: dict[tuple[Any, str], bool] = {}
         self._store_loops: set[int] = set()
@@ -262,14 +300,17 @@ class Persisted:
         after = (stmt.end_lineno or stmt.lineno, stmt.end_col_offset or 0)  # type: ignore[attr-defined]
         parents = self._parents_of(func)
         self._store_loops = {id(one) for one in _enclosing(stmt, func, parents) if isinstance(one, _LOOPS)}
-        self._attr = _stored_attr(stmt)
+        # A is the attribute the Write names (a computed-name setattr's Write names each attribute it may set); the
+        # statement's text only where the record names none (1b)
+        self._attr = getattr(getattr(write, "attribute", None), "name", None) or _stored_attr(stmt)
         owner = getattr(getattr(write, "attribute", None), "owner", None)
-        self._tables = frozenset(one.lower() for one in (self.tables_of(owner) or ())) \
-            if self.tables_of is not None and owner is not None else frozenset()  # fmt: skip
+        self._owner = owner
+        self._tables = frozenset(one.lower() for one in (self.tables_of(owner, self._attr) or ())) \
+            if self.tables_of is not None and owner is not None and self._attr is not None else frozenset()  # fmt: skip
         try:
             reached.add(self._follow(module, scope, func, receiver.id, set(bindings), after, False, 0))
         finally:
-            self._store_loops, self._attr, self._tables = set(), None, frozenset()
+            self._store_loops, self._attr, self._tables, self._owner = set(), None, frozenset(), None
         made = self._made_here(module, scope, bindings)
         if made == "parameter":
             if not reached.statements and not reached.causes:
@@ -372,8 +413,13 @@ class Persisted:
                 if flush is None:
                     reached.causes.add("a valuesMap snapshot not read as a run (deferred, step 5)")
                 elif later:
-                    reached.statements |= set(flush[0])
-                    reached.hops.add(flush[1] or "in-function")
+                    carried = self._carries(outer)
+                    if carried is not None:  # else the call surely does not carry A (1b): not A's flush
+                        value, may, why = carried
+                        reached.statements |= set(flush[0])
+                        reached.hops.add(flush[1] or "in-function")
+                        for statement in flush[0]:
+                            reached.note(statement, value, may, why)
                 return reached
             if isinstance(outer, ast.Call) and outer.func is up:
                 return self._method(module, scope, outer, later, depth)  # a method of it (R789 1)
@@ -473,8 +519,9 @@ class Persisted:
         summary for the parameter it binds."""
         reached = Reached()
         if isinstance(call.func, ast.Name) and call.func.id in BUILTIN_READERS and self._builtin(module, call.func.id):
-            if call.func.id == "getattr" and len(call.args) > 1 and isinstance(call.args[1], ast.Constant) and \
-                    call.args[1].value == self._attr and later:  # fmt: skip
+            name = call.args[1] if call.func.id == "getattr" and len(call.args) > 1 else None
+            if name is not None and later and (not isinstance(name, ast.Constant) or name.value == self._attr):
+                # A's name, or a name not read (it may be A's, R830 2): where its value ends
                 reached.add(self._value(module, scope, func, call, self._parents_of(func), depth), "bind")
             return reached  # a builtin that only reads it (R785 4)
         span = span_of(module, call)
@@ -513,6 +560,45 @@ class Persisted:
                     hop = "pickle" if target.rule == PIPE_RULE else "call"
                     reached.add(summary, hop)
         return reached
+
+    def _carries(self, call: ast.Call) -> Optional[tuple[tuple[str, tuple[str, ...]], bool, Optional[str]]]:
+        """Whether a valuesMap *call* on the followed object carries A (1b; R814 / R815 / R824 - R826): None where it
+        surely does not -- A not among the map's columns, useSeq read true with A a seq key, A overridden, onlyChanged
+        read true with A kept out of the changed set; else A's value on its way in and whether the flush is kept on
+        doubt (``may``: a flag not read, onlyChanged with A not excluded, the class's read not known), and why its
+        value is unknown, if it is.  The class is the store's owner (its MRO's valuesMap, the census's
+        ValuesMapRead)."""
+        read = self.values_map(self._owner) if self.values_map is not None and self._owner is not None else None
+        if read is None or self._attr is None:
+            return (UNKNOWN, ()), True, "no values-map read"
+        attr = self._attr
+        flags = dict(read.defaults)
+        for name in read.params:
+            flags.setdefault(name, False)
+        for position, given in enumerate(call.args):
+            if position < len(read.params):
+                flags[read.params[position]] = given.value if isinstance(given, ast.Constant) else _UNREAD
+        for keyword in call.keywords:
+            if keyword.arg is None:
+                flags = dict.fromkeys(flags, _UNREAD)  # a ** spread: no flag read
+            elif keyword.arg in flags:
+                flags[keyword.arg] = keyword.value.value if isinstance(keyword.value, ast.Constant) else _UNREAD
+        use_seq, only_changed = flags.get("useSeq", False), flags.get("onlyChanged", False)
+        if attr not in read.columns or attr in read.overridden:
+            return None  # (iv) a name the map does not iterate; (iii) written as the override's constant
+        if use_seq is True and attr in read.seq:
+            return None  # (i) the sequence gives the value
+        excluded = read.excluded is not None and attr in read.excluded
+        if only_changed is True and read.skip_unchanged and excluded:
+            return None  # (ii) never in the changed set
+        may = (use_seq is _UNREAD and attr in read.seq) or \
+            (only_changed in (True, _UNREAD) and read.skip_unchanged)  # fmt: skip
+        if not read.stores_given:
+            return (UNKNOWN, ()), may, "__setattr__ not known"  # what it stores is not known (R824 3)
+        if not read.gets_given:
+            return (UNKNOWN, ()), may, "__getattribute__ not known"  # what valuesMap reads is not known (R835 1)
+        transforms = read.value_of(attr)
+        return ((TRANSFORMED, transforms) if transforms else (AS_STORED, ())), may, None
 
     def _constructed(self, target: Any) -> list[DefKey]:
         """A class target (R785 3): the ``__init__`` each class it may be defines itself (the target, its runs_as);
@@ -720,6 +806,8 @@ class Persisted:
                     return self._unknown(module, holder, "a computed key beside a Write on A's column")
                 if bind in names:
                     reached.statements.add(statement)  # a bind flush of A's column
+                    # the bound value need not be the store's (R823)
+                    reached.note(statement, (UNKNOWN, ()), True, "bind")
         if dict_name is not None:
             reached.add(self._dict_uses(module, scope, func, dict_name, bindings, bind, runs, parents, depth, seen))
         return reached
@@ -834,7 +922,7 @@ class Persisted:
     def summary(self, def_: DefKey, param: str, items: bool, depth: int = 0) -> Reached:
         """What *def_* does with its parameter *param* (with *items*, with each item of the list it is): the flushes
         persisting it, and the causes letting it out, transitively."""
-        key = (def_, param, items, self._attr, self._tables)
+        key = (def_, param, items, self._attr, self._tables, _keyed(self._owner))
         held = self._summaries.get(key)
         if held is not None:
             return held
@@ -899,6 +987,15 @@ def _named_binds(value: Any) -> Optional[frozenset]:
     if found or getattr(value, "kind", None) == "literal" or getattr(value, "value", None) is not None:
         return frozenset(found)
     return None
+
+
+def _keyed(owner: Any) -> Any:
+    """*owner* as a memo key: itself where hashable (a DefKey), else its text."""
+    try:
+        hash(owner)
+    except TypeError:
+        return repr(owner)
+    return owner
 
 
 def _bind_name(key: str) -> str:

@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import ast
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 
 from bamboo.codemap.core.keys import DefKey, Module, SiteKey
+from bamboo.codemap.panda import columnmethods as CM
 from bamboo.codemap.panda import persisted as P
 from bamboo.codemap.sql import keys as K
 
@@ -400,6 +402,95 @@ def daemon_local_in_lambda():
     return lambda: value
 
 
+def readback_getattr_bound(name):
+    job = JobSpec()
+    job.errorDialog = "c1"  # a computed getattr into A's bind
+    varMap = {":errorDialog": getattr(job, name)}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def readback_getattr_other(name):
+    job = JobSpec()
+    job.status = "c2"  # a computed getattr into another column's bind
+    varMap = {":errorDialog": getattr(job, name)}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def flush_override():
+    job = JobSpec()
+    job.jobParameters = "p"  # 1b: an overridden attribute
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap())
+
+
+def flush_override_side():
+    job = JobSpec()
+    job.jobParameters = "q"  # 1b: an overridden attribute with its side-table bind
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap())
+    varMap = {":param": job.jobParameters}
+    Proxy().cur.execute(SQL_PARAMS, varMap)
+
+
+def flush_plain():
+    job = JobSpec()
+    job.jobStatus = "x"  # 1b: a plain attribute
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap())
+
+
+def flush_zero():
+    job = JobSpec()
+    job.attemptNr = 1  # 1b: a zero attribute
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap())
+
+
+def flush_limited():
+    job = JobSpec()
+    job.ddmErrorDiag = "long"  # 1b: a limited attribute
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap())
+
+
+def flush_seq():
+    job = JobSpec()
+    job.PandaID = 5  # 1b: a seq key under useSeq
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap(useSeq=True))
+
+
+def flush_seq_off():
+    job = JobSpec()
+    job.PandaID = 6  # 1b: a seq key without useSeq
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap(False))
+
+
+def flush_seq_unread(flag):
+    job = JobSpec()
+    job.PandaID = 7  # 1b: a seq key under a useSeq not read
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap(useSeq=flag))
+
+
+def flush_excluded():
+    job = JobSpec()
+    job.lockedby = "me"  # 1b: an excluded attribute under onlyChanged
+    Proxy().cur.execute(SQL_UPDATE, job.valuesMap(onlyChanged=True))
+
+
+def flush_changed():
+    job = JobSpec()
+    job.jobSubStatus = "y"  # 1b: a plain attribute under onlyChanged
+    Proxy().cur.execute(SQL_UPDATE, job.valuesMap(onlyChanged=True))
+
+
+def flush_computed_name(names):
+    job = JobSpec()
+    for name in names:
+        setattr(job, name, None)  # 1b: a computed-name store
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap(useSeq=True))
+
+
+def flush_not_a_column():
+    job = JobSpec()
+    job.Files2 = []  # 1b: not a column of the map
+    Proxy().cur.execute(SQL_INSERT, job.valuesMap())
+
+
 def daemon_no_colon():
     job = JobSpec()
     job.errorDialog = "n2"  # bound under a key with no colon
@@ -452,6 +543,9 @@ def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-
              "daemon_dict_in_element": (":errorDialog", "errordialog", "jobsactive4"),
              "daemon_dict_read_in_element": (":errorDialog", "errordialog", "jobsactive4"),
              "daemon_no_colon": (":errorDialog", "errordialog", "jobsactive4"),
+             "flush_override_side": (":param", "jobparameters", "jobparamstable"),
+             "readback_getattr_bound": (":errorDialog", "errordialog", "jobsactive4"),
+             "readback_getattr_other": (":errorDialog", "errordialog", "jobsactive4"),
              "info": (":jobStatus", "jobstatus", "jobsactive4")}  # fmt: skip
     expressions = {"daemon_bind_expr": ("attemptnr", "jobsactive4", "attemptNr+:inc")}
     selects, holes, runs = {"daemon_where"}, {"daemon_hole"}, []
@@ -490,20 +584,25 @@ def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-
                 attribute = SimpleNamespace(owner=DefKey(module, "JobSpec"), name=stmt.targets[0].attr)
                 stores[mark] = SimpleNamespace(site=span_of(module, stmt), scope=scope, attribute=attribute)
     tables = {"JobSpec": ["jobsActive4"]}
-    persisted = P.Persisted(flow, sites.calls_from, sql, tables_of=lambda owner: tables.get(owner.qualname, []),
+    persisted = P.Persisted(flow, sites.calls_from, sql, tables_of=lambda owner, attr: tables.get(owner.qualname, []),
                             statement_runs=runs)  # fmt: skip
     # without the statement runs, no run reads as whole (R803 4)
-    unwhole = P.Persisted(flow, sites.calls_from, sql, tables_of=lambda owner: tables.get(owner.qualname, []))
+    unwhole = P.Persisted(flow, sites.calls_from, sql, tables_of=lambda owner, attr: tables.get(owner.qualname, []))
     persisted.unwhole = unwhole  # type: ignore[attr-defined]
-    fresh = P.Persisted(flow, sites.calls_from, sql, tables_of=lambda owner: tables.get(owner.qualname, []),
+    fresh = P.Persisted(flow, sites.calls_from, sql, tables_of=lambda owner, attr: tables.get(owner.qualname, []),
                         statement_runs=runs)  # fmt: skip
     persisted.fresh = fresh  # type: ignore[attr-defined]
+
+    def make(**given):  # type: ignore[no-untyped-def]
+        return P.Persisted(flow, sites.calls_from, sql, statement_runs=runs, **given)
+
+    persisted.make = make  # type: ignore[attr-defined]
     return persisted, stores
 
 
 def test_a_store_is_persisted_by_the_flushes_its_object_reaches_after_it(built) -> None:  # type: ignore[no-untyped-def]
     persisted, stores = built
-    said = {mark: persisted.of(write) for mark, write in stores.items()}
+    said = {mark: persisted.of(write) for mark, write in stores.items() if not mark.startswith("1b:")}
     outcome = {mark: (one[0], sorted(one[1].hops)) for mark, one in said.items()}
     assert outcome == {
         "parameter found": (P.FOUND_OPEN, ["in-function"]),  # its caller may flush it again (R789 2)
@@ -558,6 +657,8 @@ def test_a_store_is_persisted_by_the_flushes_its_object_reaches_after_it(built) 
         "a read-back local in a lambda": (P.OPEN, []),  # the local's read is not placed: unknown (R804 1)
         "bound under a key with no colon": (P.FOUND, ["bind"]),  # the runner binds `errorDialog` as `:errorDialog`
         "a corpus method named info": (P.FOUND, ["bind"]),  # calls_from before names; a value hand-off (R803 5)
+        "a computed getattr into A's bind": (P.FOUND, ["bind"]),  # a name not read may be A's (R830 2)
+        "a computed getattr into another column's bind": (P.EMPTY, []),  # followed, and consumed
     }
     assert said["snapshot"][1].causes == {"a valuesMap snapshot not read as a run (deferred, step 5)"}
     assert said["returned"][1].causes == {"returned"}
@@ -600,3 +701,85 @@ def test_a_builtin_reads_only_where_the_module_does_not_bind_its_name(built) -> 
     names = ("len", "repr", "type", "id", "hash")
     bound = [name for name in names if any(P._binds(one, name) for one in ast.walk(tree))]
     assert bound == ["len", "repr", "type", "id"]
+
+
+_EXCLUDED = frozenset({"jobParameters", "metadata", "lockedby"})
+
+
+def _read(stores_given: bool = True, excluded: Optional[frozenset] = _EXCLUDED,
+          gets_given: bool = True) -> CM.ValuesMapRead:  # fmt: skip
+    """A ValuesMapRead as the census gives JobSpec's (made up, as the census test's are)."""
+    return CM.ValuesMapRead(
+        columns=frozenset({"PandaID", "jobStatus", "jobSubStatus", "attemptNr", "ddmErrorDiag", "jobParameters",
+                           "metadata", "lockedby"}),
+        seq=frozenset({"PandaID"}), skip_unchanged=True, overridden=frozenset({"jobParameters", "metadata"}),
+        zero=frozenset({"attemptNr"}), limit=(("ddmErrorDiag", 500),), transforms=(CM.NULL_SENTINEL, CM.TRUNCATE),
+        params=("useSeq", "onlyChanged"), defaults=(("useSeq", False), ("onlyChanged", False)),
+        excluded=excluded,
+        set_transforms=(), stores_given=stores_given, gets_given=gets_given)  # fmt: skip
+
+
+def _tables(owner, attr):  # type: ignore[no-untyped-def]
+    """rows_of's, plus the side table for an attribute JobSpec's valuesMap overrides (the caller's union, R814)."""
+    return ["jobsActive4", "jobParamsTable"] if attr in ("jobParameters", "metadata") else ["jobsActive4"]
+
+
+def test_a_flush_carries_what_the_classs_values_map_carries(built) -> None:  # type: ignore[no-untyped-def]
+    """1b (R814 / R815 / R824 - R826): a valuesMap flush is A's only where the class's map carries A; one kept on doubt
+    is ``may``; each kept statement carries A's value as stored, transformed (in body order) or unknown."""
+    persisted, stores = built
+    known = persisted.make(tables_of=_tables, values_map=lambda owner: _read())
+
+    def said(mark, measure=known):  # type: ignore[no-untyped-def]
+        outcome, reached = measure.of(stores["1b: " + mark])
+        values = sorted(reached.values.values())
+        return outcome, sorted(reached.hops), values, bool(reached.may)
+
+    as_none = (P.TRANSFORMED, ("null-sentinel:none",))
+    assert said("an overridden attribute") == (P.EMPTY, [], [], False)  # (iii): the flush writes None
+    assert said("an overridden attribute with its side-table bind") == (P.FOUND, ["bind"], [(P.UNKNOWN, ())], True)
+    assert list(known.of(stores["1b: an overridden attribute with its side-table bind"])[1].why.values()) == ["bind"]
+    assert said("a plain attribute") == (P.FOUND, ["in-function"], [as_none], False)
+    assert said("a zero attribute") == (P.FOUND, ["in-function"], [(P.TRANSFORMED, ("null-sentinel:zero",))], False)
+    limited = (P.TRANSFORMED, ("null-sentinel:none", "truncate:500"))
+    assert said("a limited attribute") == (P.FOUND, ["in-function"], [limited], False)
+    assert said("a seq key under useSeq") == (P.EMPTY, [], [], False)  # (i): the sequence gives the value
+    assert said("a seq key without useSeq") == (P.FOUND, ["in-function"], [as_none], False)
+    assert said("a seq key under a useSeq not read") == (P.FOUND, ["in-function"], [as_none], True)
+    assert said("an excluded attribute under onlyChanged") == (P.EMPTY, [], [], False)  # (ii): never changed
+    assert said("a plain attribute under onlyChanged") == (P.FOUND, ["in-function"], [as_none], True)
+    assert said("not a column of the map") == (P.EMPTY, [], [], False)  # (iv)
+    # a computed-name setattr: A is the attribute the Write names, not the statement's text (none here)
+    from bamboo.codemap.core.corpus import span_of
+
+    line = next(n for n, text in enumerate(_SOURCE.splitlines(), 1) if text.endswith("# 1b: a computed-name store"))
+    plain = stores["1b: a plain attribute"]
+    module = plain.site.module
+    tree = ast.parse(_SOURCE)
+    stmt = next(n for n in ast.walk(tree) if isinstance(n, ast.Expr) and n.lineno == line)
+    func = next(f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "flush_computed_name")
+
+    def computed(name: str) -> SimpleNamespace:
+        return SimpleNamespace(site=span_of(module, stmt), scope=DefKey(module, func.name),
+                               attribute=SimpleNamespace(owner=plain.attribute.owner, name=name))  # fmt: skip
+
+    # (the setattr builtin the store is made by closes as builtin_runs_no_corpus_code: open either way)
+    outcome, reached = known.of(computed("PandaID"))
+    assert (outcome, reached.statements) == (P.OPEN, set())  # (i): a seq key under useSeq, named by the Write
+    outcome, reached = known.of(computed("jobStatus"))
+    assert (outcome, sorted(reached.values.values())) == (P.FOUND_OPEN, [as_none])
+    # the census knows no body: every flush kept, on doubt, its value not known
+    unknown = persisted.make(tables_of=_tables, values_map=lambda owner: None)
+    assert said("a seq key under useSeq", unknown) == (P.FOUND, ["in-function"], [(P.UNKNOWN, ())], True)
+    assert list(unknown.of(stores["1b: a seq key under useSeq"])[1].why.values()) == ["no values-map read"]
+    # __setattr__'s body not known (the census gives excluded None): what it stores is not known, and nothing is kept
+    # out of the changed set -- no (ii) drop, the flush kept on doubt; a plain flush surely carries A, value unknown
+    unset = persisted.make(tables_of=_tables, values_map=lambda owner: _read(stores_given=False, excluded=None))
+    assert said("a plain attribute", unset) == (P.FOUND, ["in-function"], [(P.UNKNOWN, ())], False)
+    assert list(unset.of(stores["1b: a plain attribute"])[1].why.values()) == ["__setattr__ not known"]
+    assert said("an excluded attribute under onlyChanged", unset) == (P.FOUND, ["in-function"], [(P.UNKNOWN, ())],
+                                                                      True)  # fmt: skip
+    # __getattribute__'s body not known: what valuesMap reads is not known (R835 1)
+    unread = persisted.make(tables_of=_tables, values_map=lambda owner: _read(gets_given=False))
+    assert said("a plain attribute", unread) == (P.FOUND, ["in-function"], [(P.UNKNOWN, ())], False)
+    assert list(unread.of(stores["1b: a plain attribute"])[1].why.values()) == ["__getattribute__ not known"]
