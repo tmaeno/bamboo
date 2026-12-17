@@ -23,8 +23,13 @@ are followed:
 - the one container shape (b): the object in a list display, or appended / extended into a list, the list handed
   whole to a parameter whose summary persists its items (``for x in jobs: ... x.valuesMap()``);
 - a method called on it (``job.save()``): the method's summary for its first parameter, as a hand-off (R789 1);
-- a plain attribute read or store on it: followed on -- but a read of the stored attribute after the store (here,
-  in a callee, a method of it, or getattr) is open: its value may reach a bind, a way not followed (READ_BACK);
+- a plain attribute read or store on it: followed on.  A read of the stored attribute after the store (here, in a
+  callee, a method of it, or getattr) is followed to where its value ends (R799 / R801): through carriers
+  (arithmetic, an f-string, str / int / format, the re functions, a method of it), locals and corpus callees; ended by
+  a test or a consumer (VALUE_CONSUMERS: isinstance / len ..., the logger methods and print, by name); bound where a
+  dict an SQL run hands puts it under a bind its Writes set A's own column with (in a table of A's class: a bind
+  flush, found, hop "bind"), consumed under another column's bind or none; anything else -- a runner's argument (the
+  SQL text itself), a dict no run takes, A's name on another object, a return -- is open (READ_BACK);
 - any other use lets it out: open, with that use as the cause (a return, an alias, a field, another container...);
 - a use in a nested scope: open.
 A read before the store inside a loop that holds the store may run after it on a later pass: it counts as later
@@ -40,6 +45,7 @@ container's item -- may be shared: SHARED opens it.  An outcome is "found" (stat
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
@@ -55,6 +61,13 @@ LIST_PUTS = ("append", "extend")
 #: setattr / delattr / vars, which change or hand out the object's state.
 BUILTIN_READERS = frozenset({"isinstance", "issubclass", "str", "repr", "len", "getattr", "hasattr", "type", "id",
                              "bool", "int", "float", "hash", "format", "print"})  # fmt: skip
+#: The calls a read-back's value ends in (R801): tests by builtins, and the logger methods and print (by name, the
+#: stated limit as R779's readers).  Not the runners: a runner's argument may be the SQL text itself.
+VALUE_CONSUMERS = frozenset({"isinstance", "issubclass", "len", "type", "id", "hash", "bool", "print", "debug", "info",
+                             "warning", "error", "exception", "critical"})  # fmt: skip
+#: The calls whose result holds the value they are handed (R801): conversions, format, the re functions.
+VALUE_CARRIERS = frozenset({"str", "repr", "int", "float", "format", "sub", "search", "match", "fullmatch", "findall",
+                            "split", "strip", "lower", "upper", "replace"})  # fmt: skip
 #: The rule placing a taskBufferIF call on JediTaskBuffer (the pickle hop, d4 3.2 (a)).
 PIPE_RULE = "panda:jedi-taskbuffer-pipe"
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
@@ -84,6 +97,8 @@ class Reached:
     statements: set = field(default_factory=set)
     hops: set = field(default_factory=set)
     causes: set = field(default_factory=set)
+    #: Diagnostic, not a record: (path, line, why) of each read-back value end found unknown (READ_BACK's ways).
+    ends: set = field(default_factory=set)
 
     def add(self, other: "Reached", hop: Optional[str] = None) -> None:
         self.statements |= other.statements
@@ -91,6 +106,7 @@ class Reached:
         if hop is not None and other.statements:
             self.hops.add(hop)
         self.causes |= other.causes
+        self.ends |= other.ends
 
     def outcome(self) -> str:
         if self.statements:
@@ -104,26 +120,54 @@ class Persisted:
     open ("too deep")."""
 
     def __init__(self, view: Any, calls_from: Callable[[Any], list[Any]], sql_writes: Iterable[Any],
-                 depth: int = 12) -> None:  # fmt: skip
+                 depth: int = 12, tables_of: Optional[Callable[[Any], Iterable[str]]] = None,
+                 statement_runs: Optional[Iterable[Any]] = None) -> None:  # fmt: skip
         self.view = view
         self.calls_from = calls_from
         self.depth = depth
+        #: tables_of(owner): the tables, lowered, holding the rows of a class of the owner's family (writers_of's: the
+        #: class, its bases, the classes below -- a PickleJobSpec store reaches jobsActive4): those whose
+        #: TableRecord.rows_of is one of them, and the tables in such a table's family.  Not the learned spec_class
+        #: tables (metaTable, jobParamsTable hold a job's columns, not its rows).  A's own column is A's name in one of
+        #: them; a bind into another table's column is consumed (precision only); the open-Write check reads the same
+        #: tables.  The caller supplies it (R804 3, the querier's rows_of).
+        self.tables_of = tables_of
         runs: dict[SiteKey, set] = {}
+        #: A run's Writes with a column: (column, table, the binds its value names (lowered: the bind, and those in an
+        #: expression or a clock's offset; R803 1), or None where its value's text is not read, statement).
+        self._binds: dict[SiteKey, list[tuple[str, str, Optional[frozenset], Any]]] = {}
+        #: A run's Writes not read whole (R802 1): the tables of its open Writes, None for a tableless Write.
+        self._opens: dict[SiteKey, set] = {}
+        #: Every run site, and whether its text is read whole (the statement runs' complete; R802 1).
+        self._run_sites: dict[SiteKey, bool] = {}
         for one in sql_writes:
             if one.statement is not None and isinstance(one.site, SiteKey) and one.kind != "select":
                 runs.setdefault(one.site, set()).add(one.statement)
+                self._run_sites.setdefault(one.site, False)  # whole only as statement_runs say (R803 4)
+                table = getattr(getattr(one, "table", None), "name", None)
+                if table is None or (getattr(one, "role", None) == "open" and not getattr(one, "columns", ())):
+                    self._opens.setdefault(one.site, set()).add(table)
+                if getattr(one, "columns", None) and table is not None:
+                    self._binds.setdefault(one.site, []).append(
+                        (one.columns[0].column, table, _named_binds(getattr(one, "value", None)), one.statement))
+        for run in statement_runs or ():
+            self._run_sites[run.site] = bool(getattr(run, "complete", False))
         #: span of a valuesMap call -> (the statements its run writes, the hop: "" or "bulk-put")
         self.flushes: dict[Span, tuple[frozenset, str]] = {}
         for site, statements in runs.items():
             for call, hop in self._flushed_maps(site):
                 self.flushes[span_of(site.span.module, call)] = (frozenset(statements), hop)
-        self._summaries: dict[tuple[DefKey, str, bool, Optional[str]], Reached] = {}
+        #: (def, parameter, items, A, A's tables) -> its summary: a read-back's bind depends on A's tables too.
+        self._summaries: dict[tuple[DefKey, str, bool, Optional[str], frozenset], Reached] = {}
         self._parents: dict[int, dict[int, ast.AST]] = {}
         self._builtins: dict[tuple[Any, str], bool] = {}
         self._store_loops: set[int] = set()
         #: The attribute the store being followed writes: a read of it after the store may carry its value into a
         #: bind or another object, a way the rule does not follow (the querier's empty ask): open, never empty.
         self._attr: Optional[str] = None
+        #: The tables of the store's class (lowered), A's column's tables; empty where not known.
+        self._tables: frozenset = frozenset()
+        self._values: dict[tuple, Reached] = {}
 
     # --- the flushes ---
 
@@ -219,10 +263,13 @@ class Persisted:
         parents = self._parents_of(func)
         self._store_loops = {id(one) for one in _enclosing(stmt, func, parents) if isinstance(one, _LOOPS)}
         self._attr = _stored_attr(stmt)
+        owner = getattr(getattr(write, "attribute", None), "owner", None)
+        self._tables = frozenset(one.lower() for one in (self.tables_of(owner) or ())) \
+            if self.tables_of is not None and owner is not None else frozenset()  # fmt: skip
         try:
             reached.add(self._follow(module, scope, func, receiver.id, set(bindings), after, False, 0))
         finally:
-            self._store_loops, self._attr = set(), None
+            self._store_loops, self._attr, self._tables = set(), None, frozenset()
         made = self._made_here(module, scope, bindings)
         if made == "parameter":
             if not reached.statements and not reached.causes:
@@ -283,15 +330,15 @@ class Persisted:
         for node in ast.walk(func):
             if not isinstance(node, ast.Name) or node.id != name or not isinstance(node.ctx, ast.Load):
                 continue
+            if _nested(node, func, parents):
+                # the view places no read in a nested scope (its bindings are empty): any may be this object (R804 1)
+                reached.causes.add("used in a nested scope")
+                continue
             read = self._reaching(module, node)
             if read is None:
-                if _nested(node, func, parents):
-                    reached.causes.add("used in a nested scope")
+                reached.causes.add("a read the view does not place")
                 continue
             if not bindings & set(read):
-                continue
-            if _nested(node, func, parents):
-                reached.causes.add("used in a nested scope")
                 continue
             reached.add(self._use(module, scope, func, node, parents, after, items, depth))
         return reached
@@ -331,7 +378,7 @@ class Persisted:
             if isinstance(outer, ast.Call) and outer.func is up:
                 return self._method(module, scope, outer, later, depth)  # a method of it (R789 1)
             if later and self._attr is not None and up.attr == self._attr and isinstance(up.ctx, ast.Load):
-                reached.causes.add(READ_BACK)
+                reached.add(self._value(module, scope, func, up, parents, depth), "bind")  # R801: where it ends
             return reached  # an attribute read or store on it
         if isinstance(up, ast.For) and up.iter is node and items:
             target = up.target
@@ -428,7 +475,7 @@ class Persisted:
         if isinstance(call.func, ast.Name) and call.func.id in BUILTIN_READERS and self._builtin(module, call.func.id):
             if call.func.id == "getattr" and len(call.args) > 1 and isinstance(call.args[1], ast.Constant) and \
                     call.args[1].value == self._attr and later:  # fmt: skip
-                reached.causes.add(READ_BACK)
+                reached.add(self._value(module, scope, func, call, self._parents_of(func), depth), "bind")
             return reached  # a builtin that only reads it (R785 4)
         span = span_of(module, call)
         site = next((one for one in self.calls_from(scope) if one.site.span == span), None)
@@ -499,12 +546,295 @@ class Persisted:
             self._builtins[key] = held
         return held
 
+    # --- where a read-back's value ends (R799 / R801 / R802 / R803: READ_BACK narrowed to A's own column) ---
+
+    def _unknown(self, module: Any, node: Any, why: str) -> Reached:
+        return Reached(causes={READ_BACK}, ends={(module.path, getattr(node, "lineno", 0), why)})
+
+    def _value(self, module: Any, scope: Any, func: ast.AST, node: ast.AST, parents: dict[int, ast.AST],
+               depth: int, seen: frozenset = frozenset()) -> Reached:  # fmt: skip
+        """Where the value *node* holds (a read of the stored attribute, or what carries it) ends: consumed (nothing),
+        bound to A's own column by an SQL run (its statements, a bind flush), or unknown (READ_BACK).  Carriers pass
+        it on; locals and corpus callees are followed; see the module's notes.  Memoised by (node, attribute, A's
+        tables) across the stores followed: a result cut by depth or by a cycle (unknown) is kept for later stores
+        too -- conservative, and the same for a fixed order of stores (R803 6)."""
+        key = (span_of(module, node), self._attr, self._tables)
+        held = self._values.get(key)
+        if held is not None:
+            return held
+        if depth > self.depth or key in seen:
+            return self._unknown(module, node, "too deep or a cycle")
+        seen = seen | {key}
+        found = self._value_at(module, scope, func, node, parents, depth, seen)
+        self._values[key] = found
+        return found
+
+    def _value_at(self, module: Any, scope: Any, func: ast.AST, node: ast.AST, parents: dict[int, ast.AST],
+                  depth: int, seen: frozenset) -> Reached:  # fmt: skip
+        up = parents.get(id(node))
+        if isinstance(up, (ast.BinOp, ast.BoolOp, ast.UnaryOp)) or (isinstance(up, ast.IfExp) and up.test is not node):
+            return self._value(module, scope, func, up, parents, depth, seen)
+        if isinstance(up, ast.FormattedValue):
+            joined = parents.get(id(up))
+            if joined is None:
+                return self._unknown(module, node, "an f-string part")
+            return self._value(module, scope, func, joined, parents, depth, seen)
+        if isinstance(up, ast.Subscript):
+            if up.value is node:
+                return self._value(module, scope, func, up, parents, depth, seen)
+            return Reached()  # used as a key
+        if isinstance(up, ast.Attribute) and up.value is node:
+            outer = parents.get(id(up))
+            if isinstance(outer, ast.Call) and outer.func is up:
+                return self._value(module, scope, func, outer, parents, depth, seen)  # a method's result
+            return self._value(module, scope, func, up, parents, depth, seen)
+        if isinstance(up, (ast.Compare, ast.Assert)) or (isinstance(up, (ast.If, ast.While, ast.IfExp)) and
+                                                         up.test is node):  # fmt: skip
+            return Reached()  # consumed by a test
+        if isinstance(up, ast.keyword):
+            call = parents.get(id(up))
+            if isinstance(call, ast.Call) and up.arg is not None:
+                return self._value_handed(module, scope, func, call, node, parents, depth, seen)
+            return self._unknown(module, node, "a ** spread")
+        if isinstance(up, ast.Call) and node in up.args:
+            return self._value_handed(module, scope, func, up, node, parents, depth, seen)
+        if isinstance(up, ast.Dict) and node in up.values:
+            key = up.keys[up.values.index(node)]
+            return self._bound(module, scope, func, up, key, parents, depth, seen)
+        if isinstance(up, (ast.Assign, ast.AnnAssign)) and up.value is node:
+            target = (up.targets[0] if isinstance(up, ast.Assign) and len(up.targets) == 1
+                      else getattr(up, "target", None))  # fmt: skip
+            if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+                return self._bound(module, scope, func, target.value, target.slice, parents, depth, seen)
+            if isinstance(target, ast.Attribute):
+                if target.attr == self._attr:
+                    return self._unknown(module, up, "A's name on another object")
+                return Reached()  # another attribute: another column's writer
+            if isinstance(target, ast.Name):
+                return self._value_local(module, scope, func, target.id, Binding(span_of(module, up), target.id),
+                                         parents, depth, seen)  # fmt: skip
+        return self._unknown(module, node, f"used in {type(up).__name__}")
+
+    def _value_local(self, module: Any, scope: Any, func: ast.AST, name: str, binding: Any,
+                     parents: dict[int, ast.AST], depth: int, seen: frozenset) -> Reached:  # fmt: skip
+        """A local holding the value: each read of it that *binding* reaches, followed the same way."""
+        reached = Reached()
+        for node in ast.walk(func):
+            if not isinstance(node, ast.Name) or node.id != name or not isinstance(node.ctx, ast.Load):
+                continue
+            if _nested(node, func, parents):
+                return self._unknown(module, node, "a nested scope")  # its reads are not placed (R804 1)
+            read = self._reaching(module, node)
+            if read is None:
+                return self._unknown(module, node, "a read the view does not place")
+            if binding in read:
+                reached.add(self._value(module, scope, func, node, parents, depth, seen), "bind")
+        return reached
+
+    def _corpus_site(self, module: Any, scope: Any, call: ast.Call) -> tuple[Any, list[Any], bool]:
+        """The call's site, its corpus targets, and whether some outcome has none (open, or closed outside)."""
+        span = span_of(module, call)
+        site = next((one for one in self.calls_from(scope) if one.site.span == span), None)
+        if site is None or not site.outcomes:
+            return site, [], True
+        targets = [target for outcome in site.outcomes for target in outcome.targets]
+        return site, targets, any(not outcome.targets for outcome in site.outcomes)
+
+    def _value_handed(self, module: Any, scope: Any, func: ast.AST, call: ast.Call, given: ast.AST,
+                      parents: dict[int, ast.AST], depth: int, seen: frozenset) -> Reached:  # fmt: skip
+        """The value handed to a call (R803 5: calls_from first): each corpus target's parameter is followed (its
+        value summary); where an outcome has no corpus target, a consumer by name ends it, a carrier by name passes it
+        on, and anything else is unknown."""
+        name = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", None)
+        site, targets, untargeted = self._corpus_site(module, scope, call)
+        reached = Reached()
+        if untargeted:
+            by_name = isinstance(call.func, ast.Attribute) or (name is not None and self._builtin(module, name))
+            if name in VALUE_CONSUMERS and by_name:
+                pass
+            elif name in VALUE_CARRIERS and by_name:
+                reached.add(self._value(module, scope, func, call, parents, depth, seen), "bind")
+            else:
+                return self._unknown(module, call, f"handed to {name or 'a call'}, not followed")
+        at = span_of(module, given)
+        for target in targets:
+            try:
+                bound = self.view.arguments_at(site.site, target.def_, target.via)
+            except Exception:  # noqa: BLE001
+                return self._unknown(module, call, "a call the view does not bind")
+            names = [one for one, arg in bound.items() if getattr(arg, "expr", None) == at]
+            if len(names) != 1:
+                return self._unknown(module, call, "handed where no one parameter takes it")
+            reached.add(self._value_param(target.def_, names[0], depth + 1, seen), "bind")
+        return reached
+
+    def _value_param(self, def_: DefKey, param: str, depth: int, seen: frozenset) -> Reached:
+        """A callee's parameter holding the value: its reads followed (the value summary, memoised with the
+        attribute and its tables by _value's key)."""
+        try:
+            func = self.view.node_of(def_)
+            record = self.view.index.records.get(def_)
+        except Exception:  # noqa: BLE001
+            func, record = None, None
+        if func is None or record is None:
+            return Reached(causes={READ_BACK}, ends={(def_.module.path, 0, "a callee the view does not hold")})
+        parents = self._parents_of(func)
+        return self._value_local(def_.module, def_, func, param, Binding(record.span, param), parents, depth, seen)
+
+    def _bound(self, module: Any, scope: Any, func: ast.AST, holder: ast.AST, key: Optional[ast.AST],
+               parents: dict[int, ast.AST], depth: int, seen: frozenset) -> Reached:  # fmt: skip
+        """The value put under *key* in a dict (*holder*: the display, or the dict's name) that SQL runs in *func* hand
+        as their values (R801 4, amended by R802 / R803).  Over the runs the dict reaches:
+        - bound to A's own column -- found, by those statements (hop "bind": the statement may flush the store; the
+          bind's value need not be the store's, so no reader takes the Write's value from it) -- where a run's SQL
+          Write on A's column (in a table of A's class) names the key: its bind, or a bind in its expression or its
+          clock's offset (R803 1);
+        - unknown where a run's Writes are not read whole (an open Write on a table of A's, a tableless Write, a text
+          not read whole), a Write on A's column has a value whose text is not read, the dict reaches no run, A's
+          tables are not known, or a computed key meets a run with a Write on A's column;
+        - else consumed (the key names other columns only, or a WHERE / a select);
+        and every other use of the dict its binding reaches is an end of the value too (_dict_uses)."""
+        if self._attr is None:
+            return self._unknown(module, holder, "no stored attribute")
+        runs, dict_name, bindings = self._runs_handing(module, scope, func, holder, parents)
+        if not runs:
+            return self._unknown(module, holder, "a dict no run takes")
+        if not self._tables:
+            return self._unknown(module, holder, "A's tables not known")
+        constant = isinstance(key, ast.Constant) and isinstance(key.value, str)
+        bind = _bind_name(key.value) if constant else None  # type: ignore[union-attr]
+        column = self._attr.lower()
+        reached = Reached()
+        for site in runs:
+            if not self._run_sites.get(site, False):
+                return self._unknown(module, holder, "a run whose text is not read whole")
+            opens = self._opens.get(site, set())
+            if None in opens or opens & self._tables:
+                return self._unknown(module, holder, "a run with an open or tableless Write")
+            for col, table, names, statement in self._binds.get(site, ()):
+                if col != column or table not in self._tables:
+                    continue
+                if names is None:
+                    return self._unknown(module, holder, "a Write on A's column whose value is not read")
+                if not constant:
+                    return self._unknown(module, holder, "a computed key beside a Write on A's column")
+                if bind in names:
+                    reached.statements.add(statement)  # a bind flush of A's column
+        if dict_name is not None:
+            reached.add(self._dict_uses(module, scope, func, dict_name, bindings, bind, runs, parents, depth, seen))
+        return reached
+
+    def _dict_uses(self, module: Any, scope: Any, func: ast.AST, name: str, bindings: set, bind: Optional[str],
+                   runs: list[SiteKey], parents: dict[int, ast.AST], depth: int, seen: frozenset) -> Reached:
+        """The dict's other uses its binding reaches (R802 3, R803 2 / 3, R804 1), each an end of the value -- a read of
+        its name the view does not place, or in a nested scope (whose reads the view leaves unplaced), is unknown; a
+        comprehension's first iter (run in the function) hands out keys -- : a run's own
+        argument, a store into it, `D.update(...)` on it, its keys (`for k in D`, `D.keys()`), `k in D`, a consumer
+        with no corpus target end nothing; `D[k]` / `D.get(k)` with the value's key -- or every one, where the value
+        went in under a computed key -- is followed as the value; anything else (a copy, items / values, a call, an
+        append to a list, a return, an alias) is unknown."""
+        reached = Reached()
+        run_calls = set()
+        for site in runs:
+            try:
+                run_calls.add(id(self.view._expr(site.span)))
+            except Exception:  # noqa: BLE001
+                continue
+        for node in ast.walk(func):
+            if not isinstance(node, ast.Name) or node.id != name or not isinstance(node.ctx, ast.Load):
+                continue
+            comp = _first_iter(node, parents)
+            if comp is not None and not _nested(comp, func, parents):
+                continue  # a first iter runs in the function and hands out keys, whichever dict it is (R804 1)
+            if _nested(node, func, parents):
+                return self._unknown(module, node, "the dict's name in a nested scope")  # not placed (R804 1)
+            read = self._reaching(module, node)
+            if read is None:
+                return self._unknown(module, node, "a read of the dict's name the view does not place")
+            if not (bindings & set(read)):
+                continue
+            up = parents.get(id(node))
+            if isinstance(up, ast.Call) and id(up) in run_calls and node in up.args:
+                continue  # the run itself
+            if isinstance(up, ast.Subscript) and up.value is node:
+                if isinstance(up.ctx, ast.Store):
+                    continue  # another value put into it
+                got = _bind_name(up.slice.value) if isinstance(up.slice, ast.Constant) and \
+                    isinstance(up.slice.value, str) else None  # fmt: skip
+                if bind is None or got is None or got == bind:
+                    reached.add(self._value(module, scope, func, up, parents, depth, seen), "bind")
+                continue
+            if isinstance(up, (ast.For, ast.comprehension)) and up.iter is node:
+                continue  # its keys only
+            if isinstance(up, ast.Attribute) and up.value is node:
+                outer = parents.get(id(up))
+                if isinstance(outer, ast.Call) and outer.func is up and up.attr in ("update", "keys"):
+                    continue  # more values put into it, or its keys only
+                if up.attr == "get" and isinstance(outer, ast.Call) and outer.func is up and outer.args:
+                    first = outer.args[0]
+                    got = _bind_name(first.value) if isinstance(first, ast.Constant) and \
+                        isinstance(first.value, str) else None  # fmt: skip
+                    if bind is None or got is None or got == bind:
+                        reached.add(self._value(module, scope, func, outer, parents, depth, seen), "bind")
+                    continue
+                return self._unknown(module, node, f"the dict's {up.attr}")
+            if isinstance(up, ast.Compare) and node in up.comparators:
+                continue  # `k in D`
+            if isinstance(up, ast.Call) and node in up.args:
+                callee = up.func.attr if isinstance(up.func, ast.Attribute) else getattr(up.func, "id", None)
+                _site, targets, untargeted = self._corpus_site(module, scope, up)
+                by_name = isinstance(up.func, ast.Attribute) or (callee is not None and self._builtin(module, callee))
+                if not targets and untargeted and callee in VALUE_CONSUMERS and by_name:
+                    continue
+                return self._unknown(module, node, f"the dict handed to {callee or 'a call'}")
+            return self._unknown(module, node, f"the dict used in {type(up).__name__}")
+        return reached
+
+    def _runs_handing(self, module: Any, scope: Any, func: ast.AST, holder: ast.AST,
+                      parents: dict[int, ast.AST]) -> tuple[list[SiteKey], Optional[str], set]:  # fmt: skip
+        """The SQL run sites in *func* whose values are the dict *holder* -- a display that is the run's second
+        argument, or a dict name whose binding reaches the run's dict argument (a display bound to a name too) -- with
+        the dict's name and bindings where it has one."""
+        if isinstance(holder, ast.Dict):
+            outer = parents.get(id(holder))
+            if isinstance(outer, ast.Call) and len(outer.args) > 1 and outer.args[1] is holder:
+                site = SiteKey(span_of(module, outer), "call")
+                return ([site] if site in self._run_sites else []), None, set()
+            assign = outer if isinstance(outer, (ast.Assign, ast.AnnAssign)) else None
+            target = (assign.targets[0] if isinstance(assign, ast.Assign) and len(assign.targets) == 1
+                      else getattr(assign, "target", None))  # fmt: skip
+            if assign is None or not isinstance(target, ast.Name):
+                return [], None, set()
+            bindings = {Binding(span_of(module, assign), target.id)}
+            name = target.id
+        elif isinstance(holder, ast.Name):
+            found = self._reaching(module, holder)
+            if not found:
+                return [], None, set()
+            bindings, name = set(found), holder.id
+        else:
+            return [], None, set()
+        runs = []
+        for site in self._run_sites:
+            if site.span.module != module:
+                continue
+            try:
+                call = self.view._expr(site.span)
+            except Exception:  # noqa: BLE001
+                continue
+            if not (isinstance(call, ast.Call) and len(call.args) > 1 and isinstance(call.args[1], ast.Name)
+                    and call.args[1].id == name and any(call is one for one in ast.walk(func))):  # fmt: skip
+                continue
+            if bindings & set(self._reaching(module, call.args[1]) or ()):
+                runs.append(site)
+        return runs, name, bindings
+
     # --- summaries (a) ---
 
     def summary(self, def_: DefKey, param: str, items: bool, depth: int = 0) -> Reached:
         """What *def_* does with its parameter *param* (with *items*, with each item of the list it is): the flushes
         persisting it, and the causes letting it out, transitively."""
-        key = (def_, param, items, self._attr)
+        key = (def_, param, items, self._attr, self._tables)
         held = self._summaries.get(key)
         if held is not None:
             return held
@@ -547,6 +877,44 @@ class Persisted:
 def _is_flush_call(node: Optional[ast.AST]) -> bool:
     return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == FLUSH_METHOD \
         and isinstance(node.func.value, ast.Name)  # fmt: skip
+
+
+_BIND = re.compile(r":(\w+)")
+
+
+def _named_binds(value: Any) -> Optional[frozenset]:
+    """The binds an SQL Write's value names, lowered, without the colon ("jobstatus"; R804 2: the runner binds a key
+    with no colon as the colon's -- `varMap["jobStatus"]` binds `:jobStatus`): its bind, and the binds in an
+    expression's or a clock offset's text (`nFilesUsed=nFilesUsed-:nFileRow`; R803 1); empty for a literal; None where
+    its value's text is not read (no bind, no text: a column an INSERT with no list writes, an open value)."""
+    if value is None:
+        return None
+    found = set()
+    if getattr(value, "bind", None):
+        found.add(_bind_name(value.bind))
+    for part in (getattr(value, "value", None), getattr(value, "offset", None)):
+        text = getattr(part, "text", None)
+        if isinstance(text, str):
+            found.update(one.lower() for one in _BIND.findall(text))
+    if found or getattr(value, "kind", None) == "literal" or getattr(value, "value", None) is not None:
+        return frozenset(found)
+    return None
+
+
+def _bind_name(key: str) -> str:
+    """A bind's name as the runner reads it: lowered, the leading colon dropped (R804 2)."""
+    return key.lower().removeprefix(":")
+
+
+def _first_iter(node: ast.AST, parents: dict[int, ast.AST]) -> Optional[ast.AST]:
+    """The comprehension whose first generator iterates *node* -- evaluated in the enclosing scope -- or None."""
+    up = parents.get(id(node))
+    if not (isinstance(up, ast.comprehension) and up.iter is node):
+        return None
+    comp = parents.get(id(up))
+    if isinstance(comp, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) and comp.generators[0] is up:
+        return comp
+    return None
 
 
 def _binds(node: ast.AST, name: str) -> bool:

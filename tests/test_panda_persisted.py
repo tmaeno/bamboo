@@ -224,6 +224,195 @@ def daemon_method_read_back():
     return_value = job.get_id()
 
 
+def record_history(value):
+    varMap = {":status": value}
+    Proxy().cur.execute(SQL_HISTORY, varMap)
+
+
+def daemon_bind_own():
+    job = JobSpec()
+    job.jobStatus = "b"  # bound to its own column
+    varMap = {":jobStatus": job.jobStatus}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def daemon_bind_other():
+    job = JobSpec()
+    job.status = "o"  # bound to another column
+    varMap = {":errorDialog": job.status}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def daemon_bind_no_run(other):
+    job = JobSpec()
+    job.status = "n"  # a dict no run takes
+    d = {":jobStatus": job.status}
+    other.keep(d)
+
+
+def daemon_sql_text():
+    job = JobSpec()
+    job.jobStatus = "t"  # into the SQL text
+    sql = f"UPDATE jobsActive4 SET jobStatus='{job.jobStatus}'"
+    Proxy().cur.execute(sql)
+
+
+def daemon_consumed():
+    job = JobSpec()
+    job.jobStatus = "v"  # consumed only
+    if job.jobStatus == "x":
+        tmp_log.debug(f"status {job.jobStatus}")
+    previous = job.jobStatus
+    return previous == "y"
+
+
+def daemon_copy_same():
+    job = JobSpec()
+    job.jobStatus = "s2"  # copied under its own name
+    archived = JobSpec()
+    archived.jobStatus = job.jobStatus
+
+
+def daemon_copy_other():
+    job = JobSpec()
+    job.modificationTime = 1  # copied under another name
+    job.stateChangeTime = job.modificationTime
+
+
+def daemon_recorded():
+    job = JobSpec()
+    job.status = "r2"  # recorded in a history table
+    record_history(job.status)
+
+
+def daemon_hole():
+    job = JobSpec()
+    job.jobStatus = "h2"  # into a column-hole run
+    varMap = {":jobStatus": job.jobStatus}
+    Proxy().cur.execute(SQL_HOLE, varMap)
+
+
+def daemon_computed_key(k):
+    job = JobSpec()
+    job.jobStatus = "k2"  # under a computed key
+    varMap = {}
+    varMap[k] = job.jobStatus
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def daemon_dict_helper(other):
+    job = JobSpec()
+    job.status = "d2"  # the dict also handed to a helper
+    varMap = {":errorDialog": job.status}
+    other.inspect(varMap)
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def daemon_executemany():
+    job = JobSpec()
+    job.status = "e2"  # the dict appended to an executemany list
+    varMaps = []
+    varMap = {":errorDialog": job.status}
+    varMaps.append(varMap)
+    Proxy().cur.executemany(SQL_UPDATE, varMaps)
+
+
+def daemon_where():
+    job = JobSpec()
+    job.jobStatus = "w2"  # into a select's WHERE
+    varMap = {":jobStatus": job.jobStatus}
+    Proxy().cur.execute(SQL_SELECT, varMap)
+
+
+class Recorder:
+    def info(self, value):
+        varMap = {":jobStatus": value}
+        Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def daemon_bind_expr():
+    job = JobSpec()
+    job.attemptNr = 2  # bound in an expression
+    varMap = {":inc": job.attemptNr}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def daemon_computed_then_get(k):
+    job = JobSpec()
+    job.status = "g2"  # a computed key read back by get
+    varMap = {}
+    varMap[k] = job.status
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+    return varMap.get(":status")
+
+
+def daemon_keys_only():
+    job = JobSpec()
+    job.status = "y2"  # the dict's keys only
+    varMap = {":errorDialog": job.status}
+    for key in varMap:
+        tmp_log.debug(key)
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def daemon_keys_comprehension():
+    job = JobSpec()
+    job.status = "y3"  # the dict's keys in a comprehension
+    varMap = {":errorDialog": job.status}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+    return [key for key in varMap]
+
+
+def daemon_dict_in_lambda():
+    job = JobSpec()
+    job.status = "y4"  # the dict in a lambda
+    varMap = {":errorDialog": job.status}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+    return lambda: len(varMap)
+
+
+def daemon_dict_in_element():
+    job = JobSpec()
+    job.status = "y5"  # the dict in a comprehension's element
+    varMap = {":errorDialog": job.status}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+    return {key: len(varMap) for key in varMap}
+
+
+def daemon_dict_read_in_element():
+    job = JobSpec()
+    job.status = "y6"  # the dict read in a comprehension's element
+    varMap = {":errorDialog": job.status}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+    return [varMap[key] for key in varMap]
+
+
+def daemon_object_in_lambda():
+    job = JobSpec()
+    job.status = "z1"  # the object in a lambda
+    return lambda: job.valuesMap()
+
+
+def daemon_local_in_lambda():
+    job = JobSpec()
+    job.status = "z2"  # a read-back local in a lambda
+    value = job.status
+    return lambda: value
+
+
+def daemon_no_colon():
+    job = JobSpec()
+    job.errorDialog = "n2"  # bound under a key with no colon
+    varMap = {"errorDialog": job.errorDialog}
+    Proxy().cur.execute(SQL_UPDATE, varMap)
+
+
+def daemon_named_like_a_logger():
+    job = JobSpec()
+    job.jobStatus = "i2"  # a corpus method named info
+    Recorder().info(job.jobStatus)
+
+
 def daemon_closed(other):
     job = JobSpec()
     job.status = "u"  # closed
@@ -249,13 +438,45 @@ def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-
     flow = view.FlowView(calls.index)
     tree = calls.index.trees[module]
     sql, stores = [], {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "execute":
-            site = SiteKey(span_of(module, node), "call")
-            sql.append(SimpleNamespace(statement=K.StatementKey(site, "1" * 32), site=site, kind="update"))
-        if isinstance(node, ast.Dict) and any(getattr(one, "value", None) == "vars" for one in node.keys):
-            site = SiteKey(span_of(module, node), "call")  # the deferred run stands at its put (DeferredCall)
-            sql.append(SimpleNamespace(statement=K.StatementKey(site, "2" * 32), site=site, kind="insert"))
+    #: the SQL Write a function's run makes with a bind: (bind, column, table)
+    binds = {"kill_consumers": (":PandaID", "pandaid", "jobsactive4"),
+             "daemon_bind_own": (":jobStatus", "jobstatus", "jobsactive4"),
+             "daemon_bind_other": (":errorDialog", "errordialog", "jobsactive4"),
+             "record_history": (":status", "status", "jobs_statuslog"),
+             "daemon_computed_key": (":jobStatus", "jobstatus", "jobsactive4"),
+             "daemon_dict_helper": (":errorDialog", "errordialog", "jobsactive4"),
+             "daemon_computed_then_get": (":errorDialog", "errordialog", "jobsactive4"),
+             "daemon_keys_only": (":errorDialog", "errordialog", "jobsactive4"),
+             "daemon_keys_comprehension": (":errorDialog", "errordialog", "jobsactive4"),
+             "daemon_dict_in_lambda": (":errorDialog", "errordialog", "jobsactive4"),
+             "daemon_dict_in_element": (":errorDialog", "errordialog", "jobsactive4"),
+             "daemon_dict_read_in_element": (":errorDialog", "errordialog", "jobsactive4"),
+             "daemon_no_colon": (":errorDialog", "errordialog", "jobsactive4"),
+             "info": (":jobStatus", "jobstatus", "jobsactive4")}  # fmt: skip
+    expressions = {"daemon_bind_expr": ("attemptnr", "jobsactive4", "attemptNr+:inc")}
+    selects, holes, runs = {"daemon_where"}, {"daemon_hole"}, []
+    for func in ast.walk(tree):
+        if not isinstance(func, ast.FunctionDef):
+            continue
+        for node in ast.walk(func):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "execute":
+                site = SiteKey(span_of(module, node), "call")
+                runs.append(SimpleNamespace(site=site, complete=True))
+                if func.name in selects:
+                    continue  # a select: no Write
+                bind, column, table = binds.get(func.name, (None, None, None))
+                role, table = ("open", "jobsactive4") if func.name in holes else (None, table)
+                value = SimpleNamespace(bind=bind)
+                if func.name in expressions:  # a value holding a bind in an expression (R803 1)
+                    column, table, text = expressions[func.name]
+                    value = SimpleNamespace(bind=None, kind="runtime", value=SimpleNamespace(text=text), offset=None)
+                sql.append(SimpleNamespace(statement=K.StatementKey(site, "1" * 32), site=site, kind="update",
+                                           value=value, role=role,
+                                           columns=(SimpleNamespace(column=column),) if column else (),
+                                           table=SimpleNamespace(name=table) if table else None))  # fmt: skip
+            if isinstance(node, ast.Dict) and any(getattr(one, "value", None) == "vars" for one in node.keys):
+                site = SiteKey(span_of(module, node), "call")  # the deferred run stands at its put (DeferredCall)
+                sql.append(SimpleNamespace(statement=K.StatementKey(site, "2" * 32), site=site, kind="insert"))
     lines = _SOURCE.splitlines()
     for func in ast.walk(tree):
         if not isinstance(func, ast.FunctionDef):
@@ -266,8 +487,18 @@ def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-
                 mark = lines[stmt.lineno - 1].rsplit("# ", 1)[-1]
                 held = next((c.name for c in tree.body if isinstance(c, ast.ClassDef) and func in c.body), None)
                 scope = DefKey(module, f"{held}.{func.name}" if held else func.name)
-                stores[mark] = SimpleNamespace(site=span_of(module, stmt), scope=scope)
-    return P.Persisted(flow, sites.calls_from, sql), stores
+                attribute = SimpleNamespace(owner=DefKey(module, "JobSpec"), name=stmt.targets[0].attr)
+                stores[mark] = SimpleNamespace(site=span_of(module, stmt), scope=scope, attribute=attribute)
+    tables = {"JobSpec": ["jobsActive4"]}
+    persisted = P.Persisted(flow, sites.calls_from, sql, tables_of=lambda owner: tables.get(owner.qualname, []),
+                            statement_runs=runs)  # fmt: skip
+    # without the statement runs, no run reads as whole (R803 4)
+    unwhole = P.Persisted(flow, sites.calls_from, sql, tables_of=lambda owner: tables.get(owner.qualname, []))
+    persisted.unwhole = unwhole  # type: ignore[attr-defined]
+    fresh = P.Persisted(flow, sites.calls_from, sql, tables_of=lambda owner: tables.get(owner.qualname, []),
+                        statement_runs=runs)  # fmt: skip
+    persisted.fresh = fresh  # type: ignore[attr-defined]
+    return persisted, stores
 
 
 def test_a_store_is_persisted_by_the_flushes_its_object_reaches_after_it(built) -> None:  # type: ignore[no-untyped-def]
@@ -301,8 +532,32 @@ def test_a_store_is_persisted_by_the_flushes_its_object_reaches_after_it(built) 
         "shared": (P.OPEN, []),  # from a call's result (R789 2)
         "a later pass": (P.FOUND, ["a later pass", "call", "in-function"]),  # the flush before it in its loop (R789 3)
         "closed": (P.OPEN, []),  # a method no class defines
-        "read back by a callee": (P.OPEN, []),  # its value may reach a bind: never empty (the querier's near-miss)
-        "read back by a method": (P.OPEN, []),
+        "read back by a callee": (P.FOUND, ["bind", "call"]),  # the callee binds A's own column: a bind flush (R801)
+        "read back by a method": (P.OPEN, []),  # returned by the method: its value's end is not known
+        "bound to its own column": (P.FOUND, ["bind"]),  # `UPDATE ... SET jobStatus=:jobStatus`, the value read back
+        "bound to another column": (P.EMPTY, []),  # :errorDialog: another column's writer, not A's
+        "a dict no run takes": (P.OPEN, []),
+        "into the SQL text": (P.OPEN, []),  # an f-string run as the SQL text: never consumed (R801)
+        "consumed only": (P.EMPTY, []),  # a test, a log line, a local compared
+        "copied under its own name": (P.OPEN, []),  # archived.jobStatus = job.jobStatus
+        "copied under another name": (P.EMPTY, []),  # job.stateChangeTime = job.modificationTime
+        "recorded in a history table": (P.EMPTY, []),  # jobs_statuslog is no table of JobSpec's
+        "into a column-hole run": (P.OPEN, []),  # `SET {key}=:{key}`: the key may name A's column (R802 1)
+        "under a computed key": (P.OPEN, []),  # beside a Write on A's column (R802 2)
+        "the dict also handed to a helper": (P.OPEN, []),  # another use of the dict (R802 3)
+        "the dict appended to an executemany list": (P.OPEN, []),
+        "into a select's WHERE": (P.EMPTY, []),  # a run with no Write, read whole: consumed
+        "bound in an expression": (P.FOUND, ["bind"]),  # `SET attemptNr=attemptNr+:inc` (R803 1)
+        "a computed key read back by get": (P.OPEN, []),  # every get followed after a computed key (R803 2)
+        "the dict's keys only": (P.EMPTY, []),  # `for key in varMap` hands out keys (R803 3)
+        "the dict's keys in a comprehension": (P.EMPTY, []),  # a first iter runs in the function: keys (R804 1)
+        "the dict in a lambda": (P.OPEN, []),  # a nested scope's use is not read (R804 1)
+        "the dict in a comprehension's element": (P.OPEN, []),  # the element is a nested scope (R804 1)
+        "the dict read in a comprehension's element": (P.OPEN, []),  # `[varMap[k] for k in varMap]` (R804 1)
+        "the object in a lambda": (P.OPEN, []),  # its read is not placed: open (R804 1)
+        "a read-back local in a lambda": (P.OPEN, []),  # the local's read is not placed: unknown (R804 1)
+        "bound under a key with no colon": (P.FOUND, ["bind"]),  # the runner binds `errorDialog` as `:errorDialog`
+        "a corpus method named info": (P.FOUND, ["bind"]),  # calls_from before names; a value hand-off (R803 5)
     }
     assert said["snapshot"][1].causes == {"a valuesMap snapshot not read as a run (deferred, step 5)"}
     assert said["returned"][1].causes == {"returned"}
@@ -315,8 +570,25 @@ def test_a_store_is_persisted_by_the_flushes_its_object_reaches_after_it(built) 
     assert said["shared"][1].causes == {P.SHARED}
     assert said["method escape"][1].causes == {"put in a list held elsewhere"}
     assert said["a parameter's list"][1].causes == {"put in a list held elsewhere"}
-    assert said["read back by a callee"][1].causes == {P.READ_BACK}
     assert said["read back by a method"][1].causes == {P.READ_BACK}
+    assert said["the object in a lambda"][1].causes == {"used in a nested scope"}
+    assert said["a read-back local in a lambda"][1].causes == {P.READ_BACK}
+    for held in ("a dict no run takes", "into the SQL text", "copied under its own name", "into a column-hole run",
+                 "under a computed key", "the dict also handed to a helper",
+                 "the dict appended to an executemany list"):  # fmt: skip
+        assert said[held][1].causes == {P.READ_BACK}, held
+    assert persisted.unwhole.of(stores["bound to its own column"])[0] == P.OPEN  # no run read as whole (R803 4)
+    # a callee's summary depends on A's tables: one built for a class of no tables is not reused for JobSpec's store
+    store = stores["read back by a callee"]
+    other = SimpleNamespace(site=store.site, scope=store.scope,
+                            attribute=SimpleNamespace(owner=SimpleNamespace(qualname="Other"), name="PandaID"))
+    assert persisted.fresh.of(other)[0] == P.OPEN
+    outcome, reached = persisted.fresh.of(store)
+    assert (outcome, sorted(reached.hops)) == (P.FOUND, ["bind", "call"])
+    lines = _SOURCE.splitlines()
+    mark = next(n for n, line in enumerate(lines, 1) if line.endswith("# bound to its own column"))
+    run = next(n for n, line in enumerate(lines, 1) if n > mark and "execute(SQL_UPDATE, varMap)" in line)
+    assert [one.site.span.line for one in said["bound to its own column"][1].statements] == [run]
 
 
 def test_a_builtin_reads_only_where_the_module_does_not_bind_its_name(built) -> None:  # type: ignore[no-untyped-def]

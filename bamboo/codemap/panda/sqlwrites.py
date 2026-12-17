@@ -433,7 +433,8 @@ def loop_carried(func: ast.AST, call: ast.Call, bind: str,
     later pass of a loop (R776 2): a subscript store the run's one binding reaches, after the run inside a loop that
     holds the run but not that binding (the dict is not made afresh each pass).  Whether the old reading's ways see
     such a store is not checked, so the stand-in opens the list (fail-closed).  True also where the run's binding is
-    not one."""
+    not one.  A store in a nested scope reads no bindings (the view places none there) and is skipped here: sound
+    only after dict_let_out, which opens on any use of the name in a nested scope (R806 2)."""
     if len(call.args) < 2 or not isinstance(call.args[1], ast.Name):
         return True
     found = reaching(call.args[1])
