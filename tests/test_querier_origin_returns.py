@@ -256,6 +256,24 @@ def wal8(xs):
             pass
 
 
+def wal9(xs):
+    t = 5
+    if [t for _ in xs] + [(t := const())]:
+        pass
+
+
+def wal10(xs):
+    t = 7
+    if [(t := x) for x in xs] and t:
+        pass
+
+
+def wal11():
+    t = 8
+    if [(lambda: t)()] + [(t := const())]:
+        pass
+
+
 def seen(level):
     return level
 
@@ -610,6 +628,41 @@ def test_a_walrus_in_a_loop_is_read_once(origin):
     assert _walrus_ways(origin, "wal8", marker) == (
         [(END_CONSTANT, _line("return 3"), [_line(marker)])],
         [],
+    )
+
+
+def test_a_read_in_a_comprehension_keeps_the_binding_before_the_walrus(origin):
+    # [t for _ in xs] reads t = 5 before the := runs.  The view places that read on t = 5's
+    # bindings_of reads, so _read_in keeps it beside the := (R806 / R807: pinned, no fix).
+    marker = "    if [t for _ in xs] + [(t := const())]:"
+    assert _walrus_ways(origin, "wal9", marker) == (
+        [
+            (END_CONSTANT, _line("return 3"), [_line(marker)]),
+            (END_CONSTANT, _line("    t = 5"), []),
+        ],
+        [],
+    )
+
+
+def test_a_walrus_inside_a_comprehension_stops_the_name(origin):
+    # [(t := x) for x in xs] binds t in the function (PEP 572) from inside a nested scope:
+    # values_along stops t (scope-not-read) and the :='s value x is the comprehension's own,
+    # unreached at the statement.  Two stops, no way: fail-closed (R806 / R807: pinned).
+    marker = "    if [(t := x) for x in xs] and t:"
+    assert _walrus_ways(origin, "wal10", marker) == (
+        [],
+        [("name-unreached", "x"), ("scope-not-read", "t")],
+    )
+
+
+def test_a_lambda_read_before_the_walrus_stops_the_binding_before(origin):
+    # (lambda: t)() reads t = 8 before the := runs, in a scope the view leaves unplaced
+    # (bindings ()): values_along gives t's earlier write as a scope-not-read stop, which
+    # _read_in keeps (no Binding), so it is a stop, never dropped (R806 / R807: pinned).
+    marker = "    if [(lambda: t)()] + [(t := const())]:"
+    assert _walrus_ways(origin, "wal11", marker) == (
+        [(END_CONSTANT, _line("return 3"), [_line(marker)])],
+        [("scope-not-read", "t")],
     )
 
 
