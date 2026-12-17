@@ -29,7 +29,7 @@ import ast
 from collections import Counter
 from typing import Mapping, Optional
 
-from bamboo.codemap.core.corpus import DefIndex
+from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, base_name
 from bamboo.codemap.core.keys import DefKey
 from bamboo.codemap.panda.columnmethods import body_hash
 
@@ -79,7 +79,7 @@ def _imports(tree: ast.Module, paths: set[str]) -> dict[str, tuple[str, Optional
     return found
 
 
-def _sites(tree: ast.Module) -> dict[str, list[int]]:
+def _sites(tree: ast.AST) -> dict[str, list[int]]:
     """The lines of a module's non-constant reads by name, by kind: ``getattr(x, n)`` and ``globals()[n]``."""
     lines: dict[str, set[int]] = {GETATTR: set(), GLOBALS: set()}
     for node in ast.walk(tree):
@@ -93,7 +93,8 @@ def _sites(tree: ast.Module) -> dict[str, list[int]]:
 
 
 class _Reach:
-    """The definitions one dispatch reaches, keyed by DefKey (a class's: its own ``__init__``)."""
+    """The definitions one dispatch reaches, keyed by DefKey (a class's: the ``__init__`` its construction resolves to,
+    its own else each base's by name, every class of the name: a superset, as core.view's INIT_VALUE; R877)."""
 
     def __init__(self, index: DefIndex) -> None:
         self.index = index
@@ -102,6 +103,7 @@ class _Reach:
         #: The dispatch kinds the definitions added now are reached by.
         self.kinds: tuple[str, ...] = (GETATTR,)
         self.counts: Counter = Counter()
+        self._classes: Optional[dict[str, list[tuple[DefKey, ast.ClassDef]]]] = None
 
     def tree(self, path: str) -> Optional[ast.Module]:
         module = self.paths.get(path)
@@ -120,13 +122,34 @@ class _Reach:
             return False
         key = DefKey(module, name)
         if isinstance(node, ast.ClassDef):
-            init = DefKey(module, f"{name}.__init__")
-            if init in self.index.records:
+            for init in self._inits((key, node), ()):
                 self.found.setdefault(init, set()).update(self.kinds)
             self.counts["classes"] += 1
         elif key in self.index.records:
             self.found.setdefault(key, set()).update(self.kinds)
         return True
+
+    def _inits(self, cls: tuple[DefKey, ast.ClassDef], seen: tuple[DefKey, ...]) -> set[DefKey]:
+        """The ``__init__`` defs constructing the class at *cls* may run, resolved upward by base names."""
+        key, node = cls
+        if key in seen:
+            return set()
+        init = DefKey(key.module, f"{key.qualname}.__init__")
+        if init in self.index.records:
+            return {init}
+        if self._classes is None:
+            self._classes = {}
+            for tree in self.index.trees.values():
+                for one in ast.walk(tree):
+                    held = getattr(one, KEY_ATTRIBUTE, None)
+                    if isinstance(one, ast.ClassDef) and isinstance(held, DefKey):
+                        self._classes.setdefault(one.name, []).append((held, one))
+        found: set[DefKey] = set()
+        for base in node.bases:
+            name = base_name(base)
+            for other in self._classes.get(name, ()):
+                found |= self._inits(other, (*seen, key))
+        return found
 
     def every(self, path: str, imported: bool = False) -> None:
         tree = self.tree(path)
@@ -279,4 +302,27 @@ def dispatched(index: DefIndex) -> tuple[dict[DefKey, tuple[str, ...]], dict[str
     return {key: tuple(sorted(one)) for key, one in stops.items()}, dict(sorted(counts.items()))
 
 
-__all__ = ["KNOWN_RULES", "STOP", "dispatched"]
+#: The dispatching functions' body hashes this reader knows (R876 1): panda.py's application, which looks the method
+#: up by its name -- ``getattr(module, method_name)`` over module_mapping, ``globals()[method_name]`` over the allowed
+#: names -- and calls the result.  Another body is not exempt: its calls by name go to core.byname like any other.
+KNOWN_DISPATCHERS = {"c4ba9825": "panda.py's application: the request dispatch by the method's name"}
+
+
+def dispatching(index: DefIndex) -> set[DefKey]:
+    """The functions of panda.py that hold a dispatch site and whose body is a known dispatcher: their calls by name
+    are the request dispatch, stopped by :func:`dispatched`, so core.byname leaves them out.  The exemption rests on
+    the same reading as the stops; a changed body drops it (R876 1)."""
+    found: set[DefKey] = set()
+    for module, tree in index.trees.items():
+        if module.path != PANDA:
+            continue
+        for node in ast.walk(tree):
+            key = getattr(node, KEY_ATTRIBUTE, None)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and isinstance(key, DefKey) \
+                    and any(lines for lines in _sites(node).values()) \
+                    and body_hash(node, "") in KNOWN_DISPATCHERS:  # type: ignore[arg-type]  # fmt: skip
+                found.add(key)
+    return found
+
+
+__all__ = ["KNOWN_DISPATCHERS", "KNOWN_RULES", "STOP", "dispatched", "dispatching"]

@@ -31,6 +31,7 @@ def extract_allowed_methods(module: ModuleType) -> list[str]:
 '''
 
 _JOB_API = '''\
+from pandaserver.api.v1 import helpers
 from pandaserver.api.v1.helpers import helper
 
 
@@ -53,6 +54,10 @@ def update_jobs_bulk(req, jobs):
 class Thing:
     def __init__(self, x):
         self.x = x
+
+
+class Inheriting(helpers.Base):
+    pass
 '''
 
 _HELPERS = '''\
@@ -62,6 +67,11 @@ def helper(x):
 
 def unlisted(x):
     return x
+
+
+class Base:
+    def __init__(self, y):
+        self.y = y
 '''
 
 _USERIF = '''\
@@ -161,6 +171,8 @@ def test_a_request_dispatched_by_name_stops_each_definition_it_may_run(tmp_path)
     assert _stops(index, api, "_private") == (mcp_at,)
     assert _stops(index, api, "init_task_buffer") == (mcp_at,)
     assert _stops(index, api, "Thing.__init__") == (mcp_at,)
+    # R877: Inheriting has no __init__ of its own; constructing it runs Base's, reached through it alone
+    assert _stops(index, "pandaserver/api/v1/helpers.py", "Base.__init__") == (mcp_at,)
     assert _stops(index, "pandaserver/api/v1/helpers.py", "helper") == (mcp_at,)  # imported into a *_api module
     assert _stops(index, "pandaserver/api/v1/helpers.py", "unlisted") == ()
     assert _stops(index, "pandaserver/userinterface/UserIF.py", "legacy_fn") == (globals_at,)
@@ -204,3 +216,16 @@ def test_a_rule_or_a_list_not_the_shape_read_widens(tmp_path):
     both = _stops(index, "pandaserver/api/v1/helpers.py", "unlisted")
     both_kinds = {f"{dispatch.STOP} pandaserver/server/panda.py:{line}" for line in (20, 22)}
     assert both_kinds <= set(both)
+
+
+def test_the_dispatching_function_is_exempt_only_while_its_body_is_known(tmp_path, monkeypatch):
+    """R876 1: core.byname leaves out panda.py's dispatching function only while its body hash is a known
+    dispatcher's; a changed body drops the exemption with the pin."""
+    index, _found = _tree(tmp_path / "known")
+    tree = next(tree for module, tree in index.trees.items() if module.path == "pandaserver/server/panda.py")
+    node = next(one for one in tree.body if isinstance(one, ast.FunctionDef) and one.name == "application")
+    monkeypatch.setattr(dispatch, "KNOWN_DISPATCHERS", {body_hash(node, ""): "the fixture's dispatcher"})
+    assert {key.qualname for key in dispatch.dispatching(index)} == {"application"}
+    changed = _PANDA.replace("    return tmp_method()", "    print(method_name)\n    return tmp_method()")
+    index, _found = _tree(tmp_path / "changed", server__panda_DOT_py=changed)
+    assert dispatch.dispatching(index) == set()

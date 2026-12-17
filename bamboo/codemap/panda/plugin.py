@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Optional, cast
 
 from bamboo.codemap.core import (
+    byname,
     callfacts,
     callsites,
     pathcond,
@@ -48,6 +49,7 @@ from bamboo.codemap.core.excluded import Excluder
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.gitsource import describe as _git_describe
+from bamboo.codemap.core.keys import DefKey, Module
 from bamboo.codemap.core.models import (
     LOG_FILES_OF_MODULE,
     LOG_FILES_STREAM,
@@ -108,6 +110,7 @@ from bamboo.codemap.panda import (
     putprints,
     putwrites,
     readback,
+    relay,
     renderedtexts,
     rowgates,
     runnable,
@@ -711,9 +714,37 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             view.of(fragment).sites.unheld = unheld_forms
             # the definitions the server runs for a request by the method's name (R860): a request-kind stop each
             unnamed, dispatch_counts = dispatch.dispatched(index)
-            view.of(fragment).sites.unnamed = unnamed
             logger.info("PandaCodeMapPlugin: definitions dispatched by name: %s",
                         ", ".join(f"{k} {v}" for k, v in dispatch_counts.items()))  # fmt: skip
+            # the forwarders' writer census and relay marks (R868 - R875), then the methods a corpus call reaches by a
+            # computed name (R864 2), their far ends exempt: a stop each, handed in with the dispatch's
+            relays = relay.census(index, past_trees, found)
+            for warning in relays.warnings:
+                logger.warning("PandaCodeMapPlugin: a forwarder's command written elsewhere, not exempt: %s", warning)
+            typed = self._calls.typed
+
+            def receivers(module: Module, node: ast.expr) -> Optional[list[DefKey]]:
+                read = typed.receiver_classes(corpus_span_of(module, node))
+                if isinstance(read, types_mypy.Unknown):
+                    return None
+                held = (one.cls if isinstance(one, types_mypy.ClassObject) else one for one in read)
+                return [one for one in held if isinstance(one, DefKey)]
+
+            by_name = byname.called_by_name(index, receivers, relays.exempt | dispatch.dispatching(index))
+            for site in by_name.unresolved:
+                logger.warning("PandaCodeMapPlugin: a call by a computed name on a receiver of no type read, every "
+                               "method of every class stopped: %s", site)  # fmt: skip
+            merged = {key: list(stops) for key, stops in unnamed.items()}
+            for key, stop in by_name.stops.items():
+                merged.setdefault(key, []).append(stop)
+            sites_view = view.of(fragment).sites
+            sites_view.unnamed = {key: tuple(stops) for key, stops in merged.items()}
+            sites_view.relays, sites_view.relayed_sites = relays.rules, relays.sites
+            logger.info("PandaCodeMapPlugin: relays %s; calls by name: %d site(s), %d unresolved, %d on a module, "
+                        "%d on an outside object, %d in a forwarder's far end, %d method(s) stopped",
+                        ", ".join(f"{k} {v}" for k, v in relays.counts.items()), len(by_name.sites),
+                        len(by_name.unresolved), len(by_name.modules), len(by_name.outside), len(by_name.exempt),
+                        len(by_name.stops))  # fmt: skip
             # Each runner call's statements (spec 11.1 Statement) and its run record, on the definitions' index: the
             # 7.5 increment.  A text that is one literal is read through the core views; an assembled one through
             # the rebuilt renderings (core.evaluator.renderings by panda.renderedtexts; past set-bound, their cover:

@@ -64,6 +64,14 @@ class NotFound:
     reason: str  # outside-corpus | no-such-line
 
 
+def base_name(base: ast.expr) -> str:
+    """The name a class's base is read by: its last dotted part, a subscript's value unwrapped (``FactoryBase[Y]`` is
+    ``FactoryBase``, ``mod.Base`` is ``Base``) -- the one reading of every resolver that goes up or down a class's
+    bases by name (core.view's __init__ stops, core.byname, panda.dispatch; R884 4)."""
+    held = base.value if isinstance(base, ast.Subscript) else base
+    return ast.unparse(held).rsplit(".", 1)[-1]
+
+
 def span_of(module: Module, node: ast.AST) -> Span:
     """*node*'s Span in *module*, as ``ast`` places it."""
     return Span(

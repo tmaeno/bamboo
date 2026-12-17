@@ -38,7 +38,7 @@ from bamboo.codemap.core.callsites import (
     Outcome,
     Target,
 )
-from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, DefRecord
+from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, DefRecord, base_name
 from bamboo.codemap.core.flowview import END as END
 from bamboo.codemap.core.flowview import UNSET as UNSET
 from bamboo.codemap.core.flowview import Arg as Arg
@@ -178,12 +178,16 @@ MODE_REQUEST = "request"
 class Caller:
     """One call into a definition (the shared parts' 2.1, x13_cx/p225/design.md): its site, how it read the callee (the
     first target's *via*: one call reads its callee one way), whether it is a launch (a handed site whose target's
-    rule is ``python:launched``), and its open outcomes."""
+    rule is ``python:launched``), and its open outcomes.  *relayed* (R869 / R873): where the call crosses to another
+    process before it runs the definition, the relay's rule and the far end's site, as the build hands it in
+    (:attr:`Sites.relays` by the target's rule, :attr:`Sites.relayed_sites` by the call site; panda.relay): the
+    definition gets the call's argument values, not its objects.  None: no relay known -- not "the same process"."""
 
     site: CallSite
     via: str
     launched: bool
     open: tuple[Outcome, ...]
+    relayed: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +205,8 @@ class Callers:
     ``implicit:__init__ via a class value`` (where a class handed on as a value resolves to it, upward) and
     ``implicit:__init__ via the pickle / copy protocol`` (an exception class's, R861); and the stops a build hands in
     (:attr:`Sites.unnamed`), each naming its cause: ``request:dispatched by name at <path>:<line>`` (the server's
-    request dispatch, panda.dispatch; R860)."""
+    request dispatch, panda.dispatch; R860) and ``implicit:called by name at <path>:<line>, ...`` (a method a corpus
+    call reaches by a name computed at run time, core.byname; R864 2 / R865)."""
 
     calls: tuple[Caller, ...]
     complete: bool
@@ -343,6 +348,9 @@ class Sites:
         #: request dispatch by name, panda.dispatch; R860): :meth:`callers_of` appends them.  Kept as an attribute,
         #: set by the build as *unheld* is.
         self.unnamed: Mapping[DefKey, Sequence[str]] = {}
+        #: The relay marks a build hands in (Caller.relayed): by a target's rule, and by a call site.
+        self.relays: Mapping[str, str] = {}
+        self.relayed_sites: Mapping[SiteKey, str] = {}
         self._by_scope: dict[Scope, list[CallSite]] = {}
         self._callers: dict[DefKey, list[tuple[CallSite, Outcome, Target]]] = {}
         self._by_name: Optional[dict[str, list[CallSite]]] = None
@@ -420,8 +428,11 @@ class Sites:
                 stop = f"site:{site.site.kind}"
             else:
                 if site.site not in found:
+                    relayed = self.relayed_sites.get(site.site)
+                    if relayed is None and target.rule is not None:
+                        relayed = self.relays.get(target.rule)
                     found[site.site] = Caller(
-                        site, target.via, launched, tuple(one for one in site.outcomes if one.open is not None)
+                        site, target.via, launched, tuple(one for one in site.outcomes if one.open is not None), relayed
                     )
                 continue
             if stop not in stops:
@@ -525,8 +536,7 @@ class Sites:
             return False
         found = False
         for base in nodes[key].bases:
-            held = base.value if isinstance(base, ast.Subscript) else base
-            name = ast.unparse(held).rsplit(".", 1)[-1]
+            name = base_name(base)
             if name in classes:
                 found = any(self._may_raise(other, classes, nodes, known, (*seen, key)) for other in classes[name])
             else:
@@ -545,7 +555,7 @@ class Sites:
             return {init}
         found: set[DefKey] = set()
         for base in nodes[key].bases:
-            for other in classes.get(ast.unparse(base).rsplit(".", 1)[-1], ()):
+            for other in classes.get(base_name(base), ()):
                 found |= self._init_up(other, classes, nodes, (*seen, key))
         return found
 

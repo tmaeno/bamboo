@@ -623,3 +623,13 @@ def test_routes_go_outward_while_a_caller_hands_on_its_own_parameter(tmp_path):
     by_line = {one.site.site.span.line: one for one in sites.callers_of(_key("inner")).calls}
     assert view.forwards(flow, by_line[5], _key("inner")) and not view.forwards(flow, by_line[15], _key("inner"))
     assert view.rebinds(flow, _key("rebinder"), "y") and not view.rebinds(flow, _key("middle"), "y")
+
+
+def test_a_subscripted_base_resolves_upward_by_its_name(tmp_path):
+    """R884 4: a base read through a subscript (``Mixin[int]``) is read by its name, as every by-name resolver reads
+    it (corpus.base_name): E is an exception with no __init__ of its own, so unpickling it runs Mixin's -- which gets
+    the pickle / copy stop, though Mixin itself is no exception."""
+    source = ("class Mixin:\n    def __init__(self):\n        pass\n\n\n"
+              "class E(Mixin[int], Exception):\n    pass\n")  # fmt: skip
+    sites = _sites_of(tmp_path, source)
+    assert view.INIT_PICKLE in sites.callers_of(_key("Mixin.__init__")).stops
