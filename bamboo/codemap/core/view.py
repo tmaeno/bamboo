@@ -11,6 +11,7 @@ keys.  It is deleted at step 9 (a strict xfail test holds that).
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -37,7 +38,7 @@ from bamboo.codemap.core.callsites import (
     Outcome,
     Target,
 )
-from bamboo.codemap.core.corpus import DefIndex, DefRecord
+from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, DefRecord
 from bamboo.codemap.core.flowview import END as END
 from bamboo.codemap.core.flowview import UNSET as UNSET
 from bamboo.codemap.core.flowview import Arg as Arg
@@ -196,8 +197,11 @@ class Callers:
     ``reference:no-census`` (no such census recorded: every list stops, R597), ``implicit:<name>`` (a dunder,
     ``__new__`` included: Python may call it with no call written -- an instance called, iterated, hashed, printed,
     unpickled ... -- by ways the call sites do not all record; R833 / R844); for ``__init__``, by cause (R845 /
-    R846): ``implicit:__init__ via a dynamic lookup`` (always: a class read through strings may be any class) and
-    ``implicit:__init__ via a class value`` (where a class handed on as a value resolves to it, upward)."""
+    R846): ``implicit:__init__ via a dynamic lookup`` (always: a class read through strings may be any class),
+    ``implicit:__init__ via a class value`` (where a class handed on as a value resolves to it, upward) and
+    ``implicit:__init__ via the pickle / copy protocol`` (an exception class's, R861); and the stops a build hands in
+    (:attr:`Sites.unnamed`), each naming its cause: ``request:dispatched by name at <path>:<line>`` (the server's
+    request dispatch, panda.dispatch; R860)."""
 
     calls: tuple[Caller, ...]
     complete: bool
@@ -213,7 +217,17 @@ _DUNDER = re.compile(r"__\w+__")
 #: ``__init__`` its MRO resolves upward.
 INIT_DYNAMIC = "implicit:__init__ via a dynamic lookup"
 INIT_VALUE = "implicit:__init__ via a class value"
+#: A third cause (R861): unpickling, copy / deepcopy and multiprocessing's pipes and queues rebuild an exception by
+#: calling its class (``BaseException.__reduce__`` returns ``(type(self), self.args)``), so its ``__init__`` runs with
+#: no call written and no name read.  No premise lifts it.
+INIT_PICKLE = "implicit:__init__ via the pickle / copy protocol"
 _CHECKS = frozenset({"isinstance", "issubclass", "super", "type"})
+#: The builtin classes by whether they are exceptions: a base named so is read as one, or as surely not one.
+_EXCEPTIONS = frozenset(name for name, value in vars(builtins).items()
+                        if isinstance(value, type) and issubclass(value, BaseException))  # fmt: skip
+_PLAIN = frozenset(name for name, value in vars(builtins).items()
+                   if isinstance(value, type) and not issubclass(value, BaseException))  # fmt: skip
+_REDUCERS = frozenset({"__reduce__", "__reduce_ex__"})
 
 
 _IMPORTS = frozenset({"__import__", "import_module"})
@@ -325,10 +339,16 @@ class Sites:
         self.found = list(found)
         self.index = index
         self.unheld = unheld
+        #: Stops a build hands in for definitions run by a caller no call names, each by its cause (the PanDA server's
+        #: request dispatch by name, panda.dispatch; R860): :meth:`callers_of` appends them.  Kept as an attribute,
+        #: set by the build as *unheld* is.
+        self.unnamed: Mapping[DefKey, Sequence[str]] = {}
         self._by_scope: dict[Scope, list[CallSite]] = {}
         self._callers: dict[DefKey, list[tuple[CallSite, Outcome, Target]]] = {}
         self._by_name: Optional[dict[str, list[CallSite]]] = None
         self._held_inits: Optional[set[DefKey]] = None
+        self._pickled: Optional[set[DefKey]] = None
+        self._pickle_every = False
         self._lookup_stop: Optional[str] = None
         for one in self.found:
             self._by_scope.setdefault(one.scope, []).append(one)
@@ -412,6 +432,9 @@ class Sites:
             held = self._value_inits()
             if held is None or key in held:  # no index to read: any __init__ may be held (fail-closed)
                 stops.append(INIT_VALUE)
+            pickled = self._pickle_inits()
+            if pickled is None or key in pickled:  # no index, or a reducer not read: any __init__ (fail-closed)
+                stops.append(INIT_PICKLE)
         elif _DUNDER.fullmatch(name):
             stops.append(f"implicit:{name}")  # Python calls it by ways the sites miss (R844)
         missed = self._missed_name(key)
@@ -423,6 +446,7 @@ class Sites:
             stops.append(NO_CENSUS)  # no census recorded: no list reads complete (R597)
         else:
             stops.extend(f"reference:{form}" for form in self.unheld.get(key, ()))  # a load no site holds (R586)
+        stops.extend(one for one in self.unnamed.get(key, ()) if one not in stops)  # a caller no call names (R860)
         return Callers(tuple(found.values()), not stops, tuple(stops))
 
     def _dynamic_stop(self) -> str:
@@ -461,6 +485,56 @@ class Sites:
                     held |= self._init_up(key, classes, nodes, ())
             self._held_inits = held
         return self._held_inits
+
+    def _pickle_inits(self) -> Optional[set[DefKey]]:
+        """The ``__init__`` defs the pickle / copy protocol may run (R861): for each corpus class, nested ones included,
+        that may be an exception -- a base named as a builtin exception, a corpus class (by name, every class of the
+        name) that may be one, or a name read as neither a corpus class nor a builtin (an import from outside: taken
+        as possibly one, fail-closed) --, the ``__init__`` its construction resolves to upward.  None with no index
+        (not read), or where a corpus class defines ``__reduce__`` / ``__reduce_ex__``: the callable it returns is not
+        read, so any ``__init__`` may run."""
+        if self.index is None:
+            return None
+        if self._pickled is None and not self._pickle_every:
+            classes: dict[str, list[DefKey]] = {}
+            nodes: dict[DefKey, ast.ClassDef] = {}
+            for tree in self.index.trees.values():
+                for node in ast.walk(tree):
+                    key = getattr(node, KEY_ATTRIBUTE, None) if isinstance(node, ast.ClassDef) else None
+                    if isinstance(node, ast.ClassDef) and isinstance(key, DefKey):
+                        classes.setdefault(node.name, []).append(key)
+                        nodes[key] = node
+            if any(isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef)) and one.name in _REDUCERS
+                   for node in nodes.values() for one in node.body):  # fmt: skip
+                self._pickle_every = True
+            else:
+                raising: dict[DefKey, bool] = {}
+                found: set[DefKey] = set()
+                for key in nodes:
+                    if self._may_raise(key, classes, nodes, raising, ()):
+                        found |= self._init_up(key, classes, nodes, ())
+                self._pickled = found
+        return None if self._pickle_every else self._pickled
+
+    def _may_raise(self, key: DefKey, classes: dict[str, list[DefKey]], nodes: dict[DefKey, ast.ClassDef],
+                   known: dict[DefKey, bool], seen: tuple[DefKey, ...]) -> bool:  # fmt: skip
+        """Whether the class at *key* may be an exception, its bases read by name (see :meth:`_pickle_inits`)."""
+        if key in known:
+            return known[key]
+        if key in seen:
+            return False
+        found = False
+        for base in nodes[key].bases:
+            held = base.value if isinstance(base, ast.Subscript) else base
+            name = ast.unparse(held).rsplit(".", 1)[-1]
+            if name in classes:
+                found = any(self._may_raise(other, classes, nodes, known, (*seen, key)) for other in classes[name])
+            else:
+                found = name in _EXCEPTIONS or name not in _PLAIN
+            if found:
+                break
+        known[key] = found
+        return found
 
     def _init_up(self, key: DefKey, classes: dict[str, list[DefKey]], nodes: dict[DefKey, ast.ClassDef],
                  seen: tuple[DefKey, ...]) -> set[DefKey]:  # fmt: skip

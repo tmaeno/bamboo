@@ -519,6 +519,58 @@ def test_a_dunder_s_callers_are_never_every_one(tmp_path):
     assert [one.site.site.span.line for one in plain.calls] == [29] and plain.complete and plain.stops == ()
 
 
+
+_PICKLE_SOURCE = """\
+from outside import Remote
+
+
+class Rejected(Exception):
+    def __init__(self, why):
+        Exception.__init__(self, why)
+
+
+class Narrower(Rejected):
+    pass
+
+
+class Plain:
+    def __init__(self, x):
+        self.x = x
+
+
+class FromOutside(Remote):
+    def __init__(self):
+        pass
+
+
+class Typed(dict):
+    def __init__(self):
+        dict.__init__(self)
+
+
+def run():
+    class Inner(ValueError):
+        def __init__(self):
+            ValueError.__init__(self)
+    return Inner, Narrower("x"), Plain(1)
+"""
+
+
+def test_an_exception_s_init_runs_under_the_pickle_and_copy_protocol(tmp_path):
+    """R861: unpickling, copy and multiprocessing rebuild an exception by calling its class
+    (``BaseException.__reduce__``), so the ``__init__`` its construction resolves to gets
+    ``implicit:__init__ via the pickle / copy protocol`` -- a subclass's inherited one, a nested class's, and a class
+    whose base is read as no corpus class nor builtin (fail-closed); a plain class's and a builtin container's do
+    not.  A corpus ``__reduce__`` gives every ``__init__`` the stop (the callable it returns is not read)."""
+    sites = _sites_of(tmp_path / "a", _PICKLE_SOURCE)
+    pickled = {name: view.INIT_PICKLE in sites.callers_of(_key(f"{name}.__init__")).stops
+               for name in ("Rejected", "Plain", "FromOutside", "Typed")}  # fmt: skip
+    assert pickled == {"Rejected": True, "Plain": False, "FromOutside": True, "Typed": False}
+    assert view.INIT_PICKLE in sites.callers_of(_key("run.<locals>.Inner.__init__")).stops
+    reduced = _PICKLE_SOURCE + "\n\nclass Own:\n    def __reduce__(self):\n        return (Plain, (1,))\n"
+    every = _sites_of(tmp_path / "b", reduced)
+    assert view.INIT_PICKLE in every.callers_of(_key("Plain.__init__")).stops
+
 _ROUTES_SOURCE = """\
 def inner(x):
     return x

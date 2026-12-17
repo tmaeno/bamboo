@@ -81,6 +81,7 @@ from bamboo.codemap.panda import (
     ddl,
     deploy,
     deployfacts,
+    dispatch,
     endpoints,
     entered,
     exitkeeps,
@@ -708,6 +709,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # here, before the first reader (the SQL Writes' default-table read; a list read before it stopped on
             # reference:no-census)
             view.of(fragment).sites.unheld = unheld_forms
+            # the definitions the server runs for a request by the method's name (R860): a request-kind stop each
+            unnamed, dispatch_counts = dispatch.dispatched(index)
+            view.of(fragment).sites.unnamed = unnamed
+            logger.info("PandaCodeMapPlugin: definitions dispatched by name: %s",
+                        ", ".join(f"{k} {v}" for k, v in dispatch_counts.items()))  # fmt: skip
             # Each runner call's statements (spec 11.1 Statement) and its run record, on the definitions' index: the
             # 7.5 increment.  A text that is one literal is read through the core views; an assembled one through
             # the rebuilt renderings (core.evaluator.renderings by panda.renderedtexts; past set-bound, their cover:

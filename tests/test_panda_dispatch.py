@@ -1,0 +1,206 @@
+"""panda.dispatch (R858 3, R860, R864, R865): the definitions PanDA's server runs for a request by the method's name
+get a request-kind stop naming the dispatch site, so callers_of no longer reads an inline sibling's call as all of
+their callers; the hand-read rule is pinned to its body hash and widens, fail-closed, where the source is not the
+shape read."""
+
+from __future__ import annotations
+
+import ast
+import textwrap
+from pathlib import Path
+
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import view
+from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.panda import dispatch
+from bamboo.codemap.panda.columnmethods import body_hash
+from tests.codemap_roots import fixture_roots
+
+#: panda.py's rule, as the pins hold it (its docstring left out: the body hash drops it).
+_RULE = '''\
+import inspect
+from types import ModuleType
+
+
+def extract_allowed_methods(module: ModuleType) -> list[str]:
+    return [
+        name
+        for name, obj in inspect.getmembers(module, inspect.isfunction)
+        if obj.__module__ == module.__name__ and name != "init_task_buffer" and name.startswith("_") is False
+    ]
+'''
+
+_JOB_API = '''\
+from pandaserver.api.v1.helpers import helper
+
+
+def init_task_buffer(task_buffer):
+    pass
+
+
+def _private(req):
+    return req
+
+
+def update_job(req, job_id):
+    return job_id
+
+
+def update_jobs_bulk(req, jobs):
+    return [update_job(req, one) for one in jobs]
+
+
+class Thing:
+    def __init__(self, x):
+        self.x = x
+'''
+
+_HELPERS = '''\
+def helper(x):
+    return x
+
+
+def unlisted(x):
+    return x
+'''
+
+_USERIF = '''\
+def legacy_fn(req):
+    return req
+
+
+def other(req):
+    return req
+'''
+
+_ALLOWED = '''\
+allowed_methods = []
+allowed_methods += ["legacy_fn"]
+'''
+
+_PANDA = '''\
+from pandaserver.api.v1 import job_api as job_api_v1
+from pandaserver.api.v1.common import extract_allowed_methods
+from pandaserver.srvcore.allowed_methods import allowed_methods
+from pandaserver.userinterface.UserIF import legacy_fn
+
+job_api_v1_methods = extract_allowed_methods(job_api_v1)
+
+
+def module_mapping(version, api_module):
+    mapping = {
+        "v0": {"panda": {"module": None, "allowed_methods": allowed_methods}},
+        "v1": {"job": {"module": job_api_v1, "allowed_methods": job_api_v1_methods}},
+    }
+    return mapping[version][api_module]
+
+
+def application(version, api_module, method_name, new_api):
+    if new_api:
+        module = module_mapping(version, api_module)["module"]
+        tmp_method = getattr(module, method_name)
+    else:
+        tmp_method = globals()[method_name]
+    return tmp_method()
+'''
+
+_MCP = '''\
+from importlib import import_module
+
+
+def tools(names):
+    for mod, func_list in names.items():
+        api_module = import_module(f"pandaserver.api.v1.{mod}_api")
+        for func_name in func_list:
+            func = getattr(api_module, func_name)
+            yield func
+'''
+
+
+def _tree(tmp_path: Path, **changed: str):
+    """The fixture's index and its call sites: a PanDA-shaped server package, *changed* replacing a file's text."""
+    files = {"server/panda.py": _PANDA, "api/v1/common.py": _RULE, "api/v1/job_api.py": _JOB_API,
+             "api/v1/helpers.py": _HELPERS, "userinterface/UserIF.py": _USERIF, "srvcore/allowed_methods.py": _ALLOWED,
+             "pandamcp/mcp_main.py": _MCP}  # fmt: skip
+    files.update({key.replace("__", "/").replace("_DOT_", "."): value for key, value in changed.items()})
+    root = tmp_path / "pandaserver"
+    for path, text in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        for parent in [target.parent, *target.parent.parents]:
+            if parent == tmp_path:
+                break
+            (parent / "__init__.py").touch()
+        target.write_text(textwrap.dedent(text))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pandaserver": root}), {}))
+    return calls.index, Builder(calls, calls.index).build()
+
+
+def _stops(index, path: str, qualname: str) -> tuple[str, ...]:
+    stops, _counts = dispatch.dispatched(index)
+    return next((one for key, one in stops.items() if key.module.path == path and key.qualname == qualname), ())
+
+
+def test_the_rule_s_body_is_the_known_one():
+    """The fixture holds the pins' extract_allowed_methods: its body hash is the one the reader knows."""
+    node = next(one for one in ast.parse(_RULE).body if isinstance(one, ast.FunctionDef))
+    assert body_hash(node, "") in dispatch.KNOWN_RULES
+
+
+def test_a_request_dispatched_by_name_stops_each_definition_it_may_run(tmp_path):
+    """v1: the module's own public functions, by getattr (panda.py) and MCP; v0: the allowed names resolved in
+    panda.py, by globals(); MCP alone: every top-level name of a *_api module, a private one, init_task_buffer, an
+    imported one and a class's __init__ included.  A definition no dispatch may run has no such stop."""
+    index, _found = _tree(tmp_path)
+    panda, mcp = "pandaserver/server/panda.py", "pandaserver/pandamcp/mcp_main.py"
+    getattr_at = f"{dispatch.STOP} {panda}:20"
+    globals_at = f"{dispatch.STOP} {panda}:22"
+    mcp_at = f"{dispatch.STOP} {mcp}:8"
+    api = "pandaserver/api/v1/job_api.py"
+    assert _stops(index, api, "update_job") == (mcp_at, getattr_at)
+    assert _stops(index, api, "_private") == (mcp_at,)
+    assert _stops(index, api, "init_task_buffer") == (mcp_at,)
+    assert _stops(index, api, "Thing.__init__") == (mcp_at,)
+    assert _stops(index, "pandaserver/api/v1/helpers.py", "helper") == (mcp_at,)  # imported into a *_api module
+    assert _stops(index, "pandaserver/api/v1/helpers.py", "unlisted") == ()
+    assert _stops(index, "pandaserver/userinterface/UserIF.py", "legacy_fn") == (globals_at,)
+    assert _stops(index, "pandaserver/userinterface/UserIF.py", "other") == ()
+
+
+def test_callers_of_reads_a_dispatched_definition_s_list_incomplete(tmp_path):
+    """update_job's one written caller (update_jobs_bulk) is not all of them: the list stops on the request
+    dispatch.  A definition no dispatch reaches keeps its list."""
+    index, found = _tree(tmp_path)
+    sites = view.Sites(found, index, unheld={})
+    sites.unnamed = dispatch.dispatched(index)[0]
+    api = next(module for module in index.trees if module.path == "pandaserver/api/v1/job_api.py")
+    update = sites.callers_of(next(key for key in index.records if key.module == api and key.qualname == "update_job"))
+    assert len(update.calls) == 1 and not update.complete
+    assert [one for one in update.stops if one.startswith("request:")] == [
+        f"{dispatch.STOP} pandaserver/pandamcp/mcp_main.py:8", f"{dispatch.STOP} pandaserver/server/panda.py:20"]
+    helpers = next(module for module in index.trees if module.path == "pandaserver/api/v1/helpers.py")
+    unlisted = sites.callers_of(next(key for key in index.records if key.module == helpers
+                                     and key.qualname == "unlisted"))  # fmt: skip
+    assert not any(one.startswith("request:") for one in unlisted.stops)
+
+
+def test_a_rule_or_a_list_not_the_shape_read_widens(tmp_path):
+    """R864 1: another body of extract_allowed_methods widens v1 to every top-level definition of the module (the
+    private one and a class's __init__ by getattr too); a v0 list not a literal widens to every UserIF definition;
+    a module_mapping not a dict literal widens to the API package and UserIF, by either kind of dispatch."""
+    rule = _RULE.replace('name != "init_task_buffer" and ', "")
+    index, _found = _tree(tmp_path / "rule", api__v1__common_DOT_py=rule)
+    getattr_at = f"{dispatch.STOP} pandaserver/server/panda.py:20"
+    assert getattr_at in _stops(index, "pandaserver/api/v1/job_api.py", "_private")
+    assert getattr_at in _stops(index, "pandaserver/api/v1/job_api.py", "Thing.__init__")
+    listed = _ALLOWED.replace('["legacy_fn"]', "sorted(names)")
+    index, _found = _tree(tmp_path / "list", srvcore__allowed_methods_DOT_py=listed)
+    assert f"{dispatch.STOP} pandaserver/server/panda.py:22" in _stops(index, "pandaserver/userinterface/UserIF.py",
+                                                                      "other")  # fmt: skip
+    mapping = _PANDA.replace("    mapping = {", "    mapping = dict(")
+    mapping = mapping.replace("\n    }\n    return", "\n    )\n    return")
+    mapping = mapping.replace('"v0": {', "v0={").replace('"v1": {', "v1={")
+    index, _found = _tree(tmp_path / "mapping", server__panda_DOT_py=mapping)
+    both = _stops(index, "pandaserver/api/v1/helpers.py", "unlisted")
+    both_kinds = {f"{dispatch.STOP} pandaserver/server/panda.py:{line}" for line in (20, 22)}
+    assert both_kinds <= set(both)
