@@ -19,7 +19,10 @@ are followed:
   (arguments_at) -- a class's own ``__init__`` for a class (R785 3) -- what persists it there, transitively, and what
   lets it out; a ``*args`` / ``**kwargs`` parameter is open, as is a ``**`` spread; an open outcome is "an unknown
   call" ("the JEDI pipe left open" for a taskBufferIF call), a closed one "a closed call (its closing)"; a builtin of
-  BUILTIN_READERS whose name the module does not bind only reads it (R785 4);
+  BUILTIN_READERS whose name the module does not bind only reads it (R785 4); and the outside calls step 4 part 2
+  reads by their own rules (:meth:`Persisted._by_rule`): ``object.__setattr__`` / ``setattr`` (an attribute store on
+  it, or a field it is put in), ``object.__getattribute__`` (getattr's read), ``enumerate`` / ``zip`` as a ``for``'s
+  iter (the items to the target's element) -- a copy stays a closed call (R908);
 - the one container shape (b): the object in a list display, or appended / extended into a list, the list handed
   whole to a parameter whose summary persists its items (``for x in jobs: ... x.valuesMap()``);
 - a method called on it (``job.save()``): the method's summary for its first parameter, as a hand-off (R789 1);
@@ -45,12 +48,14 @@ container's item -- may be shared: SHARED opens it.  An outcome is "found" (stat
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
 from bamboo.codemap.core import expr as E
-from bamboo.codemap.core.corpus import span_of
+from bamboo.codemap.core.closing import BUILTIN_RUNS_NO_CORPUS_CODE
+from bamboo.codemap.core.corpus import base_name, span_of
 from bamboo.codemap.core.keys import Binding, DefKey, SiteKey, Span
 
 #: The column method whose map a flush hands its statement (spec 11.1; panda.columnmethods' valuesMap).
@@ -61,6 +66,13 @@ LIST_PUTS = ("append", "extend")
 #: setattr / delattr / vars, which change or hand out the object's state.
 BUILTIN_READERS = frozenset({"isinstance", "issubclass", "str", "repr", "len", "getattr", "hasattr", "type", "id",
                              "bool", "int", "float", "hash", "format", "print"})  # fmt: skip
+#: The dunders each of BUILTIN_READERS runs on the object it is handed (R913 2): where a corpus class the object may be
+#: defines one, its summary for self is read through (Persisted._dunders_run).
+BUILTIN_DUNDERS = {"str": ("__str__", "__repr__"), "repr": ("__repr__",), "len": ("__len__",),
+                   "getattr": ("__getattribute__", "__getattr__"), "hasattr": ("__getattribute__", "__getattr__"),
+                   "bool": ("__bool__", "__len__"), "int": ("__int__", "__index__", "__trunc__"),
+                   "float": ("__float__", "__index__"), "hash": ("__hash__",), "format": ("__format__", "__str__"),
+                   "print": ("__str__", "__repr__")}  # fmt: skip
 #: The calls a read-back's value ends in (R801): tests by builtins, and the logger methods and print (by name, the
 #: stated limit as R779's readers).  Not the runners: a runner's argument may be the SQL text itself.
 VALUE_CONSUMERS = frozenset({"isinstance", "issubclass", "len", "type", "id", "hash", "bool", "print", "debug", "info",
@@ -197,6 +209,9 @@ class Persisted:
         #: (def, parameter, items, A, A's tables, A's owner) -> its summary: a read-back's bind depends on A's tables,
         #: a flush's carrying on A's owner's valuesMap (1b).
         self._summaries: dict[tuple[DefKey, str, bool, Optional[str], frozenset, Any], Reached] = {}
+        #: The classes a followed object of an owner class may be, and whether one has an outside base (_family).
+        self._families: dict[Any, tuple[frozenset, bool]] = {}
+        self._class_nodes: Optional[dict[str, list[tuple[DefKey, tuple[str, ...]]]]] = None
         self._parents: dict[int, dict[int, ast.AST]] = {}
         self._builtins: dict[tuple[Any, str], bool] = {}
         self._store_loops: set[int] = set()
@@ -423,7 +438,7 @@ class Persisted:
                 return reached
             if isinstance(outer, ast.Call) and outer.func is up:
                 return self._method(module, scope, outer, later, depth)  # a method of it (R789 1)
-            if later and self._attr is not None and up.attr == self._attr and isinstance(up.ctx, ast.Load):
+            if later and isinstance(up.ctx, ast.Load) and self._may_be_attr(up.attr):
                 reached.add(self._value(module, scope, func, up, parents, depth), "bind")  # R801: where it ends
             return reached  # an attribute read or store on it
         if isinstance(up, ast.For) and up.iter is node and items:
@@ -450,6 +465,9 @@ class Persisted:
         if isinstance(up, ast.keyword) and up.value is node:
             return self._keyword(module, scope, func, node, up, parents, later, items, depth)
         if isinstance(up, ast.Call) and node in up.args:
+            ruled = self._by_rule(module, scope, func, up, node, parents, after, later, items, depth)
+            if ruled is not None:
+                return ruled
             if not items and isinstance(up.func, ast.Attribute) and up.func.attr in LIST_PUTS and \
                     isinstance(up.func.value, ast.Name):  # fmt: skip
                 return self._listed(module, scope, func, up.func.value, after, depth)
@@ -458,6 +476,185 @@ class Persisted:
             return reached  # a test reads it
         reached.causes.add(f"used in {type(up).__name__}" if not isinstance(up, ast.Return) else "returned")
         return reached
+
+    def _by_rule(self, module: Any, scope: DefKey, func: ast.AST, call: ast.Call, given: ast.Name,
+                 parents: dict[int, ast.AST], after: tuple[int, int], later: bool, items: bool,
+                 depth: int) -> Optional[Reached]:  # fmt: skip
+        """Step 4 part 2's reader rules for calls with no corpus target, by form and by the builtin or stdlib name (a
+        name the module binds otherwise is not taken, :meth:`_rule_name`); None for any other call, which
+        :meth:`_handed` reads as before.
+        - ``object.__setattr__(o, n, v)`` / ``setattr(o, n, v)``: *o* the followed object, an attribute store on it,
+          read as ``o.x = v`` is (any name; an overwrite of A loses the stored value, it lets nothing out) -- for
+          ``setattr`` through *o*'s class's own ``__setattr__`` where the corpus defines one (:meth:`_class_setattr`);
+          *v* the followed object, put into a field of *o*, as ``p.x = obj`` is -- open, "put in a field by setattr".
+        - ``object.__getattribute__(o, n)``: getattr's rule (R785 4 / R830 2) -- A's name or a name not a constant,
+          after the store, follows the value; any other name passes.  (It returns the raw value, no get-time kinds:
+          a matter for R851's value readers, not for where a store persists.)
+        - Not ``copy.copy`` / ``copy.deepcopy`` (R908): the copied spec classes run ``__getstate__`` /
+          ``__setstate__`` (values through ``__getattribute__``, the changed set reset), and a shallow copy of a
+          holder shares the object -- a closed call, open, as before.
+        - ``enumerate(lst)`` / ``zip(..., lst, ...)`` as a ``for``'s iter, the followed name holding a list: its
+          items reach the target's element at the list's place -- 1 for enumerate, the argument's for zip -- followed
+          as ``for x in lst`` is; an element not a bare name, "a loop over the list unpacking its items"."""
+        kind = self._rule_name(module, call)
+        if kind is None:
+            return None
+        reached = Reached()
+        args = call.args
+        if kind in ("setattr", "object.__setattr__") and not items and len(args) == 3:
+            if args[0] is given:
+                return self._class_setattr(module, scope, call, later, depth) if kind == "setattr" else reached
+            if args[2] is given:
+                reached.causes.add("put in a field by setattr")
+                return reached
+            return None
+        if kind == "object.__getattribute__" and not items and len(args) == 2 and args[0] is given:
+            name = args[1]
+            if later and self._may_be_attr(name.value if isinstance(name, ast.Constant) else None):
+                reached.add(self._value(module, scope, func, call, parents, depth), "bind")
+            return reached
+        if kind in ("enumerate", "zip") and items:
+            loop = parents.get(id(call))
+            if not (isinstance(loop, ast.For) and loop.iter is call):
+                return None
+            place = 1 if kind == "enumerate" else next(index for index, one in enumerate(args) if one is given)
+            if kind == "enumerate" and not (args and args[0] is given):
+                return None
+            target = loop.target
+            element = target.elts[place] if isinstance(target, ast.Tuple) and len(target.elts) > place else None
+            if not isinstance(element, ast.Name):
+                reached.causes.add("a loop over the list unpacking its items")
+                return reached
+            item = Binding(span_of(module, loop), element.id)
+            reached.add(self._follow(module, scope, func, element.id, {item}, after, False, depth))
+            return reached
+        return None
+
+    def _class_setattr(self, module: Any, scope: DefKey, call: ast.Call, later: bool, depth: int) -> Reached:
+        """``setattr(o, n, v)`` on the followed object *o* is ``o.__setattr__(n, v)`` (R911 review): each site at the
+        call (the builtin call's, and the implicit ``__setattr__``'s where callsites records one) -- a corpus class's
+        ``__setattr__`` its targets, each one's summary for its first parameter, as a method called on *o*
+        (:meth:`_on_self`); object's own (a closed site, no target), an attribute store, nothing.  Not through
+        ``arguments_at``: at a setattr site it binds *o* to ``__setattr__``'s *name* and *n* to *value* (a shift by
+        one), which read ``self._limitValue[name]`` as *o* used in a subscript.  No site: open, "a setattr no site
+        holds"."""
+        span = span_of(module, call)
+        sites = [one for one in self.calls_from(scope) if one.site.span == span]
+        reached = Reached()
+        if not sites:
+            reached.causes.add("a setattr no site holds")
+            return reached
+        for site in sites:
+            reached.add(self._on_self(site, later, depth, builtin_passes=True))
+        return reached
+
+    def _dunders_run(self, builtin: str, depth: int) -> Reached:
+        """What a builtin of BUILTIN_READERS runs on the object it is handed where a corpus class the object may be
+        (:meth:`_family`) defines the dunder (BUILTIN_DUNDERS; R913 2): that dunder's summary for its first parameter,
+        read through as :meth:`_on_self` reads a method -- but, for getattr / hasattr, the named attribute's value
+        ``__getattribute__`` / ``__getattr__`` hands back (READ_BACK in the summary, blind to the name): getattr's own
+        rule follows that value at the call by its name (R830 2), and hasattr consumes it.  Counted on the pins (p2d):
+        the dunders met are JobSpec's and FileSpec's ``__getattribute__`` (129 / 129 stores, through getattr), whose
+        summaries hold READ_BACK alone -- so nothing moves today; a dunder that lets the object out would open it.  An
+        outside class's dunder, and any dunder where the owner is not known (:meth:`_family` names no class), meets no
+        closing here: R785 4's premise stands for them -- a builtin reader handing the object to outside or unread
+        code is read as only reading it (R916; their count is carried to the view fix's measure)."""
+        reached = Reached()
+        dunders = BUILTIN_DUNDERS.get(builtin, ())
+        if not dunders:
+            return reached
+        for cls in self._family(self._owner)[0]:
+            for dunder in dunders:
+                def_ = DefKey(cls.module, f"{cls.qualname}.{dunder}")
+                if def_ not in self.view.index.records:
+                    continue
+                try:
+                    params = self.view.params_of(def_)
+                except Exception:  # noqa: BLE001
+                    params = []
+                if not params:
+                    reached.causes.add("a dunder the view does not bind")
+                    continue
+                causes = set(self.summary(def_, params[0].name, False, depth + 1).causes)
+                if builtin in ("getattr", "hasattr"):
+                    causes.discard(READ_BACK)
+                reached.causes |= causes
+        return reached
+
+    def _family(self, owner: Any) -> tuple[frozenset, bool]:
+        """The corpus classes a followed object of the class *owner* may be -- *owner*, the classes above it and the
+        classes below it, by their bases' names (corpus.base_name, the one reading of R884 4) -- and whether one of
+        them has a base that is neither a corpus class nor a builtin class (an outside class, whose own dunders run
+        outside code with the object; R913 1).  An owner the index does not name: no class, an outside base (the
+        safe side)."""
+        if owner is None or owner not in self.view.index.records:
+            return frozenset(), True
+        held = self._families.get(owner)
+        if held is not None:
+            return held
+        nodes = self._classes_by_name()
+        bases_of = {key: bases for named in nodes.values() for key, bases in named}
+        found, todo, outside = set(), [owner], False
+        while todo:
+            key = todo.pop()
+            if key in found:
+                continue
+            found.add(key)
+            for name in bases_of.get(key, ()):
+                if name in nodes:
+                    todo.extend(one for one, _bases in nodes[name])
+                elif not isinstance(getattr(builtins, name, None), type):
+                    outside = True
+        names = {key.qualname.rsplit(".", 1)[-1] for key in found}
+        grew = True
+        while grew:  # the classes below, by a base named as one of the family
+            grew = False
+            for key, bases in bases_of.items():
+                if key not in found and set(bases) & names:
+                    found.add(key)
+                    names.add(key.qualname.rsplit(".", 1)[-1])
+                    outside = outside or any(name not in nodes and not isinstance(getattr(builtins, name, None), type)
+                                             for name in bases)  # fmt: skip
+                    grew = True
+        held = (frozenset(found), outside)
+        self._families[owner] = held
+        return held
+
+    def _classes_by_name(self) -> dict[str, list[tuple[DefKey, tuple[str, ...]]]]:
+        """Every corpus class by its name, with its bases' names (once per Persisted)."""
+        if self._class_nodes is None:
+            nodes: dict[str, list[tuple[DefKey, tuple[str, ...]]]] = {}
+            for key, record in self.view.index.records.items():
+                if record.kind != "class":
+                    continue
+                tree = self.view.index.trees.get(key.module)
+                node = next((one for one in ast.walk(tree) if isinstance(one, ast.ClassDef) and one.name == record.name
+                             and one.lineno == record.span.line), None) if tree is not None else None  # fmt: skip
+                bases = tuple(base_name(one) for one in node.bases) if node is not None else ("<not read>",)
+                nodes.setdefault(record.name, []).append((key, bases))
+            self._class_nodes = nodes
+        return self._class_nodes
+
+    def _may_be_attr(self, name: Any) -> bool:
+        """Whether a read by *name* -- an attribute's, getattr's or ``object.__getattribute__``'s name, None where it is
+        computed -- may read A, so its value is followed: A not known, a computed name, or A's own (R910: one rule for
+        the three reads; with A unknown every name may be A's)."""
+        return self._attr is None or name is None or name == self._attr
+
+    def _rule_name(self, module: Any, call: ast.Call) -> Optional[str]:
+        """The name a part-2 rule reads *call* by, only where the module leaves it Python's own (:meth:`_builtin`):
+        ``setattr`` / ``enumerate`` / ``zip``; ``object.__setattr__`` / ``object.__getattribute__``."""
+        func_ = call.func
+        if isinstance(func_, ast.Name):
+            if func_.id in ("setattr", "enumerate", "zip") and self._builtin(module, func_.id):
+                return func_.id
+            return None
+        if isinstance(func_, ast.Attribute) and isinstance(func_.value, ast.Name):
+            held = func_.value.id
+            if held == "object" and func_.attr in ("__setattr__", "__getattribute__") and \
+                    self._builtin(module, "object"):  # fmt: skip
+                return f"object.{func_.attr}"
+        return None
 
     def _keyword(self, module: Any, scope: DefKey, func: ast.AST, node: ast.Name, keyword: ast.keyword,
                  parents: dict[int, ast.AST], later: bool, items: bool, depth: int) -> Reached:  # fmt: skip
@@ -472,18 +669,30 @@ class Persisted:
     def _method(self, module: Any, scope: DefKey, call: ast.Call, later: bool, depth: int) -> Reached:
         """A method called on the followed object (R789 1): each target's summary for its first parameter (the
         object is ``self`` there) -- what persists it there and what lets it out; an unresolved method is open."""
-        reached = Reached()
         span = span_of(module, call)
         site = next((one for one in self.calls_from(scope) if one.site.span == span), None)
         if site is None:
+            reached = Reached()
             reached.causes.add("a method call no site holds")
             return reached
+        return self._on_self(site, later, depth)
+
+    def _on_self(self, site: Any, later: bool, depth: int, builtin_passes: bool = False) -> Reached:
+        """What a site whose targets run with the followed object as ``self`` reaches: each target's summary for its
+        first parameter.  An unresolved site is open; a closed one with no target is open too ("a closed method
+        call"), but where *builtin_passes* and the closing is builtin_runs_no_corpus_code (no corpus class the object
+        may be defines the dunder) while no class it may be has an outside base (:meth:`_family`, R913 1): object's
+        own ``__setattr__``, an attribute store, nothing.  An outside base's ``__setattr__`` runs outside code with
+        the object, so there, and under any other closing, it stays open."""
+        reached = Reached()
         for outcome in site.outcomes:
             if outcome.open is not None:
                 reached.causes.add("an unknown method")
                 continue
             if outcome.closed is not None and not outcome.targets:
-                reached.causes.add(f"a closed method call ({outcome.closed.name})")
+                if not (builtin_passes and outcome.closed.name == BUILTIN_RUNS_NO_CORPUS_CODE
+                        and not self._family(self._owner)[1]):  # fmt: skip
+                    reached.causes.add(f"a closed method call ({outcome.closed.name})")
                 continue
             for target in outcome.targets:
                 try:
@@ -520,9 +729,11 @@ class Persisted:
         reached = Reached()
         if isinstance(call.func, ast.Name) and call.func.id in BUILTIN_READERS and self._builtin(module, call.func.id):
             name = call.args[1] if call.func.id == "getattr" and len(call.args) > 1 else None
-            if name is not None and later and (not isinstance(name, ast.Constant) or name.value == self._attr):
+            if name is not None and later and self._may_be_attr(name.value if isinstance(name, ast.Constant) else None):
                 # A's name, or a name not read (it may be A's, R830 2): where its value ends
                 reached.add(self._value(module, scope, func, call, self._parents_of(func), depth), "bind")
+            if not items:
+                reached.add(self._dunders_run(call.func.id, depth))  # its class's own dunder, read through (R913 2)
             return reached  # a builtin that only reads it (R785 4)
         span = span_of(module, call)
         site = next((one for one in self.calls_from(scope) if one.site.span == span), None)

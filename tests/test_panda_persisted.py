@@ -15,6 +15,11 @@ from bamboo.codemap.panda import persisted as P
 from bamboo.codemap.sql import keys as K
 
 _SOURCE = """\
+import copy
+
+from outside_pkg import OutsideBase
+
+
 class JobSpec:
     def valuesMap(self, useSeq=False, onlyChanged=False):
         return {}
@@ -508,6 +513,147 @@ def daemon_closed(other):
     job = JobSpec()
     job.status = "u"  # closed
     other.save_it(job)
+
+
+def part2_setattr():
+    job = JobSpec()
+    job.jobStatus = "p1"  # 2: an attribute store by setattr
+    object.__setattr__(job, "VO", "atlas")
+    setattr(job, "VO", "cern")
+    Proxy().insertNewJob(job)
+
+
+def part2_setattr_field(holder):
+    job = JobSpec()
+    job.jobStatus = "p2"  # 2: put in a field by setattr
+    setattr(holder, "job", job)
+
+
+def part2_getattribute():
+    job = JobSpec()
+    job.jobStatus = "p3"  # 2: read by object.__getattribute__
+    tmp_log.debug(object.__getattribute__(job, "jobStatus"))
+
+
+def part2_getattribute_other():
+    job = JobSpec()
+    job.jobStatus = "p4"  # 2: another attribute by object.__getattribute__
+    tmp_log.debug(object.__getattribute__(job, "VO"))
+
+
+def part2_enumerate():
+    job = JobSpec()
+    jobs = [job]
+    job.jobStatus = "p5"  # 2: a loop by enumerate
+    for i, one in enumerate(jobs):
+        Proxy().insertNewJob(one)
+
+
+def part2_zip(others):
+    job = JobSpec()
+    jobs = [job]
+    job.jobStatus = "p6"  # 2: a loop by zip
+    for other, one in zip(others, jobs):
+        Proxy().insertNewJob(one)
+
+
+def part2_enumerate_whole():
+    job = JobSpec()
+    jobs = [job]
+    job.jobStatus = "p7"  # 2: a loop by enumerate, its items not unpacked
+    for pair in enumerate(jobs):
+        Proxy().insertNewJob(pair[1])
+
+
+def part2_copied():
+    job = JobSpec()
+    job.jobStatus = "p8"  # 2: copied after the store
+    other = copy.copy(job)
+    Proxy().insertNewJob(other)
+
+
+def part2_copied_holder():
+    job = JobSpec()
+    held = copy.copy([job])
+    job.jobStatus = "p9"  # 2: a holder copied before the store
+    Proxy().updateJobs(held)
+
+
+class WSpec:
+    _limitValue = {}
+
+    def __setattr__(self, name, value):
+        if name in self._limitValue:
+            value = min(value, self._limitValue[name])
+        object.__setattr__(self, name, value)
+        self._changedAttrs[name] = value
+
+
+class OutsideBased(OutsideBase):
+    pass
+
+
+class LeakySpec:
+    def __setattr__(self, name, value):
+        REGISTRY.append(self)
+        object.__setattr__(self, name, value)
+
+
+def part2_class_setattr(key, val):
+    w = WSpec()
+    w.harvesterID = 1  # 2: setattr through the class's own __setattr__
+    setattr(w, key, val)
+    Proxy().insertNewJob(w)
+
+
+def part2_class_setattr_leaks(key, val):
+    w = LeakySpec()
+    w.harvesterID = 1  # 2: setattr through a __setattr__ that lets self out
+    setattr(w, key, val)
+    Proxy().insertNewJob(w)
+
+
+class StrLeaky:
+    def __str__(self):
+        REGISTRY.append(self)
+        return "x"
+
+
+class QuietGetter:
+    def __getattribute__(self, name):
+        return object.__getattribute__(self, name)
+
+
+def part2_str_leaky():
+    s = StrLeaky()
+    s.x = 1
+    tmp_log.debug(str(s))
+    Proxy().insertNewJob(s)
+
+
+def part2_quiet_getter():
+    q = QuietGetter()
+    q.x = 1
+    tmp_log.debug(getattr(q, "y"))
+    Proxy().insertNewJob(q)
+
+
+def part2_unknown_dunder(name, n):
+    job = JobSpec()
+    setattr(job, name, None)  # 2u: A unknown, read by object.__getattribute__
+    return object.__getattribute__(job, n)
+
+
+def part2_unknown_getattr(name):
+    job = JobSpec()
+    setattr(job, name, None)  # 2u: A unknown, read by getattr
+    return getattr(job, "VO")
+
+
+def part2_unknown_plain(name):
+    job = JobSpec()
+    setattr(job, name, None)  # 2u: A unknown, read as an attribute
+    return job.VO
 """
 
 
@@ -602,7 +748,7 @@ def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-
 
 def test_a_store_is_persisted_by_the_flushes_its_object_reaches_after_it(built) -> None:  # type: ignore[no-untyped-def]
     persisted, stores = built
-    said = {mark: persisted.of(write) for mark, write in stores.items() if not mark.startswith("1b:")}
+    said = {mark: persisted.of(write) for mark, write in stores.items() if not mark.startswith(("1b:", "2:"))}
     outcome = {mark: (one[0], sorted(one[1].hops)) for mark, one in said.items()}
     assert outcome == {
         "parameter found": (P.FOUND_OPEN, ["in-function"]),  # its caller may flush it again (R789 2)
@@ -763,11 +909,12 @@ def test_a_flush_carries_what_the_classs_values_map_carries(built) -> None:  # t
         return SimpleNamespace(site=span_of(module, stmt), scope=DefKey(module, func.name),
                                attribute=SimpleNamespace(owner=plain.attribute.owner, name=name))  # fmt: skip
 
-    # (the setattr builtin the store is made by closes as builtin_runs_no_corpus_code: open either way)
+    # (step 4 part 2: the setattr builtin the store is made by is an attribute store on the object, read as
+    # `job.x = v` is -- before, it closed as builtin_runs_no_corpus_code and opened both)
     outcome, reached = known.of(computed("PandaID"))
-    assert (outcome, reached.statements) == (P.OPEN, set())  # (i): a seq key under useSeq, named by the Write
+    assert (outcome, reached.statements, reached.causes) == (P.EMPTY, set(), set())  # (i): the sequence's value
     outcome, reached = known.of(computed("jobStatus"))
-    assert (outcome, sorted(reached.values.values())) == (P.FOUND_OPEN, [as_none])
+    assert (outcome, sorted(reached.values.values()), reached.causes) == (P.FOUND, [as_none], set())
     # the census knows no body: every flush kept, on doubt, its value not known
     unknown = persisted.make(tables_of=_tables, values_map=lambda owner: None)
     assert said("a seq key under useSeq", unknown) == (P.FOUND, ["in-function"], [(P.UNKNOWN, ())], True)
@@ -783,3 +930,112 @@ def test_a_flush_carries_what_the_classs_values_map_carries(built) -> None:  # t
     unread = persisted.make(tables_of=_tables, values_map=lambda owner: _read(gets_given=False))
     assert said("a plain attribute", unread) == (P.FOUND, ["in-function"], [(P.UNKNOWN, ())], False)
     assert list(unread.of(stores["1b: a plain attribute"])[1].why.values()) == ["__getattribute__ not known"]
+
+
+def test_part_2_reads_the_outside_calls_by_their_own_rules(built) -> None:  # type: ignore[no-untyped-def]
+    """M2 step 4 part 2 (design_part2 d2, R909): object.__setattr__ / setattr on the object are attribute stores on it,
+    setattr putting it in a field lets it out; object.__getattribute__ is getattr's read; enumerate / zip in a for's
+    iter take the list's items to the target's element; a copy stays a closed call, open (R908); a name the module
+    rebinds is not taken."""
+    persisted, stores = built
+    said = {mark[3:]: persisted.of(write) for mark, write in stores.items() if mark.startswith("2: ")}
+    outcome = {mark: (one[0], sorted(one[1].hops)) for mark, one in said.items()}
+    assert outcome == {
+        "an attribute store by setattr": (P.FOUND, ["call", "in-function"]),
+        "put in a field by setattr": (P.OPEN, []),
+        "read by object.__getattribute__": (P.EMPTY, []),  # the value ends in a logger
+        "another attribute by object.__getattribute__": (P.EMPTY, []),
+        "a loop by enumerate": (P.FOUND, ["call", "container", "in-function"]),
+        "a loop by zip": (P.FOUND, ["call", "container", "in-function"]),
+        "a loop by enumerate, its items not unpacked": (P.OPEN, []),
+        "copied after the store": (P.OPEN, []),  # rule 3 dropped (R908): a closed call
+        "a holder copied before the store": (P.OPEN, []),  # a shallow copy shares the object
+        # setattr(o, n, v) is o.__setattr__(n, v): the class's own, on self (arguments_at shifts o to `name` there)
+        "setattr through the class's own __setattr__": (P.FOUND, ["call", "in-function"]),
+        "setattr through a __setattr__ that lets self out": (P.FOUND_OPEN, ["call", "in-function"]),
+    }
+    assert said["setattr through a __setattr__ that lets self out"][1].causes == {"a list the view does not read"}
+    assert said["put in a field by setattr"][1].causes == {"put in a field by setattr"}
+    assert said["a loop by enumerate, its items not unpacked"][1].causes == {"a loop over the list unpacking its items"}
+    assert any(cause.startswith("a closed call") for cause in said["copied after the store"][1].causes)
+    # a name the module rebinds is not taken: a second module defining setattr and assigning object (R910 2)
+    module = stores["2: an attribute store by setattr"].site.module
+    call = ast.parse("setattr(job, 'VO', 1)").body[0].value  # type: ignore[attr-defined]
+    dunder = ast.parse("object.__setattr__(job, 'VO', 1)").body[0].value  # type: ignore[attr-defined]
+    looped = ast.parse("enumerate(jobs)").body[0].value  # type: ignore[attr-defined]
+    assert persisted._rule_name(module, call) == "setattr"
+    assert persisted._rule_name(module, dunder) == "object.__setattr__"
+    rebound = Module(module.corpus, "pkg/rebound.py")
+    trees = persisted.view.index.trees
+    trees[rebound] = ast.parse("def setattr(o, n, v):\n    return None\n\n\nobject = None\n")
+    try:
+        assert persisted._rule_name(rebound, call) is None and persisted._rule_name(rebound, dunder) is None
+        assert persisted._rule_name(rebound, looped) == "enumerate"  # a name it does not bind stays Python's own
+    finally:
+        del trees[rebound]
+    # R913 1: a closed outcome passes as object's own __setattr__ only under builtin_runs_no_corpus_code, and only
+    # while no class the object may be has an outside base; another closing stays open
+    owner = stores["2: an attribute store by setattr"].attribute.owner
+    persisted._owner = owner
+    try:
+        assert persisted._family(owner)[1] is False
+        builtin = SimpleNamespace(open=None, closed=SimpleNamespace(name="builtin_runs_no_corpus_code"), targets=())
+        other = SimpleNamespace(open=None, closed=SimpleNamespace(name="outside_calls_back_only_handed"), targets=())
+        assert persisted._on_self(SimpleNamespace(outcomes=[builtin]), True, 0, builtin_passes=True).causes == set()
+        assert persisted._on_self(SimpleNamespace(outcomes=[other]), True, 0, builtin_passes=True).causes == {
+            "a closed method call (outside_calls_back_only_handed)"}
+        outside = DefKey(module, "OutsideBased")
+        assert persisted._family(outside) == (frozenset({outside}), True)
+        persisted._owner = outside
+        assert persisted._on_self(SimpleNamespace(outcomes=[builtin]), True, 0, builtin_passes=True).causes == {
+            "a closed method call (builtin_runs_no_corpus_code)"}
+    finally:
+        persisted._owner = None
+
+
+def test_a_read_off_the_object_may_be_a_s_where_a_is_not_known(built) -> None:  # type: ignore[no-untyped-def]
+    """R910 1: one rule for the three reads of a field (an attribute, getattr, object.__getattribute__) -- a read may
+    be A's where A is not known (a Write naming no attribute, a store by a computed name), where its name is computed,
+    or by A's own name; its value is then followed (here returned: open).  Before, with A unknown, each passed."""
+    persisted, stores = built
+    from bamboo.codemap.core.corpus import span_of
+
+    tree = ast.parse(_SOURCE)
+    module = stores["2: an attribute store by setattr"].site.module
+    said = {}
+    for func in (one for one in tree.body if isinstance(one, ast.FunctionDef) and one.name.startswith("part2_unknown")):
+        stmt = next(n for n in ast.walk(func) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+                    and getattr(n.value.func, "id", None) == "setattr")  # fmt: skip
+        store = SimpleNamespace(site=span_of(module, stmt), scope=DefKey(module, func.name), attribute=None)
+        outcome, reached = persisted.of(store)
+        said[func.name] = (outcome, sorted(reached.causes))
+    # (the owner is not known either: the store's own setattr cannot be read as object's __setattr__, R913 1)
+    unread = "a closed method call (builtin_runs_no_corpus_code)"
+    assert said == {
+        "part2_unknown_dunder": (P.OPEN, sorted([unread, P.READ_BACK])),
+        "part2_unknown_getattr": (P.OPEN, sorted([unread, P.READ_BACK])),
+        "part2_unknown_plain": (P.OPEN, sorted([unread, P.READ_BACK])),
+    }
+
+
+def test_a_builtin_reader_reads_through_its_class_s_own_dunder(built) -> None:  # type: ignore[no-untyped-def]
+    """R913 2: str / getattr ... run the object's class's dunders; a corpus class's dunder is read through as a method
+    on the object -- __str__ putting self in a list opens the store -- but getattr's __getattribute__ hands back the
+    named attribute's value, which getattr's own rule follows by name: its READ_BACK is not added."""
+    persisted, stores = built
+    from bamboo.codemap.core.corpus import span_of
+
+    tree = ast.parse(_SOURCE)
+    module = stores["2: an attribute store by setattr"].site.module
+    said = {}
+    for name, cls in (("part2_str_leaky", "StrLeaky"), ("part2_quiet_getter", "QuietGetter")):
+        func = next(one for one in tree.body if isinstance(one, ast.FunctionDef) and one.name == name)
+        stmt = next(n for n in ast.walk(func) if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Attribute))
+        store = SimpleNamespace(site=span_of(module, stmt), scope=DefKey(module, name),
+                                attribute=SimpleNamespace(owner=DefKey(module, cls), name="x"))  # fmt: skip
+        outcome, reached = persisted.of(store)
+        said[name] = (outcome, sorted(reached.hops), sorted(reached.causes))
+    assert said == {
+        "part2_str_leaky": (P.FOUND_OPEN, ["call", "in-function"], ["a list the view does not read"]),
+        "part2_quiet_getter": (P.FOUND, ["call", "in-function"], []),
+    }
