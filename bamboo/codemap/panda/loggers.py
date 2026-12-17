@@ -218,7 +218,8 @@ class Logger:
       one last; the auditor's R510).  ``unread["suffix"]``, where set, says it is written on some runs only
       (:data:`SUFFIX_MAYBE`) or, the field null, that no one form is known (:data:`SUFFIX_NOT_ONE`);
     - *unread*: per field, why it is null or (wraps) a stand-in, from :data:`UNREAD` -- one field's reason never
-      explains another's null."""
+      explains another's null.  One reason a field: for wraps, of the walk's several, the first met other than
+      ``caller unresolved``, which only stands alone (loggerbuild.kept_reason, R855)."""
 
     key: SiteKey
     kind: str

@@ -21,6 +21,7 @@ from bamboo.codemap.core import prints as P
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.keys import DefKey
 from bamboo.codemap.panda import censusbuild as CB
 from bamboo.codemap.panda import handedbuild as HB
 from bamboo.codemap.panda import logfiles as LF
@@ -71,7 +72,18 @@ def _with(dummy_init: str = "", extra: str = "") -> str:
     return source + extra
 
 
-def _answer(tmp_path: Path, source: str, text: str = '"atlas run"') -> LF.LogFiles:
+class _InitLifted(view.Sites):
+    """callers_of with the ``implicit:__init__`` stops lifted, as premises covering them would (R850): the walk read
+    as it runs then.  By default every ``__init__``'s callers are never every one (R844 / R845), so a walk through
+    one says ``caller unresolved``; a specific reason met beside it is the one kept (loggerbuild.kept_reason, R855)."""
+
+    def callers_of(self, key: DefKey) -> view.Callers:
+        said = super().callers_of(key)
+        stops = tuple(one for one in said.stops if not one.startswith("implicit:__init__"))
+        return view.Callers(said.calls, not stops, stops)
+
+
+def _answer(tmp_path: Path, source: str, text: str = '"atlas run"', lifted: bool = False) -> LF.LogFiles:
     root = tmp_path / PACKAGE
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("")
@@ -83,7 +95,7 @@ def _answer(tmp_path: Path, source: str, text: str = '"atlas run"') -> LF.LogFil
                                          builder.handed_nothing)  # fmt: skip
     forms = U.by_def(hits)
     flow = view.FlowView(calls.index)
-    sites = view.Sites(found, calls.index, unheld=forms)
+    sites = (_InitLifted if lifted else view.Sites)(found, calls.index, unheld=forms)
     walk = LB.WrapsWalk(flow, sites, LB.related_of(calls.typed, calls.index), unheld=forms)
     loggers = LB.LoggerBuilder(flow, sites, walk).build()
     prints = PB.build(flow, sites, walk, loggers)
@@ -111,13 +123,19 @@ def _followed(answer: LF.LogFiles) -> bool:
 def test_a_sibling_s_explicit_base_init_on_its_self_is_not_the_receiver_s(tmp_path: Path) -> None:
     """The pins' setupper shape: Dummy's ``Base.__init__(self, logger)`` initialises a Dummy, in no order of Atlas or
     of a class below it -- dropped, so the atlas chain is followed, not ``no caller``."""
-    assert _followed(_answer(tmp_path, _SOURCE))
+    # R844 / R845: Base.__init__'s and Atlas.__init__'s callers are never every one (implicit:__init__ via a dynamic
+    # lookup): the module's file, caller unresolved; with the stops lifted, the narrowing gives the followed answer
+    answer = _answer(tmp_path / "default", _SOURCE)
+    assert not _followed(answer) and answer.reasons == ("caller unresolved",)
+    assert _followed(_answer(tmp_path / "lifted", _SOURCE, lifted=True))
 
 
 def test_a_sibling_s_super_init_is_dropped_too(tmp_path: Path) -> None:
     """R627 Q1: ``super().__init__(logger)`` runs on the caller's self (via instance)."""
     source = _with("class Dummy(Base):\n    def __init__(self, logger):\n        super().__init__(logger)\n")
-    assert _followed(_answer(tmp_path, source))
+    answer = _answer(tmp_path / "default", source)  # R844 / R845, as above
+    assert not _followed(answer) and answer.reasons == ("caller unresolved",)
+    assert _followed(_answer(tmp_path / "lifted", source, lifted=True))
 
 
 # --- kept: the receiver may be the object the call runs on ------------------------------------------------------
@@ -190,7 +208,12 @@ class V(W):
 def start():
     return V().go()
 '''
-    answer = _answer(tmp_path, source)
+    # R844 / R845: Dummy's inherited Base.__init__ stops (implicit:__init__ via a dynamic lookup): caller unresolved;
+    # with the stops lifted, V's caller is kept and its logger reaches the answer
+    answer = _answer(tmp_path / "default", source)
+    assert [(one.file, one.how) for one in answer.files] == [("panda-setupper.log", LF.MODULE)]
+    assert answer.reasons == ("caller unresolved",)
+    answer = _answer(tmp_path / "lifted", source, lifted=True)
     assert ("panda-setupper.log", LF.FOLLOWED) in [(one.file, one.how) for one in answer.files]
 
 
@@ -200,5 +223,8 @@ def test_every_caller_dropped_is_no_caller(tmp_path: Path) -> None:
     source = _SOURCE.replace("class Atlas(Base):\n    def __init__(self, logger):\n        Base.__init__(self, logger)\n\n",
                              "class Atlas(Base):\n").replace("    return Atlas(LogWrapper(_logger, \"x\"))\n",
                                                              "    return None\n")  # fmt: skip
-    answer = _answer(tmp_path, source)
-    assert not _followed(answer) and "no caller" in answer.reasons
+    # R844 / R845 / R855: Base.__init__'s callers also stop (caller unresolved met first); the specific reason is kept,
+    # and lifting the stops leaves it as it is
+    for one, lifted in (("default", False), ("lifted", True)):
+        answer = _answer(tmp_path / one, source, lifted=lifted)
+        assert not _followed(answer) and "no caller" in answer.reasons

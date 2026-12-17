@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import textwrap
 from pathlib import Path
 
@@ -289,14 +290,30 @@ def test_create_tagged_logger_reads_the_method_from_the_comment_and_wraps_the_co
     found = _loggers(walk)
     dbproxy = _on(found, _line(_SOURCE, '_logger = PandaLogger'), "getLogger").key
     tagged = _on(found, _line(_SOURCE, 'self.create_tagged_logger(comment, f"PandaID={job}")'), "create_tagged_logger")
-    assert _text(tagged.prefix) == ["work < PandaID=", ("hole", "job", None), " > "]
-    assert tagged.wraps == (dbproxy,) and tagged.why("wraps") is None
+    # R844 / R845: the constructor's callers never read whole (implicit:__init__ via a dynamic lookup), so the wrapped
+    # logger's own prefix is not known -- a hole before the comment's -- and the wraps carry "caller unresolved"
+    assert _text(tagged.prefix) == [("hole", None, None), "work < PandaID=", ("hole", "job", None), " > "]
+    assert tagged.wraps == (dbproxy,) and tagged.why("wraps") == "caller unresolved"
     stamped = _on(found, _line(_SOURCE, 'self.create_tagged_logger(" /* DBProxy.other */")'), "create_tagged_logger")
     clock = "naive_utcnow().strftime('%Y-%m-%d/%H:%M:%S.%f')"
-    assert _text(stamped.prefix) == ["other < ", ("hole", clock, None), " > "]
-    tagged_names = L.logger_names(tagged.key, L.by_key(found.values()))
-    assert tagged_names is not None and tagged_names.names == frozenset({"DBProxy"})  # on its inner LogWrapper's facts
+    assert _text(stamped.prefix) == [("hole", None, None), "other < ", ("hole", clock, None), " > "]  # R844 / R845
+    # R844 / R845: its wraps not whole (caller unresolved), its names are unknown, which filters nothing
+    assert L.logger_names(tagged.key, L.by_key(found.values())) is None
+    # with the wraps read whole (the reason dropped by hand) the names come on its inner LogWrapper's facts
+    whole = dataclasses.replace(tagged, unread=tuple(one for one in tagged.unread if one[0] != "wraps"))
+    tagged_names = L.logger_names(whole.key, L.by_key([*found.values(), whole]))
+    assert tagged_names is not None and tagged_names.names == frozenset({"DBProxy"})
     assert tagged_names.premises == ("LogWrapper:none-prints-nothing", "LogWrapper:wrapped-name")
+
+
+def test_the_kept_reason_is_the_specific_one_beside_caller_unresolved():
+    """R855: a Logger's wraps keep one reason of the walk's -- the first met other than caller unresolved, which every
+    __init__'s stop adds (R844 / R845), so it hides no specific cause; caller unresolved only where it is alone."""
+    assert B.kept_reason([B.UNRESOLVED, B.NO_CALLER]) == B.NO_CALLER
+    assert B.kept_reason([B.UNRESOLVED, B.REBOUND, B.OUTSIDE]) == B.REBOUND
+    assert B.kept_reason([B.DEPTH_REASON, B.UNRESOLVED]) == B.DEPTH_REASON
+    assert B.kept_reason([B.UNRESOLVED]) == B.UNRESOLVED
+    assert B.kept_reason([]) is None
 
 
 def test_make_logger_s_method_or_the_calling_function_and_its_token(built):
@@ -405,7 +422,9 @@ def test_thirteen_mixins_forwarding_the_logger_reach_the_one_the_built_object_is
     """DBProxy's shape: each mixin's __init__ hands its parameter on unchanged; no hop is counted."""
     flow, walk = forwarded
     found = _reached(flow, walk, "mixins")
-    assert (found.makers, found.reasons) == ([_maker(flow, "DBProxy")], [])
+    # R844 / R845: a constructor's callers never read whole (implicit:__init__ via a dynamic lookup): the maker is
+    # still found, and the walk says its callers were not all read
+    assert (found.makers, found.reasons) == ([_maker(flow, "DBProxy")], ["caller unresolved"])
 
 
 def test_a_super_call_is_followed_through_the_built_object_s_order_not_its_own_base(forwarded):

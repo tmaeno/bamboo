@@ -54,6 +54,13 @@ DEPTH_REASON, UNRESOLVED, WALKED_PAST, OUTSIDE, NO_CALLER, REBOUND, SCOPE_NOT_RE
 )  # fmt: skip
 
 
+def kept_reason(reasons: Sequence[str]) -> Optional[str]:
+    """The one reason a Logger's wraps keeps of the walk's (``Logger.unread`` holds one a field): the first met that
+    names its cause, ``caller unresolved`` -- a callers list not whole, as every ``__init__``'s is (R844 / R845) --
+    only where it is the only one, so a specific cause met beside it is not hidden by it (R855); None for none."""
+    return next((one for one in reasons if one != UNRESOLVED), reasons[0] if reasons else None)
+
+
 @dataclass
 class Reached:
     """What a walk reached: the maker calls, in the order met, and why it may have missed one (empty: every path was
@@ -729,7 +736,7 @@ class LoggerBuilder:
             return (), OUTSIDE
         reached = self.walk.of(handed.span)  # type: ignore[union-attr]
         self._note_through(site, reached)
-        return tuple(reached.makers), (reached.reasons[0] if reached.reasons else None)
+        return tuple(reached.makers), kept_reason(reached.reasons)
 
     def _note_through(self, site: SiteKey, reached: Reached) -> None:
         if reached.through_global:
@@ -787,7 +794,7 @@ class LoggerBuilder:
             return L.Logger(site, "create_tagged_logger", None, None, (), unread), None
         reached = self.walk.of(body.logger)
         self._note_through(site, reached)
-        wraps, why = tuple(reached.makers), (reached.reasons[0] if reached.reasons else None)
+        wraps, why = tuple(reached.makers), kept_reason(reached.reasons)
         unread = (through, *((("wraps", why),) if why else ()))
         comment = self._text(self._argument(call, 0, "comment"))
         method: tuple = (E.Hole(None),)  # the method name not read: any text

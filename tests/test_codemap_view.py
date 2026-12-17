@@ -442,6 +442,83 @@ def test_callers_of_says_the_calls_into_a_def_and_whether_they_are_every_one(tmp
     assert by_send.calls == () and by_send.stops == ("request", "no-caller")
 
 
+_DUNDER_SOURCE = """\
+class Base:
+    def __init__(self, x):
+        self.x = x
+
+    def __new__(cls, *args):
+        return super().__new__(cls)
+
+    def __setstate__(self, state):
+        self.x = state
+
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value)
+
+
+class Sub(Base):
+    pass
+
+
+def make():
+    b = Base(1)
+    s = Sub(2)
+    b.__setstate__(3)
+    Base.__setattr__(b, "x", 4)
+    Base.__new__(Base)
+    return b, s
+
+
+def plain():
+    make()
+
+
+class Held(Base):
+    pass
+
+
+class Solo:
+    def __init__(self):
+        self.y = 0
+
+
+REGISTRY = {"held": Held}
+
+
+def solo():
+    return Solo()
+
+
+def load(name, cname):
+    mod = __import__(name)
+    return getattr(mod, cname)()
+"""
+
+
+def test_a_dunder_s_callers_are_never_every_one(tmp_path):
+    """R833 / R844: Python may call a dunder with no call written (a class value called, unpickling, an instance
+    called, iterated, printed ...), by ways the sites do not all record, so its list stops with ``implicit:<name>`` --
+    ``__init__`` and ``__new__`` included; its placed calls stay listed (a subclass's call at the inherited
+    ``__init__`` too).  An ordinary def keeps its whole list."""
+    sites = _sites_of(tmp_path, _DUNDER_SOURCE)
+    init = sites.callers_of(_key("Base.__init__"))
+    assert sorted(one.site.site.span.line for one in init.calls) == [20, 21]  # Base(1), and Sub(2) by C3
+    # every __init__: a class read through strings may be any class; the stop lists the census's sites (R848 / R849)
+    dynamic = [one for one in init.stops if one.startswith(view.INIT_DYNAMIC)]
+    assert dynamic == [f"{view.INIT_DYNAMIC}: pkg/m.py:49, pkg/m.py:50"]
+    # Held, a class handed on as a value, has no __init__: calling it runs Base's, resolved upward (R846)
+    assert view.INIT_VALUE in init.stops and not init.complete
+    solo = sites.callers_of(_key("Solo.__init__"))  # called, never handed on: the dynamic lookup only
+    assert [one.site.site.span.line for one in solo.calls] == [45]
+    assert dynamic[0] in solo.stops and view.INIT_VALUE not in solo.stops and not solo.complete
+    for name in ("__new__", "__setstate__", "__setattr__"):
+        got = sites.callers_of(_key(f"Base.{name}"))
+        assert got.calls and f"implicit:{name}" in got.stops and not got.complete, name
+    plain = sites.callers_of(_key("make"))
+    assert [one.site.site.span.line for one in plain.calls] == [29] and plain.complete and plain.stops == ()
+
+
 _ROUTES_SOURCE = """\
 def inner(x):
     return x

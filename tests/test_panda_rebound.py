@@ -58,13 +58,24 @@ m._logger = logger
 """
 
 
-def _build(root: Path, files: dict[str, str]):
+class _InitLifted(view.Sites):
+    """callers_of with the ``implicit:__init__`` stops lifted, as premises covering them would (R850): the walk read
+    as it runs then.  By default every ``__init__``'s callers are never every one (R844 / R845), so a walk through
+    one says ``caller unresolved``; a specific reason met beside it is the one kept (loggerbuild.kept_reason, R855)."""
+
+    def callers_of(self, key: DefKey) -> view.Callers:
+        said = super().callers_of(key)
+        stops = tuple(one for one in said.stops if not one.startswith("implicit:__init__"))
+        return view.Callers(said.calls, not stops, stops)
+
+
+def _build(root: Path, files: dict[str, str], lifted: bool = False):
     root.mkdir(parents=True)
     (root / "__init__.py").write_text("")
     for name, source in files.items():
         (root / name).write_text(textwrap.dedent(source))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
-    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
+    sites = (_InitLifted if lifted else view.Sites)(Builder(calls, calls.index).build(), calls.index, unheld={})
     flow = view.FlowView(calls.index)
     trees = list(calls.index.trees.items())
     stores = RB.module_stores(trees, [module.path for module, _ in trees], [module for module, _ in trees])
@@ -89,13 +100,25 @@ def built(tmp_path_factory: pytest.TempPathFactory):
     return _build(tmp_path_factory.mktemp("rebound") / PACKAGE, {"m.py": _M, "n.py": _N})
 
 
-def test_the_store_is_counted_and_read_as_one_more_binding(built):
+@pytest.fixture(scope="module")
+def lifted(tmp_path_factory: pytest.TempPathFactory):
+    return _build(tmp_path_factory.mktemp("rebound_lifted") / PACKAGE, {"m.py": _M, "n.py": _N}, lifted=True)
+
+
+def test_the_store_is_counted_and_read_as_one_more_binding(built, lifted):
     stores, loggers, found, _unread = built
     assert [(one.module.path, one.form, one.target, one.name, one.value is not None) for one in stores] == [
         ("pkg/n.py", "attribute store", "pkg/m.py", "_logger", True)]  # fmt: skip
     makers = _makers(loggers)
     direct = [one.key.logger for one in found if one.key.site.span.line == _line('_logger.debug("direct")')]
     assert len(direct) == 2 and set(direct) == {makers["DBProxy"].key, makers["Other"].key}  # a record per maker
+    (wrapper,) = [one for one in loggers if one.kind == "LogWrapper"]
+    # R844 / R845: the wrapper's walk goes through an __init__'s callers (implicit:__init__ via a dynamic lookup), so
+    # its wraps are a stand-in (caller unresolved) and its names unknown; with the stops lifted, whole and both named
+    assert set(wrapper.wraps) == {makers["DBProxy"].key, makers["Other"].key}
+    assert wrapper.why("wraps") == "caller unresolved" and L.logger_names(wrapper.key, L.by_key(loggers)) is None
+    _stores, loggers, _found, _unread = lifted
+    makers = _makers(loggers)
     (wrapper,) = [one for one in loggers if one.kind == "LogWrapper"]
     assert set(wrapper.wraps) == {makers["DBProxy"].key, makers["Other"].key} and wrapper.why("wraps") is None
     named = L.logger_names(wrapper.key, L.by_key(loggers))
@@ -115,7 +138,11 @@ def test_a_store_the_walk_cannot_read_leaves_the_global_a_stand_in(tmp_path: Pat
     rebinding = "from pkg import m\n\ndef rebind(name, value):\n    setattr(m, name, value)\n"
     _stores, loggers, found, _unread = _build(tmp_path / PACKAGE, {"m.py": _M, "n.py": rebinding})
     (wrapper,) = [one for one in loggers if one.kind == "LogWrapper"]
+    # R844 / R845 / R855: an __init__'s callers stop on the walk too (caller unresolved, met first); the specific reason
+    # is the one kept, and lifting the stops leaves it as it is
     assert wrapper.why("wraps") == "rebound elsewhere"
+    _s, lifted, _f, _u = _build(tmp_path / "lifted" / PACKAGE, {"m.py": _M, "n.py": rebinding}, lifted=True)
+    assert [one.why("wraps") for one in lifted if one.kind == "LogWrapper"] == ["rebound elsewhere"]
     direct = [one.key.logger for one in found if one.key.site.span.line == _line('_logger.debug("direct")')]
     assert None in direct  # unknown beside DBProxy's
 
@@ -262,6 +289,8 @@ def test_a_loop_target_on_the_module_leaves_the_global_a_stand_in(tmp_path: Path
     stores, loggers, found, _unread = _build(tmp_path / PACKAGE, {"m.py": _M, "n.py": rebinding})
     assert [(one.form, one.name, one.value) for one in stores] == [("loop or with target", "_logger", None)]
     (wrapper,) = [one for one in loggers if one.kind == "LogWrapper"]
-    assert wrapper.why("wraps") == "rebound elsewhere"
+    assert wrapper.why("wraps") == "rebound elsewhere"  # R855: kept beside the __init__ stop's caller unresolved
+    _s, lifted, _f, _u = _build(tmp_path / "lifted" / PACKAGE, {"m.py": _M, "n.py": rebinding}, lifted=True)
+    assert [one.why("wraps") for one in lifted if one.kind == "LogWrapper"] == ["rebound elsewhere"]
     direct = [one.key.logger for one in found if one.key.site.span.line == _line('_logger.debug("direct")')]
     assert None in direct

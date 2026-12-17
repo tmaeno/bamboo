@@ -11,6 +11,7 @@ keys.  It is deleted at step 9 (a strict xfail test holds that).
 from __future__ import annotations
 
 import ast
+import re
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import (
@@ -192,7 +193,11 @@ class Callers:
     at all: reached from outside the corpus, or not read), ``site:<kind>`` (a site reaching it otherwise than a call
     or a launch), ``request`` (a send reaches it: its values come over HTTP from another process), ``reference:<form>``
     (a load of its name no site holds, by the census core.unheld: a call under another spelling may reach it; R586),
-    ``reference:no-census`` (no such census recorded: every list stops, R597)."""
+    ``reference:no-census`` (no such census recorded: every list stops, R597), ``implicit:<name>`` (a dunder,
+    ``__new__`` included: Python may call it with no call written -- an instance called, iterated, hashed, printed,
+    unpickled ... -- by ways the call sites do not all record; R833 / R844); for ``__init__``, by cause (R845 /
+    R846): ``implicit:__init__ via a dynamic lookup`` (always: a class read through strings may be any class) and
+    ``implicit:__init__ via a class value`` (where a class handed on as a value resolves to it, upward)."""
 
     calls: tuple[Caller, ...]
     complete: bool
@@ -201,6 +206,111 @@ class Callers:
 
 #: callers_of's stop where the view was built with no census of unheld references (R597).
 NO_CENSUS = "reference:no-census"
+#: A dunder's name: Python may call such a def with no call written (Callers.stops' ``implicit:<name>``).
+_DUNDER = re.compile(r"__\w+__")
+#: ``__init__``'s stops, by cause (R845 / R846): a class read through strings (``__import__`` / getattr / a registry
+#: of names) may be any class -- on every ``__init__``; a class handed on as a value runs, when called, the
+#: ``__init__`` its MRO resolves upward.
+INIT_DYNAMIC = "implicit:__init__ via a dynamic lookup"
+INIT_VALUE = "implicit:__init__ via a class value"
+_CHECKS = frozenset({"isinstance", "issubclass", "super", "type"})
+
+
+_IMPORTS = frozenset({"__import__", "import_module"})
+_LOADERS = frozenset({"spec_from_file_location", "module_from_spec", "exec_module", "run_path", "run_module"})
+
+
+def lookup_sites(trees: Mapping[Module, ast.Module]) -> list[str]:
+    """The sites (``path:line``, sorted) where the corpus may reach a class without naming it (R849), test modules
+    left out as the build leaves them: an import by a name not a string constant (``__import__`` / ``import_module``);
+    ``getattr(m, n)`` with *n* not a constant and *m* a module (bound by ``import``, or a local assigned from an import
+    call, ``sys.modules[...]`` or such a getattr) or a class (a corpus class's name, a classmethod's first parameter,
+    ``x.__class__``, ``type(x)``); a non-constant subscript of ``globals()`` / ``locals()`` / ``vars(...)`` /
+    ``X.__dict__`` / ``sys.modules``; an importlib.util / runpy loader, or ``exec`` / ``eval`` / ``compile`` on text not
+    a constant; ``entry_points`` / ``iter_entry_points``; ``__subclasses__()``.  The module and class tests read the
+    source alone: they keep every receiver they name, some that hold no class, but they do not name a module or a class
+    reached otherwise -- a dict's value (panda.py's ``getattr(module, method_name)`` over ``module_mapping``), an
+    instance's attribute -- so the list is the census's forms, not every way; the stop stands for the rest, as it
+    stands with no site listed (R850 (b), R857).  *trees* are the corpus's own modules: a file the build walks past
+    is not read, though one may construct a corpus class (pandacommon's PluginFactory loads the message processors'
+    classes); the stop stands for it too."""
+    classes = {n.name for tree in trees.values() for n in tree.body if isinstance(n, ast.ClassDef)}
+    found: set[str] = set()
+
+    def callee(node: ast.Call) -> Optional[str]:
+        f = node.func
+        return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+
+    def text(node: ast.AST) -> bool:
+        return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+    for module, tree in trees.items():
+        if C.is_test_module(module.path):
+            continue
+        moduleish = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import)
+                     for a in n.names}  # fmt: skip
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                v = n.value
+                if (isinstance(v, ast.Call) and callee(v) in _IMPORTS) or \
+                        (isinstance(v, ast.Subscript) and ast.unparse(v.value) == "sys.modules") or \
+                        (isinstance(v, ast.Call) and callee(v) == "getattr" and v.args and
+                         isinstance(v.args[0], ast.Name) and v.args[0].id in moduleish):  # fmt: skip
+                    moduleish.add(n.targets[0].id)
+        firsts = {n.args.args[0].arg for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.args.args
+                  and any(ast.unparse(d) == "classmethod" for d in n.decorator_list)}  # fmt: skip
+        for n in ast.walk(tree):
+            hit = False
+            if isinstance(n, ast.Call):
+                name = callee(n)
+                if name in _IMPORTS:
+                    hit = bool(n.args) and not text(n.args[0])
+                elif name == "getattr" and len(n.args) > 1 and not text(n.args[1]):
+                    held = n.args[0]
+                    hit = (isinstance(held, ast.Name) and held.id in moduleish | classes | firsts) or \
+                        ast.unparse(held).endswith(".__class__") or \
+                        (isinstance(held, ast.Call) and callee(held) == "type")  # fmt: skip
+                elif name in _LOADERS or name in ("entry_points", "iter_entry_points", "__subclasses__"):
+                    hit = True
+                elif name in ("exec", "eval", "compile") and isinstance(n.func, ast.Name):
+                    hit = bool(n.args) and not text(n.args[0])
+            elif isinstance(n, ast.Subscript) and not text(n.slice):
+                base = ast.unparse(n.value)
+                hit = base in ("globals()", "locals()", "sys.modules") or base.startswith("vars(") or \
+                    base.endswith(".__dict__")  # fmt: skip
+            if hit:
+                found.add(f"{module.path}:{getattr(n, 'lineno', 0)}")
+    return sorted(found, key=lambda one: (one.rsplit(":", 1)[0], int(one.rsplit(":", 1)[1])))
+
+
+def _names_held(trees: Iterable[ast.Module], names: set[str]) -> set[str]:
+    """The names of *names* loaded where a class is handed on as a value (see Sites._value_inits)."""
+    held: set[str] = set()
+    for tree in trees:
+        parents = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        annotations: set[int] = set()
+        for node in ast.walk(tree):
+            for ann in (getattr(node, "annotation", None), getattr(node, "returns", None)):
+                if isinstance(ann, ast.AST):
+                    annotations.update(id(one) for one in ast.walk(ann))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names):
+                continue
+            if id(node) in annotations or node.id in held:
+                continue
+            up = parents.get(id(node))
+            if isinstance(up, ast.Call) and (up.func is node or getattr(up.func, "id", None) in _CHECKS):
+                continue
+            if isinstance(up, ast.Attribute) and up.value is node:
+                continue
+            if isinstance(up, (ast.Compare, ast.ExceptHandler, ast.ClassDef)):
+                continue
+            outer = parents.get(id(up))
+            if isinstance(up, ast.Tuple) and (isinstance(outer, ast.ExceptHandler) or (
+                    isinstance(outer, ast.Call) and getattr(outer.func, "id", None) in _CHECKS)):  # fmt: skip
+                continue
+            held.add(node.id)
+    return held
 
 
 class Sites:
@@ -218,6 +328,8 @@ class Sites:
         self._by_scope: dict[Scope, list[CallSite]] = {}
         self._callers: dict[DefKey, list[tuple[CallSite, Outcome, Target]]] = {}
         self._by_name: Optional[dict[str, list[CallSite]]] = None
+        self._held_inits: Optional[set[DefKey]] = None
+        self._lookup_stop: Optional[str] = None
         for one in self.found:
             self._by_scope.setdefault(one.scope, []).append(one)
             for outcome in one.outcomes:
@@ -294,6 +406,14 @@ class Sites:
                 continue
             if stop not in stops:
                 stops.append(stop)
+        name = key.qualname.rsplit(".", 1)[-1]
+        if name == "__init__":  # never every one, by its causes (R844 / R845 / R846)
+            stops.append(self._dynamic_stop())
+            held = self._value_inits()
+            if held is None or key in held:  # no index to read: any __init__ may be held (fail-closed)
+                stops.append(INIT_VALUE)
+        elif _DUNDER.fullmatch(name):
+            stops.append(f"implicit:{name}")  # Python calls it by ways the sites miss (R844)
         missed = self._missed_name(key)
         if missed is not None:
             stops.append(f"missed:{missed}")
@@ -304,6 +424,56 @@ class Sites:
         else:
             stops.extend(f"reference:{form}" for form in self.unheld.get(key, ()))  # a load no site holds (R586)
         return Callers(tuple(found.values()), not stops, tuple(stops))
+
+    def _dynamic_stop(self) -> str:
+        """``implicit:__init__ via a dynamic lookup: <path>:<line>, ...`` -- the corpus's ways of reaching a class
+        without naming it (:func:`lookup_sites`), sorted, built once (R848 / R849): a premise lifts the stop only where
+        it covers every site listed.  It stands with no site found too, as a way outside the census may reach a
+        class."""
+        if self._lookup_stop is None:
+            found = lookup_sites(self.index.trees) if self.index is not None else None
+            listed = "not read (no index)" if found is None else (", ".join(found) or "no site found")
+            self._lookup_stop = f"{INIT_DYNAMIC}: {listed}"
+        return self._lookup_stop
+
+    def _value_inits(self) -> Optional[set[DefKey]]:
+        """The ``__init__`` defs a class used as a value may run (R838 / R846): for each module-level corpus class whose
+        name is loaded where it is handed on rather than called or tested -- an argument, a display's item, a dict's
+        value, an assign, a return ... (not a call's callee, not isinstance / issubclass / super / type's argument, not
+        ``C.attr``, a comparison, an except clause, a base, an annotation) --, the ``__init__`` its construction
+        resolves to upward: its own, else each base's (bases by name, every class of the name: a superset).  None with
+        no index (not read)."""
+        if self.index is None:
+            return None
+        index = self.index
+        if self._held_inits is None:
+            classes: dict[str, list[DefKey]] = {}
+            nodes: dict[DefKey, ast.ClassDef] = {}
+            for module, tree in index.trees.items():
+                for node in tree.body:
+                    if isinstance(node, ast.ClassDef):
+                        key = DefKey(module, node.name)
+                        classes.setdefault(node.name, []).append(key)
+                        nodes[key] = node
+            held: set[DefKey] = set()
+            for name in _names_held(index.trees.values(), set(classes)):
+                for key in classes[name]:
+                    held |= self._init_up(key, classes, nodes, ())
+            self._held_inits = held
+        return self._held_inits
+
+    def _init_up(self, key: DefKey, classes: dict[str, list[DefKey]], nodes: dict[DefKey, ast.ClassDef],
+                 seen: tuple[DefKey, ...]) -> set[DefKey]:  # fmt: skip
+        if key in seen:
+            return set()
+        init = DefKey(key.module, f"{key.qualname}.__init__")
+        if self.index is not None and init in self.index.records:
+            return {init}
+        found: set[DefKey] = set()
+        for base in nodes[key].bases:
+            for other in classes.get(ast.unparse(base).rsplit(".", 1)[-1], ()):
+                found |= self._init_up(other, classes, nodes, (*seen, key))
+        return found
 
     def _missed_name(self, key: DefKey) -> Optional[str]:
         """The name a call spelled with *key*'s name (a constructor's: its class's) may reach it by unplaced, as today's

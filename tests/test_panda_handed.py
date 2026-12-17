@@ -514,7 +514,9 @@ def test_a_print_whose_walk_reads_callers_carries_callers_seen(built):  # type: 
     # Holder.__init__ has a hit (factory = Sub): its print gets an unknown record beside the Logger's
     held = {one.key.logger is None for one in prints if one.key.site.span.line == _line('self.log.info("held")')}
     plain = {one.key.logger is None for one in prints if one.key.site.span.line == _line('self.log.info("plain")')}
-    assert held == {True, False} and plain == {False}
+    # R844 / R845: Plain's __init__ too stops (implicit:__init__ via a dynamic lookup), so its print gets the unknown
+    # record beside the Logger's as well
+    assert held == {True, False} and plain == {True, False}
 
 
 def test_the_walk_notes_every_definition_whose_callers_it_read(built):  # type: ignore[no-untyped-def]
