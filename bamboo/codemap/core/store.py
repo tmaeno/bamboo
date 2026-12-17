@@ -33,12 +33,17 @@ def require_fragment(fragment: Any, reader: str) -> None:
                         f"not a {type(fragment).__name__}")  # fmt: skip
 
 
+def head_offset(text: str, key: str) -> int:
+    """The byte offset of the first ``"<key>"`` in a dump's *text*; ValueError where it holds none."""
+    at = text.find(f'"{key}"')
+    if at < 0:
+        raise ValueError(f"the dump holds no {key}")
+    return len(text[:at].encode())
+
+
 def derived_from_offset(text: str) -> int:
     """The byte offset of the ``"derived_from"`` key in a dump's *text*; ValueError where it holds none."""
-    at = text.find('"derived_from"')
-    if at < 0:
-        raise ValueError("the dump holds no derived_from")
-    return len(text[:at].encode())
+    return head_offset(text, "derived_from")
 
 
 def factored_json(fragment: MapFragment) -> str:
@@ -61,9 +66,12 @@ def factored_json(fragment: MapFragment) -> str:
         + json.dumps(puts, ensure_ascii=False, separators=(",", ":"))
         + "}"
     )
-    at = derived_from_offset(out)
-    if at >= DERIVED_FROM_HEAD:
-        raise ValueError(f"derived_from begins at byte {at}, past the first {DERIVED_FROM_HEAD} (B1)")
+    # B1: a reader takes the stamp from the head -- derived_from, and the keys-schema version where the build wrote
+    # one (R888: a dump-reading check reads it there, not through a whole parse).
+    for key in ("derived_from", "keys_schema") if fragment.keys_schema else ("derived_from",):
+        at = head_offset(out, key)
+        if at >= DERIVED_FROM_HEAD:
+            raise ValueError(f"{key} begins at byte {at}, past the first {DERIVED_FROM_HEAD} (B1)")
     return out
 
 

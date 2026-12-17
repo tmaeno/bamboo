@@ -5215,6 +5215,37 @@ class HeldSource(KeySource):
     #: read as it was where the way ended at the object.  Not said in the record.
     _read_through: list = PrivateAttr(default_factory=list)
 
+    transforms: list[str] = Field(
+        default_factory=list,
+        description=(
+            "R851: what the class of the object the way was read through applies to the value when its field is read "
+            "(its __getattribute__'s get-time kinds, panda.columnmethods: ``none-to-null``), in the order applied; the "
+            "end's own value is before them -- a constant None end reads as 'NULL'.  Written only where some."
+        ),
+    )
+    transforms_unknown: str = Field(
+        default="",
+        description=(
+            "R897: why the get-time kinds of an object the way was read through are not read -- ``the class not "
+            "named``, ``__getattribute__ not known``, ``classes whose kinds differ``, ``the object's class not read: "
+            "<kind>`` (a field the carry reads off a parameter, a field, ...): the value at the end is not known to be "
+            "the one read.  With neither this nor *transforms*, the kinds were read and are none.  Written only where "
+            "some."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _transforms_where_some(self, handler: Any) -> Any:
+        """*transforms* and *transforms_unknown* are written only where some, so a dump's records without one are
+        unchanged (R851 / R897)."""
+        dumped = handler(self)
+        if isinstance(dumped, dict):
+            if not dumped.get("transforms"):
+                dumped.pop("transforms", None)
+            if not dumped.get("transforms_unknown"):
+                dumped.pop("transforms_unknown", None)
+        return dumped
+
     row_keys: list["RowKeyTie"] = Field(
         default_factory=list,
         description=(
@@ -5439,6 +5470,15 @@ _PUTS_IN: contextvars.ContextVar[Optional[tuple[dict[str, Any], dict[str, Any]]]
 #: ``{"dump_format": 2, "fragment": {records}, "puts": {id: value}}``.  Not a fragment's top level, so a reader
 #: without the puts' reading fails on it (no ``map_id``, no ``junctions``) rather than reading every value empty.
 DUMP_FORMAT_PUTS = 2
+#: The version of the keys schema (spec 11) the records of a dump this tree writes follow (R881 / R882): a build
+#: writes it as the fragment's own stamp, :attr:`MapFragment.keys_schema` (R888; the build driver copies it into
+#: ``built_from.keys_schema`` as provenance), and a reader refuses a dump whose version it does not declare -- a field
+#: whose absence means something (HeldSource's and SetFrom's *transforms* / *transforms_unknown*, R851 / R897) reads
+#: otherwise in a dump of another version.  Bumped with every schema change, announced to the dump's readers with the
+#: commit; a version is final only at its commit (R898): 0.45.8, not 0.45.7, for R851's commit -- dumps of its staged
+#: trees were stamped 0.45.7 without HeldSource's *transforms_unknown* and the carry's kinds (R897), and a reader of
+#: the commit's records must refuse them.
+KEYS_SCHEMA = "0.45.8"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7611,6 +7651,10 @@ class MapFragment(BaseModel):
     #: The type checker the CallSite records' types are read with -- ``mypy <version>, python <major>.<minor>
     #: <platform>`` (``core.types_mypy``; design p216 4.1) -- or ``""`` (a fragment of no build).
     types_from: str = Field(default="", exclude_if=lambda value: not value)
+    #: The keys-schema version this build's records follow (:data:`KEYS_SCHEMA`; R881 / R888), part of the dump's
+    #: stamp (spec 1.5) as the repo's own writer writes it, so a dump the repo writes carries it with no driver; empty
+    #: in a dump built before it -- a reader refuses a version it does not declare, an empty one included.
+    keys_schema: str = Field(default="", exclude_if=lambda value: not value)
     #: The modules the corpus reads as its own that mypy found nowhere (``calls.Calls.missed_corpus_modules``): a
     #: defect of the join, failing the gate ``types-read-every-corpus-module``; empty in a good build.
     types_missed: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
@@ -7936,14 +7980,21 @@ class MapFragment(BaseModel):
     def extend(self, other: "MapFragment") -> None:
         """Merge *other* into this fragment in place.
 
-        Every part but the seven that name the build and its inputs, read off
+        Every part but the eight that name the build and its inputs, read off
         the model rather than listed here: a list of fields written out by hand
         is a second copy of the model, and the part added next is the one it
-        drops.
+        drops.  Two fragments merge only where they follow one keys-schema
+        version (R893), an empty stamp included: an empty one is a build before
+        the stamp, whose records follow another version.
         """
+        if self.keys_schema != other.keys_schema:
+            raise ValueError(
+                f"fragments of keys schema {(self.keys_schema or 'none')!r} and {(other.keys_schema or 'none')!r} "
+                "do not merge (R893)"
+            )
         for part in type(self).model_fields:
-            if part in ("map_id", "derived_from", "instance_record", "types_from", "distributions", "censuses",
-                        "deployment"):
+            if part in ("map_id", "derived_from", "instance_record", "types_from", "keys_schema", "distributions",
+                        "censuses", "deployment"):
                 continue
             held = getattr(self, part)
             if type(self).model_fields[part].default is None and (held is None or getattr(other, part) is None):
@@ -10699,10 +10750,40 @@ class SetFrom(BaseModel):
         default_factory=dict,
         description="As :attr:`GuardFrom.at_exits`, of *at_conditions*: the value is read on at the write's statement.",
     )
+    transforms: list[str] = Field(
+        default_factory=list,
+        description=(
+            "R851: for *value* ``object`` through a valuesMap flush, what the class applies to the attribute's value on "
+            "its way to the column -- set-time, get-time, then the valuesMap body's kinds (panda.columnmethods "
+            "ValuesMapRead.value_of: ``none-to-null``, ``null-sentinel:zero`` ...), in order.  Written only where some."
+        ),
+    )
+    transforms_unknown: str = Field(
+        default="",
+        description=(
+            "R879: for *value* ``object`` through a valuesMap flush whose transforms are not read, why (``no values-map "
+            "read``, ``__setattr__ not known``, ``__getattribute__ not known``, ``a class below differs``): the value at "
+            "the column is not known to be the stored one.  With neither this nor *transforms*, the write gives the "
+            "value as stored, or is not through a valuesMap flush.  Written only where some."
+        ),
+    )
     #: ``(file, function, read)``: *read* gives the binds whose values are the ways, asked only of a guarded column.
     _reads: list = PrivateAttr(default_factory=list)
     #: The statement's run (an ``execute`` call), for the table its text names (:attr:`ColumnWrite.excludes`).
     _call: Any = PrivateAttr(default=None)
+    #: For *value* ``object``: the class the recognizer read the object as (its attributes are the columns written).
+    _obj_class: Optional[str] = PrivateAttr(default=None)
+
+    @model_serializer(mode="wrap")
+    def _transforms_where_some(self, handler: Any) -> Any:
+        """*transforms* and *transforms_unknown* are written only where some (R851 / R879)."""
+        dumped = handler(self)
+        if isinstance(dumped, dict):
+            if not dumped.get("transforms"):
+                dumped.pop("transforms", None)
+            if not dumped.get("transforms_unknown"):
+                dumped.pop("transforms_unknown", None)
+        return dumped
 
 
 #: :attr:`SpecSet.how`: an attribute stored on the object (``obj.status = ...``, ``setattr(obj, "status", ...)``), or a

@@ -51,6 +51,7 @@ from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.gitsource import describe as _git_describe
 from bamboo.codemap.core.keys import DefKey, Module
 from bamboo.codemap.core.models import (
+    KEYS_SCHEMA,
     LOG_FILES_OF_MODULE,
     LOG_FILES_STREAM,
     MODULE_BODY,
@@ -450,6 +451,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             derived_from=self._version,
             instance_record="" if self._recorded is None else self._record_stamp,
             types_from=types_mypy.STAMP if self._calls is not None else "",
+            keys_schema=KEYS_SCHEMA,
             distributions=deployfacts.stamp_distributions(
                 corpora.distribution_stamp(corpora.panda_roots(self._roots)), self._database_stamp,
                 deployfacts.common_range(Path(self._common_clone), Path(self._source_root))
@@ -741,10 +743,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             sites_view.unnamed = {key: tuple(stops) for key, stops in merged.items()}
             sites_view.relays, sites_view.relayed_sites = relays.rules, relays.sites
             logger.info("PandaCodeMapPlugin: relays %s; calls by name: %d site(s), %d unresolved, %d on a module, "
-                        "%d on an outside object, %d in a forwarder's far end, %d method(s) stopped",
+                        "%d on an outside object, %d exempt, %d forwarding, %d method(s) stopped",
                         ", ".join(f"{k} {v}" for k, v in relays.counts.items()), len(by_name.sites),
                         len(by_name.unresolved), len(by_name.modules), len(by_name.outside), len(by_name.exempt),
-                        len(by_name.stops))  # fmt: skip
+                        len(by_name.forwarding), len(by_name.stops))  # fmt: skip
             # Each runner call's statements (spec 11.1 Statement) and its run record, on the definitions' index: the
             # 7.5 increment.  A text that is one literal is read through the core views; an assembled one through
             # the rebuilt renderings (core.evaluator.renderings by panda.renderedtexts; past set-bound, their cover:
@@ -752,6 +754,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             stand = standin_sql.SqlStandIns(index, attributor)
             flow_view = FlowView(index)
             rendered = renderedtexts.TextsReader(flow_view, view.of(fragment).sites, self._calls.typed.receiver_classes)
+            # the column-method census, for the value readers' get-time and flush transforms below (R851)
+            self._columns = rendered.columns
             run_list = list(sqlruns.corpus_runs(self._modules, index, sql.executions))
             statements, statement_runs, statement_counts = sqlruns.statement_records(
                 flow_view, iter(run_list), rendered.records_texts, stand.attribute_of,
@@ -1187,6 +1191,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             {module.rel_path: module.tree for module in self._modules},
             self._calls,
             record,
+            columns=getattr(self, "_columns", None),
         )
         (
             fragment.guard_froms,
@@ -1214,6 +1219,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             ),
         )
         logger.info("PandaCodeMapPlugin: %d SetFrom(s) read of %d written", len(fragment.set_froms), len(writes))
+        if getattr(self, "_columns", None) is not None:
+            # what each object SetFrom's valuesMap does to the value on its way to the column (R851 (ii) / R879)
+            set_counts = sqlwrites.with_set_transforms(fragment.set_froms, self._columns)
+            logger.info("PandaCodeMapPlugin: object SetFroms by their flush's transforms: %s",
+                        ", ".join(f"{k} {v}" for k, v in set_counts.items()))  # fmt: skip
         # The Writes (spec 11.1), written once the old map's SetFroms are read: a bind's values stand in from them,
         # closed only where every way ends at a constant and the run's dict is let out nowhere in its function (M2
         # step 3b, R773 / R775; sqlwrites.with_bind_values).  Nothing reads fragment.writes before the dump.

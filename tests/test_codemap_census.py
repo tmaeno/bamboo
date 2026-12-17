@@ -99,6 +99,12 @@ def test_derived_from_stays_in_the_dumps_first_bytes_and_a_dump_past_them_is_ref
     assert len(text) > 4 * store.DERIVED_FROM_HEAD and store.derived_from_offset(text) < 100
     with pytest.raises(ValueError, match="B1"):
         store.factored_json(MapFragment(map_id="x" * store.DERIVED_FROM_HEAD, derived_from="source-root:/pin"))
+    # R888: the keys-schema version a build stamps sits in the head too; one pushed past it is refused
+    stamped = store.factored_json(big.model_copy(update={"keys_schema": "0.45.8"}))
+    assert store.head_offset(stamped, "keys_schema") < 200
+    pushed = MapFragment(map_id="m", derived_from="v", instance_record="x" * store.DERIVED_FROM_HEAD, keys_schema="1")
+    with pytest.raises(ValueError, match="keys_schema begins"):
+        store.factored_json(pushed)
 
 
 def test_every_boundary_and_premise_key_has_its_text():

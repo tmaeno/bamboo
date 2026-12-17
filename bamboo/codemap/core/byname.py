@@ -35,6 +35,8 @@ Named limits and premises (R884 2 e - g; counts on pins s / j at R884):
   ``iDDS_ClientManager`` / ``iDDS_Client`` constructors (idds_api 92 / 177, UserIF 130 / 210).
 - Premise (the module rule): a non-constant getattr on a module is a module or a class; today's 2 such sites build a
   class (``cls(...)``), under the dynamic-lookup stop.
+- A module-level import name rebound in a function by ``global x; x = ...``, or by another module's ``mod.x = ...``
+  store, is still read as a module or an outside name (R887 3; 0 / 0 on the pins).
 - Forms: only ``getattr(x, n)`` is read.  ``x.__getattribute__(n)`` / ``object.__getattribute__(x, n)`` (16 on s,
   each inside a ``__getattribute__`` forwarding its own parameter, or with a constant name), ``vars(x)[n]`` /
   ``x.__dict__[n]`` (4 on s, data reads), ``operator.methodcaller`` / ``attrgetter`` (0) and ``inspect.getmembers``
@@ -91,25 +93,47 @@ def _module_path(dotted: str, paths: set[str]) -> bool:
     return f"{base}.py" in paths or f"{base}/__init__.py" in paths
 
 
+_MODULE, _OUTSIDE = "module", "outside"
+
+
+def _import_kind(node: ast.Import | ast.ImportFrom, alias: ast.alias, paths: set[str],
+                 packages: set[str]) -> tuple[str, Optional[str]]:  # fmt: skip
+    """The name an import binds, and what it binds: a module (``import X``; ``from X import y`` with ``X.y`` a corpus
+    module), an outside object (from a package outside the corpus), or None (a corpus class, function or value)."""
+    if isinstance(node, ast.Import):
+        name = (alias.asname or alias.name).split(".")[0]
+        return name, _MODULE
+    name = alias.asname or alias.name
+    module = node.module or ""
+    if node.level or not module:
+        return name, None
+    if module.split(".")[0] not in packages:
+        return name, _OUTSIDE
+    return name, _MODULE if _module_path(f"{module}.{alias.name}", paths) else None
+
+
 def _imports(tree: ast.Module, paths: set[str], packages: set[str]) -> tuple[set[str], set[str]]:
-    """A module's names bound to a module (``import X``, ``from X import y`` with ``X.y`` a corpus module) and its
-    names imported from a package outside the corpus, anywhere in it (a guarded import too)."""
-    modules: set[str] = set()
-    outside: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+    """A module's module-level names bound to a module, and to an outside object: by its module-level imports only
+    (top-level statements, guarded ones included; not a def's or a class's body), and only where the module binds the
+    name by nothing else -- a function-local import is that function's (R885)."""
+    kinds: dict[str, set[Optional[str]]] = {}
+    pending: list[ast.AST] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
-                name = (alias.asname or alias.name).split(".")[0]
-                modules.add(name)
-                if alias.name.split(".")[0] not in packages:
-                    outside.add(name)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            for alias in node.names:
-                name = alias.asname or alias.name
-                if node.module.split(".")[0] not in packages:
-                    outside.add(name)
-                elif _module_path(f"{node.module}.{alias.name}", paths):
-                    modules.add(name)
+                name, kind = _import_kind(node, alias, paths, packages)
+                kinds.setdefault(name, set()).add(kind)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            kinds.setdefault(node.name, set()).add(None)
+        elif isinstance(node, ast.Lambda):
+            continue
+        else:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                kinds.setdefault(node.id, set()).add(None)
+            pending.extend(ast.iter_child_nodes(node))
+    modules = {name for name, found in kinds.items() if found == {_MODULE}}
+    outside = {name for name, found in kinds.items() if found == {_OUTSIDE}}
     return modules, outside
 
 
@@ -133,10 +157,12 @@ def _own(func: ast.AST) -> list[ast.AST]:
     return found
 
 
-def _bindings(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, list[Optional[ast.expr]]]:
-    """Each name *func* binds, with what each binding gives it: the value of a plain ``name = value``; None for any
-    other binding (a parameter, a tuple target, a loop's, a with's, an augmented one, an import, a ``global``)."""
-    found: dict[str, list[Optional[ast.expr]]] = {}
+def _bindings(func: ast.FunctionDef | ast.AsyncFunctionDef, paths: set[str],
+              packages: set[str]) -> dict[str, list[ast.expr | str | None]]:  # fmt: skip
+    """Each name *func* binds, with what each binding gives it: the value of a plain ``name = value``; for an import,
+    "module" or "outside" where it binds one (:func:`_import_kind`); None for any other binding (a parameter, a tuple
+    target, a loop's, a with's, an augmented one, a corpus name imported, a ``global``)."""
+    found: dict[str, list[ast.expr | str | None]] = {}
     args = func.args
     for one in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]:
         if one is not None:
@@ -151,7 +177,8 @@ def _bindings(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, list[Op
             found.setdefault(node.id, []).append(None)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
-                found.setdefault((alias.asname or alias.name).split(".")[0], []).append(None)
+                name, kind = _import_kind(node, alias, paths, packages)
+                found.setdefault(name, []).append(kind)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             for name in node.names:
                 found.setdefault(name, []).append(None)
@@ -159,7 +186,7 @@ def _bindings(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, list[Op
 
 
 def _moduleish(func: ast.FunctionDef | ast.AsyncFunctionDef, imported: set[str],
-               bindings: dict[str, list[Optional[ast.expr]]]) -> set[str]:  # fmt: skip
+               bindings: dict[str, list[ast.expr | str | None]]) -> set[str]:  # fmt: skip
     """The names *func* reads as a module: a module-level module name it does not rebind, and a local every binding
     of which is an import call, ``sys.modules[...]`` or a non-constant getattr on such a name."""
     found = {name for name in imported if name not in bindings}
@@ -176,14 +203,17 @@ def _moduleish(func: ast.FunctionDef | ast.AsyncFunctionDef, imported: set[str],
     return found
 
 
-def _module_value(value: Optional[ast.expr], modules: set[str]) -> bool:
-    """Whether a binding's *value* is a module: an import call, ``sys.modules[...]``, or a non-constant getattr on a
-    name of *modules* (the module rule: a module's attribute read by name is taken as a module too)."""
+def _module_value(value: ast.expr | str | None, modules: set[str]) -> bool:
+    """Whether a binding's *value* is a module: a module import, an import call, ``sys.modules[...]``, or a
+    non-constant getattr on a name of *modules* (the module rule: a module's attribute read by name is taken as a
+    module too)."""
+    if isinstance(value, str):
+        return value == _MODULE
     if isinstance(value, ast.Call) and _callee(value) in _IMPORTS:
         return True
     if isinstance(value, ast.Subscript) and ast.unparse(value.value) == "sys.modules":
         return True
-    looked = _lookup(value) if value is not None else None
+    looked = _lookup(value) if isinstance(value, ast.AST) else None
     return looked is not None and isinstance(looked.args[0], ast.Name) and looked.args[0].id in modules
 
 
@@ -274,7 +304,7 @@ def called_by_name(index: DefIndex, receivers: Receivers, exempt: Collection[Def
             if not calls:
                 continue
             key = getattr(func, KEY_ATTRIBUTE, None)
-            bindings = _bindings(func)
+            bindings = _bindings(func, paths, packages)
             modules = _moduleish(func, imported, bindings)
             made: dict[str, set[str]] = {}
             outside: set[str] = set()
@@ -282,7 +312,8 @@ def called_by_name(index: DefIndex, receivers: Receivers, exempt: Collection[Def
                 callees = [_callee(value) if isinstance(value, ast.Call) else None for value in values]
                 if callees and all(callee in classes for callee in callees):
                     made[name] = {callee for callee in callees if callee is not None}
-                elif callees and all(callee in outside_names and callee not in classes for callee in callees):
+                elif values and all(value == _OUTSIDE or (callee in outside_names and callee not in classes)
+                                    for value, callee in zip(values, callees, strict=True)):  # fmt: skip
                     outside.add(name)
             outside |= {name for name in outside_names if name not in bindings}
             static = any(ast.unparse(one) == "staticmethod" for one in func.decorator_list)

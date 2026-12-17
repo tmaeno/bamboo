@@ -67,6 +67,8 @@ from bamboo.codemap.core.calls import (
     returns,
     spells,
 )
+from bamboo.codemap.core.corpus import KEY_ATTRIBUTE as CORPUS_KEY
+from bamboo.codemap.core.keys import DefKey, Module
 from bamboo.codemap.core.lowlink import Lowlink
 from bamboo.codemap.core.models import (
     CHANGE_DELETE,
@@ -253,6 +255,11 @@ class _Way(NamedTuple):
     caught: bool = False
     #: :attr:`HeldSource._read_through`: each object field the way was read through to this end.
     read_through: tuple = ()
+    #: :attr:`HeldSource.transforms`: what the classes of the objects read through apply when the field is read, in
+    #: order (R851).
+    transforms: tuple[str, ...] = ()
+    #: :attr:`HeldSource.transforms_unknown`: why the get-time kinds of an object read through are not read (R897).
+    transforms_unknown: str = ""
     #: For a stop: where in the value read it sits (:attr:`KeyStop.paths`), given by :func:`_at` as a source's paths
     #: are; kept apart from *paths*, which every other reading takes for a source's.
     stop_paths: tuple[str, ...] = ()
@@ -737,13 +744,18 @@ def _step(
     *unread*, else :func:`_unread_part` (``jobSpec.Files + pseudoFiles``, which the carry says holds ``jobSpec`` at
     ``[*]``, has files, not jobs).  *element*: the step is the element a loop takes, a dict's key too; *keys*: the
     value is known as a dict, so that element is its key alone (``for rse in info`` takes none of ``info``'s
-    values).  The puts the value had (:attr:`_Way.puts`) are left behind: they are the value's, not the part's.  A
-    literal container's own way (:data:`KEY_CONTAINER`) takes no step: its elements' ways beside it answer it.
+    values).  The puts the value had (:attr:`_Way.puts`) are left behind: they are the value's, not the part's; so are
+    the get-time kinds it was read through (:attr:`_Way.transforms`, R887): they acted on the value, here an
+    intermediate -- an object they leave as it is; a None they make "NULL", which an attribute step past raises on,
+    and a subscript step reads a character of -- a constant end taken by a step, whose bind list opens
+    (:func:`sqlwrites._bound_values`, R891).  Kinds not read (:attr:`_Way.transforms_unknown`) stay: a body not read
+    may change the intermediate, and so what is past it (R897).  A literal container's own way
+    (:data:`KEY_CONTAINER`) takes no step: its elements' ways beside it answer it.
 
     *select*: the step ``[*]`` is a selection by a key computed at run time, ``(at, by)`` (:class:`HeldKeyed`): a part
     the reader placed under a key is taken with that key kept (:func:`_selected`)."""
-    if way.puts:
-        way = way._replace(puts=())
+    if way.puts or way.transforms:
+        way = way._replace(puts=(), transforms=())
     if step.startswith("["):
         element_of = _element_of_operation(way)
         if element_of is None:
@@ -1072,7 +1084,10 @@ def _stop_stepped(stop: _Way, step: str) -> list[_Way]:
     step -- ``enumerate(ids)``' stop at ``[*][1]``, a loop's ``[*]`` and its target's ``[1]`` taken, stands for the
     element whole.  Nothing where every place is elsewhere: the stop is not in the part (``for k, v in m.items()``
     leaves the keys' stops, at ``[*][0]``, out of ``v``).  A stop with no place, one the step takes whole and one
-    read on by an attribute step stand for the part whole."""
+    read on by an attribute step stand for the part whole.  The get-time kinds it was read through are left behind,
+    as :func:`_step` leaves them; kinds not read stay."""
+    if stop.transforms:
+        stop = stop._replace(transforms=())
     if not stop.stop_paths:
         return [stop]
     if not step.startswith("["):
@@ -2278,6 +2293,7 @@ class _Reader:
         owners: set[str],
         trees: dict[str, ast.AST],
         cap: int = SOURCES_CAP,
+        columns: Any = None,
     ):
         from bamboo.codemap.panda.recognizers import sqlwrite
 
@@ -2301,6 +2317,9 @@ class _Reader:
         self._process_fields: dict[str, dict[int, tuple[str, str, int]]] = {}
         #: :meth:`said`'s cap.
         self.cap = cap
+        #: panda.columnmethods.ColumnMethods, where the build hands it in: a field end reads the made class's
+        #: __getattribute__ by it (R851); None leaves field ends as they were read before.
+        self.columns = columns
         #: The object ends a field step was read on (:meth:`_field_end`), by what the last change touching the field
         #: made of them: each end once.
         self.field_ends: dict[str, set] = collections.defaultdict(set)
@@ -2548,6 +2567,56 @@ class _Reader:
         return way._replace(texts=tuple(text for items, text in zip(every, way.texts, strict=True) if items in lists))
 
     def _field_end(self, way: _Way, depth: int = 0) -> list[_Way]:
+        """:meth:`_read_field_end`, and the get-time transforms of the made class (R851, R887, R897): where the census
+        is handed in and *way* reads a field of an object a corpus class made, one rule with the carry's
+        (:meth:`_carried_kinds`) -- the kinds are given, or why they are not read (*transforms_unknown*), and neither
+        means read and none.  A class the definition index does not name, or whose ``__getattribute__`` is not in the
+        table (:meth:`_get_time_kinds`), gives every end the field is read through to its reason (counted "a get-time
+        transform not read: <why>"): the end is taken, its value said not known to be the one read.  One that applies
+        kinds (``none-to-null``) gives them to every end, after the end's own, where the field is the read's last step.
+        With steps after it the kinds act on the field's own value, an intermediate object: a None they make "NULL"
+        makes an attribute step past raise, and a subscript step read a character -- a constant end taken by a step,
+        whose bind list opens (:func:`sqlwrites._bound_values`, R891) -- so none added; a step the reading takes after
+        this read (``job.child`` read, then ``.nEvents``) leaves them likewise (:func:`_step`).  A reason stays past
+        any step: a body not read may change the intermediate."""
+        if self.columns is None or way.kind != KEY_OBJECT or way.paths or not way.steps \
+                or not way.steps[0].startswith("."):  # fmt: skip
+            return self._read_field_end(way, depth)
+        mark = (way.kind, way.name, way.line, way.site_owner, way.steps, tuple(one.at for one in way.changes))
+        kinds, why = self._get_time_kinds(way.site_owner)
+        ends = self._read_field_end(way, depth)
+        if why:
+            self.field_ends[f"a get-time transform not read: {why}"].add(mark)
+            return [end if end.transforms_unknown else end._replace(transforms_unknown=why) for end in ends]
+        if not kinds or len(way.steps) != 1:
+            return ends
+        self.field_ends["read through a get-time transform"].add((way.site_owner, way.steps[0]))
+        return [end._replace(transforms=(*end.transforms, *kinds)) for end in ends]
+
+    def _get_time_kinds(self, owner: str) -> tuple[tuple[str, ...], str]:
+        """The get-time kinds of the class at *owner* (``file::Class``) and ``""``, or ``()`` and why they are not read:
+        "the class not named" (:meth:`_class_def`), "__getattribute__ not known" (its body not in the table)."""
+        cls = self._class_def(owner)
+        if cls is None:
+            return (), "the class not named"
+        kinds, known = self.columns.getattribute(cls) if self.columns is not None else ((), False)
+        return (kinds, "") if known else ((), "__getattribute__ not known")
+
+    def _class_def(self, owner: str) -> Optional[DefKey]:
+        """The DefKey of the class at *owner* (``file::Class``): the definition index's key on the class's own node
+        (a class nested in a function is ``f.<locals>.C`` there, ``f.C`` in *owner*), else by its spelled name."""
+        found = self._class_at(owner)
+        key = getattr(found[1], CORPUS_KEY, None) if found is not None else None
+        if isinstance(key, DefKey) and key in self.calls.index.records:
+            return key
+        file, _, qualname = owner.partition("::")
+        module = self.calls.index.module_at(file)
+        if not isinstance(module, Module):
+            return None
+        spelled = DefKey(module, qualname)
+        return spelled if spelled in self.calls.index.records else None
+
+    def _read_field_end(self, way: _Way, depth: int = 0) -> list[_Way]:
         """*way*, an object end whose first step is a field, read through the last change on the way touching the
         field (:func:`_touches`): a store of it, its value (:meth:`_stored_value`); a row fill, the rows' column
         (:meth:`_row_field`), else -- the fill running whenever the making does -- the end marked ``filled``; none, the
@@ -3048,6 +3117,7 @@ class _Reader:
             return placed
         rows = self._rows(expr, at, file, func)
         if any(not one.paths for one in rows):
+            rows = self._carried_kinds(expr, rows, at, file, func, selves)
             if not self._several_bound(expr, func):
                 return rows
             # The carry follows the rows, not a name's other bindings: getScoutJobData_JEDI's ``float(maxWallTime) *
@@ -3062,6 +3132,51 @@ class _Reader:
         # them takes the part (``sorted(new_ids)``'s ``[*]`` is the sequence's value).
         formed = self._formed(expr, at, file, func, selves=selves)
         return formed + [one for one in rows if one not in formed]
+
+    def _carried_kinds(
+        self, expr: ast.expr, rows: list[_Way], at: ast.AST, file: str, func: ast.AST, selves: _Selves
+    ) -> list[_Way]:
+        """*rows*, the carry's ways of *expr*, with the get-time kinds of the object a field read *expr* is read off,
+        or why they are not read (R851 (i) on the carry's path; R896 / R897): ``job.pack(res)`` then ``job.jobStatus``,
+        which the carry reads as the rows' column, reads it through JobSpec's ``__getattribute__``.  Where *expr* is
+        ``X.f`` and the census is handed in: X's ways where the read runs, a constant None set aside (a field read off
+        None raises, so no value comes by it); every other one an object end (no paths, no steps) whose class's kinds
+        are read (:meth:`_get_time_kinds`), all the same -- the rows without paths get them, after their own (the ways
+        at parts sit in a value the kinds leave as it is).  Else every row gets the reason (*transforms_unknown*): the
+        class not named or its body not in the table, "classes whose kinds differ", or "the object's class not read:
+        <kind>" -- X a parameter, a field, an object with steps or paths, or no way at all.  The rows stay either way:
+        the kinds change the value, not the column it came from.  Each read counted in :attr:`field_ends` by what
+        became of it.  *rows* as they are for any other expression."""
+        if self.columns is None or not isinstance(expr, ast.Attribute):
+            return rows
+        mark = (file, getattr(expr, "lineno", None), getattr(expr, "col_offset", None))
+        objects = [
+            one
+            for one in self.read(expr.value, at, file, func, selves=selves)
+            if not (one.kind == KEY_CONSTANT and one.name == "None")
+        ]
+        found: set[tuple[str, ...]] = set()
+        why = "" if objects else "the object's class not read: no way"
+        for one in objects:
+            if one.kind != KEY_OBJECT or one.paths or one.steps:
+                shape = " with steps" if one.steps else " with paths" if one.paths else ""
+                why = f"the object's class not read: {one.kind}{shape}"
+                break
+            kinds, why = self._get_time_kinds(one.site_owner)
+            if why:
+                break
+            found.add(kinds)
+        if not why and len(found) > 1:
+            why = "classes whose kinds differ"
+        if why:
+            self.field_ends[f"a carried field's get-time transform not read: {why}"].add(mark)
+            return [one if one.transforms_unknown else one._replace(transforms_unknown=why) for one in rows]
+        (kinds,) = found
+        if not kinds:
+            self.field_ends["a carried field, its class's kinds none"].add(mark)
+            return rows
+        self.field_ends["a carried field read through a get-time transform"].add(mark)
+        return [one if one.paths else one._replace(transforms=(*one.transforms, *kinds)) for one in rows]
 
     def _several_bound(self, expr: ast.expr, func: ast.AST) -> bool:
         """Whether a local *expr* reads is given its value by more than one binding where it reads it
@@ -5690,6 +5805,8 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
                 ],
                 route=route,
                 changes=[_change_said(change) for change in one.changes],
+                transforms=list(one.transforms),
+                transforms_unknown=one.transforms_unknown,
                 made_empty=one.made_empty,
                 untouched=one.untouched,
                 elements=elements,
@@ -6756,12 +6873,14 @@ def value_reader(
     trees: dict[str, ast.AST],
     calls: Optional[Calls],
     record,
+    columns: Any = None,
 ) -> Optional[_Reader]:
     """The reader :func:`guard_froms` reads the values with, made once so another reader of values asks the same
-    one (:meth:`_Reader.binding_rows`); none without *calls* or *record*."""
+    one (:meth:`_Reader.binding_rows`); none without *calls* or *record*.  *columns*: the column-method census, by
+    which a field end reads the made class's ``__getattribute__`` (R851)."""
     if calls is None or record is None:
         return None
-    return _Reader(calls, record, read_sites, {junction.owner for junction in junctions}, trees)
+    return _Reader(calls, record, read_sites, {junction.owner for junction in junctions}, trees, columns=columns)
 
 
 def guard_froms(

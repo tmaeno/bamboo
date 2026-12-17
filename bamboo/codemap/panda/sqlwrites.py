@@ -38,6 +38,7 @@ from typing import Any, Callable, Iterable, Optional, Union
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.keys import DefKey, ModuleBody, SiteKey, StmtKey
+from bamboo.codemap.panda.columnmethods import apply_kinds, flush_kinds
 from bamboo.codemap.panda.writes import BindValues, Write, WriteValue
 from bamboo.codemap.sql import statement as sqlstatement
 from bamboo.codemap.sql import text as sqltext
@@ -527,6 +528,37 @@ def _let_out_at(view: Any, site: SiteKey, scope: Any, bind: Optional[str] = None
     return why
 
 
+def _bound_values(froms: Iterable[Any]) -> tuple[list[E.Constant], bool]:
+    """The constants the SetFroms of one bind give it, typed, each once, and whether they are every value: not where a
+    SetFrom stops, has no source or its transforms are not read, or a source is no constant whose repr reads.  A
+    constant that went through a call or an operation (*through*) or took a step (*steps*) is an operand or a part,
+    not the value, and opens the list (R891): ``n = 0 ... n += 1`` gives the constants 0 and 1, the value a count;
+    ``"abc"[0]`` is "a".  So does a source whose get-time kinds are not read (its *transforms_unknown*, R897).  A
+    source read through a class's kinds (``transforms``: a get-time "none-to-null" ...) gives
+    the value after them, and opens the list where a kind is not one :func:`columnmethods.apply_kinds` applies (R851
+    (iii))."""
+    values: list[E.Constant] = []
+    closed = True
+    for each in froms:
+        if each.stops or not each.sources or getattr(each, "transforms_unknown", ""):
+            closed = False
+        for source in each.sources:
+            constant = _typed(source.name) if source.kind == "constant" else None
+            if getattr(source, "through", None) or getattr(source, "steps", None) or getattr(
+                source, "transforms_unknown", ""
+            ):
+                constant = None
+            kinds = getattr(source, "transforms", ())
+            if constant is not None and kinds:
+                value, applied = apply_kinds(constant.value, kinds)
+                constant = _typed(repr(value)) if applied else None
+            if constant is None:
+                closed = False
+            elif constant not in values:
+                values.append(constant)
+    return values, closed
+
+
 def with_bind_values(writes: list[Write], set_froms: Iterable[Any], view: Any
                      ) -> tuple[list[Write], dict[str, int], list[tuple[str, int, str, str, str]]]:  # fmt: skip
     """*writes* with each SQL Write's bind values as the old map's SetFroms (value "bind") read them: the stand-in
@@ -534,7 +566,8 @@ def with_bind_values(writes: list[Write], set_froms: Iterable[Any], view: Any
 
     A SetFrom holds the Writes of its key: the owner's file, its statement line (the run's call), its table without
     schema, its column, its bind exactly as written.  The SetFroms on one key are united: their constant sources'
-    values, typed; *closed* only where every SetFrom has sources, every source is a constant whose repr reads, none
+    values, typed; *closed* only where every SetFrom has sources, every source is a constant whose repr reads, taken
+    whole through nothing (:func:`_bound_values`), none
     stops, the run's dict is let out nowhere in its function (dict_let_out) and no loop carries a store of the bind's
     key to the run (loop_carried); else open, with the constants found.
     A Write no SetFrom holds keeps ``bind`` alone.  Also the counts, and the SetFroms' keys no Write holds."""
@@ -557,17 +590,7 @@ def with_bind_values(writes: list[Write], set_froms: Iterable[Any], view: Any
             out.append(one)
             continue
         used.add(key)
-        values: list[E.Constant] = []
-        closed = True
-        for each in froms:
-            if each.stops or not each.sources:
-                closed = False
-            for source in each.sources:
-                constant = _typed(source.name) if source.kind == "constant" else None
-                if constant is None:
-                    closed = False
-                elif constant not in values:
-                    values.append(constant)
+        values, closed = _bound_values(froms)
         if closed and isinstance(one.site, SiteKey) and one.value.bind:
             run = (one.site, one.value.bind)
             if run not in let_out:
@@ -583,6 +606,34 @@ def with_bind_values(writes: list[Write], set_froms: Iterable[Any], view: Any
     counts["set_froms holding a Write"] = sum(len(held[key]) for key in used)
     counts["set_froms holding none"] = sum(len(held[key]) for key in missed)
     return out, dict(sorted(counts.items())), missed
+
+
+def with_set_transforms(set_froms: Iterable[Any], census: Any) -> dict[str, int]:
+    """R851 (ii) / R879: each SetFrom of *value* ``object`` -- a column written from the object's attribute through
+    its class's valuesMap -- gets what the class does to the value on its way (``transforms``: set-time, get-time, the
+    valuesMap body's kinds, as persisted reads a flush, columnmethods.flush_kinds) or why that is not read
+    (``transforms_unknown``: the class not one census class, "a class below differs", or flush_kinds' reasons).  The
+    counts by outcome."""
+    counts: Counter = Counter()
+    for one in set_froms:
+        if getattr(one, "value", None) != "object":
+            continue
+        attr = one.text.rsplit(".", 1)[-1]
+        name = getattr(one, "_obj_class", None)
+        cls = census.class_named(name) if name else None
+        if cls is None:
+            one.transforms_unknown = "no values-map read"
+        elif census.differs_below(cls):
+            one.transforms_unknown = "a class below differs"
+        else:
+            kinds, why = flush_kinds(census.values_map(cls), attr)
+            if why is not None:
+                one.transforms_unknown = why
+            else:
+                one.transforms = list(kinds)
+        counts[f"unknown: {one.transforms_unknown}" if one.transforms_unknown else
+               ("transformed" if one.transforms else "as stored")] += 1  # fmt: skip
+    return dict(sorted(counts.items()))
 
 
 def tableless_sites(writes: Iterable[Write]) -> list[str]:

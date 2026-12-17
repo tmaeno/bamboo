@@ -1193,6 +1193,7 @@ def _set_from(
     new_row: Optional[bool],
     read: Callable[[], list[sql.Bind]],
     only_changed: bool = False,
+    obj_class: Optional[str] = None,
 ) -> None:
     owner = f"{rel_path}::{def_name(func)}"
     name = (owner, run.call.lineno, table, column.lower(), text)
@@ -1209,6 +1210,7 @@ def _set_from(
             only_changed=only_changed,
         )
         record._call = run.call
+        record._obj_class = obj_class
         set_froms.append(record)
     record._reads.append((rel_path, func, read))
 
@@ -1307,6 +1309,7 @@ def _object_set_froms(
                 new_row,
                 read,
                 only_changed=changed,
+                obj_class=obj_class,
             )
 
 

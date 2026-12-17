@@ -210,6 +210,39 @@ class ValuesMapRead:
         return tuple(out)
 
 
+def flush_kinds(read: Optional["ValuesMapRead"], attr: str) -> tuple[tuple[str, ...], Optional[str]]:
+    """What a valuesMap flush does to *attr*'s value on its way to the column, as persisted reads it (1b): its kinds
+    in order (:meth:`ValuesMapRead.value_of`; empty: as stored), or why they are not read -- "no values-map read",
+    "__setattr__ not known", "__getattribute__ not known" (R851 / R879)."""
+    if read is None:
+        return (), "no values-map read"
+    if not read.stores_given:
+        return (), "__setattr__ not known"
+    if not read.gets_given:
+        return (), "__getattribute__ not known"
+    return read.value_of(attr), None
+
+
+def apply_kinds(value: object, kinds: Sequence[str]) -> tuple[object, bool]:
+    """*value* after *kinds* in order, as the class's methods change it: "none-to-null" None -> "NULL";
+    "null-sentinel:zero" / ":none" "NULL" -> 0 / None; "none-to-zero" None -> 0; "truncate:<n>" a str cut at n.
+    False where a kind is not one of those (the caller reads the value as not known)."""
+    for kind in kinds:
+        if kind == NONE_TO_NULL:
+            value = "NULL" if value is None else value
+        elif kind == f"{NULL_SENTINEL}:zero":
+            value = 0 if value == "NULL" else value
+        elif kind == f"{NULL_SENTINEL}:none":
+            value = None if value == "NULL" else value
+        elif kind == NONE_TO_ZERO:
+            value = 0 if value is None else value
+        elif kind.startswith(f"{TRUNCATE}:") and kind.split(":", 1)[1].isdigit():
+            value = value[: int(kind.split(":", 1)[1])] if isinstance(value, str) else value
+        else:
+            return value, False
+    return value, True
+
+
 @dataclass(frozen=True)
 class _Columns:
     names: tuple[str, ...]
@@ -580,6 +613,10 @@ class ColumnMethods:
 
     # --- what a valuesMap flush carries (M2 step 4 1b) ---
 
+    def class_named(self, name: str) -> Optional[DefKey]:
+        """The corpus class of *name*, where one class has it (the census's own map), else None."""
+        return self._classes.get(name)
+
     def values_map(self, cls: DefKey) -> Optional[ValuesMapRead]:
         """What *cls*'s valuesMap carries (:class:`ValuesMapRead`), or None: a body not in the table, a knob not read,
         a class not known, or a class below *cls* resolving one of :data:`CARRY_METHODS` to another body (the object
@@ -660,6 +697,11 @@ class ColumnMethods:
         if not (isinstance(value, (tuple, list, set, frozenset)) and all(isinstance(one, str) for one in value)):
             raise _Unread(name)
         return frozenset(value)
+
+    def getattribute(self, cls: DefKey) -> tuple[tuple[str, ...], bool]:
+        """What *cls*'s ``__getattribute__`` applies to an attribute's value when it is read, and whether its body is
+        in the table (R851: heldfrom's field end reads it): ``((), True)`` where no corpus class defines one."""
+        return self._getattribute(cls)
 
     def _getattribute(self, cls: DefKey) -> tuple[tuple[str, ...], bool]:
         """What *cls*'s __getattribute__ applies to a value read (R835 1), and whether its body is known: object's where

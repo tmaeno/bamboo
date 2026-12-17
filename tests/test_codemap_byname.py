@@ -21,7 +21,7 @@ import importlib
 try:
     from outside_lib import Remote
 except ImportError:
-    Remote = None
+    pass
 
 
 class Client:
@@ -291,3 +291,44 @@ def test_r884_every_assignment_a_declared_type_s_subclasses_imports_staticmethod
     assert found.outside == [at("return getattr(shared_client, name)()")]  # (2b) from outside
     assert found.unresolved == sorted([at("return getattr(obj, name)()"), at("return getattr(target, name)()")],
                                       key=lambda one: int(one.rsplit(":", 1)[1]))  # (2d), (2c)  # fmt: skip
+
+
+_R885 = """\
+class Other:
+    def go(self):
+        return 1
+
+
+handler2 = Other()
+
+
+def a(n):
+    import json as handler2
+    return getattr(handler2, n)()
+
+
+def b(n):
+    return getattr(handler2, n)()
+"""
+
+
+def test_a_function_local_import_is_that_function_s_alone(tmp_path):
+    """R885: a function-local ``import json as handler2`` makes the name a module in a() alone; in b() handler2 is the
+    module-level ``Other()``, read by its type, and Other.go gets the stop.  A module-level name with a binding other
+    than an import is neither a module nor an outside name."""
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(_R885)
+    index = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {})).index
+    module = next(one for one in index.trees if one.path == f"{PACKAGE}/m.py")
+    lines = _R885.splitlines()
+    in_a = f"{PACKAGE}/m.py:{lines.index('    return getattr(handler2, n)()') + 1}"
+    in_b = f"{PACKAGE}/m.py:{len(lines)}"
+
+    def receivers(_module: Module, node):
+        return (DefKey(module, "Other"),)
+
+    found = byname.called_by_name(index, receivers)
+    assert found.modules == [in_a]
+    assert found.sites == [in_b] and in_b in found.stops[DefKey(module, "Other.go")]
