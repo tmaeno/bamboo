@@ -342,3 +342,67 @@ def test_names_imported_through_corpus_modules_are_followed() -> None:
     (alias,) = _lines(_USE, "# stdlib-copy through a corpus module")
     assert used == {(relative, L.UNPICKLE, "pickle.loads"), (attribute, L.UNPICKLE, "pickle.loads"),
                     (alias, L.STDLIB_COPY, "copy.deepcopy")}  # fmt: skip
+
+
+_REFERENCED = '''
+import copy
+import functools
+import logging.config
+import pickle
+import pydoc
+from typing import Optional
+
+
+def by_alias(obj):
+    dc = copy.deepcopy                             # referenced stdlib-copy
+    return dc(obj)
+
+
+loads = pickle.loads                               # referenced unpickle
+
+
+def by_partial(obj):
+    return functools.partial(getattr, obj)         # referenced getattr
+
+
+def by_map(items):
+    return list(map(copy.deepcopy, items))         # referenced stdlib-copy
+
+
+def by_config(config):
+    logging.config.dictConfig(config)              # import by a handed name
+
+
+def by_locate(path):
+    return pydoc.locate(path)                      # import by a handed name
+
+
+class Meta(type):                                  # no hit: a base
+    pass
+
+
+def not_values(kind: type, item: Optional[type] = None) -> type:   # no hit: annotations
+    if isinstance(item, type) or kind is type:     # no hit: tested and compared
+        return kind
+    return kind
+'''
+
+
+def test_a_forms_callee_taken_as_a_value_and_the_name_importers_are_hit() -> None:
+    """R995: a form's callee taken as a value is a site of its form, noted "referenced"; R998: an outside importer by a
+    handed name is an import site whatever its argument; a base, an annotation, an isinstance argument and a
+    comparison's operand are no value handed on."""
+    found = L.census({_module("pkg/r.py"): ast.parse(_REFERENCED)})
+    by_line = {}
+    for one in found.sites:
+        by_line.setdefault(one.line, set()).add((one.form, one.note))
+    for marker, form in (("# referenced stdlib-copy", L.STDLIB_COPY), ("# referenced unpickle", L.UNPICKLE),
+                         ("# referenced getattr", L.GETATTR)):  # fmt: skip
+        for line in _lines(_REFERENCED, marker):
+            assert (form, "referenced") in by_line.get(line, set()), (marker, line)
+    for line, callee in zip(_lines(_REFERENCED, "# import by a handed name"),
+                            ("logging.config.dictConfig", "pydoc.locate")):  # fmt: skip
+        assert by_line.get(line) == {(L.IMPORT, callee)}, (line, by_line.get(line))
+    for marker in ("# no hit: a base", "# no hit: annotations", "# no hit: tested and compared"):
+        (line,) = _lines(_REFERENCED, marker)
+        assert line not in by_line, (marker, by_line.get(line))

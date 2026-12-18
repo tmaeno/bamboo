@@ -222,8 +222,12 @@ class Types:
         declared: Optional[dict[Span, Receivers]] = None,
         bound: Optional[dict[Span, Receivers]] = None,
         bound_callees: Optional[dict[Span, Callees]] = None,
+        metaclasses: frozenset[str] = frozenset(),
     ) -> None:
         self._receivers = receivers
+        #: The outside classes a receiver named that are metaclasses (``type`` among their bases): an instance of one
+        #: is a class (core.bounds.classish_type; R999).
+        self.metaclasses = metaclasses
         self._callees = callees
         self._values = values or {}
         self._overrides = overrides or {}
@@ -414,6 +418,7 @@ class _Reader:
         self.implementation: dict[FuncDef, FuncDef] = {}  # an ``@overload`` item's implementation
         self.corpus_overloads: set[OverloadedFuncDef] = set()
         self.class_keys: dict[TypeInfo, DefKey] = {}
+        self.metaclasses: set[str] = set()
         self.joined: list[tuple[Span, Expression, Type, bool]] = []  # bool: an ``ast.Call`` joined
         self.misses: list[str] = []
         self.module: Optional[Module] = None
@@ -695,6 +700,7 @@ class _Reader:
             declared,
             {span: self._intern(found) for span, found in self.bound.items()},
             self.bound_callees,
+            frozenset(self.metaclasses),
         )
 
     def _declared_attribute(self, on: MemberExpr) -> Optional[Var]:
@@ -761,6 +767,8 @@ class _Reader:
             return key
         if info.module_name in self.modules:
             return Unknown("class-without-def")
+        if info.has_base("builtins.type"):
+            self.metaclasses.add(info.fullname)
         return OutsideType(info.fullname)
 
     def _callee_of_call(self, expr: CallExpr) -> Callees:

@@ -1,0 +1,3076 @@
+{
+ "format": 1,
+ "generator": {
+  "name": "bounds_gen.py",
+  "sha256": "bc75e4c2e13929dd58f93ee2e4f87743cdd37c77f2c95c9c07faf81ff3a6bdbe"
+ },
+ "readings": {
+  "name": "bound_readings.json",
+  "sha256": "243c92151c7a23775b0beb27478fe36754331ddc27788091c4285524804a701f"
+ },
+ "rows": [
+  {
+   "classes": [],
+   "evidence": "W2 group B: a config section or value (str / int / bool)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandacommon/commonconfig/common_config.py",
+    "scope": "get"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "d2fe89d936cc1d75c5ab830f0b73fdd3ac959980ca714ecc3ad238cd37d559a9",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "config values stored (walked past)",
+   "key": {
+    "form": "registry",
+    "note": "store",
+    "nth": 0,
+    "path": "pandacommon/liveconfigparser/LiveConfigParser.py",
+    "scope": "expand_values"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "e9194344e79a72e940daff3887c8ae103cf357f9cd87914ac92e72217baa93d0",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "config values stored (walked past)",
+   "key": {
+    "form": "registry",
+    "note": "store",
+    "nth": 1,
+    "path": "pandacommon/liveconfigparser/LiveConfigParser.py",
+    "scope": "expand_values"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "e9194344e79a72e940daff3887c8ae103cf357f9cd87914ac92e72217baa93d0",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "a logging level kept, never called (walked past)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandacommon/pandalogger/PandaLogger.py",
+    "scope": "<module>"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "587eb9caa2d297dbf7b96b7bdfbba53b66895497de6976e67a12771196f3509b",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "a logging level kept, never called (walked past)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandacommon/pandalogger/PandaLogger.py",
+    "scope": "PandaLogger.getLogger"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "13d36b68358adefc685561cb3c079af5d779214eb191236fb0deb0def0b5e66d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group B: a config section or value (str / int / bool)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandacommon/pandautils/ConfigUtils.py",
+    "scope": "expandConfig"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "7e2e8fc6d6b226c5aadbc32cdf229e3176d42b33e5253b6caff5dc9799ad5d53",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "the module itself, then config values stored into it",
+   "key": {
+    "form": "registry",
+    "note": "namespace",
+    "nth": 0,
+    "path": "pandacommon/pandautils/ConfigUtils.py",
+    "scope": "expandConfig"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "7e2e8fc6d6b226c5aadbc32cdf229e3176d42b33e5253b6caff5dc9799ad5d53",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "the module itself, then config values stored into it",
+   "key": {
+    "form": "registry",
+    "note": "store",
+    "nth": 0,
+    "path": "pandacommon/pandautils/ConfigUtils.py",
+    "scope": "expandConfig"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "7e2e8fc6d6b226c5aadbc32cdf229e3176d42b33e5253b6caff5dc9799ad5d53",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandacommon/pandautils/base.py",
+    "scope": "SpecBase.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "70f25c4cb771ba5620bc8cf9ef2c9cd7a312e968695c3e274dacb56ee80d6cb0",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandacommon/pandautils/base.py",
+    "scope": "SpecBase.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "70f25c4cb771ba5620bc8cf9ef2c9cd7a312e968695c3e274dacb56ee80d6cb0",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandacommon/pandautils/base.py",
+    "scope": "SpecBase.forceUpdate"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "ec26ba9dcd7374b60fb90a97cf0cf578376053cf314cb16780b54bfcbba51f8e",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandacommon/pandautils/base.py",
+    "scope": "SpecBase.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "b6bc85f882cd6f309d3bce17f1b248dc8d63a46b691bb553b7efa64579a4e00f",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "parsed._replace on urllib.parse's result (an outside namedtuple)",
+   "key": {
+    "form": "stdlib-copy",
+    "note": "parsed._replace",
+    "nth": 0,
+    "path": "pandacommon/pandautils/net_utils.py",
+    "scope": "replace_hostname_in_url"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "153cb77057b0459f8c5f25d16dbc0affc5ffd8c92b9773e1047d9159790a490b",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-msgproc: the message processors' module:class pairs (walked past)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandacommon/pandautils/plugin_factory.py",
+    "scope": "PluginFactory.get_plugin"
+   },
+   "kind": "premise",
+   "premise": "loader-msgproc",
+   "reads": [],
+   "scope_sha256": "ad51d5c49697984bf3204ca654f4d4774c570a515bddb8d809a9f866b0de459f",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-msgproc: the message processors' module:class pairs (walked past)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandacommon/pandautils/plugin_factory.py",
+    "scope": "PluginFactory.get_plugin"
+   },
+   "kind": "premise",
+   "premise": "loader-msgproc",
+   "reads": [],
+   "scope_sha256": "ad51d5c49697984bf3204ca654f4d4774c570a515bddb8d809a9f866b0de459f",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-msgproc: the message processors' module:class pairs (walked past)",
+   "key": {
+    "form": "import",
+    "note": "__import__",
+    "nth": 0,
+    "path": "pandacommon/pandautils/plugin_factory.py",
+    "scope": "PluginFactory.get_plugin"
+   },
+   "kind": "premise",
+   "premise": "loader-msgproc",
+   "reads": [],
+   "scope_sha256": "ad51d5c49697984bf3204ca654f4d4774c570a515bddb8d809a9f866b0de459f",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "premise eval: the strings are not code that names a class",
+   "key": {
+    "form": "eval",
+    "note": "eval",
+    "nth": 0,
+    "path": "pandajedi/jedibrokerage/AtlasBrokerUtils.py",
+    "scope": "hasZeroShare"
+   },
+   "kind": "premise",
+   "premise": "eval",
+   "reads": [],
+   "scope_sha256": "3de44c7349e9df1dd2b52fd4c5b0d705fc79da4af138b5f7a13b9e68875e75d0",
+   "source": "T"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group B: a config section or value (str / int / bool)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandajedi/jediconfig/jedi_config.py",
+    "scope": "<module>"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "2ed02260f132ff0abddcc342792cffc56a3df664587c7f4581ed0e4c53e6aa60",
+   "source": "C"
+  },
+  {
+   "classes": [
+    "pandajedi.jediconfig.jedi_config:_Confeeder",
+    "pandajedi.jediconfig.jedi_config:_Db",
+    "pandajedi.jediconfig.jedi_config:_Ddm",
+    "pandajedi.jediconfig.jedi_config:_JobBroker",
+    "pandajedi.jediconfig.jedi_config:_JobGen",
+    "pandajedi.jediconfig.jedi_config:_JobThrottle",
+    "pandajedi.jediconfig.jedi_config:_Master",
+    "pandajedi.jediconfig.jedi_config:_Mq",
+    "pandajedi.jediconfig.jedi_config:_MsgProcessor",
+    "pandajedi.jediconfig.jedi_config:_PostProcessor",
+    "pandajedi.jediconfig.jedi_config:_TaskBroker",
+    "pandajedi.jediconfig.jedi_config:_TaskGen",
+    "pandajedi.jediconfig.jedi_config:_TaskRefine",
+    "pandajedi.jediconfig.jedi_config:_TaskSetup",
+    "pandajedi.jediconfig.jedi_config:_TCommando",
+    "pandajedi.jediconfig.jedi_config:_WatchDog",
+    "pandajedi.jediconfig.jedi_config:_SectionClass"
+   ],
+   "evidence": "the section classes literal and its default _SectionClass",
+   "key": {
+    "form": "registry",
+    "note": "get",
+    "nth": 0,
+    "path": "pandajedi/jediconfig/jedi_config.py",
+    "scope": "<module>"
+   },
+   "kind": "literal",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandajedi/jediconfig/jedi_config.py",
+     "qualname": "_SECTION_CLASSES",
+     "sha256": "e8461224950abc4dc00fc8148ab807cbf135f7768c3a094365a5d4cd583986df"
+    }
+   ],
+   "scope_sha256": "2ed02260f132ff0abddcc342792cffc56a3df664587c7f4581ed0e4c53e6aa60",
+   "source": "C"
+  },
+  {
+   "classes": [
+    "pandajedi.jediconfig.jedi_config:_Confeeder",
+    "pandajedi.jediconfig.jedi_config:_Db",
+    "pandajedi.jediconfig.jedi_config:_Ddm",
+    "pandajedi.jediconfig.jedi_config:_JobBroker",
+    "pandajedi.jediconfig.jedi_config:_JobGen",
+    "pandajedi.jediconfig.jedi_config:_JobThrottle",
+    "pandajedi.jediconfig.jedi_config:_Master",
+    "pandajedi.jediconfig.jedi_config:_Mq",
+    "pandajedi.jediconfig.jedi_config:_MsgProcessor",
+    "pandajedi.jediconfig.jedi_config:_PostProcessor",
+    "pandajedi.jediconfig.jedi_config:_TaskBroker",
+    "pandajedi.jediconfig.jedi_config:_TaskRefine",
+    "pandajedi.jediconfig.jedi_config:_TaskSetup",
+    "pandajedi.jediconfig.jedi_config:_TCommando",
+    "pandajedi.jediconfig.jedi_config:_WatchDog",
+    "pandajedi.jediconfig.jedi_config:_SectionClass"
+   ],
+   "evidence": "the section classes literal and its default _SectionClass",
+   "key": {
+    "form": "registry",
+    "note": "get",
+    "nth": 0,
+    "path": "pandajedi/jediconfig/jedi_config.py",
+    "scope": "<module>"
+   },
+   "kind": "literal",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandajedi/jediconfig/jedi_config.py",
+     "qualname": "_SECTION_CLASSES",
+     "sha256": "ae59c752a0952bc3a858ac5e5b8bfca2ba78346dee4076d05f97ede2141add20"
+    }
+   ],
+   "scope_sha256": "2ed02260f132ff0abddcc342792cffc56a3df664587c7f4581ed0e4c53e6aa60",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "a section instance made at 198 stored into the module",
+   "key": {
+    "form": "registry",
+    "note": "namespace",
+    "nth": 0,
+    "path": "pandajedi/jediconfig/jedi_config.py",
+    "scope": "<module>"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "2ed02260f132ff0abddcc342792cffc56a3df664587c7f4581ed0e4c53e6aa60",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "a section instance made at 198 stored into the module",
+   "key": {
+    "form": "registry",
+    "note": "store",
+    "nth": 0,
+    "path": "pandajedi/jediconfig/jedi_config.py",
+    "scope": "<module>"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "2ed02260f132ff0abddcc342792cffc56a3df664587c7f4581ed0e4c53e6aa60",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-jedi: the modConfig module:class pairs",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandajedi/jedicore/FactoryBase.py",
+    "scope": "FactoryBase.initializeMods"
+   },
+   "kind": "premise",
+   "premise": "loader-jedi",
+   "reads": [],
+   "scope_sha256": "8222186e62b8ab573db7940d9ae5aea433b1e2f5e9cfda3eb1e8f8bfd5bfc418",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-jedi: the modConfig module:class pairs",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandajedi/jedicore/FactoryBase.py",
+    "scope": "FactoryBase.initializeMods"
+   },
+   "kind": "premise",
+   "premise": "loader-jedi",
+   "reads": [],
+   "scope_sha256": "8222186e62b8ab573db7940d9ae5aea433b1e2f5e9cfda3eb1e8f8bfd5bfc418",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-jedi: the modConfig module:class pairs",
+   "key": {
+    "form": "import",
+    "note": "__import__",
+    "nth": 0,
+    "path": "pandajedi/jedicore/FactoryBase.py",
+    "scope": "FactoryBase.initializeMods"
+   },
+   "kind": "premise",
+   "premise": "loader-jedi",
+   "reads": [],
+   "scope_sha256": "8222186e62b8ab573db7940d9ae5aea433b1e2f5e9cfda3eb1e8f8bfd5bfc418",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandajedi/jedicore/Interaction.py",
+    "scope": "CommandReceiveInterface.start"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f7b27e5329f5174ac13ddf8e9a78931b16373a0180da0e48e078a83308cee6eb",
+   "source": "C"
+  },
+  {
+   "classes": [
+    "pandajedi.jedicore.JediTaskBuffer:JediTaskBuffer"
+   ],
+   "evidence": "premise loader-jedi (submodule walk)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandajedi/jedicore/Interaction.py",
+    "scope": "CommandSendInterface.launcher"
+   },
+   "kind": "premise",
+   "premise": "loader-jedi",
+   "reads": [
+    {
+     "path": "pandajedi/jedicore/JediTaskBufferInterface.py",
+     "qualname": "JediTaskBufferInterface.setupInterface",
+     "sha256": "8081488dcd78d268dfe61dd02b665415c4abeab0d072e02343ee563d48f8bb2f"
+    },
+    {
+     "path": "pandajedi/jediddm/DDMInterface.py",
+     "qualname": "DDMInterface.setupInterface",
+     "sha256": "2e78cba1de417632497ed43b8118f8a322f017f1559bc2a5e8fb3685dd9472a7"
+    }
+   ],
+   "scope_sha256": "2db3da7eb40bb2afca7482986741b9c4de1bc5aece5955911b92dbe3f8da4ff5",
+   "source": "A"
+  },
+  {
+   "classes": [
+    "pandajedi.jedicore.JediTaskBuffer:JediTaskBuffer"
+   ],
+   "evidence": "premise loader-jedi (the class)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandajedi/jedicore/Interaction.py",
+    "scope": "CommandSendInterface.launcher"
+   },
+   "kind": "premise",
+   "premise": "loader-jedi",
+   "reads": [
+    {
+     "path": "pandajedi/jedicore/JediTaskBufferInterface.py",
+     "qualname": "JediTaskBufferInterface.setupInterface",
+     "sha256": "8081488dcd78d268dfe61dd02b665415c4abeab0d072e02343ee563d48f8bb2f"
+    },
+    {
+     "path": "pandajedi/jediddm/DDMInterface.py",
+     "qualname": "DDMInterface.setupInterface",
+     "sha256": "2e78cba1de417632497ed43b8118f8a322f017f1559bc2a5e8fb3685dd9472a7"
+    }
+   ],
+   "scope_sha256": "2db3da7eb40bb2afca7482986741b9c4de1bc5aece5955911b92dbe3f8da4ff5",
+   "source": "A"
+  },
+  {
+   "classes": [
+    "pandajedi.jedicore.JediTaskBuffer:JediTaskBuffer"
+   ],
+   "evidence": "premise loader-jedi via DDMInterface's ddm.modConfig, plus JediTaskBufferInterface's literal",
+   "key": {
+    "form": "import",
+    "note": "__import__",
+    "nth": 0,
+    "path": "pandajedi/jedicore/Interaction.py",
+    "scope": "CommandSendInterface.launcher"
+   },
+   "kind": "premise",
+   "premise": "loader-jedi",
+   "reads": [
+    {
+     "path": "pandajedi/jedicore/JediTaskBufferInterface.py",
+     "qualname": "JediTaskBufferInterface.setupInterface",
+     "sha256": "8081488dcd78d268dfe61dd02b665415c4abeab0d072e02343ee563d48f8bb2f"
+    },
+    {
+     "path": "pandajedi/jediddm/DDMInterface.py",
+     "qualname": "DDMInterface.setupInterface",
+     "sha256": "2e78cba1de417632497ed43b8118f8a322f017f1559bc2a5e8fb3685dd9472a7"
+    }
+   ],
+   "scope_sha256": "2db3da7eb40bb2afca7482986741b9c4de1bc5aece5955911b92dbe3f8da4ff5",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "the class of a caught exception: its __init__ keeps the pickle stop's exception ground",
+   "key": {
+    "form": "class-call",
+    "note": "bound to a name",
+    "nth": 0,
+    "path": "pandajedi/jedicore/Interaction.py",
+    "scope": "MethodClass.__call__"
+   },
+   "kind": "pickle-ground",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "2d0b60fc5b40cee4721680eaf18eba7faec07526bc09e82031079f0accefb9bf",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandajedi/jedicore/JediTaskBufferInterface.py",
+    "scope": "JediTaskBufferInterface.__getattr__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f0281ec2f72c86e5c79bb5f4405b458be3984274e1f4efe513bf4ed9e753079f",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "a submodule walked, then its launcher function called",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandajedi/jediorder/JediMaster.py",
+    "scope": "JediMaster.launcher"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "8782e5ce91344a8d96ea56ca7a086f1af862b1c9bae8907210198f5d2e2bbbad",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "a module, then its launcher function called",
+   "key": {
+    "form": "import",
+    "note": "__import__",
+    "nth": 0,
+    "path": "pandajedi/jediorder/JediMaster.py",
+    "scope": "JediMaster.launcher"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "8782e5ce91344a8d96ea56ca7a086f1af862b1c9bae8907210198f5d2e2bbbad",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "premise eval: the strings are not code that names a class",
+   "key": {
+    "form": "eval",
+    "note": "eval",
+    "nth": 0,
+    "path": "pandajedi/jediorder/JobGenerator.py",
+    "scope": "JobGeneratorThread.makeJobParameters"
+   },
+   "kind": "premise",
+   "premise": "eval",
+   "reads": [],
+   "scope_sha256": "01fd1558e38f840eb04a09344a75af00a9e5ec62bbb8aa0f047dfab8cfd6f892",
+   "source": "T"
+  },
+  {
+   "classes": [],
+   "evidence": "premise eval: the strings are not code that names a class",
+   "key": {
+    "form": "eval",
+    "note": "eval",
+    "nth": 0,
+    "path": "pandajedi/jediorder/JobGenerator.py",
+    "scope": "JobGeneratorThread.makeJobParameters"
+   },
+   "kind": "premise",
+   "premise": "eval",
+   "reads": [],
+   "scope_sha256": "db814b11ec9e43f7caf8f15659a6d935ee0917643ddbee0e8c35d15e91731ff3",
+   "source": "T"
+  },
+  {
+   "classes": [],
+   "evidence": "premise eval: the strings are not code that names a class",
+   "key": {
+    "form": "eval",
+    "note": "exec",
+    "nth": 0,
+    "path": "pandajedi/jediorder/JobGenerator.py",
+    "scope": "JobGeneratorThread.makeJobParameters"
+   },
+   "kind": "premise",
+   "premise": "eval",
+   "reads": [],
+   "scope_sha256": "01fd1558e38f840eb04a09344a75af00a9e5ec62bbb8aa0f047dfab8cfd6f892",
+   "source": "T"
+  },
+  {
+   "classes": [],
+   "evidence": "premise eval: the strings are not code that names a class",
+   "key": {
+    "form": "eval",
+    "note": "exec",
+    "nth": 0,
+    "path": "pandajedi/jediorder/JobGenerator.py",
+    "scope": "JobGeneratorThread.makeJobParameters"
+   },
+   "kind": "premise",
+   "premise": "eval",
+   "reads": [],
+   "scope_sha256": "db814b11ec9e43f7caf8f15659a6d935ee0917643ddbee0e8c35d15e91731ff3",
+   "source": "T"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group B: a config section or value (str / int / bool)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandajedi/jediorder/JobGenerator.py",
+    "scope": "get_params_to_get_tasks"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "474e928e5860b801b7c42019f9bad5d9c305c3d76e6ba744d99178f7de442362",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group B: a config section or value (str / int / bool)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandajedi/jediorder/JobGenerator.py",
+    "scope": "get_params_to_get_tasks"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f6a865ef2ecda0cc91603359982761706359e9b5791b7a375502b8b326f3ff0d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group B: a config section or value (str / int / bool)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandajedi/jediorder/JobGenerator.py",
+    "scope": "get_params_to_get_tasks"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "474e928e5860b801b7c42019f9bad5d9c305c3d76e6ba744d99178f7de442362",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group B: a config section or value (str / int / bool)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandajedi/jediorder/JobGenerator.py",
+    "scope": "get_params_to_get_tasks"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f6a865ef2ecda0cc91603359982761706359e9b5791b7a375502b8b326f3ff0d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "type(e) only compared and its __name__ read",
+   "key": {
+    "form": "class-call",
+    "note": "bound to a name",
+    "nth": 0,
+    "path": "pandajedi/jediorder/TaskRefiner.py",
+    "scope": "TaskRefinerThread.runImpl"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "aadd7b87d122838f4a5408fff195fabc9bbf509484171acaf8178021c69db228",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "type(e) only compared and its __name__ read",
+   "key": {
+    "form": "class-call",
+    "note": "bound to a name",
+    "nth": 0,
+    "path": "pandajedi/jediorder/TaskRefiner.py",
+    "scope": "TaskRefinerThread.runImpl"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "afd458e847118939404a632344756ee5f61e9ead22f3897543e2b1aa4916d726",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "functions only, their names returned",
+   "key": {
+    "form": "scan",
+    "note": "getmembers",
+    "nth": 0,
+    "path": "pandaserver/api/v1/common.py",
+    "scope": "extract_allowed_methods"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "b2e3fe9145d617eaf97820021fedbb4930a0ea8d75b4807db28272cc1933d378",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group E: an outside module's attribute (idds.common.constants), returned to json's object_hook",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/api/v1/idds_api.py",
+    "scope": "decode_idds_enum"
+   },
+   "kind": "none-constructed",
+   "premise": "outside-holds",
+   "reads": [],
+   "scope_sha256": "f691b3363f88e09f2b8348f7bc88e5628e4479c2695fe4ae345c3d7527c972b8",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/api/v1/idds_api.py",
+    "scope": "execute_idds_workflow_command"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "64e8cbdd0fc0312055506a5d11c7b8e11f0fa2f2040770150db2206f28ffb8ca",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/api/v1/idds_api.py",
+    "scope": "relay_idds_command"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "3f4efd003aeebd989723089c47bb6f1e599bcb8bb5a0a482747e338703f59dd6",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "a SiteSpec instance's attribute values put in a response dict",
+   "key": {
+    "form": "scan",
+    "note": "items",
+    "nth": 0,
+    "path": "pandaserver/api/v1/metaconfig_api.py",
+    "scope": "get_site_specs"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "0f97455e996e5df7ac1ba21a6a78883b4b1c3527899bd58928d7370e34719889",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group B: a config section or value (str / int / bool)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/asyncprocess/db_read/tables.py",
+    "scope": "AllowedTable.owner"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "6a06935d71eeef89f977ffef3e17de6ee519f1d1a80b9a1734b5a9af2592e2e9",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "the module itself (sys.modules[__name__])",
+   "key": {
+    "form": "registry",
+    "note": "namespace",
+    "nth": 0,
+    "path": "pandaserver/config/daemon_config.py",
+    "scope": "<module>"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f33e26c46ec7c1d74b6ffa06a7ded44311fe12e50d8f5ed944fe4ae041864762",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "the module itself (sys.modules[__name__])",
+   "key": {
+    "form": "registry",
+    "note": "namespace",
+    "nth": 0,
+    "path": "pandaserver/config/mcp_config.py",
+    "scope": "<module>"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "54c2a89446ae219b36500b18411c1eab2ef05d93e57dee85514396c4e0af4fc4",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "the module itself (sys.modules[__name__])",
+   "key": {
+    "form": "registry",
+    "note": "namespace",
+    "nth": 0,
+    "path": "pandaserver/config/panda_config.py",
+    "scope": "<module>"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f33e26c46ec7c1d74b6ffa06a7ded44311fe12e50d8f5ed944fe4ae041864762",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-server-plugins: the plugin lines' class names, by name (d1 / R998)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/config/panda_config.py",
+    "scope": "parsePluginConf"
+   },
+   "kind": "premise",
+   "premise": "loader-server-plugins",
+   "reads": [],
+   "scope_sha256": "5fd2b4772bf7d942d2bf4f83403f9248a5f422dcd1474bdc03779b766f8d7e2e",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-server-plugins: the plugin lines' class names, by name (d1 / R998)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/config/panda_config.py",
+    "scope": "parsePluginConf"
+   },
+   "kind": "premise",
+   "premise": "loader-server-plugins",
+   "reads": [],
+   "scope_sha256": "5fd2b4772bf7d942d2bf4f83403f9248a5f422dcd1474bdc03779b766f8d7e2e",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-server-plugins: the plugin lines' class names, by name (d1 / R998)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 2,
+    "path": "pandaserver/config/panda_config.py",
+    "scope": "parsePluginConf"
+   },
+   "kind": "premise",
+   "premise": "loader-server-plugins",
+   "reads": [],
+   "scope_sha256": "5fd2b4772bf7d942d2bf4f83403f9248a5f422dcd1474bdc03779b766f8d7e2e",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "premise loader-server-plugins: the plugin lines' class names, by name (d1 / R998)",
+   "key": {
+    "form": "import",
+    "note": "__import__",
+    "nth": 0,
+    "path": "pandaserver/config/panda_config.py",
+    "scope": "parsePluginConf"
+   },
+   "kind": "premise",
+   "premise": "loader-server-plugins",
+   "reads": [],
+   "scope_sha256": "5fd2b4772bf7d942d2bf4f83403f9248a5f422dcd1474bdc03779b766f8d7e2e",
+   "source": "A"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/daemons/scripts/metric_collector.py",
+    "scope": "main"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "b15b2f990808cef4aac3561197f63b77803f26136c349e5d362ebbe88584dd5e",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/daemons/scripts/metric_collector.py",
+    "scope": "main"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "c1efb362695f690ded267ccd27931b58dc4256f6973afc6a7af41eea9fc6682d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/daemons/scripts/metric_collector.py",
+    "scope": "main"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "b15b2f990808cef4aac3561197f63b77803f26136c349e5d362ebbe88584dd5e",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/daemons/scripts/metric_collector.py",
+    "scope": "main"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "c1efb362695f690ded267ccd27931b58dc4256f6973afc6a7af41eea9fc6682d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/daemons/scripts/task_evaluator.py",
+    "scope": "main"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "29e22bd2542340d024db8b935f7027d00ba123a4fdc25f3e913ec06060ad325d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/daemons/scripts/task_evaluator.py",
+    "scope": "main"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "eb156a73abdf12f4629e7e9bd35d22538d3a8d85345faa3e0642be60905bfb01",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/daemons/scripts/task_evaluator.py",
+    "scope": "main"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "29e22bd2542340d024db8b935f7027d00ba123a4fdc25f3e913ec06060ad325d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/daemons/scripts/task_evaluator.py",
+    "scope": "main"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "eb156a73abdf12f4629e7e9bd35d22538d3a8d85345faa3e0642be60905bfb01",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "a daemon module, its main function called",
+   "key": {
+    "form": "import",
+    "note": "importlib.import_module",
+    "nth": 0,
+    "path": "pandaserver/daemons/utils.py",
+    "scope": "daemon_loop"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "85f4e0e850d5f307671925b13c9fac33f5ca0a7990b09af00007c32f8343d2fe",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "a daemon module, its main function called",
+   "key": {
+    "form": "import",
+    "note": "importlib.import_module",
+    "nth": 0,
+    "path": "pandaserver/daemons/utils.py",
+    "scope": "daemon_loop"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "b1701063dd8bd519ae69916f5e9cc920f7ac368ddc6faf250bc809f7c412f206",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "attribute names",
+   "key": {
+    "form": "scan",
+    "note": "keys",
+    "nth": 0,
+    "path": "pandaserver/dataservice/RecoverLostFilesCore.py",
+    "scope": "main"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "3c53d7dda0c101775c5fecd804623b1d07b87ba4ebc350a2e6b465e467cfcf81",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "attribute names",
+   "key": {
+    "form": "scan",
+    "note": "keys",
+    "nth": 0,
+    "path": "pandaserver/dataservice/RecoverLostFilesCore.py",
+    "scope": "main"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "c97b77f09bff81888359e1ee85d19c6e79a60fbda3bcfa3fde13c98c230eb2ea",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "premise eval: the strings are not code that names a class",
+   "key": {
+    "form": "eval",
+    "note": "eval",
+    "nth": 0,
+    "path": "pandaserver/dataservice/event_picker.py",
+    "scope": "EventPicker.get_options_from_file"
+   },
+   "kind": "premise",
+   "premise": "eval",
+   "reads": [],
+   "scope_sha256": "040923adcd09909f1ebcf23d775454b738b55fd3d087b4aec8dfc53c03d3d8aa",
+   "source": "T"
+  },
+  {
+   "classes": [
+    "pandacommon.pandalogger.LogWrapper:LogWrapper",
+    "pandacommon.pandalogger.PandaLogger:PandaLogger",
+    "pandaserver.srvcore.panda_request:PandaRequest",
+    "pandaserver.taskbuffer.TaskBuffer:TaskBuffer",
+    "pandaserver.taskbuffer.DataCarousel:DataCarouselInterface",
+    "pandaserver.api.v1.common:TimedMethod",
+    "pandaserver.taskbuffer.workflow_processor:WorkflowProcessor",
+    "pandaserver.brokerage.SiteMapper:SiteMapper",
+    "pandaserver.dataservice.adder_gen:AdderGen",
+    "pandaserver.taskbuffer.JediTaskSpec:JediTaskSpec",
+    "pandaserver.workflow.workflow_core:WorkflowInterface"
+   ],
+   "evidence": "MCP: the top-level classes of the *_api modules (computed by the generator); not deployed (mcp-dated, asked only if its count is not 0)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/pandamcp/mcp_main.py",
+    "scope": "<module>"
+   },
+   "kind": "literal",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandaserver/api/v1/async_process_api.py",
+     "qualname": "<module>",
+     "sha256": "ff8891f60a152ec7818dfbc3165414c30060359bcd1f2a1c6160763b37b75a71"
+    },
+    {
+     "path": "pandaserver/api/v1/credential_management_api.py",
+     "qualname": "<module>",
+     "sha256": "cda8ac8c8c0e99cc23b9004be1684253f810c606f39a582b244f01ded3c14ce3"
+    },
+    {
+     "path": "pandaserver/api/v1/data_carousel_api.py",
+     "qualname": "<module>",
+     "sha256": "7719edeca1c8e867e7c3012297773da0a7e88e3521a62fcbbd42efdeae4e1779"
+    },
+    {
+     "path": "pandaserver/api/v1/event_api.py",
+     "qualname": "<module>",
+     "sha256": "f25731727d240cbdea9a38e916ad5c0322292435879995d95bcef16a192ae832"
+    },
+    {
+     "path": "pandaserver/api/v1/file_server_api.py",
+     "qualname": "<module>",
+     "sha256": "07c04a1aa62ba27c28f7da0d7f4a3226a20511fb8aa4104704fa4661bf2c98cc"
+    },
+    {
+     "path": "pandaserver/api/v1/harvester_api.py",
+     "qualname": "<module>",
+     "sha256": "6897718074b0ab6a99b3079a9be1eebfccf41971b8b92857029e9713d9478a3b"
+    },
+    {
+     "path": "pandaserver/api/v1/idds_api.py",
+     "qualname": "<module>",
+     "sha256": "63c82b0350214e6377c32b434b6071c438b30692e6e44c356c6ad82d26adeb7f"
+    },
+    {
+     "path": "pandaserver/api/v1/job_api.py",
+     "qualname": "<module>",
+     "sha256": "1a5d67dcbbce8e6ad0d8feedefb395ceb3f972dfd454c0c1b76a8bf2a1b97905"
+    },
+    {
+     "path": "pandaserver/api/v1/metaconfig_api.py",
+     "qualname": "<module>",
+     "sha256": "028d49e23d6bde9d0f65cef7a1fee256bb9e4b5c8a789f239a6d0d05f1656817"
+    },
+    {
+     "path": "pandaserver/api/v1/pilot_api.py",
+     "qualname": "<module>",
+     "sha256": "32eaf00651736937e7d4b3a5106a094adde2e72796f95b26deaa2ddfe6e4c0c6"
+    },
+    {
+     "path": "pandaserver/api/v1/statistics_api.py",
+     "qualname": "<module>",
+     "sha256": "3589e8382746fb29dd0b61c7c327d78e78cb4d657c12cc61764d51785ba4fa1a"
+    },
+    {
+     "path": "pandaserver/api/v1/system_api.py",
+     "qualname": "<module>",
+     "sha256": "233130f9218ef16fc543f4df5a4877b1947afe04f6610c75516a67c6086e4c56"
+    },
+    {
+     "path": "pandaserver/api/v1/task_api.py",
+     "qualname": "<module>",
+     "sha256": "7b47cb71e429b3f831f2fc6e48191e1a1ec1c87ad5384c4196e395b32bdd79d4"
+    },
+    {
+     "path": "pandaserver/api/v1/workflow_api.py",
+     "qualname": "<module>",
+     "sha256": "135219820089244610ca153d1a4bd98e26b206f2e0913fd40cc02572ee244d0e"
+    },
+    {
+     "path": "pandaserver/pandamcp/mcp_main.py",
+     "qualname": "<module>",
+     "sha256": "e0871f06559655a83482eb7eedaf7da264732323b7344f610e3011b9cb69a81a"
+    }
+   ],
+   "scope_sha256": "eadc5d564b8fb85add29ad1e1601074f864f81843ce1efc89a3ec244483f5343",
+   "source": "C"
+  },
+  {
+   "classes": [
+    "pandacommon.pandalogger.LogWrapper:LogWrapper",
+    "pandacommon.pandalogger.PandaLogger:PandaLogger",
+    "pandaserver.srvcore.panda_request:PandaRequest",
+    "pandaserver.taskbuffer.TaskBuffer:TaskBuffer",
+    "pandaserver.taskbuffer.DataCarousel:DataCarouselInterface",
+    "pandaserver.api.v1.common:TimedMethod",
+    "pandaserver.taskbuffer.workflow_processor:WorkflowProcessor",
+    "pandaserver.brokerage.SiteMapper:SiteMapper",
+    "pandaserver.dataservice.adder_gen:AdderGen",
+    "pandaserver.taskbuffer.JediTaskSpec:JediTaskSpec",
+    "pandaserver.workflow.workflow_core:WorkflowInterface"
+   ],
+   "evidence": "MCP: the top-level classes of the *_api modules (computed by the generator); not deployed (mcp-dated, asked only if its count is not 0)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/pandamcp/mcp_main.py",
+    "scope": "<module>"
+   },
+   "kind": "literal",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandaserver/api/v1/async_process_api.py",
+     "qualname": "<module>",
+     "sha256": "ff8891f60a152ec7818dfbc3165414c30060359bcd1f2a1c6160763b37b75a71"
+    },
+    {
+     "path": "pandaserver/api/v1/credential_management_api.py",
+     "qualname": "<module>",
+     "sha256": "cda8ac8c8c0e99cc23b9004be1684253f810c606f39a582b244f01ded3c14ce3"
+    },
+    {
+     "path": "pandaserver/api/v1/data_carousel_api.py",
+     "qualname": "<module>",
+     "sha256": "7719edeca1c8e867e7c3012297773da0a7e88e3521a62fcbbd42efdeae4e1779"
+    },
+    {
+     "path": "pandaserver/api/v1/event_api.py",
+     "qualname": "<module>",
+     "sha256": "1a4014b81dcb0eb93fba705c45968b2af82a25380811d5eb8ce171ebd4de51ed"
+    },
+    {
+     "path": "pandaserver/api/v1/file_server_api.py",
+     "qualname": "<module>",
+     "sha256": "07c04a1aa62ba27c28f7da0d7f4a3226a20511fb8aa4104704fa4661bf2c98cc"
+    },
+    {
+     "path": "pandaserver/api/v1/harvester_api.py",
+     "qualname": "<module>",
+     "sha256": "6897718074b0ab6a99b3079a9be1eebfccf41971b8b92857029e9713d9478a3b"
+    },
+    {
+     "path": "pandaserver/api/v1/idds_api.py",
+     "qualname": "<module>",
+     "sha256": "63c82b0350214e6377c32b434b6071c438b30692e6e44c356c6ad82d26adeb7f"
+    },
+    {
+     "path": "pandaserver/api/v1/job_api.py",
+     "qualname": "<module>",
+     "sha256": "9dbbbd19ff4b8eb0bc8146915d5fbb0e8705d36022e8925db725096e7dd6ce97"
+    },
+    {
+     "path": "pandaserver/api/v1/metaconfig_api.py",
+     "qualname": "<module>",
+     "sha256": "028d49e23d6bde9d0f65cef7a1fee256bb9e4b5c8a789f239a6d0d05f1656817"
+    },
+    {
+     "path": "pandaserver/api/v1/pilot_api.py",
+     "qualname": "<module>",
+     "sha256": "0e0b3dd0a8cfe5b6bfdad731078543e9a29db275ca7ebccfb564d4344f459fd4"
+    },
+    {
+     "path": "pandaserver/api/v1/statistics_api.py",
+     "qualname": "<module>",
+     "sha256": "3589e8382746fb29dd0b61c7c327d78e78cb4d657c12cc61764d51785ba4fa1a"
+    },
+    {
+     "path": "pandaserver/api/v1/system_api.py",
+     "qualname": "<module>",
+     "sha256": "233130f9218ef16fc543f4df5a4877b1947afe04f6610c75516a67c6086e4c56"
+    },
+    {
+     "path": "pandaserver/api/v1/task_api.py",
+     "qualname": "<module>",
+     "sha256": "39257ffe2ff113e131ee6c99057b0c9acad830f1d07dde42fbbce8b4efd0de15"
+    },
+    {
+     "path": "pandaserver/api/v1/workflow_api.py",
+     "qualname": "<module>",
+     "sha256": "135219820089244610ca153d1a4bd98e26b206f2e0913fd40cc02572ee244d0e"
+    },
+    {
+     "path": "pandaserver/pandamcp/mcp_main.py",
+     "qualname": "<module>",
+     "sha256": "e0871f06559655a83482eb7eedaf7da264732323b7344f610e3011b9cb69a81a"
+    }
+   ],
+   "scope_sha256": "eadc5d564b8fb85add29ad1e1601074f864f81843ce1efc89a3ec244483f5343",
+   "source": "C"
+  },
+  {
+   "classes": [
+    "pandacommon.pandalogger.LogWrapper:LogWrapper",
+    "pandacommon.pandalogger.PandaLogger:PandaLogger",
+    "pandaserver.srvcore.panda_request:PandaRequest",
+    "pandaserver.taskbuffer.TaskBuffer:TaskBuffer",
+    "pandaserver.taskbuffer.DataCarousel:DataCarouselInterface",
+    "pandaserver.api.v1.common:TimedMethod",
+    "pandaserver.taskbuffer.workflow_processor:WorkflowProcessor",
+    "pandaserver.brokerage.SiteMapper:SiteMapper",
+    "pandaserver.dataservice.adder_gen:AdderGen",
+    "pandaserver.taskbuffer.JediTaskSpec:JediTaskSpec",
+    "pandaserver.workflow.workflow_core:WorkflowInterface"
+   ],
+   "evidence": "MCP: the top-level classes of the *_api modules (computed by the generator); not deployed (mcp-dated, asked only if its count is not 0)",
+   "key": {
+    "form": "import",
+    "note": "importlib.import_module",
+    "nth": 0,
+    "path": "pandaserver/pandamcp/mcp_main.py",
+    "scope": "<module>"
+   },
+   "kind": "literal",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandaserver/api/v1/async_process_api.py",
+     "qualname": "<module>",
+     "sha256": "ff8891f60a152ec7818dfbc3165414c30060359bcd1f2a1c6160763b37b75a71"
+    },
+    {
+     "path": "pandaserver/api/v1/credential_management_api.py",
+     "qualname": "<module>",
+     "sha256": "cda8ac8c8c0e99cc23b9004be1684253f810c606f39a582b244f01ded3c14ce3"
+    },
+    {
+     "path": "pandaserver/api/v1/data_carousel_api.py",
+     "qualname": "<module>",
+     "sha256": "7719edeca1c8e867e7c3012297773da0a7e88e3521a62fcbbd42efdeae4e1779"
+    },
+    {
+     "path": "pandaserver/api/v1/event_api.py",
+     "qualname": "<module>",
+     "sha256": "f25731727d240cbdea9a38e916ad5c0322292435879995d95bcef16a192ae832"
+    },
+    {
+     "path": "pandaserver/api/v1/file_server_api.py",
+     "qualname": "<module>",
+     "sha256": "07c04a1aa62ba27c28f7da0d7f4a3226a20511fb8aa4104704fa4661bf2c98cc"
+    },
+    {
+     "path": "pandaserver/api/v1/harvester_api.py",
+     "qualname": "<module>",
+     "sha256": "6897718074b0ab6a99b3079a9be1eebfccf41971b8b92857029e9713d9478a3b"
+    },
+    {
+     "path": "pandaserver/api/v1/idds_api.py",
+     "qualname": "<module>",
+     "sha256": "63c82b0350214e6377c32b434b6071c438b30692e6e44c356c6ad82d26adeb7f"
+    },
+    {
+     "path": "pandaserver/api/v1/job_api.py",
+     "qualname": "<module>",
+     "sha256": "1a5d67dcbbce8e6ad0d8feedefb395ceb3f972dfd454c0c1b76a8bf2a1b97905"
+    },
+    {
+     "path": "pandaserver/api/v1/metaconfig_api.py",
+     "qualname": "<module>",
+     "sha256": "028d49e23d6bde9d0f65cef7a1fee256bb9e4b5c8a789f239a6d0d05f1656817"
+    },
+    {
+     "path": "pandaserver/api/v1/pilot_api.py",
+     "qualname": "<module>",
+     "sha256": "32eaf00651736937e7d4b3a5106a094adde2e72796f95b26deaa2ddfe6e4c0c6"
+    },
+    {
+     "path": "pandaserver/api/v1/statistics_api.py",
+     "qualname": "<module>",
+     "sha256": "3589e8382746fb29dd0b61c7c327d78e78cb4d657c12cc61764d51785ba4fa1a"
+    },
+    {
+     "path": "pandaserver/api/v1/system_api.py",
+     "qualname": "<module>",
+     "sha256": "233130f9218ef16fc543f4df5a4877b1947afe04f6610c75516a67c6086e4c56"
+    },
+    {
+     "path": "pandaserver/api/v1/task_api.py",
+     "qualname": "<module>",
+     "sha256": "7b47cb71e429b3f831f2fc6e48191e1a1ec1c87ad5384c4196e395b32bdd79d4"
+    },
+    {
+     "path": "pandaserver/api/v1/workflow_api.py",
+     "qualname": "<module>",
+     "sha256": "135219820089244610ca153d1a4bd98e26b206f2e0913fd40cc02572ee244d0e"
+    },
+    {
+     "path": "pandaserver/pandamcp/mcp_main.py",
+     "qualname": "<module>",
+     "sha256": "e0871f06559655a83482eb7eedaf7da264732323b7344f610e3011b9cb69a81a"
+    }
+   ],
+   "scope_sha256": "eadc5d564b8fb85add29ad1e1601074f864f81843ce1efc89a3ec244483f5343",
+   "source": "C"
+  },
+  {
+   "classes": [
+    "pandacommon.pandalogger.LogWrapper:LogWrapper",
+    "pandacommon.pandalogger.PandaLogger:PandaLogger",
+    "pandaserver.srvcore.panda_request:PandaRequest",
+    "pandaserver.taskbuffer.TaskBuffer:TaskBuffer",
+    "pandaserver.taskbuffer.DataCarousel:DataCarouselInterface",
+    "pandaserver.api.v1.common:TimedMethod",
+    "pandaserver.taskbuffer.workflow_processor:WorkflowProcessor",
+    "pandaserver.brokerage.SiteMapper:SiteMapper",
+    "pandaserver.dataservice.adder_gen:AdderGen",
+    "pandaserver.taskbuffer.JediTaskSpec:JediTaskSpec",
+    "pandaserver.workflow.workflow_core:WorkflowInterface"
+   ],
+   "evidence": "MCP: the top-level classes of the *_api modules (computed by the generator); not deployed (mcp-dated, asked only if its count is not 0)",
+   "key": {
+    "form": "import",
+    "note": "importlib.import_module",
+    "nth": 0,
+    "path": "pandaserver/pandamcp/mcp_main.py",
+    "scope": "<module>"
+   },
+   "kind": "literal",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandaserver/api/v1/async_process_api.py",
+     "qualname": "<module>",
+     "sha256": "ff8891f60a152ec7818dfbc3165414c30060359bcd1f2a1c6160763b37b75a71"
+    },
+    {
+     "path": "pandaserver/api/v1/credential_management_api.py",
+     "qualname": "<module>",
+     "sha256": "cda8ac8c8c0e99cc23b9004be1684253f810c606f39a582b244f01ded3c14ce3"
+    },
+    {
+     "path": "pandaserver/api/v1/data_carousel_api.py",
+     "qualname": "<module>",
+     "sha256": "7719edeca1c8e867e7c3012297773da0a7e88e3521a62fcbbd42efdeae4e1779"
+    },
+    {
+     "path": "pandaserver/api/v1/event_api.py",
+     "qualname": "<module>",
+     "sha256": "1a4014b81dcb0eb93fba705c45968b2af82a25380811d5eb8ce171ebd4de51ed"
+    },
+    {
+     "path": "pandaserver/api/v1/file_server_api.py",
+     "qualname": "<module>",
+     "sha256": "07c04a1aa62ba27c28f7da0d7f4a3226a20511fb8aa4104704fa4661bf2c98cc"
+    },
+    {
+     "path": "pandaserver/api/v1/harvester_api.py",
+     "qualname": "<module>",
+     "sha256": "6897718074b0ab6a99b3079a9be1eebfccf41971b8b92857029e9713d9478a3b"
+    },
+    {
+     "path": "pandaserver/api/v1/idds_api.py",
+     "qualname": "<module>",
+     "sha256": "63c82b0350214e6377c32b434b6071c438b30692e6e44c356c6ad82d26adeb7f"
+    },
+    {
+     "path": "pandaserver/api/v1/job_api.py",
+     "qualname": "<module>",
+     "sha256": "9dbbbd19ff4b8eb0bc8146915d5fbb0e8705d36022e8925db725096e7dd6ce97"
+    },
+    {
+     "path": "pandaserver/api/v1/metaconfig_api.py",
+     "qualname": "<module>",
+     "sha256": "028d49e23d6bde9d0f65cef7a1fee256bb9e4b5c8a789f239a6d0d05f1656817"
+    },
+    {
+     "path": "pandaserver/api/v1/pilot_api.py",
+     "qualname": "<module>",
+     "sha256": "0e0b3dd0a8cfe5b6bfdad731078543e9a29db275ca7ebccfb564d4344f459fd4"
+    },
+    {
+     "path": "pandaserver/api/v1/statistics_api.py",
+     "qualname": "<module>",
+     "sha256": "3589e8382746fb29dd0b61c7c327d78e78cb4d657c12cc61764d51785ba4fa1a"
+    },
+    {
+     "path": "pandaserver/api/v1/system_api.py",
+     "qualname": "<module>",
+     "sha256": "233130f9218ef16fc543f4df5a4877b1947afe04f6610c75516a67c6086e4c56"
+    },
+    {
+     "path": "pandaserver/api/v1/task_api.py",
+     "qualname": "<module>",
+     "sha256": "39257ffe2ff113e131ee6c99057b0c9acad830f1d07dde42fbbce8b4efd0de15"
+    },
+    {
+     "path": "pandaserver/api/v1/workflow_api.py",
+     "qualname": "<module>",
+     "sha256": "135219820089244610ca153d1a4bd98e26b206f2e0913fd40cc02572ee244d0e"
+    },
+    {
+     "path": "pandaserver/pandamcp/mcp_main.py",
+     "qualname": "<module>",
+     "sha256": "e0871f06559655a83482eb7eedaf7da264732323b7344f610e3011b9cb69a81a"
+    }
+   ],
+   "scope_sha256": "eadc5d564b8fb85add29ad1e1601074f864f81843ce1efc89a3ec244483f5343",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/pandamcp/mcp_utils.py",
+    "scope": "create_tool.<locals>.wrapped_func"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "75fd153bed119ad7de58b4cd23b5a525406cca23d136c5fdca6fb79aa9eb89b0",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group H: the request dispatch, functions only (R860)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/server/panda.py",
+    "scope": "application"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandaserver/server/panda.py",
+     "qualname": "validate_method",
+     "sha256": "e6d433172d221228d882bb2324457b333cf63fee8bc1281ce45feadd39e44910"
+    },
+    {
+     "path": "pandaserver/server/panda.py",
+     "qualname": "module_mapping",
+     "sha256": "6449e1e55be12c26a3691ffd3648c508de9c01e4d9d7de83861751752fce1505"
+    },
+    {
+     "path": "pandaserver/api/v1/common.py",
+     "qualname": "extract_allowed_methods",
+     "sha256": "b2e3fe9145d617eaf97820021fedbb4930a0ea8d75b4807db28272cc1933d378"
+    }
+   ],
+   "scope_sha256": "e8cbdec012edbf176b10d1b4c661ded9ff58ecb45771da26a61b54f5835d5774",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "the legacy dispatch's allowed names, functions only (R860)",
+   "key": {
+    "form": "registry",
+    "note": "namespace",
+    "nth": 0,
+    "path": "pandaserver/server/panda.py",
+    "scope": "application"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandaserver/server/panda.py",
+     "qualname": "validate_method",
+     "sha256": "e6d433172d221228d882bb2324457b333cf63fee8bc1281ce45feadd39e44910"
+    },
+    {
+     "path": "pandaserver/srvcore/allowed_methods.py",
+     "qualname": "allowed_methods",
+     "sha256": "e9b1b81f693f72c540f957780be5a54c07c584effa2bd8febb06ec1a97ba5ebb"
+    }
+   ],
+   "scope_sha256": "e8cbdec012edbf176b10d1b4c661ded9ff58ecb45771da26a61b54f5835d5774",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/ConBridge.py",
+    "scope": "ConBridge.__getattribute__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "a0842a4f99ac52d5d460dc155f93150e5fac8cfed1a645d186aafdf35d9a7ed5",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/ConBridge.py",
+    "scope": "ConBridge.__getattribute__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "a0842a4f99ac52d5d460dc155f93150e5fac8cfed1a645d186aafdf35d9a7ed5",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/ConBridge.py",
+    "scope": "ConBridge.__getattribute__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "a0842a4f99ac52d5d460dc155f93150e5fac8cfed1a645d186aafdf35d9a7ed5",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "the four channels 7.1 names (ConBridge's socketpair, TaskBufferInterface's Manager): the pickle / copy ground on data-origin (R1003 2)",
+   "key": {
+    "form": "unpickle",
+    "note": "pickle.loads",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/ConBridge.py",
+    "scope": "ConBridge.bridge_recv"
+   },
+   "kind": "pickle-ground",
+   "premise": "data-origin",
+   "reads": [],
+   "scope_sha256": "a52fdac1a358b2c9ef88138134bc3ebc6a50069aa991829956823650d30295c5",
+   "source": "T"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/ConBridge.py",
+    "scope": "ConBridge.bridge_run"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "6a55163f22c56dc2110336feec3c8b05b140fa01c9c4927d4e88280020a2f308",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group G: a dict-valued attribute beside the registry read at 353",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/DataCarousel.py",
+    "scope": "DataCarouselMainConfig.__post_init__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "d5ec9c08883b9ef1b7f1892076df443a094d57d677e3c6b93a8a67bb4b10a29c",
+   "source": "C"
+  },
+  {
+   "classes": [
+    "pandaserver.taskbuffer.DataCarousel:SourceTapeConfig",
+    "pandaserver.taskbuffer.DataCarousel:SourceRSEConfig"
+   ],
+   "evidence": "the literal in scope (348)",
+   "key": {
+    "form": "registry",
+    "note": "items",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/DataCarousel.py",
+    "scope": "DataCarouselMainConfig.__post_init__"
+   },
+   "kind": "literal",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "d5ec9c08883b9ef1b7f1892076df443a094d57d677e3c6b93a8a67bb4b10a29c",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/DatasetSpec.py",
+    "scope": "DatasetSpec.__getattribute__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "fc2b567b45e20d162f09e38d907b0cdfe6547d7b4b8a5e5107a3accf927af42f",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/DatasetSpec.py",
+    "scope": "DatasetSpec.__getstate__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "39ec7571e2f17d1a6c2067986144615e2b9a20d2e4f724c7bafb814d1d5b1ab6",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/DatasetSpec.py",
+    "scope": "DatasetSpec.values"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "6187ea747975eba230dcc475cfd8a80b0177df30e992e5f0e0aefae5ba4ee1c7",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/DatasetSpec.py",
+    "scope": "DatasetSpec.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "351a0c5b1a728000459c7274c77346a9a549940437f235cca6f67f8c1db372c6",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/FileSpec.py",
+    "scope": "FileSpec.__getattribute__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "fc2b567b45e20d162f09e38d907b0cdfe6547d7b4b8a5e5107a3accf927af42f",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/FileSpec.py",
+    "scope": "FileSpec.__getstate__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "8c4d9499867c21e2c29d2a3783b72128a9ead7875f5a9ee6bcfb8cbf7509c75a",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/FileSpec.py",
+    "scope": "FileSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "c2e93453b2c56dd5be7a59fc75eda21ed89a81b4a574d82ea9b1f0da91c571cd",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/FileSpec.py",
+    "scope": "FileSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "c2e93453b2c56dd5be7a59fc75eda21ed89a81b4a574d82ea9b1f0da91c571cd",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/FileSpec.py",
+    "scope": "FileSpec.to_dict"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "eb3f5dbf8409a8dc97199e9529cbb5322457149754af504e81bd039cc595a881",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/FileSpec.py",
+    "scope": "FileSpec.values"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "6187ea747975eba230dcc475cfd8a80b0177df30e992e5f0e0aefae5ba4ee1c7",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/FileSpec.py",
+    "scope": "FileSpec.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "a5bd9fded67919b65162cf33d9bc7bf4953f6cc6d848f7eba1cfa0b429a288f7",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/HarvesterMetricsSpec.py",
+    "scope": "HarvesterMetricsSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "6046555d8905bf1df3f8783498e28f863518fb1adc74cd1148055bb9a38a7906",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/HarvesterMetricsSpec.py",
+    "scope": "HarvesterMetricsSpec.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "0e796a042beb76e9e9274af34077cd7281fd786bf420b2295c9c80d94c1602f3",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "an attribute value formatted into a string (__str__)",
+   "key": {
+    "form": "registry",
+    "note": "namespace",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/InputChunk.py",
+    "scope": "InputChunk.__str__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "da1ab19f9b2d7550b6327717db6ef280f9568d32bebbf23026c8db33596198fb",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediCacheSpec.py",
+    "scope": "JediCacheSpec.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "01e50cb7ea406c3017d5dd9540e7ce55a35e0e74d8623d70c2ef0f54adbe1a22",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediDatasetSpec.py",
+    "scope": "JediDatasetSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "429ef3e3fcff8b55fd3ff8934bcf8539c080b6b479d41707ab9ededa2845b015",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/JediDatasetSpec.py",
+    "scope": "JediDatasetSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "429ef3e3fcff8b55fd3ff8934bcf8539c080b6b479d41707ab9ededa2845b015",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "an attribute value formatted into a string (__str__)",
+   "key": {
+    "form": "registry",
+    "note": "namespace",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediDatasetSpec.py",
+    "scope": "JediDatasetSpec.__str__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "43a29781394ea267c825fd2739ab301c23fc41d6515fc24d8abd3083b1650901",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "an attribute value formatted into a string (__str__)",
+   "key": {
+    "form": "registry",
+    "note": "namespace",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/JediDatasetSpec.py",
+    "scope": "JediDatasetSpec.__str__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "43a29781394ea267c825fd2739ab301c23fc41d6515fc24d8abd3083b1650901",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediDatasetSpec.py",
+    "scope": "JediDatasetSpec.forceUpdate"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "dd2733525f6c4916f7b7324c233545951cd7defcf0678270f0a367155dd77984",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediDatasetSpec.py",
+    "scope": "JediDatasetSpec.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "268860d847ee25f4bd671bead51721a49dc2fa0ec1de3ea6f5ab8496c77757d5",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediFileSpec.py",
+    "scope": "JediFileSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "c2e93453b2c56dd5be7a59fc75eda21ed89a81b4a574d82ea9b1f0da91c571cd",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/JediFileSpec.py",
+    "scope": "JediFileSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "c2e93453b2c56dd5be7a59fc75eda21ed89a81b4a574d82ea9b1f0da91c571cd",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediFileSpec.py",
+    "scope": "JediFileSpec.convertFromJobFileSpec"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "994eb3c912cfc937243e511a9893358714cfcbc4682eccc30fbb0c19babf0f0a",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediFileSpec.py",
+    "scope": "JediFileSpec.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "268860d847ee25f4bd671bead51721a49dc2fa0ec1de3ea6f5ab8496c77757d5",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediTaskSpec.py",
+    "scope": "JediTaskSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "4ef8f6eeb99bd522fc7d3865b5b8f328687061695c069e2b1551a13571dda18e",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/JediTaskSpec.py",
+    "scope": "JediTaskSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "4ef8f6eeb99bd522fc7d3865b5b8f328687061695c069e2b1551a13571dda18e",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediTaskSpec.py",
+    "scope": "JediTaskSpec.checkAttrLength"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "177f9c83d43f190e1ff440c60f5dc8cad96d95a85d53c5a08a23604bd4c2510b",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediTaskSpec.py",
+    "scope": "JediTaskSpec.copyAttributes"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "5452fb4021a77b2577b6dd84d2f8c081d292649d7af13064e0cc5753b6ebf858",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediTaskSpec.py",
+    "scope": "JediTaskSpec.forceUpdate"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "38adf0a2c97dc5162b2bad6ed45b09d1f2b64cb73e6bfc3a1774abca0d75e581",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediTaskSpec.py",
+    "scope": "JediTaskSpec.take_over_changes"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f428b826332e88bb40f2cb7c12c8e205b9c6f792740a23445cd539e4f42d4fa2",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JediTaskSpec.py",
+    "scope": "JediTaskSpec.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "7243c1bf06ed9a0237dee9daf7d21e7ed2d7a46660401b0bb61de8a17d8ec2a6",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JobSpec.py",
+    "scope": "JobSpec.__getattribute__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "fc2b567b45e20d162f09e38d907b0cdfe6547d7b4b8a5e5107a3accf927af42f",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JobSpec.py",
+    "scope": "JobSpec.__getstate__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "98f7deaf683650c18e01c20271ed605523fb852ec795e1a30a110559c9fa3104",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JobSpec.py",
+    "scope": "JobSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "5457d6b5235bb5f3333757004b225afd4b8853af6210c9cbf084d6e6157e4fd2",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/JobSpec.py",
+    "scope": "JobSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "5457d6b5235bb5f3333757004b225afd4b8853af6210c9cbf084d6e6157e4fd2",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JobSpec.py",
+    "scope": "JobSpec.to_dict"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "c8b101e042188b120c019359534496e684159fc5ba372841b540f60799073702",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JobSpec.py",
+    "scope": "JobSpec.to_dict_advanced"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f9a9c5cdc84433a6ab36ccfde5b350b416bfdc96f9e0d07f29b4933c2b5da69a",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/JobSpec.py",
+    "scope": "JobSpec.to_dict_advanced"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f9a9c5cdc84433a6ab36ccfde5b350b416bfdc96f9e0d07f29b4933c2b5da69a",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JobSpec.py",
+    "scope": "JobSpec.values"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "6187ea747975eba230dcc475cfd8a80b0177df30e992e5f0e0aefae5ba4ee1c7",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/JobSpec.py",
+    "scope": "JobSpec.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "23f2eeb2327f134a769b381c77addef19c26296b3d793b52b8326e7a7b053be5",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/SQLDumper.py",
+    "scope": "SQLDumper.__getattribute__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "9e017c4a97049754b16797778547695b064f36604975a4643804d7258e2c08cc",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/SQLDumper.py",
+    "scope": "SQLDumper.__getattribute__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "9e017c4a97049754b16797778547695b064f36604975a4643804d7258e2c08cc",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/SiteSpec.py",
+    "scope": "SiteSpec.__str__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "7ffa3ba0291eeb37a1a201a8d633a9045bce63592223e52660c7cda3c26a346a",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/TaskBuffer.py",
+    "scope": "TaskBuffer.__getattr__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "3862aaab228b20e99c40acb8cddc3755b7b882abfa1690a2a591444ff2d1626c",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/TaskBuffer.py",
+    "scope": "TaskBuffer.__getattr__.<locals>.forward"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f391e5e7e128453c8830220a50edf99f0b4f9e72db8d03544fea29495ce0f889",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/TaskBufferInterface.py",
+    "scope": "TaskBufferInterface.thread_run"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "ac9d05d598010bc048034b6e36ed58b81f7c370ac77468cb76bdfb28c0685e3e",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "the four channels 7.1 names (ConBridge's socketpair, TaskBufferInterface's Manager): the pickle / copy ground on data-origin (R1003 2)",
+   "key": {
+    "form": "unpickle",
+    "note": "pickle.loads",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/TaskBufferInterface.py",
+    "scope": "TaskBufferInterface.thread_run"
+   },
+   "kind": "pickle-ground",
+   "premise": "data-origin",
+   "reads": [],
+   "scope_sha256": "ac9d05d598010bc048034b6e36ed58b81f7c370ac77468cb76bdfb28c0685e3e",
+   "source": "T"
+  },
+  {
+   "classes": [],
+   "evidence": "the four channels 7.1 names (ConBridge's socketpair, TaskBufferInterface's Manager): the pickle / copy ground on data-origin (R1003 2)",
+   "key": {
+    "form": "unpickle",
+    "note": "pickle.loads",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/TaskBufferInterface.py",
+    "scope": "TaskBufferInterface.thread_run"
+   },
+   "kind": "pickle-ground",
+   "premise": "data-origin",
+   "reads": [],
+   "scope_sha256": "ac9d05d598010bc048034b6e36ed58b81f7c370ac77468cb76bdfb28c0685e3e",
+   "source": "T"
+  },
+  {
+   "classes": [],
+   "evidence": "the four channels 7.1 names (ConBridge's socketpair, TaskBufferInterface's Manager): the pickle / copy ground on data-origin (R1003 2)",
+   "key": {
+    "form": "unpickle",
+    "note": "pickle.loads",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/TaskBufferInterface.py",
+    "scope": "TaskBufferMethod.__call__"
+   },
+   "kind": "pickle-ground",
+   "premise": "data-origin",
+   "reads": [],
+   "scope_sha256": "66eb0955dab7e3cc3aa6cccfcf972bcddc91994274b30227bb9c2884d2226760",
+   "source": "T"
+  },
+  {
+   "classes": [
+    "pandaserver.taskbuffer.WorkQueue:WorkQueue",
+    "pandaserver.taskbuffer.WorkQueue:Share"
+   ],
+   "evidence": "premise eval; WorkQueue's globals() hold WorkQueue and Share",
+   "key": {
+    "form": "eval",
+    "note": "eval",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/WorkQueue.py",
+    "scope": "WorkQueue.evaluate"
+   },
+   "kind": "premise",
+   "premise": "eval",
+   "reads": [
+    {
+     "path": "pandaserver/taskbuffer/WorkQueue.py",
+     "qualname": "<module>",
+     "sha256": "d84c8850c4ce8c25e109e233a2dd2d0c3015299dd3dc0fa7ec3bdc69b8b9d522"
+    }
+   ],
+   "scope_sha256": "361b1f87c439c460ae9dc08824ba3aab9b4d3659f28648a7decb425fcca94715",
+   "source": "T"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: gshare._attributes columns, packed",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/WorkQueue.py",
+    "scope": "WorkQueue.pack_gs"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "defebcf0a66e4e4ec6024d4ad58fdd40826dd93d3fa82674034a4bdde8f97e4f",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: gshare._attributes columns, packed",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/WorkQueue.py",
+    "scope": "WorkQueue.pack_gs"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "defebcf0a66e4e4ec6024d4ad58fdd40826dd93d3fa82674034a4bdde8f97e4f",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/WorkerSpec.py",
+    "scope": "WorkerSpec.__getstate__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "4b1fcb3f02d105c42554bd71c34a6e9262fe715c7639fbcbfffd5fbec38bb4b8",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/WorkerSpec.py",
+    "scope": "WorkerSpec.__setattr__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "01a712bf3161292f5098403141c8926f46b3ed3c90408083dc774b8dfd7077dc",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group A: a spec class's attribute machinery; the value is stored, compared, formatted, put in a var map, or returned to the access site that names it",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/WorkerSpec.py",
+    "scope": "WorkerSpec.valuesMap"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "0e796a042beb76e9e9274af34077cd7281fd786bf420b2295c9c80d94c1602f3",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/WrappedPostgresConn.py",
+    "scope": "WrappedPostgresConn.__getattribute__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f08f453d34c2135d451cc84986b58ffe0536c667ac4795860cd03e3b9eecd32c",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/WrappedPostgresConn.py",
+    "scope": "WrappedPostgresConn.__getattribute__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f08f453d34c2135d451cc84986b58ffe0536c667ac4795860cd03e3b9eecd32c",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group D: names from a literal list in scope (file columns, a condition's operands)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py",
+    "scope": "JobComplexModule.propagateResultToJEDI"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "d6204dd9640c84bf21228dcfec5402fae3e3d5e18c713dd9adf788a8995dcdb2",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group D: names from a literal list in scope (file columns, a condition's operands)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py",
+    "scope": "JobComplexModule.updateJob"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "0b894ebf1ee7a20478de39adead8e1c7e3d531dcbcb133e068eef0af1ee06adc",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group F: a JobSpec column by its stem",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/retryModule.py",
+    "scope": "get_job_error_details"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "b60ed90d968f4ef7b3cf363587b6099d19e69957434ecb43614504f88df2667a",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group F: a JobSpec column by its stem",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/retryModule.py",
+    "scope": "get_job_error_details"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "b60ed90d968f4ef7b3cf363587b6099d19e69957434ecb43614504f88df2667a",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "yaml.load of a YAML(typ='safe', pure=True) made in scope: dicts, lists, scalars",
+   "key": {
+    "form": "unpickle",
+    "note": "yaml.load",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/workflow_processor.py",
+    "scope": "core_exec"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "d466cc3b5742a55ee19852ba60315133fbc5e6d5a59bca74cf66aec6cf6de3b1",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 0,
+    "path": "pandaserver/taskbuffer/wrapped_oracle_conn.py",
+    "scope": "WrappedOracleConn.__getattribute__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f08f453d34c2135d451cc84986b58ffe0536c667ac4795860cd03e3b9eecd32c",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "__getattribute__",
+    "nth": 1,
+    "path": "pandaserver/taskbuffer/wrapped_oracle_conn.py",
+    "scope": "WrappedOracleConn.__getattribute__"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "f08f453d34c2135d451cc84986b58ffe0536c667ac4795860cd03e3b9eecd32c",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group E: an outside module's attribute (idds.common.constants), returned to json's object_hook",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/userinterface/UserIF.py",
+    "scope": "decode_idds_enum"
+   },
+   "kind": "none-constructed",
+   "premise": "outside-holds",
+   "reads": [],
+   "scope_sha256": "f691b3363f88e09f2b8348f7bc88e5628e4479c2695fe4ae345c3d7527c972b8",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/userinterface/UserIF.py",
+    "scope": "execute_idds_workflow_command"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "a0d0d419fe01bc21395a64d57584d1b6425f214da4ad05052df5a627fdc166f8",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group C: a method by name on a receiver; bound by the store rule",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/userinterface/UserIF.py",
+    "scope": "relay_idds_command"
+   },
+   "kind": "rule:group-c",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "cf009b6540849746d482443857902676904eec3906f326b541773ef6ae61e307",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group D: names from a literal list in scope (file columns, a condition's operands)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/workflow/pcwl_utils.py",
+    "scope": "convert_params_in_condition_to_parent_ids"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "867720eb499e1ce7090446b96892f7ffdc7d27d7fe8bf07798782101a7a7bf4d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group D: names from a literal list in scope (file columns, a condition's operands)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/workflow/pcwl_utils.py",
+    "scope": "suppress_inputs_based_on_condition"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "cbca0f7c0e767792ed1440a8451b8e8ac54e8b1db91d2ba24792660fd8977e6b",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "dictConfig of the class body's literal, which names only logging.StreamHandler",
+   "key": {
+    "form": "import",
+    "note": "logging.config.dictConfig",
+    "nth": 0,
+    "path": "pandaserver/workflow/snakeparser/log.py",
+    "scope": "Logger.__init__"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandaserver/workflow/snakeparser/log.py",
+     "qualname": "Logger",
+     "sha256": "383b78e4192ab925c84083e747186a6105d7cb7a8ac1017ca38e5b613cebe079"
+    }
+   ],
+   "scope_sha256": "42c3057c4cb82f0a824cdceeb61a95fa9f64ef86df51d4df97ac51688fa0420d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group D: names from a literal list in scope (file columns, a condition's operands)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/workflow/snakeparser/parser.py",
+    "scope": "Parser._suppress_inputs"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "a7300f4cbd47d9bbf49c12e3e3e83739561ac18c281859a023fbddcd84209f2e",
+   "source": "C"
+  },
+  {
+   "classes": [
+    "pandaserver.workflow.step_handler_plugins.panda_task_step_handler:PandaTaskStepHandler",
+    "pandaserver.workflow.data_handler_plugins.ddm_collection_data_handler:DDMCollectionDataHandler",
+    "pandaserver.workflow.data_handler_plugins.panda_task_data_handler:PandaTaskDataHandler"
+   ],
+   "evidence": "PLUGIN_RAW_MAP's module and class names",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/workflow/workflow_core.py",
+    "scope": "_get_flavor_plugin_class_map"
+   },
+   "kind": "literal",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandaserver/workflow/workflow_core.py",
+     "qualname": "PLUGIN_RAW_MAP",
+     "sha256": "231dc1a7dd43d8db8211c0c12f8dd77745459067f3cf8ab91ed23bdd2f84b6df"
+    }
+   ],
+   "scope_sha256": "0897456e940cf18942cc1edb7a7975880cd982df0bf34b0ada23ea4e4e7fc48d",
+   "source": "C"
+  },
+  {
+   "classes": [
+    "pandaserver.workflow.step_handler_plugins.panda_task_step_handler:PandaTaskStepHandler",
+    "pandaserver.workflow.data_handler_plugins.ddm_collection_data_handler:DDMCollectionDataHandler",
+    "pandaserver.workflow.data_handler_plugins.panda_task_data_handler:PandaTaskDataHandler"
+   ],
+   "evidence": "PLUGIN_RAW_MAP's module and class names",
+   "key": {
+    "form": "import",
+    "note": "importlib.import_module",
+    "nth": 0,
+    "path": "pandaserver/workflow/workflow_core.py",
+    "scope": "_get_flavor_plugin_class_map"
+   },
+   "kind": "literal",
+   "premise": null,
+   "reads": [
+    {
+     "path": "pandaserver/workflow/workflow_core.py",
+     "qualname": "PLUGIN_RAW_MAP",
+     "sha256": "231dc1a7dd43d8db8211c0c12f8dd77745459067f3cf8ab91ed23bdd2f84b6df"
+    }
+   ],
+   "scope_sha256": "0897456e940cf18942cc1edb7a7975880cd982df0bf34b0ada23ea4e4e7fc48d",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "yaml.load of a YAML(typ='safe', pure=True) made in scope: dicts, lists, scalars",
+   "key": {
+    "form": "unpickle",
+    "note": "yaml.load",
+    "nth": 0,
+    "path": "pandaserver/workflow/workflow_parser.py",
+    "scope": "parse_raw_request"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "fba4e122480ba8db489771fb3745d786bfe5f8fc24efe75f1d06541eb50816ff",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "tarfile's TarInfo list",
+   "key": {
+    "form": "scan",
+    "note": "getmembers",
+    "nth": 0,
+    "path": "pandaserver/workflow/workflow_parser.py",
+    "scope": "parse_raw_request.<locals>._safe_extract_tar_gz"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "1ed906ac633eb9e87360b83e9e05fbcf97967bd0aee3218b8c8624ccbac9b992",
+   "source": "C"
+  },
+  {
+   "classes": [],
+   "evidence": "W2 group D: names from a literal list in scope (file columns, a condition's operands)",
+   "key": {
+    "form": "getattr",
+    "note": "getattr",
+    "nth": 0,
+    "path": "pandaserver/workflow/workflow_utils.py",
+    "scope": "convert_params_in_condition_to_parent_ids"
+   },
+   "kind": "none-constructed",
+   "premise": null,
+   "reads": [],
+   "scope_sha256": "881718802b952530ebfb78d9a5af9bfb95b64fd8770b9685339a9231f48d536b",
+   "source": "C"
+  }
+ ]
+}

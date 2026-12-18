@@ -730,6 +730,19 @@ deploy_facts_option = click.option(
         "(panda.deployfacts).  Without it every deployment premise is unknown."
     ),
 )
+#: The premise work's inputs (M2a, design d2 section 5), shared the same way.
+premise_facts_option = click.option(
+    "--premise-facts",
+    default=None,
+    metavar="FILE",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="The premise facts (format 1) the dynamic-lookup census's bounds rest on (core.bounds; design d2).",
+)
+lift_premises_option = click.option(
+    "--lift-premises",
+    is_flag=True,
+    help="Lift the dynamic-lookup stop by the census's bounds (off by default: the stop stays as it is).",
+)
 schema_commit_option = click.option(
     "--schema-commit",
     default=None,
@@ -775,6 +788,8 @@ common_clone_option = click.option(
 @deploy_facts_option
 @schema_commit_option
 @common_clone_option
+@premise_facts_option
+@lift_premises_option
 @click.option(
     "--dump",
     "dump_to",
@@ -803,6 +818,8 @@ def main(
     deploy_facts: Optional[Path],
     schema_commit: Optional[str],
     common_clone: Optional[Path],
+    premise_facts: Optional[Path],
+    lift_premises: bool,
     dump_to: Optional[Path],
     strict: bool,
     top: int,
@@ -820,7 +837,8 @@ def main(
 
     try:
         plugin.prepare(source_root, schema_root, instance_record, deploy_facts=deploy_facts,
-                       schema_commit=schema_commit, common_clone=common_clone)  # fmt: skip
+                       schema_commit=schema_commit, common_clone=common_clone, premise_facts=premise_facts,
+                       lift_premises=lift_premises)  # fmt: skip
     except (FileNotFoundError, ValueError) as exc:  # ValueError: a deployment input refused (deployfacts)
         raise click.ClickException(str(exc)) from exc
 

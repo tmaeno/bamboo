@@ -621,10 +621,111 @@ def test_a_picklers_reducer_hook_gives_every_init_the_pickle_stop(tmp_path):
         "override": "\n\nimport pickle\n\n\nclass Writer(pickle.Pickler):\n"
                     "    def reducer_override(self, obj):\n        return (Plain, (1,))\n",
         "setattr": "\n\n\nclass Own:\n    pass\n\n\nsetattr(Own, '__reduce__', lambda self: (Plain, (1,)))\n",
+        "builtins": "\n\nimport builtins\n\n\nclass Own:\n    pass\n\n\n"
+                    "builtins.setattr(Own, '__reduce__', lambda self: (Plain, (1,)))\n",
     }
     for name, tail in hooked.items():
         every = _sites_of(tmp_path / name, _PICKLE_SOURCE + tail)
         assert view.INIT_PICKLE in every.callers_of(_key("Plain.__init__")).stops, name
+
+
+_SUBCLASS_SOURCE = """\
+class Base:
+    def __init__(self, v):
+        self.v = v
+
+
+class Sub(Base):
+    pass
+
+
+class Own(Base):
+    def __init__(self, v):
+        Base.__init__(self, v)
+
+
+class Other:
+    def __init__(self):
+        self.v = 0
+
+
+def make(Sub):
+    return Sub(1)
+
+
+def plain():
+    return Base(2)
+"""
+
+
+def test_an_unplaced_call_by_a_subclass_name_stops_the_inherited_init(tmp_path):
+    """Design d2 problem 1 / section 6: ``Sub(1)`` placed nowhere (in the pins: workflow_core's MsgProcAgent, a class
+    from a constant import; here its outcome is set so) runs ``Base.__init__``, which Sub inherits, so Base.__init__'s
+    list stops on it by Sub's name, and Own's (which defines its own) does not.  A call spelled ``__init__`` placed
+    nowhere stops the ``__init__`` its receiver names, and every one where its receiver is no name (Q332 2)."""
+    import dataclasses
+
+    sites = _sites_of(tmp_path, _SUBCLASS_SOURCE)
+    assert sites._construction_names(_key("Base.__init__")) == ["Base", "Sub"]
+    assert sites._construction_names(_key("Own.__init__")) == ["Own"]
+
+    def callee(site) -> str:
+        held = site.callee or {}
+        return held.get("id") or held.get("attr") or ""
+
+    def unplace(name: str) -> None:
+        one = next(site for site in sites.found if callee(site) == name)
+        nowhere = dataclasses.replace(one.outcomes[0], targets=(), placing="name-not-function", open=None)
+        sites.found[sites.found.index(one)] = dataclasses.replace(one, outcomes=(nowhere,))
+        sites._by_name = None
+
+    assert not any(stop.startswith("missed:") for stop in sites.callers_of(_key("Base.__init__")).stops)
+    unplace("Sub")
+    assert "missed:Sub" in sites.callers_of(_key("Base.__init__")).stops
+    assert not any(stop.startswith("missed:") for stop in sites.callers_of(_key("Own.__init__")).stops)
+    sites.found[:] = [one for one in sites.found if callee(one) != "Sub"]
+    unplace("__init__")  # Own's ``Base.__init__(self, v)``
+    assert "missed:__init__" in sites.callers_of(_key("Base.__init__")).stops
+    assert not any(stop.startswith("missed:") for stop in sites.callers_of(_key("Other.__init__")).stops)
+    spelled = next(one for one in sites.found if callee(one) == "__init__")
+    unread = dict(spelled.callee or {}, value={"node": "Call"})  # as ``super().__init__(v)``
+    sites.found[sites.found.index(spelled)] = dataclasses.replace(spelled, callee=unread)
+    sites._by_name = None
+    assert "missed:__init__" in sites.callers_of(_key("Other.__init__")).stops
+
+
+_LIFT_SOURCE = """\
+class A:
+    def __init__(self, v):
+        self.v = v
+
+
+class B:
+    def __init__(self, v):
+        self.v = v
+
+
+def make():
+    return A(1), B(2)
+"""
+
+
+def test_the_lift_puts_the_stop_back_only_where_a_bound_class_resolves_and_names_its_premises(tmp_path):
+    """Design d1 section 3 / d2 section 6: with no lift the stop is today's on every ``__init__``; with a site unbound
+    the lift's whole stop stays on every one; with every site bound, only the ``__init__`` a bound class resolves to
+    keeps a stop (naming the site and the premise), every other list is complete, and its premises are named."""
+    sites = _sites_of(tmp_path, _LIFT_SOURCE)
+    a, b = _key("A.__init__"), _key("B.__init__")
+    today = sites.callers_of(b)
+    assert not today.complete and today.stops[0].startswith(view.INIT_DYNAMIC) and today.premises == ()
+    sites.lift = view.Lift(f"{view.INIT_DYNAMIC}: unbound pkg/m.py:9 (no row)", {}, ("loader-jedi",))
+    assert sites.callers_of(b).stops == (f"{view.INIT_DYNAMIC}: unbound pkg/m.py:9 (no row)",)
+    assert sites.callers_of(b).premises == ()
+    put_back = f"{view.INIT_DYNAMIC}: pkg/m.py:9 (premise loader-jedi)"
+    sites.lift = view.Lift("", {a: (put_back,)}, ("loader-jedi", "eval"))
+    lifted_a, lifted_b = sites.callers_of(a), sites.callers_of(b)
+    assert (lifted_a.complete, lifted_a.stops, lifted_a.premises) == (False, (put_back,), ())
+    assert (lifted_b.complete, lifted_b.stops, lifted_b.premises) == (True, (), ("loader-jedi", "eval"))
 
 
 _ROUTES_SOURCE = """\

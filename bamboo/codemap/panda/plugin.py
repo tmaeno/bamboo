@@ -99,6 +99,7 @@ from bamboo.codemap.panda import (
     jobfiles,
     keptrecorders,
     keptsorts,
+    lift,
     loggerbuild,
     messages,
     mustprints,
@@ -357,11 +358,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         deploy_facts: Optional[Path] = None,
         schema_commit: Optional[str] = None,
         common_clone: Optional[Path] = None,
+        premise_facts: Optional[Path] = None,
+        lift_premises: bool = False,
     ) -> str:
         """Resolve the source snapshot, parse it, and return the version stamp.  The deployment inputs (M1 step 4b):
         the harness's log-file table (deployfacts.read_table), panda-database's commit as given (checked against the
         schema root's name), and a panda-common clone matched against the pin's files -- read here, refused here."""
         self._deploy_stamp = deployfacts.read_table(Path(deploy_facts)) if deploy_facts is not None else None
+        # the premise work's switch (design d2 section 5): off, the dynamic-lookup stop stays today's (R985)
+        self._premise_facts = Path(premise_facts) if premise_facts is not None else None
+        self._lift_premises = lift_premises
         self._database_stamp = deployfacts.database_stamp(schema_commit, schema_root)
         self._common_clone = common_clone
         if schema_root is not None:
@@ -451,7 +457,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             derived_from=self._version,
             instance_record="" if self._recorded is None else self._record_stamp,
             types_from=types_mypy.STAMP if self._calls is not None else "",
-            keys_schema=KEYS_SCHEMA,
+            keys_schema=lift.PROBE_KEYS_SCHEMA if getattr(self, "_lift_premises", False) else KEYS_SCHEMA,
             distributions=deployfacts.stamp_distributions(
                 corpora.distribution_stamp(corpora.panda_roots(self._roots)), self._database_stamp,
                 deployfacts.common_range(Path(self._common_clone), Path(self._source_root))
@@ -742,6 +748,12 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             sites_view = view.of(fragment).sites
             sites_view.unnamed = {key: tuple(stops) for key, stops in merged.items()}
             sites_view.relays, sites_view.relayed_sites = relays.rules, relays.sites
+            if getattr(self, "_lift_premises", False):
+                # the dynamic-lookup stop's lift, switched on (design d2 sections 5-7): set before any callers_of reader
+                lifted, lift_report = lift.build_lift(index, past_trees, self._calls.typed, sites_view,
+                                                      getattr(self, "_premise_facts", None))  # fmt: skip
+                sites_view.lift = lifted
+                lift.log_report(lift_report)
             logger.info("PandaCodeMapPlugin: relays %s; calls by name: %d site(s), %d unresolved, %d on a module, "
                         "%d on an outside object, %d exempt, %d forwarding, %d method(s) stopped",
                         ", ".join(f"{k} {v}" for k, v in relays.counts.items()), len(by_name.sites),

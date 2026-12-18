@@ -18,7 +18,9 @@ The eight forms:
   same expression text in the same module;
 - ``import``: ``__import__`` / ``importlib.import_module`` on a non-constant; importlib.util / importlib.machinery /
   runpy loaders, ``load_module`` / ``load_source`` / ``exec_module``, anything of ``imp``; ``entry_points`` /
-  ``iter_entry_points``; ``pkgutil.iter_modules`` / ``walk_packages``;
+  ``iter_entry_points``; ``pkgutil.iter_modules`` / ``walk_packages``; and outside callees that import by a dotted
+  name in what they are handed -- ``logging.config.dictConfig`` / ``fileConfig`` / ``listen``, ``pydoc.locate``,
+  ``pkgutil.resolve_name`` -- whatever the argument (R998);
 - ``eval``: ``exec`` / ``eval`` / ``compile`` (bare, or ``builtins.``) on a non-constant first argument;
 - ``unpickle``: pickle / cPickle / _pickle / dill ``load`` / ``loads`` / ``Unpickler``, yaml ``load`` /
   ``unsafe_load`` / ``full_load``, jsonpickle ``decode``, ``shelve.open``;
@@ -31,6 +33,10 @@ The eight forms:
   ``globals()`` / ``locals()`` / ``sys.modules``, ``__subclasses__()``;
 - ``stdlib-copy``: ``dataclasses.replace``, ``x._replace`` / ``x._make``, ``copy.copy`` / ``copy.deepcopy`` /
   ``copy.replace``.
+
+A form's callee taken as a value rather than called (``dc = copy.deepcopy``, ``loads = pickle.loads`` re-exported by
+assignment, ``functools.partial(getattr, obj)``, ``map(copy.deepcopy, xs)``) is a site of its form too, noted
+``referenced`` (R995): it may be called later under any name.
 
 The census reads the corpus's modules and the files it walks past (core.declared.walked_past, test modules left out
 as the build leaves them).  A file it cannot parse is named in ``unread``: a site there is not seen, so a reader that
@@ -75,6 +81,13 @@ _UNPICKLES = frozenset(f"{module}.{name}" for module in ("pickle", "cPickle", "_
                        for name in ("load", "loads", "Unpickler")) | frozenset(
     {"yaml.load", "yaml.unsafe_load", "yaml.full_load", "jsonpickle.decode", "shelve.open"})  # fmt: skip
 _STDLIB_COPIES = frozenset({"dataclasses.replace", "copy.copy", "copy.deepcopy", "copy.replace"})
+#: Outside callees that import by a dotted name found in what the corpus hands them (R998, d2 problem 3): a site
+#: whatever the argument, since a config object, not a string, carries the name.
+_NAME_IMPORTERS = frozenset({"logging.config.dictConfig", "logging.config.fileConfig", "logging.config.listen",
+                             "pydoc.locate", "pkgutil.resolve_name"})  # fmt: skip
+#: Callees whose bare name is a builtin of a form: referenced without a call, they are a site too (R995).
+_BUILTIN_FORMS = {"getattr": GETATTR, "__import__": IMPORT, "eval": EVAL, "exec": EVAL, "compile": EVAL,
+                  "type": CLASS_CALL}  # fmt: skip
 _NAMESPACE_CALLS = ("globals()", "locals()")
 
 
@@ -232,7 +245,8 @@ def _class_of(node: ast.AST, scope: _Scope) -> bool:
 
 #: Callees whose arguments are only formatted or tested, so a class of an object handed to them is not called there.
 _FORMATTERS = frozenset({"str", "repr", "format", "print", "isinstance", "issubclass", "builtins.str", "builtins.repr",
-                         "builtins.format", "builtins.print", "builtins.isinstance", "builtins.issubclass"})  # fmt: skip
+                         "builtins.format", "builtins.print", "builtins.isinstance",
+                         "builtins.issubclass"})  # fmt: skip
 _LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exception", "critical", "log", "format"})
 
 
@@ -286,6 +300,8 @@ def _call_form(call: ast.Call, holders: set[str], scope: _Scope) -> Optional[tup
         return GETATTR, name
     if dotted in _IMPORTERS and args and not _text(args[0]):
         return IMPORT, dotted
+    if dotted in _NAME_IMPORTERS:
+        return IMPORT, dotted
     if dotted.startswith(_LOADER_HEADS) or name in _LOADER_NAMES:
         return IMPORT, dotted or name
     if dotted in _EVALS and args and not _text(args[0]):
@@ -308,6 +324,63 @@ def _call_form(call: ast.Call, holders: set[str], scope: _Scope) -> Optional[tup
     return None
 
 
+def _referenced_form(node: ast.AST, parents: Mapping[int, ast.AST], scope: _Scope) -> Optional[tuple[str, str]]:
+    """The form of a form's callee taken as a value rather than called (R995): ``dc = copy.deepcopy``, ``loads =
+    pickle.loads`` re-exported by assignment, ``functools.partial(getattr, obj)``, ``map(copy.deepcopy, xs)`` -- it
+    may be called later under any name.  A name or attribute (the outermost of a chain) resolving to a form's callee,
+    and not a call's callee, an annotation's part, a class's base, a comparison's operand or an isinstance / issubclass
+    argument."""
+    up = parents.get(id(node))
+    if isinstance(up, ast.Attribute) or (isinstance(up, ast.Call) and up.func is node):
+        return None
+    if isinstance(up, (ast.Compare, ast.ClassDef)) or _in_annotation(node, parents):
+        return None  # a base or a metaclass keyword (``class M(type)``) is no value handed on
+    if isinstance(up, ast.Call) and _dotted(up.func, scope) in ("isinstance", "issubclass", "builtins.isinstance",
+                                                                 "builtins.issubclass"):  # fmt: skip
+        return None
+    dotted = _dotted(node, scope)
+    if dotted is None:
+        return None
+    bare = dotted[len("builtins."):] if dotted.startswith("builtins.") else dotted
+    if bare in _BUILTIN_FORMS and (isinstance(node, ast.Attribute) or not _locally_bound(node, parents)):
+        return _BUILTIN_FORMS[bare], "referenced"
+    for names, form in ((_GETATTRS, GETATTR), (_IMPORTERS | _NAME_IMPORTERS, IMPORT), (_EVALS, EVAL),
+                        (_UNPICKLES, UNPICKLE), (_STDLIB_COPIES, STDLIB_COPY)):  # fmt: skip
+        if dotted in names:
+            return form, "referenced"
+    if "." in dotted and dotted.startswith(_LOADER_HEADS):
+        return IMPORT, "referenced"
+    return None
+
+
+def _in_annotation(node: ast.AST, parents: Mapping[int, ast.AST]) -> bool:
+    child, up = node, parents.get(id(node))
+    while up is not None:
+        if isinstance(up, ast.AnnAssign) and up.annotation is child or isinstance(up, ast.arg) and \
+                up.annotation is child or isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
+                up.returns is child:  # fmt: skip
+            return True
+        if isinstance(up, ast.stmt):
+            return False
+        child, up = up, parents.get(id(up))
+    return False
+
+
+def _locally_bound(node: ast.AST, parents: Mapping[int, ast.AST]) -> bool:
+    """Whether a bare name is a store's or a parameter's in its enclosing def, so not the builtin (``type`` as a
+    parameter name)."""
+    if not isinstance(node, ast.Name):
+        return False
+    up = parents.get(id(node))
+    while up is not None and not isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        up = parents.get(id(up))
+    if up is None:
+        return False
+    params = {a.arg for a in ast.walk(up.args) if isinstance(a, ast.arg)}
+    stores = {n.id for n in ast.walk(up) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    return node.id in params | stores
+
+
 def _sites_of(module: Module, tree: ast.Module, walked_past: bool, corpus_classes: set[str],
               scope: _Scope) -> list[LookupSite]:  # fmt: skip
     classy = corpus_classes | {(a.asname or a.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
@@ -324,6 +397,10 @@ def _sites_of(module: Module, tree: ast.Module, walked_past: bool, corpus_classe
             use = _class_of_use(node, parents, scope)
             if use is not None:
                 add(CLASS_CALL, node, use)
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+            referenced = _referenced_form(node, parents, scope)
+            if referenced is not None:
+                add(referenced[0], node, referenced[1])
         if isinstance(node, ast.Call):
             hit = _call_form(node, holders, scope)
             if hit is not None:

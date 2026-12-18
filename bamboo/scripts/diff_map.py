@@ -46,6 +46,8 @@ from bamboo.scripts.build_map import (
     common_clone_option,
     deploy_facts_option,
     instance_record_option,
+    lift_premises_option,
+    premise_facts_option,
     schema_commit_option,
     schema_root_option,
     write_dump,
@@ -60,11 +62,13 @@ def _build(
     schema_root: Optional[Path],
     instance_record: Optional[Path],
     deployment: tuple[Optional[Path], Optional[str], Optional[Path]] = (None, None, None),
+    premises: tuple[Optional[Path], bool] = (None, False),
 ) -> MapFragment:
     plugin = get_code_map_plugin(map_id)
     deploy_facts, schema_commit, common_clone = deployment
+    premise_facts, lift_premises = premises
     plugin.prepare(source_root, schema_root, instance_record, deploy_facts=deploy_facts, schema_commit=schema_commit,
-                   common_clone=common_clone)  # fmt: skip
+                   common_clone=common_clone, premise_facts=premise_facts, lift_premises=lift_premises)  # fmt: skip
     return plugin.run()
 
 
@@ -158,6 +162,8 @@ def _report(result: diff.MapDiff, top: int) -> None:
 @deploy_facts_option
 @schema_commit_option
 @common_clone_option
+@premise_facts_option
+@lift_premises_option
 @click.option(
     "--against",
     default=None,
@@ -199,6 +205,8 @@ def main(
     deploy_facts: Optional[Path],
     schema_commit: Optional[str],
     common_clone: Optional[Path],
+    premise_facts: Optional[Path],
+    lift_premises: bool,
     against: Optional[Path],
     baseline: Optional[Path],
     dump_to: Optional[Path],
@@ -230,9 +238,12 @@ def main(
         # The side this run builds.  With --against that is the newer source;
         # otherwise it is this code's reading of the source it already has.
         deployment = (deploy_facts, schema_commit, common_clone)
-        new = _build(map_id, against if against is not None else source_root, schema_root, instance_record, deployment)
+        premises = (premise_facts, lift_premises)
+        new = _build(map_id, against if against is not None else source_root, schema_root, instance_record, deployment,
+                     premises)  # fmt: skip
         old = _load(baseline) if baseline is not None else (
-            _build(map_id, source_root, schema_root, instance_record, deployment) if against is not None else None
+            _build(map_id, source_root, schema_root, instance_record, deployment, premises) if against is not None
+            else None
         )
     except (FileNotFoundError, ValueError) as exc:  # ValueError: a deployment input refused (deployfacts)
         raise click.ClickException(str(exc)) from exc

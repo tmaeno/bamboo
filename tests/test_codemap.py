@@ -15672,7 +15672,7 @@ def test_a_dumped_build_reads_back_as_the_same_map(tmp_path, monkeypatch):
         _stage_for_diff("-disk", ["a < b"], 100),
         _stage_for_diff("-rse", ["c"], 200),
     )
-    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None): built)
+    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False): built)
 
     target = _dumped(tmp_path)
 
@@ -15682,11 +15682,11 @@ def test_a_dumped_build_reads_back_as_the_same_map(tmp_path, monkeypatch):
 def test_a_baseline_file_stands_in_for_the_older_build(tmp_path, monkeypatch):
     """The point of the pair: the source is fixed and the map moved anyway."""
     before = _fragment_of(_stage_for_diff("-disk", ["a < b"], 100))
-    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None): before)
+    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False): before)
     target = _dumped(tmp_path)
 
     after = _fragment_of(_stage_for_diff("-disk", ["a <= b"], 100))
-    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None): after)
+    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False): after)
     result = click.testing.CliRunner().invoke(
         diff_map.main, ["--baseline", str(target)]
     )
@@ -15694,6 +15694,25 @@ def test_a_baseline_file_stands_in_for_the_older_build(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "condition drift (1)" in result.output
     assert "a <= b" in result.output
+
+
+def test_the_premise_inputs_reach_the_build(tmp_path, monkeypatch):
+    """Design d2 section 5: diff-map hands --premise-facts and --lift-premises to the build as build-map does; off and
+    unset by default."""
+    seen = []
+
+    def build(map_id, root, schema, record, deployment=(None, None, None), premises=(None, False)):
+        seen.append(premises)
+        return _fragment_of(_stage_for_diff("-d", ["a"], 1))
+
+    monkeypatch.setattr(diff_map, "_build", build)
+    facts = tmp_path / "facts.json"
+    facts.write_text("{}")
+    runner = click.testing.CliRunner()
+    assert runner.invoke(diff_map.main, ["--dump", str(tmp_path / "a.json")]).exit_code == 0
+    on = runner.invoke(diff_map.main, ["--dump", str(tmp_path / "b.json"), "--lift-premises", "--premise-facts", str(facts)])
+    assert on.exit_code == 0, on.output
+    assert seen == [(None, False), (facts, True)]
 
 
 def test_comparing_a_baseline_with_a_source_tree_is_refused(tmp_path, monkeypatch):
@@ -15706,7 +15725,7 @@ def test_comparing_a_baseline_with_a_source_tree_is_refused(tmp_path, monkeypatc
     monkeypatch.setattr(
         diff_map,
         "_build",
-        lambda map_id, root, schema, record, deployment=(None, None, None): _fragment_of(
+        lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False): _fragment_of(
             _stage_for_diff("-d", ["a"], 1)
         ),
     )

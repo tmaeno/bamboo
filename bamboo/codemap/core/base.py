@@ -45,6 +45,8 @@ class CodeMapPlugin(ABC):
         deploy_facts: Path | None = None,
         schema_commit: str | None = None,
         common_clone: Path | None = None,
+        premise_facts: Path | None = None,
+        lift_premises: bool = False,
     ) -> str:
         """Resolve the source snapshot and return its version stamp.
 
@@ -71,6 +73,10 @@ class CodeMapPlugin(ABC):
                 deployment, the table definitions' commit as given, and a clone
                 of a library the corpus walks past, read only to match its
                 files -- each left out of the stamp where not given.
+            premise_facts, lift_premises: the premise work's inputs (M2a,
+                design d2) -- the premise facts the dynamic-lookup census's
+                bounds rest on, and the switch that lifts the stop by them
+                (off by default: the stop stays as it is).
 
         Returns:
             Version stamp, e.g. ``"panda-server-source 1.0.2"``.

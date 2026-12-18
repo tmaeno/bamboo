@@ -210,6 +210,22 @@ class Callers:
     calls: tuple[Caller, ...]
     complete: bool
     stops: tuple[str, ...]
+    #: The premise keys a complete ``__init__`` list rests on, where the dynamic-lookup stop was lifted from it (design
+    #: d1 section 3, d2 section 6): a reader names them, ORIGIN carries them on.  Empty with no lift, and on a list
+    #: still stopped.
+    premises: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Lift:
+    """The dynamic-lookup stop's lift, as a build hands it in with the switch on (design d1 section 3, d2 sections 5-6):
+    *unbound* -- the stop every ``__init__`` keeps while any census site has no bound (its text lists them, with their
+    causes), empty when every site is bound; *stops* -- then, by ``__init__``, the stop each bound class that resolves
+    to it puts back, naming the site and its premise key; *premises* -- every premise key a bound rests on."""
+
+    unbound: str
+    stops: Mapping[DefKey, tuple[str, ...]]
+    premises: tuple[str, ...]
 
 
 #: callers_of's stop where the view was built with no census of unheld references (R597).
@@ -258,25 +274,27 @@ def _registers_reducer(tree: ast.Module) -> bool:
     ``__reduce_ex__`` by a constant (R992 3, R994): the callable it registers is not read, so any ``__init__`` may run.
     A ``setattr`` by a name not a constant is not read for this (a limit)."""
     origins: dict[str, str] = {}
+    for node in ast.walk(tree):  # the import names first, wherever they sit
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                origins[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module in ("copyreg", "copy_reg", "builtins"):
+            for alias in node.names:
+                origins[alias.asname or alias.name] = f"{node.module}.{alias.name}"
     hooks = _REDUCER_HOOKS | _REDUCERS
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in _REDUCER_HOOKS or \
                 isinstance(node, ast.Attribute) and node.attr in _REDUCER_HOOKS or \
                 isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in _REDUCER_HOOKS:  # fmt: skip
             return True
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr" and \
-                len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and node.args[1].value in hooks:  # fmt: skip
-            return True
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                origins[alias.asname or alias.name] = alias.name
-        elif isinstance(node, ast.ImportFrom) and node.module in ("copyreg", "copy_reg"):
-            for alias in node.names:
-                origins[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
+        named = isinstance(func, ast.Name) and origins.get(func.id, func.id) in ("setattr", "builtins.setattr") or \
+            isinstance(func, ast.Attribute) and func.attr == "setattr" and isinstance(func.value, ast.Name) and \
+            origins.get(func.value.id, func.value.id) == "builtins"  # fmt: skip
+        if named and len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and node.args[1].value in hooks:
+            return True
         if isinstance(func, ast.Attribute) and func.attr == "pickle" and isinstance(func.value, ast.Name) and \
                 origins.get(func.value.id, func.value.id) in ("copyreg", "copy_reg"):  # fmt: skip
             return True
@@ -408,6 +426,10 @@ class Sites:
         self._pickled: Optional[set[DefKey]] = None
         self._pickle_every = False
         self._lookup_stop: Optional[str] = None
+        self._constructors: Optional[dict[DefKey, list[str]]] = None
+        #: The lift a build hands in with the switch on (:class:`Lift`); None: the stop is today's on every
+        #: ``__init__``.
+        self.lift: Optional[Lift] = None
         for one in self.found:
             self._by_scope.setdefault(one.scope, []).append(one)
             for outcome in one.outcomes:
@@ -489,7 +511,12 @@ class Sites:
                 stops.append(stop)
         name = key.qualname.rsplit(".", 1)[-1]
         if name == "__init__":  # never every one, by its causes (R844 / R845 / R846)
-            stops.append(self._dynamic_stop())
+            if self.lift is None:
+                stops.append(self._dynamic_stop())
+            elif self.lift.unbound:
+                stops.append(self.lift.unbound)
+            else:
+                stops.extend(one for one in self.lift.stops.get(key, ()) if one not in stops)
             held = self._value_inits()
             if held is None or key in held:  # no index to read: any __init__ may be held (fail-closed)
                 stops.append(INIT_VALUE)
@@ -508,7 +535,9 @@ class Sites:
         else:
             stops.extend(f"reference:{form}" for form in self.unheld.get(key, ()))  # a load no site holds (R586)
         stops.extend(one for one in self.unnamed.get(key, ()) if one not in stops)  # a caller no call names (R860)
-        return Callers(tuple(found.values()), not stops, tuple(stops))
+        lifted = name == "__init__" and self.lift is not None and not self.lift.unbound and not stops
+        premises = self.lift.premises if lifted and self.lift is not None else ()
+        return Callers(tuple(found.values()), not stops, tuple(stops), premises)
 
     def _dynamic_stop(self) -> str:
         """``implicit:__init__ via a dynamic lookup: <path>:<line>, ...`` -- the corpus's ways of reaching a class
@@ -619,8 +648,11 @@ class Sites:
         beside them.  A call placed outside the corpus is none (``tmp_list.append``), and so is a way a rule closes with
         no corpus target (a dict's ``get``, a builtin run on its own dunder); a call inside *key* itself is left out.
 
-        A residue: a call spelled ``__init__`` (``Base.__init__(self, ...)``), which today matches in a subclass, is not
-        matched here; were one unplaced, its values would be missed (the auditor's Q332 2)."""
+        An ``__init__`` is matched by the name of every class whose construction resolves to it (the owning class, and
+        each subclass by base names that defines no ``__init__`` of its own: ``MsgProcAgent(...)`` runs
+        ``MsgProcAgentBase.__init__``), and by a call spelled ``__init__`` (``Base.__init__(self, ...)``, the auditor's
+        Q332 2) whose receiver is one of those names or is not a name (``super()``, ``self``): a superset, so a lifted
+        dynamic stop never leaves such a call out (design d2 problem 1 / section 6)."""
         if self._by_name is None:
             by_name: dict[str, list[CallSite]] = {}
             for one in self.found:
@@ -630,18 +662,50 @@ class Sites:
                     by_name.setdefault(name, []).append(one)
             self._by_name = by_name
         parts = key.qualname.split(".")
-        name = parts[-2] if parts[-1] == "__init__" and len(parts) >= 2 else parts[-1]
-        for one in self._by_name.get(name, ()):
-            if one.scope == key:
-                continue
-            if any(target.def_ == key for outcome in one.outcomes for target in outcome.targets):
-                continue
-            if any(
-                not outcome.targets and outcome.closed is None and outcome.placing != "outside"
-                for outcome in one.outcomes
-            ):
+        constructor = parts[-1] == "__init__" and len(parts) >= 2
+        names = self._construction_names(key) if constructor else [parts[-1]]
+        for name in names:
+            if any(self._unplaced_beside(one, key) for one in self._by_name.get(name, ())):
                 return name
+        if constructor:
+            for one in self._by_name.get("__init__", ()):
+                receiver = (one.callee or {}).get("value") or {}
+                spelled = receiver.get("id") if receiver.get("node") == "Name" else None
+                if (spelled is None or spelled in names) and self._unplaced_beside(one, key):
+                    return "__init__"
         return None
+
+    @staticmethod
+    def _unplaced_beside(one: CallSite, key: DefKey) -> bool:
+        """Whether *one* may reach *key* unplaced: not inside *key*, not placed at it, with a way placed nowhere."""
+        if one.scope == key or any(target.def_ == key for outcome in one.outcomes for target in outcome.targets):
+            return False
+        return any(
+            not outcome.targets and outcome.closed is None and outcome.placing != "outside" for outcome in one.outcomes
+        )
+
+    def _construction_names(self, key: DefKey) -> list[str]:
+        """The names of the classes whose construction resolves to the ``__init__`` *key*, upward by base names (the
+        owning class first); only the owner's without an index."""
+        owner = key.qualname.split(".")[-2]
+        if self.index is None:
+            return [owner]
+        if self._constructors is None:
+            classes: dict[str, list[DefKey]] = {}
+            nodes: dict[DefKey, ast.ClassDef] = {}
+            for tree in self.index.trees.values():
+                for node in ast.walk(tree):
+                    held = getattr(node, KEY_ATTRIBUTE, None) if isinstance(node, ast.ClassDef) else None
+                    if isinstance(node, ast.ClassDef) and isinstance(held, DefKey):
+                        classes.setdefault(node.name, []).append(held)
+                        nodes[held] = node
+            constructors: dict[DefKey, list[str]] = {}
+            for cls in nodes:
+                for init in self._init_up(cls, classes, nodes, ()):
+                    constructors.setdefault(init, []).append(cls.qualname.rsplit(".", 1)[-1])
+            self._constructors = constructors
+        found = self._constructors.get(key, [])
+        return [owner, *dict.fromkeys(name for name in found if name != owner)]
 
     def named(self, module: Module, name: str) -> list[DefKey]:
         """The definitions *name* may be bound to at *module*'s top (binding ``bound`` or ``alternative``)."""
