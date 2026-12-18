@@ -7430,3 +7430,37 @@ not placed by the pass's prints (`_own_call_pass`, not *placed*), the line named
 that recorded the row -- "release_task_on_hold calling record_task_status_change" for the 'throttled' row
 throttleTask_JEDI's 2972 recorded, in one pass making both calls.  The Recorder is a call the pass can make, not one
 shown, so the line now says which call of the pass made it is not read, naming the Recorder's among them.
+
+## ORIGIN, the rebuild (`origin.py`)
+
+### K81. A store's constant is what the store hands, not always what the object then holds
+
+ORIGIN ends a way at a constant (`END_CONSTANT`) where the value it follows is a literal, a store's right-hand side
+among them.  A class's own `__setattr__` can change the value on its way into the object: JediTaskSpec cuts
+`errorDialog` to 510 characters (and copies the uncut value to `origErrorDialog`); WorkerSpec and HarvesterMetricsSpec
+parse a "datetime/" string into a datetime, and WorkerSpec also caps a number by `_limitValue` (`minRamCount`).
+ORIGIN says the literal, not the held value.
+
+*Shows:* silent -- a reader taking such an END for the attribute's held value would be wrong.
+*Why not now:* no store on pins s / j hands such a literal (0 / 0 for each kind: a "datetime/" string, a number over
+the cap, an `errorDialog` literal over 510 characters; the querier's note to the map, R826).  The map's column-method
+census reads a class's set-time kinds where its `__setattr__` body is in the table (`ValuesMapRead.set_transforms`:
+JediTaskSpec's cut, "truncate:<n>"), and the dump carries them per object SetFrom (`SetFrom.transforms`, R851);
+WorkerSpec's and HarvesterMetricsSpec's bodies are not in the table, so their SetFroms say
+`transforms_unknown: __setattr__ not known`.  B.5 reads these where a flush writes a row (R928).
+*Revisit:* on a pin move, run querier-measure/p224/vmap/setattr_time.py and census.py on the new pin; any count above
+0, or a reader that reads an END as an attribute's held value, brings it back (read the SetFrom's `transforms` /
+`transforms_unknown` there).
+
+## Old case outputs read beside rebuilt parts (`sources.py`)
+
+### K82. A field way of the old outputs may end where an outside stop is missing
+
+`field_ways` (S4a) reads the old map's `FieldFrom` records, whose `outside` stops come from heldfrom's `_stores`.
+Since the old map's 5d2caa4a (2026-11-10) `_stores` skipped class methods, so the records missed the outside stops of
+3,323 stores on pin s, and a way that one of them should have stopped could end.
+
+*Shows:* silent, in old case outputs only (the old querier's field ways: 62 of 68 runs of the x127t set read one).
+*Why not now:* no old-map fix before M3 (the map's 2r answer, R746); no reader of the rebuild reads FieldFrom.
+*Revisit:* wherever a rebuilt part's output is compared with an old case output, name this for any field way the old
+output holds; it goes with the old querier at M3.
