@@ -142,7 +142,8 @@ AT_DEFAULT = "default"
 AT_EXPRESSION = "expression"
 
 #: End.kind of the ways 7.5 composes (B.9's ends: a constant read; a display, whole; a parameter of the def the read is
-#: in; an object a class's construction makes)
+#: in; an object a class's construction makes).  A store's constant is what the store hands, not always what the
+#: object then holds (a class's own ``__setattr__`` may change it): KNOWN_ISSUES.md K81.
 END_CONSTANT = "constant"
 END_DISPLAY = "display"
 END_PARAMETER = "parameter"
