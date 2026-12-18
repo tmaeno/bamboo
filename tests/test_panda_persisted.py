@@ -638,6 +638,113 @@ def part2_quiet_getter():
     Proxy().insertNewJob(q)
 
 
+class HoldA:
+    def hold(self):
+        self.status = "a"  # 3: a method store, flushed by its caller
+
+
+def p3_hold_a():
+    h = HoldA()
+    h.hold()
+    Proxy().insertNewJob(h)
+
+
+class HoldB:
+    def hold(self):
+        self.status = "b"  # 3: a method store, one caller flushing, one letting it out
+
+
+def p3_hold_b_flush():
+    h = HoldB()
+    h.hold()
+    Proxy().insertNewJob(h)
+
+
+def p3_hold_b_return():
+    h = HoldB()
+    h.hold()
+    return h
+
+
+class Twice:
+    def mark(self):
+        self.status = "t"  # 3: two calls in one caller
+
+
+def p3_twice():
+    t = Twice()
+    t.mark()
+    Proxy().insertNewJob(t)
+    t.mark()
+
+
+class Watched:
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value)
+        if name == "jobStatus":
+            self.stateChangeTime = 1  # 3: a store in __setattr__
+
+
+def p3_watched():
+    w = Watched()
+    w.jobStatus = "x"
+    Proxy().insertNewJob(w)
+
+
+class Built:
+    def __init__(self):
+        self.status = "new"  # 3: a store in __init__
+
+
+def p3_built():
+    b = Built()
+    Proxy().insertNewJob(b)
+
+
+def p3_built_handed():
+    Proxy().insertNewJob(Built())
+
+
+class Deep:
+    def put(self):
+        self.status = "d"  # 3: two levels up
+
+
+def p3_level1(d: Deep):
+    d.put()
+
+
+def p3_level2():
+    d = Deep()
+    p3_level1(d)
+    Proxy().insertNewJob(d)
+
+
+class Cyc:
+    def spin(self):
+        self.status = "c"  # 3: a cycle
+
+
+def p3_cycle(c: Cyc):
+    c.spin()
+    p3_cycle(c)
+
+
+def p3_attr_receiver(box):
+    box.job.touch_unknown()
+
+
+class Looped:
+    def hold_looped(self):
+        self.status = "l"
+
+
+def p3_looped(items):
+    for one in items:
+        one.hold_looped()
+        Proxy().insertNewJob(one)
+
+
 def part2_unknown_dunder(name, n):
     job = JobSpec()
     setattr(job, name, None)  # 2u: A unknown, read by object.__getattribute__
@@ -748,7 +855,7 @@ def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-
 
 def test_a_store_is_persisted_by_the_flushes_its_object_reaches_after_it(built) -> None:  # type: ignore[no-untyped-def]
     persisted, stores = built
-    said = {mark: persisted.of(write) for mark, write in stores.items() if not mark.startswith(("1b:", "2:"))}
+    said = {mark: persisted.of(write) for mark, write in stores.items() if not mark.startswith(("1b:", "2:", "3:"))}
     outcome = {mark: (one[0], sorted(one[1].hops)) for mark, one in said.items()}
     assert outcome == {
         "parameter found": (P.FOUND_OPEN, ["in-function"]),  # its caller may flush it again (R789 2)
@@ -1039,3 +1146,78 @@ def test_a_builtin_reader_reads_through_its_class_s_own_dunder(built) -> None:  
         "part2_str_leaky": (P.FOUND_OPEN, ["call", "in-function"], ["a list the view does not read"]),
         "part2_quiet_getter": (P.FOUND, ["call", "in-function"], []),
     }
+
+
+def test_part_3_follows_a_store_on_self_into_each_caller(built) -> None:  # type: ignore[no-untyped-def]
+    """M2 step 4 part 3 (design_part3 d1, R927): with Sites.callers_of handed in, a store on self is followed in each
+    caller from the call on, hop "caller" -- the union; a callers list with stops adds "callers not all known" (an
+    __init__'s dynamic lookup, a __setattr__'s implicit sites: "found, open" at best, R927 3); an attribute store
+    running __setattr__ is a site:setattr stop, no caller, and not read as one (R932); a construction through the
+    name it is assigned to; two levels up a parameter; a cycle; a caller's object made elsewhere "may be shared"."""
+    from bamboo.codemap.core.corpus import span_of
+    from bamboo.codemap.core.keys import SiteKey
+
+    persisted, stores = built
+    sites = persisted.calls_from.__self__
+    tables = {"JobSpec": ["jobsActive4"]}
+    p3 = persisted.make(tables_of=lambda owner, attr: tables.get(owner.qualname, []), callers_of=sites.callers_of)
+    said = {mark[3:]: p3.of(write) for mark, write in stores.items() if mark.startswith("3: ")}
+    outcome = {mark: (one[0], sorted(one[1].hops)) for mark, one in said.items()}
+    causes = {mark: sorted(one[1].causes) for mark, one in said.items()}
+    assert outcome["a method store, flushed by its caller"] == (P.FOUND, ["call", "caller", "in-function"])
+    assert outcome["a method store, one caller flushing, one letting it out"] == (
+        P.FOUND_OPEN, ["call", "caller", "in-function"])
+    assert causes["a method store, one caller flushing, one letting it out"] == ["returned"]
+    assert outcome["two levels up"] == (P.FOUND, ["call", "caller", "in-function"])
+    assert outcome["a cycle"][0] == P.OPEN and "a cycle" in causes["a cycle"]
+    # the stops callers_of always carries there: "found, open" at best
+    assert outcome["a store in __init__"][0] == P.FOUND_OPEN
+    assert any(one.startswith("callers not all known: implicit:__init__") for one in causes["a store in __init__"])
+    assert "a constructed object not bound to a name" in causes["a store in __init__"]
+    # w.jobStatus = "x" running Watched.__setattr__ is an attribute store: callers_of holds it as a site:setattr stop,
+    # no caller (R932), so the store reads through the stops -- implicit:__setattr__ always -- and an implicit site
+    # handed to _caller_object is not read (binding those sites is the carried R920 (B))
+    assert any(one.startswith("callers not all known: implicit:__setattr__")
+               for one in causes["a store in __setattr__"])  # fmt: skip
+    module = stores["3: a store in __setattr__"].site.module
+    tree = ast.parse(_SOURCE)
+    func = next(one for one in tree.body if isinstance(one, ast.FunctionDef) and one.name == "p3_watched")
+    target = next(n.targets[0] for n in ast.walk(func) if isinstance(n, ast.Assign) and
+                  isinstance(n.targets[0], ast.Attribute))  # fmt: skip
+    implicit = SiteKey(span_of(module, target), "setattr")
+    watched = DefKey(module, "Watched.__setattr__")
+    store = SimpleNamespace(site=SimpleNamespace(site=implicit, scope=DefKey(module, "p3_watched")), via="instance",
+                            launched=False)  # fmt: skip
+    assert p3._caller_object(store, watched, "self") == (None, "a caller's object not read")
+    # R927 1: two calls in one caller are two keys -- one before the flush (found), one after it (nothing)
+    twice = DefKey(module, "Twice.mark")
+    calls = sites.callers_of(twice).calls
+    p3._owner, p3._attr = DefKey(module, "JobSpec"), "status"
+    p3._tables = frozenset({"jobsactive4"})
+    try:
+        each = sorted(bool(p3._in_caller(one, twice, "self", 0, frozenset()).statements) for one in calls)
+    finally:
+        p3._owner, p3._attr, p3._tables = None, None, frozenset()
+    assert each == [False, True] and len([key for key in p3._caller_memo if key[1] == twice]) == 2
+    # a caller's argument that is no bare name: not read
+    attr_func = next(one for one in tree.body if isinstance(one, ast.FunctionDef) and one.name == "p3_attr_receiver")
+    call = next(n for n in ast.walk(attr_func) if isinstance(n, ast.Call))
+    caller = SimpleNamespace(site=SimpleNamespace(site=SiteKey(span_of(module, call), "call"),
+                                                  scope=DefKey(module, "p3_attr_receiver")),
+                             via="instance", launched=False)  # fmt: skip
+    assert p3._caller_object(caller, DefKey(module, "HoldA.hold"), "self") == (None, "a caller's object not read")
+    # a caller's object made elsewhere -- a loop's item (TaskBuffer.activateJobs' `for job in jobs`) -- may be held
+    # elsewhere too: "may be shared", as of() reads a store's object; the flush after the call is still reached
+    looped_func = next(one for one in tree.body if isinstance(one, ast.FunctionDef) and one.name == "p3_looped")
+    hold_call = next(n for n in ast.walk(looped_func) if isinstance(n, ast.Call) and
+                     isinstance(n.func, ast.Attribute) and n.func.attr == "hold_looped")  # fmt: skip
+    caller = SimpleNamespace(site=SimpleNamespace(site=SiteKey(span_of(module, hold_call), "call"),
+                                                  scope=DefKey(module, "p3_looped")),
+                             via="instance", launched=False)  # fmt: skip
+    p3._owner, p3._attr, p3._tables = DefKey(module, "JobSpec"), "status", frozenset({"jobsactive4"})
+    try:
+        looped = p3._in_caller(caller, DefKey(module, "Looped.hold_looped"), "self", 0, frozenset())
+    finally:
+        p3._owner, p3._attr, p3._tables = None, None, frozenset()
+    assert looped.statements and P.SHARED in looped.causes
+

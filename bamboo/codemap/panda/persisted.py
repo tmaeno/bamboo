@@ -166,8 +166,13 @@ class Persisted:
     def __init__(self, view: Any, calls_from: Callable[[Any], list[Any]], sql_writes: Iterable[Any],
                  depth: int = 12, tables_of: Optional[Callable[[Any, str], Iterable[str]]] = None,
                  statement_runs: Optional[Iterable[Any]] = None,
-                 values_map: Optional[Callable[[Any], Any]] = None) -> None:  # fmt: skip
+                 values_map: Optional[Callable[[Any], Any]] = None,
+                 callers_of: Optional[Callable[[DefKey], Any]] = None) -> None:  # fmt: skip
         self.view = view
+        #: Sites.callers_of, the reader's hand-in (step 4 part 3): a store on self or on a parameter's object is
+        #: followed into each caller (:meth:`_callers_reached`).  None: "self store, per caller" / "parameter, per
+        #: caller", as before.
+        self.callers_of = callers_of
         self.calls_from = calls_from
         self.depth = depth
         #: tables_of(owner, attribute): the tables, lowered, holding the rows of a class of the owner's family
@@ -212,6 +217,9 @@ class Persisted:
         #: The classes a followed object of an owner class may be, and whether one has an outside base (_family).
         self._families: dict[Any, tuple[frozenset, bool]] = {}
         self._class_nodes: Optional[dict[str, list[tuple[DefKey, tuple[str, ...]]]]] = None
+        #: A caller's outcome from its call on (part 3, R927 1), by (the call's SiteKey, the callee, the parameter, A,
+        #: A's tables, A's owner): the call site is in the key -- two calls in one caller follow from two places.
+        self._caller_memo: dict[tuple[Any, DefKey, str, Optional[str], frozenset, Any], Reached] = {}
         self._parents: dict[int, dict[int, ast.AST]] = {}
         self._builtins: dict[tuple[Any, str], bool] = {}
         self._store_loops: set[int] = set()
@@ -309,8 +317,9 @@ class Persisted:
             reached.causes.add("a receiver the view does not read")
             return OPEN, reached
         record = self.view.index.records.get(scope)
-        if first is not None and receiver.id == first and record is not None and record.cls is not None and \
-                all(one.stmt == record.span for one in bindings):  # fmt: skip
+        self_store = first is not None and receiver.id == first and record is not None and record.cls is not None \
+            and all(one.stmt == record.span for one in bindings)  # fmt: skip
+        if self_store and self.callers_of is None:
             return SELF_STORE, reached
         after = (stmt.end_lineno or stmt.lineno, stmt.end_col_offset or 0)  # type: ignore[attr-defined]
         parents = self._parents_of(func)
@@ -322,18 +331,152 @@ class Persisted:
         self._owner = owner
         self._tables = frozenset(one.lower() for one in (self.tables_of(owner, self._attr) or ())) \
             if self.tables_of is not None and owner is not None and self._attr is not None else frozenset()  # fmt: skip
+        made = "self" if self_store else self._made_here(module, scope, bindings)
         try:
             reached.add(self._follow(module, scope, func, receiver.id, set(bindings), after, False, 0))
+            if self.callers_of is not None and made in ("self", "parameter") and isinstance(scope, DefKey):
+                # part 3: the caller's flush, after the call -- in each caller, from the call on
+                reached.add(self._callers_reached(scope, receiver.id, 0, frozenset()))
         finally:
             self._store_loops, self._attr, self._tables, self._owner = set(), None, frozenset(), None
-        made = self._made_here(module, scope, bindings)
-        if made == "parameter":
+        if made == "parameter" and self.callers_of is None:
             if not reached.statements and not reached.causes:
                 return PER_CALLER, reached
             reached.causes.add(PER_CALLER)  # found here, and its caller may flush it again: not every flush
         elif made == "shared":
             reached.causes.add(SHARED)
         return reached.outcome(), reached
+
+    # --- part 3: a store on self or on a parameter's object, followed in its callers (R927) ---
+
+    def _callers_reached(self, def_: DefKey, param: str, depth: int, seen: frozenset) -> Reached:
+        """What the object *def_*'s parameter *param* holds reaches in *def_*'s callers, each from its call on
+        (:meth:`_in_caller`), hop "caller": the union.  A caller list with stops adds "callers not all known: <the
+        stops' kinds>" -- callers_of always carries ``implicit:__setattr__`` for a ``__setattr__`` and the dynamic
+        lookup's stop for an ``__init__``, so a store there is "found, open" at best (R927 3); none: "no caller".
+        Up a caller whose object is its own self or parameter again, to that caller's callers, within persisted's
+        depth, a (def, parameter) seen on the way a cycle."""
+        key = (def_, param)
+        if key in seen:
+            return Reached(causes={"a cycle"})
+        if depth > self.depth:
+            return Reached(causes={"too deep"})
+        reached = Reached()
+        try:
+            callers = self.callers_of(def_) if self.callers_of is not None else None
+        except Exception:  # noqa: BLE001
+            callers = None
+        if callers is None:
+            reached.causes.add("callers not read")
+            return reached
+        if not callers.complete:
+            kinds = sorted({_stop_kind(one) for one in callers.stops})
+            reached.causes.add("callers not all known: " + "; ".join(kinds))
+        if not callers.calls:
+            reached.causes.add("no caller")
+        for caller in callers.calls:
+            reached.add(self._in_caller(caller, def_, param, depth, seen | {key}), "caller")
+        return reached
+
+    def _in_caller(self, caller: Any, def_: DefKey, param: str, depth: int, seen: frozenset) -> Reached:
+        """What the object a call hands *def_*'s *param* reaches in the caller from the call on, followed as a store's
+        object is (:meth:`_follow`), and up its callers where it is the caller's own self or parameter; where it is
+        made elsewhere (a call's value, a container's item, a loop's target), "may be shared", as :meth:`of` reads a
+        store's object.  Kept by the call site (R927 1)."""
+        site = caller.site.site
+        key = (site, def_, param, self._attr, self._tables, _keyed(self._owner))
+        held = self._caller_memo.get(key)
+        if held is not None:
+            return held
+        self._caller_memo[key] = Reached(causes={"a cycle"})  # read while it is built: open
+        reached = Reached()
+        scope = caller.site.scope
+        found = self._caller_object(caller, def_, param) if isinstance(scope, DefKey) else (None, "a caller outside a"
+                                                                                          " function")  # fmt: skip
+        node, why = found
+        if node is None:
+            reached.causes.add(why)
+        else:
+            try:
+                func = self.view.node_of(scope)
+                module = site.span.module
+                up = self._parents_of(func).get(id(node))
+                # a construction's name is the assign's own target: its binding is the assign, not a read's
+                bindings = (Binding(span_of(module, up), node.id),) if isinstance(node.ctx, ast.Store) and \
+                    isinstance(up, ast.Assign) else self._reaching(module, node)  # fmt: skip
+            except Exception:  # noqa: BLE001
+                func, module, bindings = None, None, None
+            if func is None or not bindings:
+                reached.causes.add("a caller's object not read")
+            else:
+                after = (site.span.end_line, site.span.end_col)
+                reached.add(self._follow(module, scope, func, node.id, set(bindings), after, False, depth + 1))
+                args = getattr(func, "args", None)
+                positional = (args.posonlyargs + args.args) if args is not None else []
+                first = positional[0].arg if positional else None
+                record = self.view.index.records.get(scope)
+                own_self = node.id == first and record is not None and record.cls is not None and \
+                    all(one.stmt == record.span for one in bindings)  # fmt: skip
+                made = "self" if own_self else self._made_here(module, scope, bindings)
+                if made in ("self", "parameter"):
+                    reached.add(self._callers_reached(scope, node.id, depth + 1, seen))
+                elif made == "shared":
+                    # as of() reads a store's object (R789 2): a call's value, a container's item, a loop's target
+                    # may be held elsewhere too -- TaskBuffer.activateJobs' `for job in jobs: proxy.activateJob(job)`
+                    reached.causes.add(SHARED)
+        self._caller_memo[key] = reached
+        return reached
+
+    def _caller_object(self, caller: Any, def_: DefKey, param: str) -> tuple[Optional[ast.Name], str]:
+        """The bare name the call at *caller* hands *def_*'s *param*, or None and why not: arguments_at's binding;
+        self of a method called on a receiver, the receiver; self of an ``__init__`` a construction runs, the name the
+        construction is assigned to.  callers_of lists call sites (and launched ones, not read here): every other site
+        naming *def_* -- an implicit dunder site, an attribute store running ``__setattr__`` -- is a ``site:<kind>``
+        stop, no caller, so a store reached only that way reads "callers not all known" (R932; reading those sites
+        as callers is the carried R920 (B))."""
+        site = caller.site.site
+        try:
+            node = self.view._expr(site.span)
+        except Exception:  # noqa: BLE001
+            node = None
+        if site.kind != "call" or caller.launched or not isinstance(node, ast.Call):
+            return None, "a caller's object not read"
+        params = self._param_names(def_)
+        is_self = bool(params) and params[0] == param and self._is_method(def_)
+        try:
+            bound = self.view.arguments_at(site, def_, caller.via)
+        except Exception:  # noqa: BLE001
+            bound = {}
+        arg = bound.get(param)
+        if arg is not None and arg.expr is not None:
+            try:
+                value = self.view._expr(arg.expr)
+            except Exception:  # noqa: BLE001
+                value = None
+            return (value, "") if isinstance(value, ast.Name) else (None, "a caller's object not read")
+        if not is_self:
+            return None, "a caller's object not read"
+        name = def_.qualname.rsplit(".", 1)[-1]
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == name and name != "__init__":
+            return (func.value, "") if isinstance(func.value, ast.Name) else (None, "a caller's object not read")
+        if name == "__init__":
+            up = self._parents_of(self.view.node_of(caller.site.scope)).get(id(node))
+            if isinstance(up, ast.Assign) and up.value is node and len(up.targets) == 1 and \
+                    isinstance(up.targets[0], ast.Name):  # fmt: skip
+                return up.targets[0], ""
+            return None, "a constructed object not bound to a name"
+        return None, "a caller's object not read"
+
+    def _param_names(self, def_: DefKey) -> list[str]:
+        try:
+            return [one.name for one in self.view.params_of(def_)]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _is_method(self, def_: DefKey) -> bool:
+        record = self.view.index.records.get(def_)
+        return record is not None and record.cls is not None
 
     def _made_here(self, module: Any, scope: Any, bindings: Iterable[Any]) -> str:
         """Where the object the store's receiver holds comes from (R789 2): "made" where every reaching binding is a
@@ -1223,6 +1366,12 @@ def _first_iter(node: ast.AST, parents: dict[int, ast.AST]) -> Optional[ast.AST]
     if isinstance(comp, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) and comp.generators[0] is up:
         return comp
     return None
+
+
+def _stop_kind(stop: str) -> str:
+    """A callers_of stop's kind, short (its sites and rules left off): ``implicit:__init__ via a dynamic lookup:
+    a.py:1, ...`` -> ``implicit:__init__ via a dynamic lookup``."""
+    return stop.split(" at ", 1)[0].split(": ", 1)[0]
 
 
 def _binds(node: ast.AST, name: str) -> bool:
