@@ -1683,7 +1683,8 @@ def _field_none(cls: str, field: str, seen: frozenset) -> str:
 
 def same_value(literal: str, printed: str) -> bool:
     """Whether a constant as written (``'60'``, ``None``, ``2``) is what a run printed (``60``, ``None``, ``2``): a
-    print shows a value's ``str``."""
+    print shows a value's ``str``.  A spec class may print another value than the one stored (None as "NULL"):
+    KNOWN_ISSUES.md K83."""
     try:
         return str(ast.literal_eval(literal)) == printed
     except (ValueError, SyntaxError):
