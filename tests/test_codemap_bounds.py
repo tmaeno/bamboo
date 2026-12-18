@@ -430,3 +430,19 @@ def test_a_lifted_build_writes_a_keys_schema_no_reader_declares(tmp_path):
     off = PandaCodeMapPlugin()
     off.prepare(tmp_path)
     assert off._lift_premises is False
+
+
+def test_a_class_of_a_walked_past_file_exists_but_has_no_list_to_put_a_stop_back_on():
+    """The MCP rows name pandacommon's LogWrapper, in a file the corpus walks past: it is a class (no silent drop to
+    unbind for), but the index holds no __init__ of it, so nothing is put back."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.core.types_mypy import Unknown
+    from bamboo.codemap.panda import lift
+
+    sources = [(_module("pkg/a.py"), b"class A:\n    def __init__(self):\n        pass\n")]
+    index = read_modules(sources)
+    past = [(_module("pkg/past.py"), ast.parse("class P:\n    def __init__(self):\n        pass\n"))]
+    classes = lift._Classes(index, SimpleNamespace(mro=lambda key: Unknown("not-checked")), past)
+    assert classes.exists("pkg.a:A") and classes.exists("pkg.past:P") and not classes.exists("pkg.gone:G")
+    assert classes.resolves("pkg.a:A") is not None and classes.resolves("pkg.past:P") is None

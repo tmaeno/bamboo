@@ -63,7 +63,11 @@ def _receiver(call: ast.Call, scope: L._Scope) -> Optional[ast.AST]:
 class _Classes:
     """The corpus's classes by name and node, their MROs by mypy, and each class's subclasses."""
 
-    def __init__(self, index: DefIndex, typed: Types) -> None:
+    def __init__(self, index: DefIndex, typed: Types, past: Iterable[tuple[Module, ast.Module]] = ()) -> None:
+        #: The classes of the files the corpus walks past, by (path, name): they exist, but the index holds no
+        #: ``__init__`` of theirs, so no list is stopped or lifted for them.
+        self.past = {(module.path, node.name) for module, tree in past for node in tree.body
+                     if isinstance(node, ast.ClassDef)}  # fmt: skip
         self.by_name: dict[str, list[DefKey]] = {}
         self.nodes: dict[DefKey, ast.ClassDef] = {}
         for tree in index.trees.values():
@@ -103,6 +107,14 @@ class _Classes:
         mro = self.typed.mro(key) if isinstance(key, DefKey) else ()
         return not isinstance(mro, Unknown) and _TYPE in mro
 
+    def exists(self, name: str) -> bool:
+        """Whether ``module.path:Class`` names a class at all: a corpus class, or one of a file the corpus walks past
+        (it has no list, so nothing is put back for it, but naming it is no silent drop)."""
+        module, _sep, cls = name.partition(":")
+        path = module.replace(".", "/")
+        return self.resolves(name) is not None or any((one, cls) in self.past
+                                                      for one in (f"{path}.py", f"{path}/__init__.py"))  # fmt: skip
+
     def resolves(self, name: str) -> Optional[DefKey]:
         """``module.path:Class`` as a corpus class key, else None."""
         module, _sep, cls = name.partition(":")
@@ -139,7 +151,7 @@ def build_lift(index: DefIndex, past_trees: Iterable[tuple[Module, ast.Module]],
     trees = {module.path: tree for module, tree in (*index.trees.items(), *past)}
     table = B.read_table(table_path)
     facts = B.read_premise_facts(premise_facts) if premise_facts is not None else None
-    classes = _Classes(index, typed)
+    classes = _Classes(index, typed, past)
 
     def type_of(path: str, node: ast.AST) -> B.Types:
         return _types(typed.receiver_classes(span_of(modules[path], node)))
@@ -167,7 +179,7 @@ def build_lift(index: DefIndex, past_trees: Iterable[tuple[Module, ast.Module]],
     stores = B.classish_stores(trees, corpus_classes, census_lines, type_of, classish_of, self_types)
     outside_holds = facts is not None and B.OUTSIDE_HOLDS in facts.premises
     rule = B.StoreRule(receiver_of, classes.related, stores, outside_holds)
-    bound, unbound = B.bind(census, trees, table, facts, resolves=lambda name: classes.resolves(name) is not None,
+    bound, unbound = B.bind(census, trees, table, facts, resolves=classes.exists,
                             checks=premisechecks.checks(trees), group_c=rule)  # fmt: skip
     report: dict[str, Any] = {
         "class-ish stores": len(stores),
