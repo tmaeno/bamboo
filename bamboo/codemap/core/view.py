@@ -210,9 +210,10 @@ class Callers:
     calls: tuple[Caller, ...]
     complete: bool
     stops: tuple[str, ...]
-    #: The premise keys a complete ``__init__`` list rests on, where the dynamic-lookup stop was lifted from it (design
-    #: d1 section 3, d2 section 6): a reader names them, ORIGIN carries them on.  Empty with no lift, and on a list
-    #: still stopped.
+    #: The premise keys a complete list rests on: where the dynamic-lookup stop was lifted from an ``__init__`` (design
+    #: d1 section 3, d2 section 6), or a premise dropped one of its stops (MCP's request stops under mcp-dated, s7
+    #: ask 1).  A reader names them, ORIGIN carries them on.  Empty where no premise did either, and on a list still
+    #: stopped.
     premises: tuple[str, ...] = ()
 
 
@@ -430,6 +431,9 @@ class Sites:
         #: The lift a build hands in with the switch on (:class:`Lift`); None: the stop is today's on every
         #: ``__init__``.
         self.lift: Optional[Lift] = None
+        #: The premise keys a definition's dropped stops rest on (the build hands them in where a premise dropped a
+        #: stop: MCP's request stops under mcp-dated, panda.dispatch.drop_mcp_stops): a complete list names them.
+        self.premised: Mapping[DefKey, tuple[str, ...]] = {}
         for one in self.found:
             self._by_scope.setdefault(one.scope, []).append(one)
             for outcome in one.outcomes:
@@ -537,6 +541,8 @@ class Sites:
         stops.extend(one for one in self.unnamed.get(key, ()) if one not in stops)  # a caller no call names (R860)
         lifted = name == "__init__" and self.lift is not None and not self.lift.unbound and not stops
         premises = self.lift.premises if lifted and self.lift is not None else ()
+        if not stops:  # a premise that dropped one of this list's stops (R848: a reader names it, ORIGIN carries it)
+            premises = (*premises, *(one for one in self.premised.get(key, ()) if one not in premises))
         return Callers(tuple(found.values()), not stops, tuple(stops), premises)
 
     def _dynamic_stop(self) -> str:

@@ -5478,7 +5478,9 @@ DUMP_FORMAT_PUTS = 2
 #: commit; a version is final only at its commit (R898): 0.45.8, not 0.45.7, for R851's commit -- dumps of its staged
 #: trees were stamped 0.45.7 without HeldSource's *transforms_unknown* and the carry's kinds (R897), and a reader of
 #: the commit's records must refuse them.
-KEYS_SCHEMA = "0.45.8"
+#: 0.45.9: MapFragment.premise_facts, and lists made complete by a premise (mcp-dated) -- the dated MCP premise's
+#: commit (s7 ask 1; the querier's 2a, R898).
+KEYS_SCHEMA = "0.45.9"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7669,6 +7671,12 @@ class MapFragment(BaseModel):
     #: input and the database's dialect, a :func:`bamboo.codemap.core.deployment.deployment_json` object read by
     #: core.deployment.deployment_of; ``None`` without the input -- every deployment premise unknown.
     deployment: Optional[dict[str, Any]] = Field(default=None, exclude_if=lambda value: value is None)
+    #: The premise facts the build was handed (spec 11.3; M2a premise work, design d2 section 4): the input's file
+    #: name and sha256, and per key its source, ``as_of`` (the time of the word or the read), ``agrees_with``, the
+    #: answers it rests on (name and sha256) and the files it is pinned to; ``None`` without the input -- no premise
+    #: of that kind is used.  Today the key read is ``mcp-dated`` (s7 ask 1: MCP's request stops drop where its pins
+    #: hold).
+    premise_facts: Optional[dict[str, Any]] = Field(default=None, exclude_if=lambda value: value is None)
     subjects: list[SubjectNode] = Field(default_factory=list)
     entities: list[EntityNode] = Field(default_factory=list)
     junctions: list[JunctionNode] = Field(default_factory=list)
@@ -7980,7 +7988,7 @@ class MapFragment(BaseModel):
     def extend(self, other: "MapFragment") -> None:
         """Merge *other* into this fragment in place.
 
-        Every part but the eight that name the build and its inputs, read off
+        Every part but the nine that name the build and its inputs, read off
         the model rather than listed here: a list of fields written out by hand
         is a second copy of the model, and the part added next is the one it
         drops.  Two fragments merge only where they follow one keys-schema
@@ -7994,7 +8002,7 @@ class MapFragment(BaseModel):
             )
         for part in type(self).model_fields:
             if part in ("map_id", "derived_from", "instance_record", "types_from", "keys_schema", "distributions",
-                        "censuses", "deployment"):
+                        "censuses", "deployment", "premise_facts"):
                 continue
             held = getattr(self, part)
             if type(self).model_fields[part].default is None and (held is None or getattr(other, part) is None):

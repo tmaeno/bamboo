@@ -229,3 +229,54 @@ def test_the_dispatching_function_is_exempt_only_while_its_body_is_known(tmp_pat
     changed = _PANDA.replace("    return tmp_method()", "    print(method_name)\n    return tmp_method()")
     index, _found = _tree(tmp_path / "changed", server__panda_DOT_py=changed)
     assert dispatch.dispatching(index) == set()
+
+
+_JOB_API_CALLED = _JOB_API.replace('''def update_job(req, job_id):
+    return job_id
+''', '''def update_job(req, job_id):
+    return _private(job_id)
+''')
+
+
+def _facts(pins):
+    from bamboo.codemap.core import bounds
+
+    premise = bounds.Premise("mcp-dated", "T", "2026-12-18T12:17:00Z", (), (("relayed", "0" * 64),), (), (), pins)
+    return bounds.PremiseFacts("facts.json", "1" * 64, {"mcp-dated": premise})
+
+
+def test_the_dated_mcp_premise_drops_only_mcps_stops_and_names_itself(tmp_path):
+    """s7 ask 1 (the querier's 2a / 2b, the auditor's R1011): with mcp-dated given and its pinned files unchanged,
+    MCP's request stops drop and nothing else -- panda.py's stay, an __init__'s dynamic stop stays -- and a list that
+    turns complete names the premise; not given, or a pinned file changed, nothing drops (fail closed)."""
+    import hashlib
+
+    index, found = _tree(tmp_path, api__v1__job_api_DOT_py=_JOB_API_CALLED)
+    unnamed = dispatch.dispatched(index)[0]
+    mcp_file = "pandaserver/pandamcp/mcp_main.py"
+    sha = hashlib.sha256((tmp_path / mcp_file).read_bytes()).hexdigest()
+    api = next(module for module in index.trees if module.path == "pandaserver/api/v1/job_api.py")
+
+    def key(name):
+        return next(one for one in index.records if one.module == api and one.qualname == name)
+
+    def read(kept, premised):
+        sites = view.Sites(found, index, unheld={})
+        sites.unnamed, sites.premised = kept, premised
+        return {name: sites.callers_of(key(name)) for name in ("_private", "update_job", "Thing.__init__")}
+
+    kept, premised, status = dispatch.drop_mcp_stops(unnamed, _facts(((mcp_file, sha),)), tmp_path)
+    assert status == "held"
+    held = read(kept, premised)
+    assert held["_private"].complete and held["_private"].premises == ("mcp-dated",)
+    update = held["update_job"]  # also panda.py's v1 dispatch: its stop stays
+    assert not update.complete and update.premises == ()
+    requests = [one for one in update.stops if one.startswith("request:")]
+    assert requests == [f"{dispatch.STOP} pandaserver/server/panda.py:20"]
+    init = held["Thing.__init__"]  # MCP-only, but INIT_DYNAMIC is not this premise's
+    assert not init.complete and any(one.startswith(view.INIT_DYNAMIC) for one in init.stops) and init.premises == ()
+    for facts, expected in ((None, "not given"), (_facts(((mcp_file, "f" * 64),)), f"pin changed: {mcp_file}")):
+        kept, premised, status = dispatch.drop_mcp_stops(unnamed, facts, tmp_path)
+        assert status == expected and premised == {} and kept == {k: tuple(v) for k, v in unnamed.items()}
+        closed = read(kept, premised)
+        assert not closed["_private"].complete and closed["_private"].premises == ()

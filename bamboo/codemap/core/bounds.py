@@ -49,7 +49,8 @@ ROW_FIELDS = frozenset({"key", "scope_sha256", "reads", "kind", "classes", "prem
 KEY_FIELDS = frozenset({"path", "scope", "form", "note", "nth"})
 READ_FIELDS = frozenset({"path", "qualname", "sha256"})
 FACTS_FIELDS = frozenset({"format", "premises"})
-PREMISE_FIELDS = frozenset({"key", "source", "as_of", "agrees_with", "answers", "classes", "unresolved"})
+PREMISE_FIELDS = frozenset({"key", "source", "as_of", "agrees_with", "answers", "classes", "unresolved", "pins"})
+PIN_FIELDS = frozenset({"path", "sha256"})
 AGREES_FIELDS = frozenset({"record", "as_of"})
 UNRESOLVED_FIELDS = frozenset({"name", "check", "section"})
 
@@ -120,7 +121,8 @@ class Unresolved:
 @dataclass(frozen=True, slots=True)
 class Premise:
     """One premise key as given: its source, when it was read (``as_of``), earlier records that agree, the answers
-    it rests on, the classes it names (``module:Class``) and the names that resolve to none."""
+    it rests on, the classes it names (``module:Class``), the names that resolve to none, and the files it is pinned
+    to (``pins``: pin-relative path and sha256; the premise holds only where every pinned file has that hash)."""
 
     key: str
     source: str
@@ -129,6 +131,7 @@ class Premise:
     answers: tuple[tuple[str, str], ...]
     classes: tuple[str, ...]
     unresolved: tuple[Unresolved, ...]
+    pins: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,7 +234,10 @@ def read_premise_facts(path: Path) -> PremiseFacts:
                            tuple(_file(a, f"premise {i} answer") for a in one.get("answers", ())),
                            tuple(str(c) for c in one.get("classes", ())),
                            tuple(Unresolved(**_known(u, UNRESOLVED_FIELDS, f"premise {i} unresolved"))
-                                 for u in one.get("unresolved", ())))  # fmt: skip
+                                 for u in one.get("unresolved", ())),
+                           tuple((str(x["path"]), str(x["sha256"]))
+                                 for x in (_known(y, PIN_FIELDS, f"premise {i} pin")
+                                           for y in one.get("pins", ()))))  # fmt: skip
             if made.source not in ("A", "T") or not made.as_of:
                 raise BoundsError(f"premise {i}: source {made.source!r} not A / T, or no as_of")
             if made.key in premises:
@@ -244,6 +250,20 @@ def read_premise_facts(path: Path) -> PremiseFacts:
             raise
         raise BoundsError(f"{path}: {error!r}") from error
     return PremiseFacts(Path(path).name, hashlib.sha256(raw).hexdigest(), premises)
+
+
+def premise_facts_json(facts: PremiseFacts) -> dict[str, Any]:
+    """*facts* as the dump's ``premise_facts`` holds them: the input's file name (not its path) and sha256, and each
+    key with its source, as_of, agrees_with, answers, classes, unresolved names and pins -- no names of persons."""
+    return {"file": facts.name, "sha256": facts.sha256,
+            "premises": [{"key": one.key, "source": one.source, "as_of": one.as_of,
+                          "agrees_with": [{"record": r, "as_of": a} for r, a in one.agrees_with],
+                          "answers": [{"name": n, "sha256": s} for n, s in one.answers],
+                          "classes": list(one.classes),
+                          "unresolved": [{"name": u.name, "check": u.check, "section": u.section}
+                                         for u in one.unresolved],
+                          "pins": [{"path": p, "sha256": s} for p, s in one.pins]}
+                         for one in facts.premises.values()]}  # fmt: skip
 
 
 def text_sha256(node: ast.AST) -> str:

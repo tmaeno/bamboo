@@ -557,3 +557,18 @@ def test_mypy_reads_protocols_and_abcmeta_classes_as_structural():
     classes = lift._Classes(index, types)
     assert classes.related(frozenset({DefKey(module, "P")})) is None
     assert classes.related(frozenset({DefKey(module, "X")})) is not None
+
+
+def test_a_premises_pins_are_read_and_stamped(tmp_path):
+    """The premise facts carry a key's pinned files (path, sha256), and the dump's copy holds them with the rest, by
+    file name and sha256, no path."""
+    facts = _facts(tmp_path, [{"key": "mcp-dated", "source": "T", "as_of": "2026-12-18T12:17:00Z",
+                               "answers": [{"name": "relayed.md", "sha256": "a" * 64}],
+                               "pins": [{"path": "pandaserver/pandamcp/mcp_main.py",
+                                         "sha256": "b" * 64}]}])  # fmt: skip
+    assert facts.premises["mcp-dated"].pins == (("pandaserver/pandamcp/mcp_main.py", "b" * 64),)
+    stamped = B.premise_facts_json(facts)
+    assert stamped["file"] == "facts.json" and len(stamped["sha256"]) == 64
+    assert stamped["premises"][0]["pins"] == [{"path": "pandaserver/pandamcp/mcp_main.py", "sha256": "b" * 64}]
+    with pytest.raises(B.BoundsError, match="fields not known"):
+        _facts(tmp_path, [{"key": "mcp-dated", "source": "T", "as_of": "x", "pins": [{"path": "p", "hash": "h"}]}])

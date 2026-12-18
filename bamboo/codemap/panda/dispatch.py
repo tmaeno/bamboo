@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from typing import Mapping, Optional
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Mapping, Optional
 
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, base_name
 from bamboo.codemap.core.keys import DefKey
@@ -278,6 +280,40 @@ def _mcp(reach: _Reach) -> None:
         if path.startswith("pandaserver/") and path.rsplit("/", 1)[-1].endswith("_api.py"):
             reach.counts["mcp modules"] += 1
             reach.every(path, imported=True)
+
+
+#: The dated premise that MCP is not deployed (design d1 7.2; the owner's word of 2026-12-18 and the s7 yes).
+MCP_DATED = "mcp-dated"
+
+
+def drop_mcp_stops(unnamed: Mapping[DefKey, Sequence[str]], facts: Any, source_root: Optional[Path]
+                   ) -> tuple[dict[DefKey, tuple[str, ...]], dict[DefKey, tuple[str, ...]], str]:  # fmt: skip
+    """The request stops with MCP's dropped, where the dated premise holds (s7 ask 1; the querier's 2a / 2b, the
+    auditor's R1011): the premise-facts input (*facts*, core.bounds.PremiseFacts) names ``mcp-dated`` and every file
+    it is pinned to has its recorded sha256 under *source_root*.  Only the stops of MCP's dispatch
+    (``request:dispatched by name at pandaserver/pandamcp/mcp_main.py:<line>``) drop; panda.py's stay.  Returns the
+    stops, the keys whose MCP stops dropped (each with the premise it rests on, for Callers.premises), and the
+    status for the build's log: ``not given``, ``pin changed: <path>`` (fail closed), or ``held``."""
+    import hashlib
+
+    kept = {key: tuple(stops) for key, stops in unnamed.items()}
+    premise = facts.premises.get(MCP_DATED) if facts is not None else None
+    if premise is None:
+        return kept, {}, "not given"
+    if not premise.pins or source_root is None:
+        return kept, {}, "pin changed: no pin read"
+    for path, sha in premise.pins:
+        held = Path(source_root) / path
+        if not held.is_file() or hashlib.sha256(held.read_bytes()).hexdigest() != sha:
+            return kept, {}, f"pin changed: {path}"
+    mine = f"{STOP} {MCP}"
+    dropped: dict[DefKey, tuple[str, ...]] = {}
+    for key, stops in kept.items():
+        rest = tuple(stop for stop in stops if not stop.startswith(mine))
+        if len(rest) < len(stops):
+            kept[key] = rest
+            dropped[key] = (MCP_DATED,)
+    return kept, dropped, "held"
 
 
 def dispatched(index: DefIndex) -> tuple[dict[DefKey, tuple[str, ...]], dict[str, int]]:

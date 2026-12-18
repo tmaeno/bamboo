@@ -24,6 +24,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Optional, cast
 
+from bamboo.codemap.core import bounds as core_bounds
 from bamboo.codemap.core import (
     byname,
     callfacts,
@@ -367,6 +368,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._deploy_stamp = deployfacts.read_table(Path(deploy_facts)) if deploy_facts is not None else None
         # the premise work's switch (design d2 section 5): off, the dynamic-lookup stop stays today's (R985)
         self._premise_facts = Path(premise_facts) if premise_facts is not None else None
+        # read here, so a premise-facts input of another form is refused before the build (core.bounds), and used
+        # whatever the lift's switch: mcp-dated drops MCP's request stops where its pins hold (s7 ask 1)
+        self._premise_facts_read = core_bounds.read_premise_facts(self._premise_facts) \
+            if self._premise_facts is not None else None  # fmt: skip
         self._lift_premises = lift_premises
         self._database_stamp = deployfacts.database_stamp(schema_commit, schema_root)
         self._common_clone = common_clone
@@ -466,6 +471,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             )
             if self._calls is not None
             else None,
+            premise_facts=(
+                core_bounds.premise_facts_json(facts_read)
+                if (facts_read := getattr(self, "_premise_facts_read", None)) is not None else None
+            ),
             deployment=(
                 core_deployment.deployment_json(self._deploy_stamp) if self._deploy_stamp is not None else None
             ),
@@ -746,7 +755,15 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             for key, stop in by_name.stops.items():
                 merged.setdefault(key, []).append(stop)
             sites_view = view.of(fragment).sites
-            sites_view.unnamed = {key: tuple(stops) for key, stops in merged.items()}
+            # the dated MCP premise (s7 ask 1): MCP's request stops drop where mcp-dated is given and its pins hold
+            pin_root = Path(self._source_root) if self._source_root else None
+            mcp_kept, premised, mcp_status = dispatch.drop_mcp_stops(
+                merged, getattr(self, "_premise_facts_read", None), pin_root
+            )
+            logger.info("PandaCodeMapPlugin: mcp-dated %s: MCP's request stops dropped from %d definition(s)",
+                        mcp_status, len(premised))  # fmt: skip
+            sites_view.unnamed = mcp_kept
+            sites_view.premised = premised
             sites_view.relays, sites_view.relayed_sites = relays.rules, relays.sites
             if getattr(self, "_lift_premises", False):
                 # the dynamic-lookup stop's lift, switched on (design d2 sections 5-7): set before any callers_of reader
