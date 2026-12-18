@@ -548,6 +548,21 @@ class Typed(dict):
         dict.__init__(self)
 
 
+class FromSet(set):
+    def __init__(self, items=()):
+        set.__init__(self, items)
+
+
+class FromZip(zip):
+    def __init__(self, *its):
+        pass
+
+
+class Meta(type):
+    def __init__(cls, *args):
+        type.__init__(cls, *args)
+
+
 def run():
     class Inner(ValueError):
         def __init__(self):
@@ -570,6 +585,47 @@ def test_an_exception_s_init_runs_under_the_pickle_and_copy_protocol(tmp_path):
     reduced = _PICKLE_SOURCE + "\n\nclass Own:\n    def __reduce__(self):\n        return (Plain, (1,))\n"
     every = _sites_of(tmp_path / "b", reduced)
     assert view.INIT_PICKLE in every.callers_of(_key("Plain.__init__")).stops
+
+
+def test_a_builtin_base_off_the_probed_safe_list_gets_the_pickle_stop(tmp_path):
+    """R946 / R947: copy and unpickle call the class for a set, frozenset, bytearray, zip, enumerate, filter or map
+    subclass (their reducers return the class), so a builtin base off the probed safe list (view._PICKLE_SAFE) gets
+    the stop, fail-closed; dict and type are on it (copyreg's __newobj__; a class is handed back by reference)."""
+    sites = _sites_of(tmp_path / "a", _PICKLE_SOURCE)
+    pickled = {name: view.INIT_PICKLE in sites.callers_of(_key(f"{name}.__init__")).stops
+               for name in ("FromSet", "FromZip", "Typed", "Meta")}  # fmt: skip
+    assert pickled == {"FromSet": True, "FromZip": True, "Typed": False, "Meta": False}
+
+
+def test_a_reducer_assigned_or_registered_gives_every_init_the_pickle_stop(tmp_path):
+    """R991: a reducer given by assignment (``__reduce__ = f``) or registered through ``copyreg.pickle`` hands back a
+    callable the view does not read, as a defined ``__reduce__`` does, so every ``__init__`` gets the stop."""
+    assigned = _PICKLE_SOURCE + "\n\ndef _rebuild():\n    return Plain(1)\n\n\nclass Own:\n    __reduce__ = _rebuild\n"
+    every = _sites_of(tmp_path / "a", assigned)
+    assert view.INIT_PICKLE in every.callers_of(_key("Plain.__init__")).stops
+    registered = _PICKLE_SOURCE + "\n\nimport copyreg as cr\n\ncr.pickle(Plain, lambda o: (Plain, (1,)))\n"
+    every = _sites_of(tmp_path / "b", registered)
+    assert view.INIT_PICKLE in every.callers_of(_key("Plain.__init__")).stops
+    plain = _sites_of(tmp_path / "c", _PICKLE_SOURCE)
+    assert view.INIT_PICKLE not in plain.callers_of(_key("Plain.__init__")).stops
+
+
+def test_a_picklers_reducer_hook_gives_every_init_the_pickle_stop(tmp_path):
+    """R992 3 / R994: ``copyreg.dispatch_table`` or a Pickler's ``dispatch_table``, a Pickler subclass's
+    ``reducer_override``, and a ``setattr`` of a reducer by a constant name each hand the pickler a callable the view
+    does not read, so every ``__init__`` gets the stop."""
+    hooked = {
+        "table": "\n\nimport copyreg\n\ncopyreg.dispatch_table[Plain] = lambda o: (Plain, (1,))\n",
+        "pickler": "\n\nimport io\nimport pickle\n\nwriter = pickle.Pickler(io.BytesIO())\n"
+                   "writer.dispatch_table = {Plain: lambda o: (Plain, (1,))}\n",
+        "override": "\n\nimport pickle\n\n\nclass Writer(pickle.Pickler):\n"
+                    "    def reducer_override(self, obj):\n        return (Plain, (1,))\n",
+        "setattr": "\n\n\nclass Own:\n    pass\n\n\nsetattr(Own, '__reduce__', lambda self: (Plain, (1,)))\n",
+    }
+    for name, tail in hooked.items():
+        every = _sites_of(tmp_path / name, _PICKLE_SOURCE + tail)
+        assert view.INIT_PICKLE in every.callers_of(_key("Plain.__init__")).stops, name
+
 
 _ROUTES_SOURCE = """\
 def inner(x):

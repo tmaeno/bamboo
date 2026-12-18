@@ -11,7 +11,6 @@ keys.  It is deleted at step 9 (a strict xfail test holds that).
 from __future__ import annotations
 
 import ast
-import builtins
 import re
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -222,17 +221,68 @@ _DUNDER = re.compile(r"__\w+__")
 #: ``__init__`` its MRO resolves upward.
 INIT_DYNAMIC = "implicit:__init__ via a dynamic lookup"
 INIT_VALUE = "implicit:__init__ via a class value"
-#: A third cause (R861): unpickling, copy / deepcopy and multiprocessing's pipes and queues rebuild an exception by
-#: calling its class (``BaseException.__reduce__`` returns ``(type(self), self.args)``), so its ``__init__`` runs with
-#: no call written and no name read.  No premise lifts it.
+#: A third cause (R861, R946 / R947): unpickling, copy / deepcopy and multiprocessing's pipes and queues rebuild an
+#: object through its reducer, and where the reducer hands back the class (or a callable) the class is called, so its
+#: ``__init__`` runs with no call written and no name read -- an exception (``BaseException.__reduce__`` returns
+#: ``(type(self), self.args)``), and a subclass of set, frozenset, bytearray, zip, enumerate, filter, map, OrderedDict,
+#: defaultdict, Counter or deque.  No premise lifts it.
 INIT_PICKLE = "implicit:__init__ via the pickle / copy protocol"
 _CHECKS = frozenset({"isinstance", "issubclass", "super", "type"})
-#: The builtin classes by whether they are exceptions: a base named so is read as one, or as surely not one.
-_EXCEPTIONS = frozenset(name for name, value in vars(builtins).items()
-                        if isinstance(value, type) and issubclass(value, BaseException))  # fmt: skip
-_PLAIN = frozenset(name for name, value in vars(builtins).items()
-                   if isinstance(value, type) and not issubclass(value, BaseException))  # fmt: skip
+#: The builtin bases whose subclass a copy or an unpickle rebuilds with no ``__init__`` run (copyreg's ``__newobj__``,
+#: a class handed back by reference, or no class call), probed on the build venv's Python 3.11.2 (R946 / R947; a venv
+#: change re-probes it): a base named so cannot make a class "may have a reducer that calls it".  Every other base name
+#: may -- a builtin off this list, an exception, an outside import, an unread name -- fail-closed.  Only ``__init__``:
+#: a dict or list subclass's copy still refills through its ``__setitem__`` / ``append``.
+_PICKLE_SAFE = frozenset({"object", "dict", "list", "tuple", "int", "float", "complex", "str", "bytes", "reversed",
+                          "type"})  # fmt: skip
 _REDUCERS = frozenset({"__reduce__", "__reduce_ex__"})
+#: The pickler's own reducer hooks: ``copyreg.dispatch_table`` / a Pickler's ``dispatch_table``, and a Pickler
+#: subclass's ``reducer_override`` (R992 3, R994).
+_REDUCER_HOOKS = frozenset({"dispatch_table", "reducer_override"})
+
+
+def _defines_reducer(statement: ast.stmt) -> bool:
+    """Whether a class body statement gives the class a reducer: a def named ``__reduce__`` / ``__reduce_ex__``, or an
+    assignment to one of those names (``__reduce__ = f``; R991)."""
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return statement.name in _REDUCERS
+    targets = statement.targets if isinstance(statement, ast.Assign) else \
+        [statement.target] if isinstance(statement, ast.AnnAssign) else []  # fmt: skip
+    return any(isinstance(one, ast.Name) and one.id in _REDUCERS for one in targets)
+
+
+def _registers_reducer(tree: ast.Module) -> bool:
+    """Whether a module registers a reducer for a class through ``copyreg.pickle`` (or the old ``copy_reg``), by any
+    import name of the module or of the function (R991), or names a pickler's reducer hook at all -- ``dispatch_table``
+    or ``reducer_override`` as a name, an attribute or a def, or a ``setattr`` of one of those or of ``__reduce__`` /
+    ``__reduce_ex__`` by a constant (R992 3, R994): the callable it registers is not read, so any ``__init__`` may run.
+    A ``setattr`` by a name not a constant is not read for this (a limit)."""
+    origins: dict[str, str] = {}
+    hooks = _REDUCER_HOOKS | _REDUCERS
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in _REDUCER_HOOKS or \
+                isinstance(node, ast.Attribute) and node.attr in _REDUCER_HOOKS or \
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in _REDUCER_HOOKS:  # fmt: skip
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr" and \
+                len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and node.args[1].value in hooks:  # fmt: skip
+            return True
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                origins[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module in ("copyreg", "copy_reg"):
+            for alias in node.names:
+                origins[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "pickle" and isinstance(func.value, ast.Name) and \
+                origins.get(func.value.id, func.value.id) in ("copyreg", "copy_reg"):  # fmt: skip
+            return True
+        if isinstance(func, ast.Name) and origins.get(func.id) in ("copyreg.pickle", "copy_reg.pickle"):
+            return True
+    return False
 
 
 _IMPORTS = frozenset({"__import__", "import_module"})
@@ -498,12 +548,14 @@ class Sites:
         return self._held_inits
 
     def _pickle_inits(self) -> Optional[set[DefKey]]:
-        """The ``__init__`` defs the pickle / copy protocol may run (R861): for each corpus class, nested ones included,
-        that may be an exception -- a base named as a builtin exception, a corpus class (by name, every class of the
-        name) that may be one, or a name read as neither a corpus class nor a builtin (an import from outside: taken
-        as possibly one, fail-closed) --, the ``__init__`` its construction resolves to upward.  None with no index
-        (not read), or where a corpus class defines ``__reduce__`` / ``__reduce_ex__``: the callable it returns is not
-        read, so any ``__init__`` may run."""
+        """The ``__init__`` defs the pickle / copy protocol may run (R861, widened by R946 / R947): for each corpus
+        class, nested ones included, that may have a reducer that calls the class -- a base named off the probed safe
+        list (:data:`_PICKLE_SAFE`: an exception, a builtin such as set or zip, an outside import, an unread name;
+        fail-closed), or a corpus class (by name, every class of the name) that may --, the ``__init__`` its
+        construction resolves to upward.  None with no index (not read), or where a corpus class defines or assigns
+        ``__reduce__`` / ``__reduce_ex__``, or a corpus module registers a reducer through ``copyreg.pickle`` or names a
+        pickler's reducer hook (``dispatch_table`` / ``reducer_override``): the callable is not read, so any
+        ``__init__`` may run."""
         if self.index is None:
             return None
         if self._pickled is None and not self._pickle_every:
@@ -515,21 +567,22 @@ class Sites:
                     if isinstance(node, ast.ClassDef) and isinstance(key, DefKey):
                         classes.setdefault(node.name, []).append(key)
                         nodes[key] = node
-            if any(isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef)) and one.name in _REDUCERS
-                   for node in nodes.values() for one in node.body):  # fmt: skip
+            if any(_defines_reducer(one) for node in nodes.values() for one in node.body) or \
+                    any(_registers_reducer(tree) for tree in self.index.trees.values()):  # fmt: skip
                 self._pickle_every = True
             else:
-                raising: dict[DefKey, bool] = {}
+                reducing: dict[DefKey, bool] = {}
                 found: set[DefKey] = set()
                 for key in nodes:
-                    if self._may_raise(key, classes, nodes, raising, ()):
+                    if self._may_reduce_to_class(key, classes, nodes, reducing, ()):
                         found |= self._init_up(key, classes, nodes, ())
                 self._pickled = found
         return None if self._pickle_every else self._pickled
 
-    def _may_raise(self, key: DefKey, classes: dict[str, list[DefKey]], nodes: dict[DefKey, ast.ClassDef],
-                   known: dict[DefKey, bool], seen: tuple[DefKey, ...]) -> bool:  # fmt: skip
-        """Whether the class at *key* may be an exception, its bases read by name (see :meth:`_pickle_inits`)."""
+    def _may_reduce_to_class(self, key: DefKey, classes: dict[str, list[DefKey]], nodes: dict[DefKey, ast.ClassDef],
+                             known: dict[DefKey, bool], seen: tuple[DefKey, ...]) -> bool:  # fmt: skip
+        """Whether the class at *key* may have a reducer that calls the class, its bases read by name (see
+        :meth:`_pickle_inits`)."""
         if key in known:
             return known[key]
         if key in seen:
@@ -538,9 +591,10 @@ class Sites:
         for base in nodes[key].bases:
             name = base_name(base)
             if name in classes:
-                found = any(self._may_raise(other, classes, nodes, known, (*seen, key)) for other in classes[name])
+                found = any(self._may_reduce_to_class(other, classes, nodes, known, (*seen, key))
+                            for other in classes[name])  # fmt: skip
             else:
-                found = name in _EXCEPTIONS or name not in _PLAIN
+                found = name not in _PICKLE_SAFE
             if found:
                 break
         known[key] = found
