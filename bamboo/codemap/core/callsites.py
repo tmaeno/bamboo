@@ -1467,6 +1467,28 @@ def _called(site: Site) -> tuple[str, ...]:
     return tuple(sorted(set(found)))
 
 
+def operand_runs(site: Site) -> list[tuple[Optional[ast.expr], tuple[Optional[ast.expr], ...], tuple[str, ...]]]:
+    """What an implicit site runs, operand by operand (the view fix, R912 / R921): ``(the operand a dunder runs on,
+    what the dunder is given after self, the dunders it may be)`` -- the site's own operand with its recorded
+    arguments and the dunders :func:`_called` reads for it, and each ``also`` pair's operand (a comparison's reflected
+    dunder on its right operand) with the site's own operand as its other.  A ``post_init`` site's operand is the
+    class constructed (the call's callee), not the new instance the dunder runs on: no operand.  None for a
+    ``call`` / ``handed`` / ``decorate`` site."""
+    kind = site.key.kind
+    if kind in ("call", "handed", "decorate"):
+        return []
+    if kind == "post_init":
+        return [(None, (), ("__post_init__",))]
+    if kind in ("setattr", "getattr", "pickle"):
+        own = _called(site)
+    else:
+        own = tuple(callfacts.IMPLICIT_CHAINS.get(site.dunder or "", (site.dunder or "",)))
+    runs = [(site.operand, tuple(site.arguments), own)]
+    for operand, dunder in site.also:
+        runs.append((operand, (site.operand,), tuple(callfacts.IMPLICIT_CHAINS.get(dunder, (dunder,)))))
+    return runs
+
+
 def _text_node(site: Site) -> ast.AST:
     """What today's record printed as an edge's or a hole's callee: a call's callee, a value handed, an operation,
     a store, a decorator."""

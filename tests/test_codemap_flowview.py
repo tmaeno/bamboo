@@ -1588,3 +1588,162 @@ def test_each_call_is_held_by_its_own_statement_on_a_shared_line_and_asked_again
     (returned,) = [one for one in statements.values() if isinstance(one, ast.Return)]
     assert view.statement_of(span_of(M, calls["h"])) == span_of(M, returned)
     assert view.statement_of(span_of(M, calls["g"])) == span_of(M, second)
+
+
+# --- the view fix: a dunder run on an operand (R912 / R913 3 / R920 / R921) ---------------------------------------
+
+_DUNDERS = """\
+import pickle
+from dataclasses import dataclass
+
+
+class C:
+    def __getattribute__(self, name):
+        return 1
+    def __setattr__(self, name, value):
+        pass
+    def __iter__(self):
+        return iter(())
+    def __rdivmod__(self, other):
+        return 0
+    def __instancecheck__(self, instance):
+        return True
+    def __str__(self):
+        return ""
+    def __len__(self):
+        return 0
+    def __getstate__(self):
+        return {}
+    def __lt__(self, other):
+        return True
+    def __gt__(self, other):
+        return True
+
+
+@dataclass
+class D:
+    a: int = 0
+    def __post_init__(self):
+        pass
+
+
+def f(o, n, d, v, xs, a, b, x, s, fh, A, B):
+    getattr(o, n, d)
+    setattr(o, n, v)
+    map(f, xs)
+    zip(a, b)
+    iter(x, s)
+    divmod(a, b)
+    print(a, file=fh)
+    isinstance(x, (A, B))
+    len(x)
+    pickle.dumps(x)
+    D(1)
+    o.a = v
+"""
+
+
+def _dunder_bound(view: FlowView, text: str, call: str, def_: str, kind: str = "call") -> dict:
+    """arguments_at at the line spelling *call* (its first), at a site of *kind*."""
+    from bamboo.codemap.core.keys import SiteKey
+
+    line = next(n for n, one in enumerate(text.splitlines(), 1) if one.strip() == call or one.strip().endswith(call))
+    answer = view.arguments_at(SiteKey(_span_of_expr(view, text, line, call), kind), _def(def_), "instance")
+    return {name: (arg.how, ast.unparse(view._expr(arg.expr)) if arg.expr is not None else None)
+            for name, arg in answer.items()}  # fmt: skip
+
+
+def test_a_builtin_s_dunder_binds_self_to_its_operand_by_the_table():
+    """R921 (A2): getattr(o, n, d) binds self <- o, name <- n (d fills nothing); setattr names value too; map(f, xs)
+    runs xs's __iter__; zip(a, b) / iter(x, s) / isinstance(x, (A, B)): no one argument is self; divmod's __rdivmod__
+    runs on b with other a; print's keyword fills nothing.  Before, each was read as ``receiver.m(args)``: setattr's
+    o went to __setattr__'s name."""
+    view, text = _view(_DUNDERS)
+    assert _dunder_bound(view, text, "getattr(o, n, d)", "C.__getattribute__") == {
+        "self": ("filled", "o"), "name": ("filled", "n")}
+    assert _dunder_bound(view, text, "setattr(o, n, v)", "C.__setattr__") == {
+        "self": ("filled", "o"), "name": ("filled", "n"), "value": ("filled", "v")}
+    assert _dunder_bound(view, text, "map(f, xs)", "C.__iter__") == {"self": ("filled", "xs")}
+    assert _dunder_bound(view, text, "zip(a, b)", "C.__iter__") == {"self": ("unknown", None)}
+    assert _dunder_bound(view, text, "iter(x, s)", "C.__iter__") == {"self": ("unknown", None)}
+    assert _dunder_bound(view, text, "divmod(a, b)", "C.__rdivmod__") == {
+        "self": ("filled", "b"), "other": ("filled", "a")}
+    assert _dunder_bound(view, text, "print(a, file=fh)", "C.__str__") == {"self": ("filled", "a")}
+    assert _dunder_bound(view, text, "isinstance(x, (A, B))", "C.__instancecheck__") == {
+        "self": ("unknown", None), "instance": ("filled", "x")}
+    assert _dunder_bound(view, text, "len(x)", "C.__len__") == {"self": ("filled", "x")}
+
+
+def test_an_implicit_site_on_a_call_binds_its_recorded_operand():
+    """R921 (A1): the implicit setattr site of a builtin setattr call, a pickling call, a dataclass construction's
+    __post_init__ (its recorded operand is the class, not the new instance: self unknown); an attribute store is no
+    Call and raises, as today (R920 (B), carried)."""
+    import pytest
+
+    from bamboo.codemap.core.flowview import ViewError
+    from bamboo.codemap.core.keys import SiteKey
+
+    view, text = _view(_DUNDERS)
+    assert _dunder_bound(view, text, "setattr(o, n, v)", "C.__setattr__", "setattr") == {
+        "self": ("filled", "o"), "name": ("filled", "n"), "value": ("filled", "v")}
+    assert _dunder_bound(view, text, "pickle.dumps(x)", "C.__getstate__", "pickle") == {"self": ("filled", "x")}
+    assert _dunder_bound(view, text, "D(1)", "D.__post_init__", "post_init") == {"self": ("unknown", None)}
+    store = next(n for n, one in enumerate(text.splitlines(), 1) if one.strip() == "o.a = v")
+    with pytest.raises(ViewError):
+        view.arguments_at(SiteKey(_span_of_expr(view, text, store, "o.a"), "setattr"), _def("C.__setattr__"))
+
+
+def test_a_builtin_the_module_rebinds_and_an_ordinary_call_keep_today_s_reading():
+    """R921: a module binding ``getattr`` itself is not the builtin -- today's ``receiver.m(args)`` reading (no self
+    key); ``o.m(a)`` and ``o.__str__()`` are ordinary method calls, bound as before."""
+    view, text = _view(
+        """\
+        class C:
+            def __getattribute__(self, name):
+                return 1
+            def __str__(self):
+                return ""
+            def m(self, a):
+                pass
+        def getattr(o, n):
+            return None
+        def g(o, n, a):
+            getattr(o, n)
+            o.m(a)
+            o.__str__()
+        """
+    )
+    assert "self" not in _dunder_bound(view, text, "getattr(o, n)", "C.__getattribute__")
+    assert _dunder_bound(view, text, "o.m(a)", "C.m") == {"a": ("filled", "a")}
+    assert _dunder_bound(view, text, "o.__str__()", "C.__str__") == {}
+
+
+def test_an_implicit_site_s_operand_is_picked_by_the_target_s_name():
+    """R920 / R921 (A1), on callsites' own records: a comparison's reflected dunder runs on its right operand, with the
+    left as other; a truth test's __len__ is a link of __bool__'s chain, on the tested operand."""
+    from bamboo.codemap.core import callsites
+
+    view, _text = _view(
+        """\
+        class C:
+            def __lt__(self, other):
+                return True
+            def __gt__(self, other):
+                return True
+            def __len__(self):
+                return 0
+        def g(a, b, x):
+            if a < b:
+                pass
+            if x:
+                pass
+        """
+    )
+    sites = callsites.sites(view.index, M, callsites.defined_methods(view.index))
+    compare = next(one for one in sites if one.key.kind.startswith("compare:"))
+    truth = next(one for one in sites if one.key.kind == "truth" and getattr(one.operand, "id", "") == "x")
+    picked = {dunder: (ast.unparse(operand), [ast.unparse(one) for one in given])
+              for operand, given, dunders in callsites.operand_runs(compare) for dunder in dunders}  # fmt: skip
+    assert picked == {"__lt__": ("a", ["b"]), "__gt__": ("b", ["a"])}
+    runs = callsites.operand_runs(truth)
+    assert [(ast.unparse(operand), dunders) for operand, _given, dunders in runs] == [("x", ("__bool__", "__len__"))]

@@ -34,6 +34,7 @@ import ast
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import (
+    Any,
     Callable,
     Iterable,
     Iterator,
@@ -270,6 +271,40 @@ def read_pin(root: Path, distributions: Iterable[Mapping]) -> DefIndex:
     return DefIndex(modules)
 
 
+#: The builtins whose dunder runs on their one positional argument (A2's last rows): with more than one, which
+#: argument the dunder runs on is not one -- self unknown (``int(x, base)``, ``str(b, encoding)``, ``zip(a, b)``).
+_ONE_OPERAND = frozenset({"len", "str", "repr", "hash", "bool", "int", "float", "abs", "list", "tuple", "set", "dict",
+                          "any", "all", "vars", "zip", "range", "min", "max", "print"})  # fmt: skip
+
+
+def _builtin_operand(builtin: str, dunder: str, call: ast.Call) -> tuple[Optional[int], tuple[int, ...]]:
+    """The view fix's (A2) table, R921: for *builtin* running *dunder* at *call*, ``(the argument self is, None where
+    no one argument can be it; the arguments filling the dunder's next parameters, in order)`` -- an argument not
+    named fills nothing (getattr's and next's default, enumerate's / sum's start, a keyword)."""
+    count = len(call.args)
+    if builtin in ("getattr", "hasattr", "delattr"):
+        return 0, (1,)
+    if builtin == "setattr":
+        return 0, (1, 2)
+    if builtin == "format":
+        return 0, (1,) if dunder == "__format__" else ()
+    if builtin == "round":
+        return 0, (1,)
+    if builtin == "divmod":
+        return (1, (0,)) if dunder == "__rdivmod__" else (0, (1,))
+    if builtin == "isinstance":
+        return (None, (0,)) if count > 1 and isinstance(call.args[1], ast.Tuple) else (1, (0,))
+    if builtin in ("map", "filter"):
+        return (1, ()) if count == 2 else (None, ())
+    if builtin == "iter":
+        return (0, ()) if count == 1 else (None, ())
+    if builtin in ("next", "enumerate", "sum", "sorted"):
+        return 0, ()
+    if builtin in _ONE_OPERAND:
+        return (0, ()) if count == 1 else (None, ())
+    return None, ()
+
+
 class FlowView:
     """The 8.3 views and 11.3's must_pass / cannot_pass over one :class:`DefIndex`'s trees."""
 
@@ -298,6 +333,12 @@ class FlowView:
         self._spans: dict[Module, dict[Span, ast.stmt]] = {}
         self._binders_at: dict[Module, dict[Span, ast.AST]] = {}
         self._exprs: dict[Module, dict[Span, ast.expr]] = {}
+        #: callsites' own records of each module's sites (operand, arguments, also), read where arguments_at binds a
+        #: dunder run on an operand (the view fix, R912 / R921); and the names a module binds itself (a builtin it
+        #: rebinds is not the builtin).
+        self._site_parts: dict[Module, dict[SiteKey, Any]] = {}
+        self._defined_methods: Optional[frozenset[str]] = None
+        self._bound_names: dict[Module, frozenset[str]] = {}
         #: statement_of's reading, per module: every statement once, with the spans that are held by it -- its own,
         #: and a def's / class's decorators' (built on the module's first ask); and its answers per span.  The trees do
         #: not change under a view, so neither do these; a StmtKey is immutable, so an answer is shared safely.
@@ -984,6 +1025,9 @@ class FlowView:
         construction is not of a launch's shape (a positional argument, an unnamed keyword), there is no call, and no
         binding."""
         node = self._expr(site.span)
+        operand = None if launched else self._operand_binding(site, def_, node)
+        if operand is not None:
+            return operand
         call: Optional[ast.expr] = self._launch_at(node) if launched and not isinstance(node, ast.Call) else node
         if not isinstance(call, ast.Call):
             raise ViewError(f"no call at {site.span.module.path}:{site.span.line}:{site.span.col}")
@@ -1023,6 +1067,130 @@ class FlowView:
             else:
                 found[name] = Arg(self._span(value), "filled")
         return found
+
+    def _operand_binding(self, site: SiteKey, def_: DefKey, node: ast.AST) -> Optional[dict[str, Arg]]:
+        """The view fix (R912 / R913 3 / R921): a target that is a dunder run on an operand is bound from that operand
+        -- self <- the operand, the next parameters <- what the dunder is given -- not read as ``receiver.m(args)``,
+        which bound ``setattr(o, n, v)``'s *o* to ``__setattr__``'s *name*.  None where today's reading stands.
+
+        - (A1) An implicit site whose node is a Call (callsites' kinds but call / decorate / handed: the implicit
+          ``setattr`` of a builtin setattr call, ``pickle``, ``post_init``, a ``format`` / ``truth`` / ``contains`` /
+          ``with`` / compare operand that is itself a call): callsites' own record of the site
+          (:func:`callsites.operand_runs`) -- the target's name picks the operand whose dunders it is (the site's own,
+          or an ``also`` pair: a comparison's reflected dunder, self its right operand, other its left); none matching,
+          self unknown.  A ``post_init``'s recorded operand is the class constructed, not the new instance: self
+          unknown.
+        - (A2) A ``call`` site of a builtin of ``stdlib_facts.DUNDERS_RUN`` the module does not rebind, the target one
+          of the dunders it runs on an argument: :func:`_builtin_operand`'s table -- self where one argument can be
+          it, the parameters after it from the arguments it names; an element dunder (an iterated item's, a compare
+          in sorted), self unknown.
+        - Every other site (an instance called, ``x(a)`` -> ``__call__``; a handed site; ``__init__`` / ``__new__``):
+          today's reading.  The implicit kinds whose node is no Call (an attribute load or store, an operator, a
+          compare, ``with``, ``del``, a truth test, an f-string part -- 7,711 / 7,758 sites on the pins, getattr
+          6,064 and setattr ~1,533 of them on s) keep raising, as today: binding them is a precision item, carried
+          (R920 (B))."""
+        name = def_.qualname.rsplit(".", 1)[-1]
+        if not (len(name) > 4 and name.startswith("__") and name.endswith("__")) or name in ("__init__", "__new__"):
+            return None
+        if not isinstance(node, ast.Call) or site.kind in ("decorate", "handed"):
+            return None
+        if site.kind == "call":
+            return self._builtin_binding(site, def_, name, node)
+        parts = self._parts_of(site)
+        if parts is None:
+            return self._bind_operand(def_, None, ())
+        from bamboo.codemap.core import callsites as _callsites
+
+        for operand, given, dunders in _callsites.operand_runs(parts):
+            if name in dunders:
+                return self._bind_operand(def_, operand, given)
+        return self._bind_operand(def_, None, ())
+
+    def _builtin_binding(self, site: SiteKey, def_: DefKey, name: str, call: ast.Call) -> Optional[dict[str, Arg]]:
+        """(A2) A builtin's call site: None where the callee is no such builtin (or the module rebinds it) or the
+        target is no dunder it runs, else the table's binding (:func:`_builtin_operand`)."""
+        from bamboo.codemap.core import stdlib_facts
+
+        callee = call.func.id if isinstance(call.func, ast.Name) else None
+        if callee is None or callee not in stdlib_facts.DUNDERS_RUN or callee in self._names_bound(site.span.module):
+            return None
+        own, elements = stdlib_facts.DUNDERS_RUN[callee]
+        if callee in stdlib_facts.COMPARING_SEVERAL and len(call.args) > 1:
+            own, elements = stdlib_facts.COMPARED
+        if name not in own:
+            return self._bind_operand(def_, None, ()) if name in elements else None
+        place, rest = _builtin_operand(callee, name, call)
+        named = [one for one in (place, *rest) if one is not None]
+        if any(isinstance(one, ast.Starred) for one in call.args[: max(named, default=-1) + 1]):
+            return self._bind_operand(def_, None, ())
+        operand = call.args[place] if place is not None and place < len(call.args) else None
+        given = tuple(call.args[one] if one < len(call.args) else None for one in rest)
+        return self._bind_operand(def_, operand, given)
+
+    def _bind_operand(self, def_: DefKey, operand: Optional[ast.expr],
+                      given: tuple[Optional[ast.expr], ...]) -> dict[str, Arg]:  # fmt: skip
+        """*def_*'s parameters bound as a dunder run on an operand: the first <- *operand*, the next <- *given* in
+        order; a value not in the tree (a constant callsites builds, None) or none, the parameter's default where it
+        has one, else unknown; ``*args`` / ``**kwargs`` and keyword-only parameters, unknown (or their default)."""
+        func = self._scope_node(def_)
+        held = getattr(func, "args", None)
+        found: dict[str, Arg] = {}
+        if held is None:
+            return found
+        positional = [*held.posonlyargs, *held.args]
+        defaults = dict(zip([one.arg for one in positional[len(positional) - len(held.defaults):]], held.defaults,
+                            strict=True))  # fmt: skip
+        for index, param in enumerate(positional):
+            value = operand if index == 0 else (given[index - 1] if index - 1 < len(given) else None)
+            if value is not None and self._in_tree(value):
+                found[param.arg] = Arg(self._span(value), "filled")
+            elif param.arg in defaults:
+                found[param.arg] = Arg(self._span(defaults[param.arg]), "default")
+            else:
+                found[param.arg] = Arg(None, "unknown")
+        for param, default in zip(held.kwonlyargs, held.kw_defaults, strict=True):
+            found[param.arg] = Arg(self._span(default), "default") if default is not None else Arg(None, "unknown")
+        for param in (held.vararg, held.kwarg):
+            if param is not None:
+                found[param.arg] = Arg(None, "unknown")
+        return found
+
+    def _parts_of(self, site: SiteKey) -> Optional[Any]:
+        """callsites' own record of *site* (:func:`callsites.sites`, per module once), None where it holds none."""
+        module = site.span.module
+        held = self._site_parts.get(module)
+        if held is None:
+            from bamboo.codemap.core import callsites as _callsites
+
+            if self._defined_methods is None:
+                self._defined_methods = _callsites.defined_methods(self.index)
+            held = {}
+            if module in self.index.trees:
+                for one in _callsites.sites(self.index, module, self._defined_methods):
+                    held.setdefault(one.key, one)
+            self._site_parts[module] = held
+        return held.get(site)
+
+    def _names_bound(self, module: Module) -> frozenset[str]:
+        """The names *module* binds anywhere (a def or class, an import, a store, a parameter, global / nonlocal): a
+        builtin's name among them is not the builtin there."""
+        held = self._bound_names.get(module)
+        if held is None:
+            tree = self.index.trees.get(module)
+            names: set[str] = set()
+            for node in ast.walk(tree) if tree is not None else ():
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    names.add(node.name)
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    names.update((one.asname or one.name.split(".", 1)[0]) for one in node.names)
+                elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                    names.add(node.id)
+                elif isinstance(node, ast.arg):
+                    names.add(node.arg)
+                elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                    names.update(node.names)
+            held = self._bound_names[module] = frozenset(names)
+        return held
 
     @staticmethod
     def _launch_at(value: ast.AST) -> Optional[ast.Call]:
