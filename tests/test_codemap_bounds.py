@@ -485,3 +485,75 @@ def test_a_receiver_typed_as_an_outside_class_holds_its_corpus_subclasses_and_ba
     found, outside = classes.related(frozenset({thread}))
     assert worker in found and outside is True
     assert classes.related(frozenset({obj})) is None
+
+
+def test_a_subclasss_other_bases_join_the_receiver_set_and_protocols_and_abcs_are_unbounded():
+    """R1010 2: a store typed B lands on objects of B's subclasses, so it meets a site typed A when both share the
+    subclass Sub(A, B): A's set holds B.  A receiver typed by a protocol or an ABC may be an instance without it in its
+    MRO, so it is not bounded."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.core.keys import OutsideType
+    from bamboo.codemap.panda import lift
+
+    obj, abc_ = OutsideType("builtins.object"), OutsideType("abc.ABC")
+    source = (b"class A:\n    pass\n\n\nclass B:\n    pass\n\n\nclass Sub(A, B):\n    pass\n\n\n"
+              b"class Base(ABC):\n    pass\n")
+    index = read_modules([(_module("pkg/a.py"), source)])
+    key = {k.qualname: k for k in index.records}
+    mros = {key["A"]: (key["A"], obj), key["B"]: (key["B"], obj), key["Sub"]: (key["Sub"], key["A"], key["B"], obj),
+            key["Base"]: (key["Base"], abc_, obj)}
+    classes = lift._Classes(index, SimpleNamespace(mro=lambda one: mros.get(one, (one,))))
+    found, _outside = classes.related(frozenset({key["A"]}))
+    assert key["B"] in found and key["Sub"] in found
+    rule = B.StoreRule(lambda site: frozenset({key["A"]}), classes.related,
+                       [B.Store("pkg/a.py", 9, frozenset({key["B"]}), "names Plugin")], False)  # fmt: skip
+    census, trees = _census()
+    site = _site(census, L.GETATTR, "return getattr(mod, name)")
+    assert isinstance(rule(site), B.Unbound)
+    assert classes.related(frozenset({key["Base"]})) is None
+    assert classes.related(frozenset({OutsideType("collections.abc.Mapping")})) is None
+
+
+_STRUCTURAL = textwrap.dedent('''\
+    import abc
+    from typing import Protocol
+
+
+    class P(Protocol):
+        def f(self) -> int: ...
+
+
+    class M(metaclass=abc.ABCMeta):
+        pass
+
+
+    class A(abc.ABC):
+        pass
+
+
+    class D(dict):
+        pass
+
+
+    class X:
+        pass
+    ''')
+
+
+def test_mypy_reads_protocols_and_abcmeta_classes_as_structural():
+    """R1012 1, on a real mypy read: a Protocol (not in its MRO), a class with metaclass=ABCMeta (not in its MRO) and
+    an abc.ABC subclass are structural, so a receiver typed by one is not bounded; typeshed reads a dict subclass as
+    ABCMeta too (sound, coarse); a plain class is not."""
+    from bamboo.codemap.core.keys import DefKey
+    from bamboo.codemap.panda import lift
+
+    module = Module(FIXTURE, "fx/structural.py")
+    sources = [(module, _STRUCTURAL.encode())]
+    index = read_modules(sources)
+    types = check(sources, index)
+    names = {key.qualname for key in types.structural}
+    assert names == {"P", "M", "A", "D"}
+    classes = lift._Classes(index, types)
+    assert classes.related(frozenset({DefKey(module, "P")})) is None
+    assert classes.related(frozenset({DefKey(module, "X")})) is not None

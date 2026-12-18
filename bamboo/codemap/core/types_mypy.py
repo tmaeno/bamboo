@@ -223,11 +223,16 @@ class Types:
         bound: Optional[dict[Span, Receivers]] = None,
         bound_callees: Optional[dict[Span, Callees]] = None,
         metaclasses: frozenset[str] = frozenset(),
+        structural: frozenset[DefKey] = frozenset(),
     ) -> None:
         self._receivers = receivers
         #: The outside classes a receiver named that are metaclasses (``type`` among their bases): an instance of one
         #: is a class (core.bounds.classish_type; R999).
         self.metaclasses = metaclasses
+        #: The corpus classes whose instances need not carry them in their MRO: protocols (mypy's is_protocol) and
+        #: classes whose metaclass is ABCMeta or a subclass (a class may be registered to them, or match a
+        #: __subclasshook__); core typeshed reads dict / list / str subclasses so too (R1012 1).
+        self.structural = structural
         self._callees = callees
         self._values = values or {}
         self._overrides = overrides or {}
@@ -701,6 +706,7 @@ class _Reader:
             {span: self._intern(found) for span, found in self.bound.items()},
             self.bound_callees,
             frozenset(self.metaclasses),
+            frozenset(key for info, key in self.class_keys.items() if _structural(info)),
         )
 
     def _declared_attribute(self, on: MemberExpr) -> Optional[Var]:
@@ -1009,3 +1015,12 @@ def _all(parts: list[Callees]) -> Callees:
             return part
         found.extend(one for one in part if one not in found)
     return tuple(found)
+
+
+def _structural(info: TypeInfo) -> bool:
+    """Whether instances of the class at *info* need not carry it in their MRO: a protocol, or a class whose metaclass
+    (declared or inherited, as mypy computes it) is ABCMeta or a subclass of it."""
+    if info.is_protocol:
+        return True
+    meta = info.metaclass_type
+    return meta is not None and meta.type.has_base("abc.ABCMeta")

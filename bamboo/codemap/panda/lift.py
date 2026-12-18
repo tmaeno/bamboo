@@ -38,6 +38,10 @@ PROBE_KEYS_SCHEMA = f"{KEYS_SCHEMA}-lift-probe"
 TABLE = Path(__file__).parent / "lookup_bounds.json"
 _TYPE = OutsideType("builtins.type")
 _OBJECT = OutsideType("builtins.object")
+#: Receiver types whose instances need not carry them in their MRO -- protocols (structural), and ABCs (a class may be
+#: registered, or match a __subclasshook__): a receiver typed so is not bounded, as a bare object is (R1010 2).
+_STRUCTURAL_HEADS = ("collections.abc.", "numbers.", "typing.", "typing_extensions.", "_collections_abc.")
+_STRUCTURAL = frozenset({"os.PathLike", "abc.ABC", "typing.Protocol", "typing_extensions.Protocol"})
 #: Classes in a receiver's set that hold no outside code's state: ``object`` (every MRO's last) and ``None`` (an
 #: Optional receiver's other value: getattr on it yields None's own attributes, never a corpus class).
 _NOT_OUTSIDE = frozenset({_OBJECT, NONE_TYPE})
@@ -90,27 +94,43 @@ class _Classes:
                     self.below.setdefault(up, set()).add(key)
 
     def related(self, types: frozenset[Hashable]) -> Optional[tuple[frozenset[Hashable], bool]]:
-        """*types* with every class above and below them -- corpus subclasses of an outside type included -- and
-        whether any is outside (other than ``object`` and ``None``) or has an outside base; None where a class's MRO
-        is unread, or where the receiver is typed bare ``object`` (any instance may be there: R1008 2)."""
+        """The classes an object typed as one of *types* may share a store with: the MRO of each type and of each
+        corpus class below it -- so a subclass's other bases are in (R1010 2: a store typed S lands on objects of S's
+        subclasses, and meets a site typed T whenever S and T share one) -- and whether any is outside (other than
+        ``object`` and ``None``).  None where a class's MRO is unread, or where the receiver is typed bare ``object``
+        (R1008 2) or by a protocol or an ABC, whose instances need not carry it in their MRO (R1010 2)."""
         found: set[Hashable] = set()
         outside = False
-        if _OBJECT in types:
+        if _OBJECT in types or any(self.structural(one) for one in types):
             return None
         for one in types:
-            if not isinstance(one, DefKey):
-                found.add(one)
-                found |= self.below.get(one, set())
-                outside = outside or one not in _NOT_OUTSIDE
-                continue
-            mro = self.typed.mro(one)
-            if isinstance(mro, Unknown) or any(isinstance(up, Unknown) for up in mro):
-                return None
-            for up in mro:
-                found.add(up)
-                outside = outside or (isinstance(up, OutsideType) and up not in _NOT_OUTSIDE)
-            found |= self.below.get(one, set())
+            tops: list[Hashable] = [one, *sorted(self.below.get(one, set()), key=repr)]
+            for cls in tops:
+                if not isinstance(cls, DefKey):
+                    found.add(cls)
+                    outside = outside or cls not in _NOT_OUTSIDE
+                    continue
+                mro = self.typed.mro(cls)
+                if isinstance(mro, Unknown) or any(isinstance(up, Unknown) for up in mro):
+                    return None
+                for up in mro:
+                    found.add(up)
+                    outside = outside or (isinstance(up, OutsideType) and up not in _NOT_OUTSIDE)
         return frozenset(found), outside
+
+    def structural(self, one: Hashable) -> bool:
+        """Whether a receiver type is a protocol or an ABC, so its instances need not carry it: a corpus class mypy
+        reads as a protocol or with an ABCMeta metaclass (Types.structural), one whose MRO holds such an outside type,
+        or an outside type under collections.abc / numbers / typing, abc.ABC or os.PathLike."""
+        if isinstance(one, OutsideType):
+            return one.fqname in _STRUCTURAL or one.fqname.startswith(_STRUCTURAL_HEADS)
+        if isinstance(one, DefKey):
+            if one in getattr(self.typed, "structural", frozenset()):  # is_protocol / ABCMeta (R1012 1)
+                return True
+            mro = self.typed.mro(one)
+            return not isinstance(mro, Unknown) and any(isinstance(up, OutsideType) and self.structural(up)
+                                                        for up in mro)  # fmt: skip
+        return False
 
     def metaclass(self, key: Any) -> bool:
         mro = self.typed.mro(key) if isinstance(key, DefKey) else ()
