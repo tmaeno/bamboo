@@ -420,6 +420,56 @@ def test_call_sites_and_defs_read_back_from_a_dump_equal_the_build_s(tmp_path):
     assert {one.scope for one in read.found} == {one.scope for one in built}
 
 
+def test_a_dump_made_view_holds_no_build_hand_ins_so_no_list_reads_complete(tmp_path):
+    """A build hands its own view stops no call site records (Sites.unnamed: R860's dispatch), relay marks and premise
+    status.  A dump holds none of them, so a view made from it would read complete a list the build knew was not.
+    sites_from_dump's view stops every list on hand-ins:not-in-dump instead (R1033, design hand-ins d1 step A)."""
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.callsites import (
+        Builder,
+        def_json,
+        defs_in_order,
+        site_json,
+    )
+    from tests.codemap_roots import fixture_roots
+
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(
+        textwrap.dedent(
+            """\
+            def helper():
+                pass
+
+            def caller():
+                helper()
+
+            def outer():
+                caller()
+            """
+        )
+    )
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
+    index = calls.index
+    built = Builder(calls, index).build()
+    keys = {key.qualname: key for key in index.records}
+    dispatch = "request:dispatched by name at pkg/m.py:1"
+    in_build = view.Sites(built, index, unheld={})
+    in_build.unnamed = {keys["helper"]: (dispatch,)}
+    assert in_build.callers_of(keys["caller"]).complete
+    assert in_build.callers_of(keys["helper"]).stops == (dispatch,)
+    rows = [site_json(one) for one in built]
+    defs = [def_json(one) for one in defs_in_order(index)]
+    read = view.sites_from_dump(rows, defs, index, unheld={})
+    for name in ("helper", "caller"):
+        said = read.callers_of(keys[name])
+        assert not said.complete and said.premises == ()
+        assert "hand-ins:not-in-dump" in said.stops
+    assert dispatch not in read.callers_of(keys["helper"]).stops  # the hand-in the guard stands in for
+
+
 def test_a_dump_s_definition_the_tree_does_not_hold_is_refused():
     from bamboo.codemap.core import view
     from bamboo.codemap.core.callsites import def_json

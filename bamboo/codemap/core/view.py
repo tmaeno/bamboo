@@ -150,7 +150,9 @@ def sites_from_dump(
     calls but no definition passes it): the pin check (``check_pin``), and later spec 8.5's stamp, do that.  A closing
     rule a site names must be registered first: a reader of a PanDA dump imports :mod:`bamboo.codemap.panda.view`,
     which registers PanDA's.  *defs* are read only to check them against *index*: without one they are refused
-    (ValueError), not silently ignored."""
+    (ValueError), not silently ignored.  No dump holds the stops, relay marks or premise status a build hands its own
+    view (:attr:`Sites.unnamed` and the rest): the view made here says so in :attr:`Sites.hand_ins_missing`, and every
+    list it gives stops on it (design hand-ins d1 step A; R1033)."""
     if index is None and defs is not None:
         raise ValueError("a dump's defs are read only to check them against an index: pass the index")
     if index is not None:
@@ -166,7 +168,9 @@ def sites_from_dump(
         if extra:
             first = min(extra, key=lambda key: (key.module.path, key.qualname, key.ordinal))
             raise SourceMismatch(f"{len(extra)} definition(s) of the tree are not the dump's, first {K.display(first)}")
-    return Sites([call_site_from_json(row) for row in call_sites], index, unheld=unheld)
+    sites = Sites([call_site_from_json(row) for row in call_sites], index, unheld=unheld)
+    sites.hand_ins_missing = HAND_INS_MISSING
+    return sites
 
 
 #: A Target's mode for a send: an HTTP request whose handler runs in another process (spec 2.2); a send is no caller.
@@ -205,7 +209,8 @@ class Callers:
     ``implicit:__init__ via the pickle / copy protocol`` (an exception class's, R861); and the stops a build hands in
     (:attr:`Sites.unnamed`), each naming its cause: ``request:dispatched by name at <path>:<line>`` (the server's
     request dispatch, panda.dispatch; R860) and ``implicit:called by name at <path>:<line>, ...`` (a method a corpus
-    call reaches by a name computed at run time, core.byname; R864 2 / R865)."""
+    call reaches by a name computed at run time, core.byname; R864 2 / R865); ``hand-ins:not-in-dump`` (a view made
+    from a dump, which holds none of those hand-ins: every list stops; R1033)."""
 
     calls: tuple[Caller, ...]
     complete: bool
@@ -231,6 +236,10 @@ class Lift:
 
 #: callers_of's stop where the view was built with no census of unheld references (R597).
 NO_CENSUS = "reference:no-census"
+#: callers_of's stop on a view made from a dump (:func:`sites_from_dump`): the stops a build hands its own view
+#: (Sites.unnamed: R860's dispatch, R864's by-name), its relay marks and its premise status are in no dump, so no list
+#: there reads complete (design hand-ins d1 step A; R1033).
+HAND_INS_MISSING = "hand-ins:not-in-dump"
 #: A dunder's name: Python may call such a def with no call written (Callers.stops' ``implicit:<name>``).
 _DUNDER = re.compile(r"__\w+__")
 #: ``__init__``'s stops, by cause (R845 / R846): a class read through strings (``__import__`` / getattr / a registry
@@ -434,6 +443,9 @@ class Sites:
         #: The premise keys a definition's dropped stops rest on (the build hands them in where a premise dropped a
         #: stop: MCP's request stops under mcp-dated, panda.dispatch.drop_mcp_stops): a complete list names them.
         self.premised: Mapping[DefKey, tuple[str, ...]] = {}
+        #: Why the build's hand-ins above are missing: set by :func:`sites_from_dump`, as no dump holds them
+        #: (HAND_INS_MISSING); :meth:`callers_of` then stops every list.  None on a view the build makes.
+        self.hand_ins_missing: Optional[str] = None
         for one in self.found:
             self._by_scope.setdefault(one.scope, []).append(one)
             for outcome in one.outcomes:
@@ -539,6 +551,8 @@ class Sites:
         else:
             stops.extend(f"reference:{form}" for form in self.unheld.get(key, ()))  # a load no site holds (R586)
         stops.extend(one for one in self.unnamed.get(key, ()) if one not in stops)  # a caller no call names (R860)
+        if self.hand_ins_missing is not None:
+            stops.append(self.hand_ins_missing)  # a dump-made view: the build's hand-ins are not here (R1033)
         lifted = name == "__init__" and self.lift is not None and not self.lift.unbound and not stops
         premises = self.lift.premises if lifted and self.lift is not None else ()
         if not stops:  # a premise that dropped one of this list's stops (R848: a reader names it, ORIGIN carries it)
