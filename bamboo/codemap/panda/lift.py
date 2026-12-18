@@ -23,7 +23,7 @@ from bamboo.codemap.core import lookups as L
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, base_name, span_of
 from bamboo.codemap.core.keys import DefKey, Module, OutsideType
 from bamboo.codemap.core.models import KEYS_SCHEMA
-from bamboo.codemap.core.types_mypy import ClassObject, Types, Unknown
+from bamboo.codemap.core.types_mypy import NONE_TYPE, ClassObject, Types, Unknown
 from bamboo.codemap.core.view import INIT_DYNAMIC, Lift, Sites
 from bamboo.codemap.panda import premisechecks
 
@@ -38,6 +38,9 @@ PROBE_KEYS_SCHEMA = f"{KEYS_SCHEMA}-lift-probe"
 TABLE = Path(__file__).parent / "lookup_bounds.json"
 _TYPE = OutsideType("builtins.type")
 _OBJECT = OutsideType("builtins.object")
+#: Classes in a receiver's set that hold no outside code's state: ``object`` (every MRO's last) and ``None`` (an
+#: Optional receiver's other value: getattr on it yields None's own attributes, never a corpus class).
+_NOT_OUTSIDE = frozenset({_OBJECT, NONE_TYPE})
 
 
 def _types(read: Any) -> B.Types:
@@ -85,21 +88,21 @@ class _Classes:
                     self.below.setdefault(up, set()).add(key)
 
     def related(self, types: frozenset[Hashable]) -> Optional[tuple[frozenset[Hashable], bool]]:
-        """*types* with every class above and below them, and whether any is outside (other than ``object``) or has
-        an outside base; None where a class's MRO is unread."""
+        """*types* with every class above and below them, and whether any is outside (other than ``object`` and
+        ``None``) or has an outside base; None where a class's MRO is unread."""
         found: set[Hashable] = set()
         outside = False
         for one in types:
             if not isinstance(one, DefKey):
                 found.add(one)
-                outside = outside or one != _OBJECT
+                outside = outside or one not in _NOT_OUTSIDE
                 continue
             mro = self.typed.mro(one)
             if isinstance(mro, Unknown) or any(isinstance(up, Unknown) for up in mro):
                 return None
             for up in mro:
                 found.add(up)
-                outside = outside or (isinstance(up, OutsideType) and up != _OBJECT)
+                outside = outside or (isinstance(up, OutsideType) and up not in _NOT_OUTSIDE)
             found |= self.below.get(one, set())
         return frozenset(found), outside
 

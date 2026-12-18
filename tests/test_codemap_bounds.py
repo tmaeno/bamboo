@@ -446,3 +446,23 @@ def test_a_class_of_a_walked_past_file_exists_but_has_no_list_to_put_a_stop_back
     classes = lift._Classes(index, SimpleNamespace(mro=lambda key: Unknown("not-checked")), past)
     assert classes.exists("pkg.a:A") and classes.exists("pkg.past:P") and not classes.exists("pkg.gone:G")
     assert classes.resolves("pkg.a:A") is not None and classes.resolves("pkg.past:P") is None
+
+
+def test_an_optional_receivers_none_is_no_outside_class():
+    """JediTaskBufferInterface 49's receiver is Optional[...]: its None (and object, every MRO's last) is no outside
+    class whose state a corpus class could sit in, so it does not make the site an outside receiver."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.core.keys import OutsideType
+    from bamboo.codemap.core.types_mypy import NONE_TYPE
+    from bamboo.codemap.panda import lift
+
+    sources = [(_module("pkg/a.py"), b"class A:\n    pass\n")]
+    index = read_modules(sources)
+    key = next(iter(k for k in index.records if k.qualname == "A"))
+    typed = SimpleNamespace(mro=lambda one: (one, OutsideType("builtins.object")))
+    classes = lift._Classes(index, typed)
+    _found, outside = classes.related(frozenset({key, NONE_TYPE}))
+    assert outside is False
+    _found, outside = classes.related(frozenset({key, OutsideType("driver.Conn")}))
+    assert outside is True
