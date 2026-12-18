@@ -1015,8 +1015,8 @@ def field_ways(cls: str, field: str, steps: tuple[str, ...] = (), seen: frozense
     With *choose* and *at* (the read's ``rel`` and line), only the bindings the read may have taken on its run's path
     and the changes that may have run between them and it (S4b, :mod:`field_order`; *keys* what the read takes off the
     value *steps* reach; *of_self* the field is one of ``self`` where it is read); without, every binding and change.
-    Each of the record's stops (``computed``, ``method``, ``outside``) stops a way.  *route* starts with the binding's
-    ``file:line``.
+    Each of the record's stops (``computed``, ``method``, ``outside``) stops a way; since the old map's 5d2caa4a an
+    ``outside`` stop may be missing (KNOWN_ISSUES.md K82).  *route* starts with the binding's ``file:line``.
 
     The record's changes are on its ways, not ways of their own (out/gm/gm5-design.md G4): each is of the object the
     field holds.  *handed* are changes of that object made through a field of an object one level out (rule 2); one
