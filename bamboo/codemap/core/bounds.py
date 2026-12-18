@@ -53,6 +53,8 @@ PREMISE_FIELDS = frozenset({"key", "source", "as_of", "agrees_with", "answers", 
 PIN_FIELDS = frozenset({"path", "sha256"})
 AGREES_FIELDS = frozenset({"record", "as_of"})
 UNRESOLVED_FIELDS = frozenset({"name", "check", "section"})
+#: A sha256 as the dump's schema holds it: 64 lowercase hex digits.
+_HEX_DIGITS = frozenset("0123456789abcdef")
 
 _PICKLE_LOADS = frozenset(f"{module}.{name}" for module in ("pickle", "_pickle", "cPickle")
                           for name in ("load", "loads", "Unpickler"))  # fmt: skip
@@ -122,7 +124,9 @@ class Unresolved:
 class Premise:
     """One premise key as given: its source, when it was read (``as_of``), earlier records that agree, the answers
     it rests on, the classes it names (``module:Class``), the names that resolve to none, and the files it is pinned
-    to (``pins``: pin-relative path and sha256; the premise holds only where every pinned file has that hash)."""
+    to (``pins``: pin-relative path and sha256).  The premise's reader reads its pins: today only mcp-dated's
+    (panda.dispatch), which holds the premise only where every pinned file has that hash; the lift's bind reads
+    none."""
 
     key: str
     source: str
@@ -173,15 +177,24 @@ def _known(held: Any, fields: frozenset[str], where: str) -> dict[str, Any]:
     return held
 
 
+def _sha256(value: Any, where: str) -> str:
+    """*value* if it is a sha256 as the dump's schema holds it (64 lowercase hex digits), else refused: a mistyped
+    hash in an input must not reach the stamp (R1019 3)."""
+    if not isinstance(value, str) or len(value) != 64 or not set(value) <= _HEX_DIGITS:
+        raise BoundsError(f"{where}: sha256 {value!r} is not 64 lowercase hex digits")
+    return value
+
+
 def _file(held: Any, where: str) -> tuple[str, str]:
     one = _known(held, FILE_FIELDS, where)
-    return str(one["name"]), str(one["sha256"])
+    return str(one["name"]), _sha256(one["sha256"], where)
 
 
 def read_table(path: Path) -> Table:
     """The bound table at *path*, checked: format 1, every field known, every kind and source known, no key twice
     with the same scope and read hashes (a key holds one row per text seen: two pins may differ in what a reading
-    reads).  Its file name (not its path) and sha256 are kept for the stamp."""
+    reads), the generator's and the readings' sha256 64 lowercase hex digits.  Its file name (not its path) and
+    sha256 are kept for the stamp."""
     raw = Path(path).read_bytes()
     try:
         table = _known(json.loads(raw), TABLE_FIELDS, "the table")
@@ -215,7 +228,8 @@ def read_table(path: Path) -> Table:
 
 def read_premise_facts(path: Path) -> PremiseFacts:
     """The premise-facts input at *path*, checked as :func:`read_table` checks the table: each key once, its source
-    one of A / T, its ``as_of`` given.  Its file name and sha256 are kept for the stamp."""
+    one of A / T, its ``as_of`` given, each answer's and pin's sha256 64 lowercase hex digits.  Its file name and
+    sha256 are kept for the stamp."""
     raw = Path(path).read_bytes()
     try:
         facts = _known(json.loads(raw), FACTS_FIELDS, "the premise facts")
@@ -235,7 +249,7 @@ def read_premise_facts(path: Path) -> PremiseFacts:
                            tuple(str(c) for c in one.get("classes", ())),
                            tuple(Unresolved(**_known(u, UNRESOLVED_FIELDS, f"premise {i} unresolved"))
                                  for u in one.get("unresolved", ())),
-                           tuple((str(x["path"]), str(x["sha256"]))
+                           tuple((str(x["path"]), _sha256(x["sha256"], f"premise {i} pin"))
                                  for x in (_known(y, PIN_FIELDS, f"premise {i} pin")
                                            for y in one.get("pins", ()))))  # fmt: skip
             if made.source not in ("A", "T") or not made.as_of:

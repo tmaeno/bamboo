@@ -572,3 +572,22 @@ def test_a_premises_pins_are_read_and_stamped(tmp_path):
     assert stamped["premises"][0]["pins"] == [{"path": "pandaserver/pandamcp/mcp_main.py", "sha256": "b" * 64}]
     with pytest.raises(B.BoundsError, match="fields not known"):
         _facts(tmp_path, [{"key": "mcp-dated", "source": "T", "as_of": "x", "pins": [{"path": "p", "hash": "h"}]}])
+
+
+def test_a_sha256_not_64_lowercase_hex_is_refused_where_the_stamp_copies_it(tmp_path):
+    """A hash an input gives for a pin, an answer, the generator or the readings is 64 lowercase hex digits (the dump
+    schema's pattern), else the input is refused: a mistyped hash must not reach the stamp (R1019 3)."""
+    for bad in ("b" * 63, "B" * 64, "g" * 64, 64):
+        with pytest.raises(B.BoundsError, match="64 lowercase hex"):
+            _facts(tmp_path, [{"key": "mcp-dated", "source": "T", "as_of": "x",
+                               "pins": [{"path": "p", "sha256": bad}]}])  # fmt: skip
+        with pytest.raises(B.BoundsError, match="64 lowercase hex"):
+            _facts(tmp_path, [{"key": "k", "source": "T", "as_of": "x",
+                               "answers": [{"name": "a.md", "sha256": bad}]}])  # fmt: skip
+        for part in ("generator", "readings"):
+            held = {"format": 1, "generator": {"name": "gen.py", "sha256": "0" * 64},
+                    "readings": {"name": "readings.json", "sha256": "1" * 64}, "rows": []}
+            held[part] = {"name": "x", "sha256": bad}
+            (tmp_path / "t.json").write_text(json.dumps(held))
+            with pytest.raises(B.BoundsError, match="64 lowercase hex"):
+                B.read_table(tmp_path / "t.json")

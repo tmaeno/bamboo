@@ -293,7 +293,9 @@ def drop_mcp_stops(unnamed: Mapping[DefKey, Sequence[str]], facts: Any, source_r
     it is pinned to has its recorded sha256 under *source_root*.  Only the stops of MCP's dispatch
     (``request:dispatched by name at pandaserver/pandamcp/mcp_main.py:<line>``) drop; panda.py's stay.  Returns the
     stops, the keys whose MCP stops dropped (each with the premise it rests on, for Callers.premises), and the
-    status for the build's log: ``not given``, ``pin changed: <path>`` (fail closed), or ``held``."""
+    status for the build's log: ``not given``; ``pin changed: no pin read`` (the premise has no pins, or the build
+    no source root) or ``pin changed: <path>`` (that file missing or of another sha256), both fail closed; or
+    ``held``."""
     import hashlib
 
     kept = {key: tuple(stops) for key, stops in unnamed.items()}
