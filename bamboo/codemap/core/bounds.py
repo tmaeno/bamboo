@@ -428,7 +428,8 @@ class StoreRule:
     an unknown receiver lands everywhere.
 
     *receiver_of(site)*: the getattr's receiver's types; *related(types)*: those types with every class above and
-    below them, and whether any is outside or has an outside or unread base (None: a base unread); *stores*: every
+    below them, and whether any is outside or has an outside base (None: not bounded -- a base unread, or a receiver
+    typed bare object); *stores*: every
     class-ish store of the corpus (:func:`classish_stores`)."""
 
     def __init__(self, receiver_of: Callable[[L.LookupSite], Types],
@@ -446,7 +447,7 @@ class StoreRule:
             return Unbound(site, "group C: receiver unknown")
         closure = self.related(types)
         if closure is None:
-            return Unbound(site, "group C: a base unread")
+            return Unbound(site, "group C: the receiver's classes not bounded (a base unread, or a bare object)")
         classes, outside = closure
         if outside and not self.outside_holds:
             return Unbound(site, f"group C: an outside receiver ({OUTSIDE_HOLDS} not given)")

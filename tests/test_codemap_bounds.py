@@ -216,7 +216,8 @@ def test_group_c_binds_only_with_no_class_ish_store_on_its_receivers(tmp_path):
 
     assert isinstance(run(_rule(frozenset({"Proxy"}), related, [])), B.Bound)
     assert run(_rule(None, related, [])).cause == "group C: receiver unknown"
-    assert run(_rule(frozenset({"Proxy"}), lambda types: None, [])).cause == "group C: a base unread"
+    assert run(_rule(frozenset({"Proxy"}), lambda types: None, [])).cause == \
+        "group C: the receiver's classes not bounded (a base unread, or a bare object)"
     # a mixin's class attribute naming a class lands on the receiver's classes
     mixin = B.Store("pkg/x.py", 3, frozenset({"ProxyMixin"}), "names Plugin")
     assert run(_rule(frozenset({"Proxy"}), related, [mixin])).cause == "group C: a class-ish store at pkg/x.py:3"
@@ -466,3 +467,21 @@ def test_an_optional_receivers_none_is_no_outside_class():
     assert outside is False
     _found, outside = classes.related(frozenset({key, OutsideType("driver.Conn")}))
     assert outside is True
+
+
+def test_a_receiver_typed_as_an_outside_class_holds_its_corpus_subclasses_and_bare_object_is_unbounded():
+    """R1008 2: a receiver typed as an outside class (Thread) may be a corpus subclass, so R holds those subclasses
+    and a store in one counts; a receiver typed bare object may be any instance, so it is not bounded."""
+    from types import SimpleNamespace
+
+    from bamboo.codemap.core.keys import OutsideType
+    from bamboo.codemap.panda import lift
+
+    thread, obj = OutsideType("threading.Thread"), OutsideType("builtins.object")
+    sources = [(_module("pkg/a.py"), b"import threading\n\n\nclass Worker(threading.Thread):\n    pass\n")]
+    index = read_modules(sources)
+    worker = next(iter(k for k in index.records if k.qualname == "Worker"))
+    classes = lift._Classes(index, SimpleNamespace(mro=lambda one: (one, thread, obj)))
+    found, outside = classes.related(frozenset({thread}))
+    assert worker in found and outside is True
+    assert classes.related(frozenset({obj})) is None

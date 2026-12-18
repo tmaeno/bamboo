@@ -80,21 +80,27 @@ class _Classes:
                     self.by_name.setdefault(node.name, []).append(key)
                     self.nodes[key] = node
         self.typed = typed
-        self.below: dict[DefKey, set[DefKey]] = {}
+        #: Each class's corpus subclasses -- below a corpus class, and below an outside one too (R1008 2: a receiver
+        #: typed as Thread or Logger may be a corpus subclass, whose stores then count).
+        self.below: dict[Hashable, set[DefKey]] = {}
         for key in self.nodes:
             mro = typed.mro(key)
             for up in mro if not isinstance(mro, Unknown) else ():
-                if isinstance(up, DefKey) and up != key:
+                if isinstance(up, (DefKey, OutsideType)) and up != key:
                     self.below.setdefault(up, set()).add(key)
 
     def related(self, types: frozenset[Hashable]) -> Optional[tuple[frozenset[Hashable], bool]]:
-        """*types* with every class above and below them, and whether any is outside (other than ``object`` and
-        ``None``) or has an outside base; None where a class's MRO is unread."""
+        """*types* with every class above and below them -- corpus subclasses of an outside type included -- and
+        whether any is outside (other than ``object`` and ``None``) or has an outside base; None where a class's MRO
+        is unread, or where the receiver is typed bare ``object`` (any instance may be there: R1008 2)."""
         found: set[Hashable] = set()
         outside = False
+        if _OBJECT in types:
+            return None
         for one in types:
             if not isinstance(one, DefKey):
                 found.add(one)
+                found |= self.below.get(one, set())
                 outside = outside or one not in _NOT_OUTSIDE
                 continue
             mro = self.typed.mro(one)
