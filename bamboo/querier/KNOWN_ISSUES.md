@@ -7464,3 +7464,19 @@ Since the old map's 5d2caa4a (2026-11-10) `_stores` skipped class methods, so th
 *Why not now:* no old-map fix before M3 (the map's 2r answer, R746); no reader of the rebuild reads FieldFrom.
 *Revisit:* wherever a rebuilt part's output is compared with an old case output, name this for any field way the old
 output holds; it goes with the old querier at M3.
+
+### K83. An old case output may rule out a way that stored None where the print shows "NULL"
+
+The old querier compares a way's constant with what a run printed (`same_value`: the constant's `str` against the
+print), on ways read through the old map's records (field ways, held sources, a store's literal).  JobSpec, FileSpec
+and DatasetSpec return "NULL" for an attribute holding None (their shared `__getattribute__`, the get-time kind
+none-to-null), so a field holding None prints "NULL", and `same_value("None", "NULL")` is false: the way that stored
+None reads as ruled out by the print.  The map's records carry that kind only from its 0c55c396 (R851, M2), and the
+old querier never read it.
+
+*Shows:* silent, in old case outputs only: a way ruled out, or a value said not printed, where a print showed "NULL"
+for a None.
+*Why not now:* the old querier is halted; the rebuild's readers take the kind from the map's records (HeldSource /
+SetFrom `transforms`), and F44 reads a capture through it (design 3.15.65).
+*Revisit:* wherever a rebuilt part's output is compared with an old case output, name this for any old way a "NULL"
+print ruled out; it goes with the old querier at M3 (the map's step 4 close report, R939 / R940).
