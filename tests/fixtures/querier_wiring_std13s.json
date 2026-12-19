@@ -1,0 +1,536 @@
+{
+ "about": [
+  "Records cut from the map's std13s dump (built from 25bf4467, keys_schema 0.45.13,",
+  "raw sha256 ef43f27748cc97ae38fcc61ace6ceec7a0b8fa566476b31e49d7cb18fa4dc5e5), as written:",
+  "print_sites AtlasTaskGenerator.py:107 (a Logger-key print, mark prefix) and PandaUtils.py:183",
+  "(a {parameter: 0} print); handed_loggers try_malloc_trim param 0; loggers the one Logger its",
+  "caller hands (jedi_job_generator_msg_processor.py:78).  hand_ins is cut: premise_status and",
+  "relays as written, unnamed and relayed_sites left empty (handed_loggers_of reads premise_status only)."
+ ],
+ "hand_ins": {
+  "premise_status": [
+   {
+    "key": "mcp-dated",
+    "status": "held"
+   }
+  ],
+  "relayed_sites": [],
+  "relays": [
+   {
+    "mark": "panda:conbridge-socket if panda_config.usedbtimeout at pandaserver/taskbuffer/ConBridge.py:335",
+    "rule": "panda:forwarded-in-process"
+   },
+   {
+    "mark": "panda:jedi-taskbuffer-pipe at pandajedi/jedicore/Interaction.py:414",
+    "rule": "panda:jedi-taskbuffer-pipe"
+   }
+  ],
+  "unnamed": []
+ },
+ "handed_loggers": [
+  {
+   "callers": [
+    {
+     "caller_site": {
+      "kind": "call",
+      "span": {
+       "col": 16,
+       "end_col": 40,
+       "end_line": 189,
+       "line": 189,
+       "module": {
+        "corpus": {
+         "distribution": "panda-server",
+         "system": "panda"
+        },
+        "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+       }
+      }
+     },
+     "loggers": [
+      {
+       "kind": "call",
+       "span": {
+        "col": 18,
+        "end_col": 100,
+        "end_line": 78,
+        "line": 78,
+        "module": {
+         "corpus": {
+          "distribution": "panda-server",
+          "system": "panda"
+         },
+         "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "complete": false,
+   "def": {
+    "module": {
+     "corpus": {
+      "distribution": "panda-common",
+      "system": "panda"
+     },
+     "path": "pandacommon/pandautils/PandaUtils.py"
+    },
+    "ordinal": 0,
+    "qualname": "try_malloc_trim"
+   },
+   "param": 0,
+   "stops": [
+    "reference:walked-past"
+   ]
+  }
+ ],
+ "loggers": [
+  {
+   "key": {
+    "kind": "call",
+    "span": {
+     "col": 18,
+     "end_col": 100,
+     "end_line": 78,
+     "line": 78,
+     "module": {
+      "corpus": {
+       "distribution": "panda-server",
+       "system": "panda"
+      },
+      "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+     }
+    }
+   },
+   "kind": "make_logger",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "parts": [
+     {
+      "literal": "process <"
+     },
+     {
+      "hole": {
+       "conversion": null,
+       "format": "",
+       "spec": null,
+       "value": {
+        "args": [],
+        "func": {
+         "attr": "get_pid",
+         "key": null,
+         "node": "Attribute",
+         "span": {
+          "col": 62,
+          "end_col": 74,
+          "end_line": 78,
+          "line": 78,
+          "module": {
+           "corpus": {
+            "distribution": "panda-server",
+            "system": "panda"
+           },
+           "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+          }
+         },
+         "value": {
+          "binding": {
+           "name": "self",
+           "stmt": {
+            "col": 4,
+            "end_col": 28,
+            "end_line": 193,
+            "line": 77,
+            "module": {
+             "corpus": {
+              "distribution": "panda-server",
+              "system": "panda"
+             },
+             "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+            }
+           }
+          },
+          "bindings": [
+           {
+            "name": "self",
+            "stmt": {
+             "col": 4,
+             "end_col": 28,
+             "end_line": 193,
+             "line": 77,
+             "module": {
+              "corpus": {
+               "distribution": "panda-server",
+               "system": "panda"
+              },
+              "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+             }
+            }
+           }
+          ],
+          "id": "self",
+          "node": "Name",
+          "ref": null,
+          "span": {
+           "col": 62,
+           "end_col": 66,
+           "end_line": 78,
+           "line": 78,
+           "module": {
+            "corpus": {
+             "distribution": "panda-server",
+             "system": "panda"
+            },
+            "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+           }
+          }
+         }
+        },
+        "keywords": [],
+        "node": "Call",
+        "site": {
+         "kind": "call",
+         "span": {
+          "col": 62,
+          "end_col": 76,
+          "end_line": 78,
+          "line": 78,
+          "module": {
+           "corpus": {
+            "distribution": "panda-server",
+            "system": "panda"
+           },
+           "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+          }
+         }
+        },
+        "span": {
+         "col": 62,
+         "end_col": 76,
+         "end_line": 78,
+         "line": 78,
+         "module": {
+          "corpus": {
+           "distribution": "panda-server",
+           "system": "panda"
+          },
+          "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+         }
+        }
+       }
+      }
+     },
+     {
+      "literal": "> "
+     }
+    ],
+    "prefix": [],
+    "span": null,
+    "style": "concat"
+   },
+   "premises": [
+    "module-stores-seen"
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "wraps": [
+    {
+     "kind": "call",
+     "span": {
+      "col": 14,
+      "end_col": 64,
+      "end_line": 19,
+      "line": 19,
+      "module": {
+       "corpus": {
+        "distribution": "panda-server",
+        "system": "panda"
+       },
+       "path": "pandajedi/jedimsgprocessor/jedi_job_generator_msg_processor.py"
+      }
+     }
+    }
+   ]
+  }
+ ],
+ "print_sites": [
+  {
+   "key": {
+    "logger": {
+     "kind": "call",
+     "span": {
+      "col": 17,
+      "end_col": 74,
+      "end_line": 28,
+      "line": 28,
+      "module": {
+       "corpus": {
+        "distribution": "panda-server",
+        "system": "panda"
+       },
+       "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+      }
+     }
+    },
+    "site": {
+     "kind": "call",
+     "span": {
+      "col": 12,
+      "end_col": 31,
+      "end_line": 107,
+      "line": 107,
+      "module": {
+       "corpus": {
+        "distribution": "panda-server",
+        "system": "panda"
+       },
+       "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+      }
+     }
+    },
+    "template": 0
+   },
+   "level": "INFO",
+   "logger": {
+    "kind": "call",
+    "span": {
+     "col": 17,
+     "end_col": 74,
+     "end_line": 28,
+     "line": 28,
+     "module": {
+      "corpus": {
+       "distribution": "panda-server",
+       "system": "panda"
+      },
+      "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+     }
+    }
+   },
+   "scope": {
+    "module": {
+     "corpus": {
+      "distribution": "panda-server",
+      "system": "panda"
+     },
+     "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+    },
+    "ordinal": 0,
+    "qualname": "AtlasTaskGenerator.doGenerate"
+   },
+   "site": {
+    "kind": "call",
+    "span": {
+     "col": 12,
+     "end_col": 31,
+     "end_line": 107,
+     "line": 107,
+     "module": {
+      "corpus": {
+       "distribution": "panda-server",
+       "system": "panda"
+      },
+      "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+     }
+    }
+   },
+   "template": {
+    "node": "Template",
+    "parts": [
+     {
+      "literal": "done"
+     }
+    ],
+    "prefix": [
+     {
+      "literal": "<jediTaskID="
+     },
+     {
+      "hole": {
+       "conversion": null,
+       "format": "",
+       "spec": null,
+       "value": {
+        "attr": "jediTaskID",
+        "key": null,
+        "node": "Attribute",
+        "span": {
+         "col": 51,
+         "end_col": 70,
+         "end_line": 28,
+         "line": 28,
+         "module": {
+          "corpus": {
+           "distribution": "panda-server",
+           "system": "panda"
+          },
+          "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+         }
+        },
+        "value": {
+         "binding": {
+          "name": "taskSpec",
+          "stmt": {
+           "col": 4,
+           "end_col": 27,
+           "end_line": 111,
+           "line": 26,
+           "module": {
+            "corpus": {
+             "distribution": "panda-server",
+             "system": "panda"
+            },
+            "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+           }
+          }
+         },
+         "bindings": [
+          {
+           "name": "taskSpec",
+           "stmt": {
+            "col": 4,
+            "end_col": 27,
+            "end_line": 111,
+            "line": 26,
+            "module": {
+             "corpus": {
+              "distribution": "panda-server",
+              "system": "panda"
+             },
+             "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+            }
+           }
+          }
+         ],
+         "id": "taskSpec",
+         "node": "Name",
+         "ref": null,
+         "span": {
+          "col": 51,
+          "end_col": 59,
+          "end_line": 28,
+          "line": 28,
+          "module": {
+           "corpus": {
+            "distribution": "panda-server",
+            "system": "panda"
+           },
+           "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "literal": "> "
+     }
+    ],
+    "span": {
+     "col": 24,
+     "end_col": 30,
+     "end_line": 107,
+     "line": 107,
+     "module": {
+      "corpus": {
+       "distribution": "panda-server",
+       "system": "panda"
+      },
+      "path": "pandajedi/jedigen/AtlasTaskGenerator.py"
+     }
+    },
+    "style": "concat"
+   }
+  },
+  {
+   "key": {
+    "logger": {
+     "parameter": 0
+    },
+    "site": {
+     "kind": "call",
+     "span": {
+      "col": 12,
+      "end_col": 79,
+      "end_line": 183,
+      "line": 183,
+      "module": {
+       "corpus": {
+        "distribution": "panda-common",
+        "system": "panda"
+       },
+       "path": "pandacommon/pandautils/PandaUtils.py"
+      }
+     }
+    },
+    "template": 0
+   },
+   "level": "DEBUG",
+   "logger": {
+    "parameter": 0
+   },
+   "scope": {
+    "module": {
+     "corpus": {
+      "distribution": "panda-common",
+      "system": "panda"
+     },
+     "path": "pandacommon/pandautils/PandaUtils.py"
+    },
+    "ordinal": 0,
+    "qualname": "try_malloc_trim"
+   },
+   "site": {
+    "kind": "call",
+    "span": {
+     "col": 12,
+     "end_col": 79,
+     "end_line": 183,
+     "line": 183,
+     "module": {
+      "corpus": {
+       "distribution": "panda-common",
+       "system": "panda"
+      },
+      "path": "pandacommon/pandautils/PandaUtils.py"
+     }
+    }
+   },
+   "template": {
+    "node": "Template",
+    "parts": [
+     {
+      "literal": "called malloc_trim to release free heap pages to OS"
+     }
+    ],
+    "prefix": [
+     {
+      "hole": {
+       "conversion": null,
+       "format": "",
+       "spec": null,
+       "value": null
+      }
+     }
+    ],
+    "span": {
+     "col": 25,
+     "end_col": 78,
+     "end_line": 183,
+     "line": 183,
+     "module": {
+      "corpus": {
+       "distribution": "panda-common",
+       "system": "panda"
+      },
+      "path": "pandacommon/pandautils/PandaUtils.py"
+     }
+    },
+    "style": "concat"
+   }
+  }
+ ]
+}
