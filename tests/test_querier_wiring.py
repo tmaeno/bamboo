@@ -1,0 +1,128 @@
+"""The owed wiring tests (R1152, R1162): RECORDS and PLACE run with the map's real names, imported from the public
+views (panda.view, core.view) as DRIVER will hand them in -- so a Protocol that mirrors a field's type but not its
+meaning (R1152's Cut.time, R1164's names) fails here, not in a case.
+
+Part 1, on the map's step 6 commit (4b4f7d83): RECORDS R-b through line_form_of / cuts; PLACE P-b1 and P-b2 on
+PrintSite, Logger and handed_loggers records cut from the std13s dump (fixtures/querier_wiring_std13s.json, read by
+print_site_from_json / logger_from_json / handed_loggers_of, as DRIVER hands them in) through match / filled.  Still
+owed: log_files_of on a dump-shaped fragment, and line_names (spec v0.45.15).  The fragments' censuses are built as
+the map's own tests build them; the record lines are written here.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+from pathlib import Path
+from typing import Any
+
+from bamboo.codemap.core import census as C
+from bamboo.codemap.core import keys as K
+from bamboo.codemap.core import view as CV
+from bamboo.codemap.core.models import MapFragment
+from bamboo.codemap.panda import censusbuild as CB
+from bamboo.codemap.panda import view as PV
+from bamboo.querier import logrecords as L
+from bamboo.querier import place as P
+
+
+def _fragment(**more: Any) -> MapFragment:
+    stamps = CB.stamps((), (), True, (), (), (), (), (), (), (), nonlocal_stores=(), level_names=())
+    return MapFragment(map_id="panda", derived_from="source-root:/pin",
+                       censuses=[C.census_json(one) for one in stamps], **more)
+
+
+def _line(head: str, name: str = "panda-DBProxy.log", *rest: str) -> L.RecordLine:
+    ask = {"machine": None, "name": name, "service": "server", "strings": ["x"], "whole_records": True,
+           "window": ["2026-12-19 17:00:00", "2026-12-19 18:00:00"]}
+    files = [{"file": name, "status": "answered", "truncated": False, "fragments": 0,
+              "records": [{"offset": 10, "head": True, "lines": [head, *rest], "cut": False}]}]
+    record = {"ask": ask, "round": 1, "machines": {"m1": {"status": "listed", "files": files}}}
+    return L.RecordLine(L.Token("q0", 1, "records-r1.jsonl", 1), record)
+
+
+LINE = "2026-12-19 17:13:53,183 panda.log.DBProxy: INFO     <jediTaskID=1> done"
+
+
+def test_records_reads_a_pandalogger_head_through_the_real_line_form() -> None:
+    frag = _fragment()
+    (rec,) = L.records(_line(LINE), lambda name: PV.line_form_of(frag, name), PV.cuts)
+    assert rec.kind == "formed" and rec.time_text == "2026-12-19 17:13:53,183"
+    assert rec.time == datetime.datetime(2026, 12, 19, 17, 13, 53, 183000)  # Cut.time is a text; R-b parses it
+    assert rec.cuts == (("panda.log.DBProxy", "INFO", "<jediTaskID=1> done"),)
+    assert rec.premises == ((C.PANDALOGGER_LINE_FORM, C.HOLDS), (C.STANDARD_LEVEL_NAMES, C.HOLDS))
+
+
+def test_records_reads_a_stream_file_through_the_real_stream_answer() -> None:
+    redirect = {"template": "templates/init.d/panda_daemon.exe.template", "line": 77,
+                "entry": "pandaserver/daemons/master.py", "stream": "stdout", "file": "panda_daemon_stdout.log",
+                "path": "/var/log/panda/panda_daemon_stdout.log", "at": [24, 36]}
+    frag = _fragment(stream_redirects=[redirect])
+    (rec,) = L.records(_line("2026-12-19 17:13:53 started", "panda_daemon_stdout.log"),
+                       lambda name: PV.line_form_of(frag, name), PV.cuts)
+    assert rec.kind == "stream" and rec.reason == "stream file" and rec.cuts == ()
+    assert rec.sources == ("templates/init.d/panda_daemon.exe.template:77",)
+    assert [k for k, _ in rec.premises] == ["stream-process"]
+
+
+#: PrintSite / Logger / handed_loggers records as the std13s dump writes them (the file's "about" says which)
+REAL = json.loads((Path(__file__).parent / "fixtures" / "querier_wiring_std13s.json").read_text())
+MARKED_AT = ("pandajedi/jedigen/AtlasTaskGenerator.py", 107)  # Logger key, prefix "<jediTaskID=" hole "> ", "done"
+PARAMETER_AT = ("pandacommon/pandautils/PandaUtils.py", 183)  # {parameter: 0}, try_malloc_trim, DEBUG
+TRIM = "called malloc_trim to release free heap pages to OS"
+TRIM_LINE = f"2026-12-19 17:13:53,183 panda.log.JobGenerator: DEBUG    process <w1> {TRIM}"
+
+
+def _print_at(where: tuple[str, int]) -> PV.PrintSite:
+    (one,) = [PV.print_site_from_json(r) for r in REAL["print_sites"]
+              if (r["site"]["span"]["module"]["path"], r["site"]["span"]["line"]) == where]
+    return one
+
+
+def _formed(head: str = LINE) -> L.Record:
+    frag = _fragment()
+    (rec,) = L.records(_line(head), lambda name: PV.line_form_of(frag, name), PV.cuts)
+    return rec
+
+
+def test_placings_match_a_real_marked_print_through_the_real_match() -> None:
+    printed = _print_at(MARKED_AT)
+    assert isinstance(printed.key.logger, K.SiteKey) and printed.level == "INFO"
+    rec = _formed()  # P-b reads the message only; the line's name is P-a's
+    (pl,) = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None)
+    assert pl.captures == {PV.HoleKey(printed.key, True, 0): "1"} and pl.how == "as built"
+
+
+def test_a_real_parameter_print_with_no_handed_record_reads_any_mark() -> None:
+    printed = _print_at(PARAMETER_AT)
+    assert printed.key.logger == 0 and printed.level == "DEBUG"
+    rec = _formed(TRIM_LINE)
+    (pl,) = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None)
+    # filled with no logger keeps the record's one valueless prefix hole and, with no carried suffixes, adds one
+    # valueless suffix hole (core/prints.py:418): the prefix hole reads whatever mark the line carries
+    assert pl.captures[PV.HoleKey(printed.key, True, 0)] == "process <w1> "
+    assert pl.how == "parameter: no handed record, one fill with no logger" and pl.caller is None
+
+
+def test_a_real_parameter_print_is_filled_per_caller_through_the_real_handed_loggers_of() -> None:
+    printed = _print_at(PARAMETER_AT)
+    frag = _fragment(handed_loggers=REAL["handed_loggers"], hand_ins=REAL["hand_ins"])
+    made = {one.key: one for one in (PV.logger_from_json(r) for r in REAL["loggers"])}
+    # a print's scope is a Scope; only a function has parameters, so a {parameter: i} print's is a DefKey, which
+    # handed_loggers_of takes (DRIVER's handed_of narrows the same way)
+    assert isinstance(printed.scope, K.DefKey)
+    handed = CV.handed_loggers_of(frag, printed.scope, 0)
+    assert handed is not None and not handed.complete and handed.stops == ("reference:walked-past",)
+    (caller,) = handed.callers
+    (key,) = caller.loggers
+    assert key in made  # the dump holds the Logger the caller hands: prefix "process <" hole "> "
+    rec = _formed(TRIM_LINE)
+    got = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None,
+                     handed_of=lambda p, i: CV.handed_loggers_of(frag, p.scope, i) if isinstance(p.scope, K.DefKey)
+                     else None, logger_of=made.get)
+    by_how = {pl.how: pl for pl in got}
+    assert sorted(by_how) == ["parameter: caller", "parameter: callers not complete (reference:walked-past)"]
+    filled = by_how["parameter: caller"]
+    assert (filled.caller, filled.handed) == (caller.caller_site, key)
+    assert filled.captures[PV.HoleKey(printed.key, True, 0)] == "w1"  # the handed Logger's mark hole
+    assert by_how["parameter: callers not complete (reference:walked-past)"].caller is None
