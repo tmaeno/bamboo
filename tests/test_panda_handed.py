@@ -537,6 +537,87 @@ def test_the_records_round_trip_and_the_reader_answers_by_pair(built):  # type: 
     assert "reasons" not in entry or entry["loggers"] is None  # written only where null
 
 
+def _scan(fragment, def_, param):  # type: ignore[no-untyped-def]
+    """The scan core.prints.handed_loggers_of was before its reader (R1242 1's oracle)."""
+    held = getattr(fragment, "handed_loggers", None)
+    if held is None:
+        return None
+    for one in held:
+        record = P.handed_from_json(one)
+        if record.def_ == def_ and record.param == param:
+            return record
+    raise ValueError("no PrintSite holds it")
+
+
+def _old_view(fragment, def_, param):  # type: ignore[no-untyped-def]
+    """core.view.handed_loggers_of as it was before its reader (the oracle's dump-reader side)."""
+    from dataclasses import replace
+
+    record = _scan(fragment, def_, param)
+    held = fragment.hand_ins
+    if record is None or record.complete or held is None:
+        return record
+    kept, named = view.premise_drop(record.stops, view.hand_ins_from_json(held).premise_status)
+    return record if kept == record.stops else replace(record, complete=not kept, stops=kept, premises=named)
+
+
+def _outcome(ask, *pair):  # type: ignore[no-untyped-def]
+    try:
+        return ("answer", ask(*pair))
+    except ValueError as error:
+        return ("ValueError", type(error))
+
+
+def test_the_readers_answer_every_pair_as_the_scan_did(built):  # type: ignore[no-untyped-def]
+    """R1241 / R1242 1: core.prints' and core.view's HandedLoggersReader answer as the functions they replace --
+    every record's pair asked in both orders and twice, an absent pair, a dump without the field, a second record of
+    one pair (the first wins), a malformed record (raised once an ask reaches it, each time, never before), and a
+    malformed hand_ins (read only where an incomplete record needs it)."""
+    from bamboo.codemap.panda import view as panda_view
+
+    handed = built[3]
+    written = [P.handed_json(one) for one in handed]
+    pairs = [(one.def_, one.param) for one in handed]
+    assert len(set(pairs)) == len(pairs) >= 2
+    twin = dict(written[0], complete=False, stops=["a later record of the same pair"])
+
+    def fragment(records, hand_ins=None):  # type: ignore[no-untyped-def]
+        return MapFragment(map_id="panda", derived_from="source-root:/pin", handed_loggers=records, hand_ins=hand_ins)
+
+    one = fragment(written + [twin])
+    core_reader, view_reader = P.HandedLoggersReader(one), view.HandedLoggersReader(one)
+    for def_, param in pairs + pairs[::-1] + pairs:
+        old = _scan(one, def_, param)
+        assert core_reader.of(def_, param) == old == P.handed_loggers_of(one, def_, param)
+        assert view_reader.of(def_, param) == _old_view(one, def_, param) == view.handed_loggers_of(one, def_, param)
+    assert core_reader.of(*pairs[0]) != P.handed_from_json(twin)  # the first record of a pair wins
+    absent = (_def("show"), 1)
+    asks = (core_reader.of, view_reader.of, lambda *pair: P.handed_loggers_of(one, *pair),
+            lambda *pair: _scan(one, *pair))  # fmt: skip
+    for ask in asks:
+        with pytest.raises(ValueError, match="no PrintSite holds it"):
+            ask(*absent)
+    bare = MapFragment(map_id="panda", derived_from="source-root:/pin")
+    assert P.HandedLoggersReader(bare).of(*pairs[0]) is None is _scan(bare, *pairs[0])
+    assert view.HandedLoggersReader(bare).of(*pairs[0]) is None
+    broken = fragment(written[:1] + [{"def": "not a record"}] + written[1:])
+    core_reader, view_reader = P.HandedLoggersReader(broken), view.HandedLoggersReader(broken)  # nothing read yet
+    assert core_reader.of(*pairs[0]) == _scan(broken, *pairs[0])  # before the malformed record: answered
+    for _ in range(2):
+        with pytest.raises(ValueError, match="handed_loggers record"):
+            core_reader.of(*pairs[1])  # past it: raised, as the scan raised, on every ask
+        with pytest.raises(ValueError, match="handed_loggers record"):
+            _scan(broken, *pairs[1])
+        with pytest.raises(ValueError, match="handed_loggers record"):
+            view_reader.of(*pairs[1])
+    bad_hand_ins = fragment(written, hand_ins={"not": "hand_ins"})
+    view_reader = view.HandedLoggersReader(bad_hand_ins)
+    outcomes = [_outcome(_old_view, bad_hand_ins, *pair) for pair in pairs]
+    assert [_outcome(view_reader.of, *pair) for pair in pairs] == outcomes
+    assert {kind for kind, _ in outcomes} == {"answer", "ValueError"}  # complete records answer, the others read it
+    assert panda_view.HandedLoggersReader is view.HandedLoggersReader  # a reader imports it from panda.view
+
+
 @pytest.mark.parametrize("bad", [
     {"loggers": None, "reasons": ()},                                     # null without its reasons
     {"loggers": (), "reasons": ("outside",)},                             # reasons beside loggers

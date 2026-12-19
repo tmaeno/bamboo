@@ -425,18 +425,34 @@ def handed_loggers_of(fragment: "MapFragment", def_: DefKey, param: int) -> Any:
     rule callers_of applies on a view made from that dump -- and the keys named where the list turns complete.  The
     record itself never rests on a premise; an in-build reader reads core.prints' (no premise applied).  A dump with no
     ``hand_ins`` (older) applies none."""
-    from dataclasses import replace
+    return HandedLoggersReader(fragment).of(def_, param)
 
-    from bamboo.codemap.core import prints as P
 
-    record = P.handed_loggers_of(fragment, def_, param)
-    held = fragment.hand_ins
-    if record is None or record.complete or held is None:
-        return record
-    kept, named = premise_drop(record.stops, hand_ins_from_json(held).premise_status)
-    if kept == record.stops:
-        return record
-    return replace(record, complete=not kept, stops=kept, premises=named)
+class HandedLoggersReader:
+    """:func:`handed_loggers_of` over one fragment (R1241 / R1242): core.prints.HandedLoggersReader's records, and the
+    dump's ``hand_ins`` read once, at the first ask that needs them (an incomplete record), as the function read them
+    then -- so every answer is the function's."""
+
+    def __init__(self, fragment: "MapFragment") -> None:
+        from bamboo.codemap.core import prints as P
+
+        self.records = P.HandedLoggersReader(fragment)
+        self.fragment = fragment
+        self.status: Optional[Mapping[str, str]] = None
+
+    def of(self, def_: DefKey, param: int) -> Any:
+        from dataclasses import replace
+
+        record = self.records.of(def_, param)
+        held = self.fragment.hand_ins
+        if record is None or record.complete or held is None:
+            return record
+        if self.status is None:
+            self.status = hand_ins_from_json(held).premise_status
+        kept, named = premise_drop(record.stops, self.status)
+        if kept == record.stops:
+            return record
+        return replace(record, complete=not kept, stops=kept, premises=named)
 #: A dunder's name: Python may call such a def with no call written (Callers.stops' ``implicit:<name>``).
 _DUNDER = re.compile(r"__\w+__")
 #: ``__init__``'s stops, by cause (R845 / R846): a class read through strings (``__import__`` / getattr / a registry

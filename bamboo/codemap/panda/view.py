@@ -59,6 +59,9 @@ from bamboo.codemap.core.view import FlowView as FlowView  # returns_of is its m
 from bamboo.codemap.core.view import FrameIndex as FrameIndex  # v0.45.16
 from bamboo.codemap.core.view import FrameNotPlaced as FrameNotPlaced
 from bamboo.codemap.core.view import FramePlaced as FramePlaced
+from bamboo.codemap.core.view import (
+    HandedLoggersReader as HandedLoggersReader,  # handed_loggers_of with the records read once (R1242)
+)
 from bamboo.codemap.core.view import HoleKey as HoleKey
 from bamboo.codemap.core.view import LineForm as LineForm
 from bamboo.codemap.core.view import NotAClass as NotAClass

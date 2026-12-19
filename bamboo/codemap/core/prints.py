@@ -754,12 +754,31 @@ def handed_loggers_of(fragment: Any, def_: K.DefKey, param: int) -> Optional[Han
     """What the calls into *def_* hand its parameter *param* (R575 (d), R577): None where the dump has no
     ``handed_loggers``; ValueError where it has the field but no record of that pair -- no PrintSite holds that
     parameter, so the asker misreads the records."""
-    store.require_fragment(fragment, "handed_loggers_of")
-    held = getattr(fragment, "handed_loggers", None)
-    if held is None:
-        return None
-    for one in held:
-        record = handed_from_json(one)
-        if record.def_ == def_ and record.param == param:
-            return record
-    raise ValueError(f"no handed_loggers record of {K.display(def_)} parameter {param}: no PrintSite holds it")
+    return HandedLoggersReader(fragment).of(def_, param)
+
+
+class HandedLoggersReader:
+    """:func:`handed_loggers_of` over one fragment, its records parsed once (the querier's profile: a scan per call
+    parsed 444,960 records for 10,545 asks; R1241 / R1242).  The records are read in order as far as an ask needs and
+    kept by (def_, param), the first record of a pair winning, so every answer -- a record, None, a ValueError,
+    a malformed record's ValueError once an ask reaches it -- is the scan's."""
+
+    def __init__(self, fragment: Any) -> None:
+        store.require_fragment(fragment, "handed_loggers_of")
+        self.held: Optional[list[Any]] = getattr(fragment, "handed_loggers", None)
+        self.index: dict[tuple[K.DefKey, int], HandedLoggers] = {}
+        self.read = 0  # the records parsed so far, in order
+
+    def of(self, def_: K.DefKey, param: int) -> Optional[HandedLoggers]:
+        if self.held is None:
+            return None
+        found = self.index.get((def_, param))
+        while found is None and self.read < len(self.held):
+            record = handed_from_json(self.held[self.read])  # a malformed record raises here, as the scan's did
+            self.read += 1
+            self.index.setdefault((record.def_, record.param), record)
+            if record.def_ == def_ and record.param == param:
+                found = self.index[(def_, param)]
+        if found is None:
+            raise ValueError(f"no handed_loggers record of {K.display(def_)} parameter {param}: no PrintSite holds it")
+        return found
