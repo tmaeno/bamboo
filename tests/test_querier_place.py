@@ -414,13 +414,15 @@ def _two(tid: str = "7", did: str = "3", sole: bool = True) -> P.Placed:
                     frozenset(holes) if sole else frozenset())
 
 
-def _holds_by_place(pl: Any, hole: Any, column: Any) -> bool:
-    return (hole.index, column) in {(0, TASK), (1, DATASET)}
+def _holds_by_place(pl: Any, hole: Any, column: Any) -> tuple[str, ...] | None:
+    # held: the premises it rests on (here one per column); not held: None (R1233 1)
+    return (f"held-{hole.index}",) if (hole.index, column) in {(0, TASK), (1, DATASET)} else None
 
 
 def test_a_line_ties_only_where_every_identity_column_is_held_by_a_sole_hole_meeting_both_conditions():
     both = P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place)
     assert both.tied and both.why is None and [sorted(h, key=str) for h in both.holes] == [[DATASET, TASK]]
+    assert both.premises == ("held-0", "held-1")  # each column's condition (1) premises, once, in order
     # a hole holding the task id only: part of the identity ties no row (R1193 3)
     part = P.tie(_at(1), [_placed(tid="7")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place)
     assert (part.tied, part.why) == (False, P.NOT_COVERED)
@@ -430,7 +432,7 @@ def test_a_line_ties_only_where_every_identity_column_is_held_by_a_sole_hole_mee
                  _holds_by_place).why == P.NOT_COVERED
     # condition (1) says no: the equal capture ties nothing
     assert P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3),
-                 lambda pl, hole, column: False).why == P.NOT_COVERED
+                 lambda pl, hole, column: None).why == P.NOT_COVERED
 
 
 def test_every_placement_must_tie_and_each_missing_input_says_why():
@@ -449,8 +451,8 @@ def test_every_placement_must_tie_and_each_missing_input_says_why():
 ONE = ColumnKey(TableKey("jedi_tasks"), "jeditaskid")
 
 
-def _all(pl: Any, hole: Any, column: Any) -> bool:
-    return True
+def _all(pl: Any, hole: Any, column: Any) -> tuple[str, ...] | None:
+    return ()
 
 
 def _unsigned(logger: Union[str, None], capture: str, site: str = "s2") -> P.Placed:

@@ -162,7 +162,8 @@ def test_a_real_marked_line_ties_to_its_task_row_through_r0_and_the_real_sole_ho
         rec = _formed(head)
         pls = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None, sole=PV.sole_holes)
         # condition (1) stands in as "the mark's one hole holds the column" until the map's class answer (R1193)
-        got.append(P.tie(rec, pls, [column], laid, lambda pl, hole, col: bool(hole.in_prefix) and col == column))
+        got.append(P.tie(rec, pls, [column], laid,
+                         lambda pl, hole, col: () if hole.in_prefix and col == column else None))
     assert [(t.tied, t.why) for t in got] == [(True, None), (False, P.NOT_COVERED)]
     assert got[0].holes == ({column: PV.HoleKey(printed.key, True, 0)},)
     # with no sources rule handed in, nothing ties (fail-closed)
