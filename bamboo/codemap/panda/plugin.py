@@ -920,6 +920,12 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.carried_suffixes = core_prints.carried_json(logger_builder.carried)
             logger.info("PandaCodeMapPlugin: %d logger(s); %s; carried suffixes %s", len(made_loggers),
                         loggerbuild.counts(made_loggers), fragment.carried_suffixes)  # fmt: skip
+            # A PandaLogger file made at more than one site (v0.45.13, R1117 3): getLogger adds a FileHandler on every
+            # call, so one process making both writes each record twice -- a count of lines overcounts runs.
+            opened, unnamed = panda_loggers.opened_sites(made_loggers)
+            logger.info("PandaCodeMapPlugin: PandaLogger files made at more than one site: %s; makers naming no "
+                        "constant: %d", {file: sites for file, sites in opened.items() if len(sites) > 1},
+                        unnamed)  # fmt: skip
             # One PrintSite per (log call, logger, message template) (spec 11.1 v0.44, M1 step 3): the receiver by the
             # same walk, the print's own function stopping it at its parameters.
             print_notes: dict[str, int] = {}
@@ -950,7 +956,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # table facts' census ran at prepare, which refuses a pin that breaks one.
             fragment.censuses = [core_census.census_json(one) for one in censusbuild.stamps(
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
-                module_stores, made_unread, self._table_hits, unheld_hits, nonlocal_stores=nonlocal_stores)]  # fmt: skip
+                module_stores, made_unread, self._table_hits, unheld_hits, nonlocal_stores=nonlocal_stores,
+                level_names=censusbuild.level_name_hits(read_trees))]  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

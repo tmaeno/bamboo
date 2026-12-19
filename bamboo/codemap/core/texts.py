@@ -333,6 +333,94 @@ def _compiled(pattern: str) -> re.Pattern[str]:
     return re.compile(pattern, re.S)
 
 
+# --- a log file's line form (spec 7.4 / v0.44 N6, built at v0.45.13; design_lineform d3, R1117 / R1118) -----------
+#
+# A record's line is a handler Formatter's output; its head (time, logger, level) comes before the message region the
+# views above read.  The head's holes do not cut as free holes -- the time holds a blank, and the name and the level
+# are padded with blanks --, so the form carries each hole's values and its own cut.
+
+#: logging's level names; a number with no name prints ``Level <n>``.
+LOG_LEVELS = ("CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG")
+_LEVEL_NUMBER = re.compile(r"Level -?\d+")
+#: The time forms a form may name, and what each reads: logging.Formatter's default (no datefmt).
+TIME_FORMS = {"%Y-%m-%d %H:%M:%S,%03d": re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}")}
+
+
+@dataclass(frozen=True, slots=True)
+class LineForm:
+    """A log file's line form: the handler Formatter's Template, the time's form (:data:`TIME_FORMS`), the level names
+    the level hole reads (None: the hole is open -- any text that does not end in a blank), and the widths the name
+    and the level are padded to.  The one shape built is logging.Formatter's ``"%(asctime)s %(name)-12s:
+    %(levelname)-8s %(message)s"``: ``<time> <name, padded to 12>: <level, padded to 8> <message>``."""
+
+    template: E.Template
+    time_form: str
+    levels: Optional[tuple[str, ...]]
+    name_width: int = 12
+    level_width: int = 8
+
+    def __post_init__(self) -> None:
+        if self.time_form not in TIME_FORMS:
+            raise ValueError(f"no reading for the time form {self.time_form!r}")
+
+
+class Cut(NamedTuple):
+    """One split of a line by a :class:`LineForm`: the time's text, the logger's name, the level's name, the message."""
+
+    time: str
+    name: str
+    level: str
+    message: str
+
+
+def cuts(form: LineForm, line: str) -> list[Cut]:
+    """Every split of *line* *form* allows, in order of where the name ends, then where the level ends.
+
+    The time is read at the start by its form, then a blank.  The name is any text at least the name width long
+    (shorter names are padded with blanks; a name's own trailing blanks inside the padding are not told from it, and
+    the name is read without them); it ends at a ``": "`` the level follows.  The level is one of the form's names, or
+    ``Level <n>``, padded to the level width, then a blank; with the names None, any text that does not end in a blank,
+    so the padding stays readable.  The message is the rest.
+
+    One cut is the line's only split, and a reader may tie or group on it; several are each kept, none preferred -- a
+    name or a message holding ``": <LEVEL> "`` makes several, and a reader that knows which loggers write the file
+    narrows them by the name.  None: the line does not have the form.  A line that cuts says it has the form, not that
+    it starts a record: a message holding ``\\n`` then text in the form makes such a line inside one record."""
+    found = TIME_FORMS[form.time_form].match(line)
+    if found is None or line[found.end() : found.end() + 1] != " ":
+        return []
+    time, rest = found.group(0), line[found.end() + 1 :]
+    out: list[Cut] = []
+    at = rest.find(": ")
+    while at >= 0:
+        padded = rest[:at]
+        if len(padded) >= form.name_width:
+            name = padded.rstrip(" ") if len(padded) == form.name_width else padded
+            out.extend(Cut(time, name, level, message) for level, message in _levels(form, rest[at + 2 :]))
+        at = rest.find(": ", at + 1)
+    return out
+
+
+def _levels(form: LineForm, after: str) -> list[tuple[str, str]]:
+    """Each (level, message) *after* the name's ``": "`` splits into, in order of where the level ends."""
+    found: list[tuple[str, str]] = []
+    if form.levels is not None:
+        number = _LEVEL_NUMBER.match(after)
+        for level in (*form.levels, *((number.group(0),) if number else ())):
+            token = level.ljust(form.level_width) + " "
+            if after.startswith(token):
+                found.append((level, after[len(token) :]))
+        return sorted(found, key=lambda one: len(one[0].ljust(form.level_width)))
+    for end in range(1, len(after)):
+        level = after[:end]
+        if level.endswith(" "):
+            continue
+        pad = max(0, form.level_width - len(level))
+        if after[end : end + pad] == " " * pad and after[end + pad : end + pad + 1] == " ":
+            found.append((level, after[end + pad + 1 :]))
+    return found
+
+
 def match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleKey, str]]:
     """*line*'s message region read by *template*: each hole's text by its :class:`HoleKey` (*owner* the record's
     PrintKey or a mark's Span), or None where it does not match whole.  Prefix, parts and suffix holes are

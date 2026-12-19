@@ -188,12 +188,12 @@ def test_the_dump_s_records_name_their_schema_version():
     which a reader checks; a fragment without one writes none, and reads back as empty -- never as the current one."""
     from bamboo.codemap.core.models import MapFragment
 
-    # The version the persisted_by wiring's commit names (Write.persisted_by's entries; R898: a version is final only at
-    # its commit; 0.45.11 was the bulk tie's, 0.45.10 the hand-ins', 0.45.9 the dated MCP premise's, 0.45.8 R851's,
-    # 0.45.7 never committed).
-    assert KEYS_SCHEMA == "0.45.12"
+    # The version the line form's commit names (the level-names census and PremiseKey's two keys; R898: a version is
+    # final only at its commit; 0.45.12 was the persisted_by wiring's, 0.45.11 the bulk tie's, 0.45.10 the hand-ins',
+    # 0.45.9 the dated MCP premise's, 0.45.8 R851's, 0.45.7 never committed).
+    assert KEYS_SCHEMA == "0.45.13"
     stamped = MapFragment(map_id="m", derived_from="v", keys_schema=KEYS_SCHEMA)
-    assert stamped.model_dump()["keys_schema"] == "0.45.12"
+    assert stamped.model_dump()["keys_schema"] == "0.45.13"
     bare = MapFragment(map_id="m", derived_from="v")
     assert "keys_schema" not in bare.model_dump() and MapFragment.model_validate(bare.model_dump()).keys_schema == ""
 

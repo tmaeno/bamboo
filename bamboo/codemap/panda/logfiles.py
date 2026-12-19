@@ -32,6 +32,7 @@ from typing import Any, Iterable, Optional
 
 from bamboo.codemap.core import census, store
 from bamboo.codemap.core import prints as P
+from bamboo.codemap.core import texts as core_texts
 from bamboo.codemap.core.keys import DefKey, Module, SiteKey
 from bamboo.codemap.panda import loggers as L
 
@@ -492,3 +493,48 @@ def _last_component(target: Optional[Any]) -> Optional[str]:
         if "/" in tail:
             return tail.rsplit("/", 1)[-1] or None
     return None
+
+
+# --- line_form_of (spec 11.3 / v0.44 N6, built at v0.45.13; design_lineform d3, R1117 / R1118) ---------------------
+
+#: Why line_form_of gives no form: the file's name is none PandaLogger writes, or a premise the form rests on does not
+#: hold (or its census is not recorded).
+NO_FORM_KNOWN = "no form known"
+PREMISE_NOT_HOLDING = "premise not holding"
+
+
+@dataclass(frozen=True)
+class LineFormAnswer:
+    """line_form_of's answer: the *form* (None: none to read), the *premises* it rests on as (key, verdict) -- a
+    verdict None where the census it rests on is not recorded --, and the *reason* there is no form (None where there
+    is one)."""
+
+    form: Optional[core_texts.LineForm]
+    premises: tuple[tuple[str, Optional[str]], ...] = ()
+    reason: Optional[str] = None
+
+
+def line_form_of(fragment: Any, name: str) -> LineFormAnswer:
+    """The line form of the log file *name*: the ask's base name (``panda-DBProxy.log``), never a rotated spelling.
+
+    - A PandaLogger file (panda-<x>.log, panda.log): PandaLogger's form (loggers.pandalogger_form), resting on
+      pandalogger-line-form and standard-level-names, their verdicts from the fragment's stamp.
+      - pandalogger-line-form not holding, or its census not recorded: no form, reason "premise not holding", the
+        premise named with its verdict -- never a bare no-form.
+      - standard-level-names not holding, or its census not recorded: the form with its level hole open (any text
+        that does not end in a blank), the premise named, no reason.
+    - Any other name: no form, reason "no form known".  A stream file (a service's stdout / stderr) is the reader's to
+      tell first: it has no single form.
+
+    The file's name does not fix the logger name in its lines (OraDBProxy moves panda-DBProxyFiltered.log's handler
+    onto ``panda.log.DBProxy``): core.texts.cuts leaves the name hole open, and a reader that knows which loggers write
+    the file narrows the cuts by the name."""
+    store.require_fragment(fragment, "line_form_of")
+    if not L.PANDALOGGER_FILE.fullmatch(name):
+        return LineFormAnswer(None, (), NO_FORM_KNOWN)
+    form_verdict = census.premise_of(fragment, census.PANDALOGGER_LINE_FORM)
+    levels_verdict = census.premise_of(fragment, census.STANDARD_LEVEL_NAMES)
+    premises = ((census.PANDALOGGER_LINE_FORM, form_verdict), (census.STANDARD_LEVEL_NAMES, levels_verdict))
+    if form_verdict != census.HOLDS:
+        return LineFormAnswer(None, premises, PREMISE_NOT_HOLDING)
+    return LineFormAnswer(L.pandalogger_form(levels_verdict == census.HOLDS), premises, None)

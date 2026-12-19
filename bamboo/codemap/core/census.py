@@ -45,8 +45,11 @@ UNREAD_WRITERS = "unread-writers"
 TABLE_FACTS = "table-facts"
 UNHELD_REFERENCES = "unheld-references"
 NESTED_NONLOCAL_STORES = "nested-nonlocal-stores"
+#: v0.45.13 (the line form, R1117 6): a level name the standard library does not give -- an addLevelName call, a
+#: ``.log(`` call whose level is not one of logging's constants.
+LEVEL_NAMES = "level-names"
 NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS,
-         UNHELD_REFERENCES, NESTED_NONLOCAL_STORES)  # fmt: skip
+         UNHELD_REFERENCES, NESTED_NONLOCAL_STORES, LEVEL_NAMES)  # fmt: skip
 
 #: Which files a census reads.
 OVER_CORPUS_AND_PAST = "corpus and walked past"
@@ -55,7 +58,7 @@ OVER_PAST = "walked past"
 OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_AND_PAST,
         CHOSEN_NAME_LOADS: OVER_CORPUS_AND_PAST, MODULE_STORES: OVER_CORPUS_AND_PAST,
         UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST, UNHELD_REFERENCES: OVER_CORPUS_AND_PAST,
-        NESTED_NONLOCAL_STORES: OVER_CORPUS_AND_PAST}  # fmt: skip
+        NESTED_NONLOCAL_STORES: OVER_CORPUS_AND_PAST, LEVEL_NAMES: OVER_CORPUS_AND_PAST}  # fmt: skip
 
 #: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
 #: panda.loggers takes its key and its text from here (core cannot import panda; R543).
@@ -65,6 +68,10 @@ MODULE_NAME = "module-name"
 MODULE_STORES_SEEN = "module-stores-seen"
 CALLERS_SEEN = "callers-seen"
 PANDALOGGER_FILE_RULE = "pandalogger-file-rule"
+#: v0.45.13 (spec v0.44 N6 built; design_lineform d3, R1117 / R1118): the line form of PandaLogger's files, a table fact
+#: read from PandaLogger.py; and the level names its level hole reads, resting on the level-names census.
+PANDALOGGER_LINE_FORM = "pandalogger-line-form"
+STANDARD_LEVEL_NAMES = "standard-level-names"
 #: The table makers' facts a name set rests on (the wrapper's lines carry the wrapped logger's name; handed None it
 #: prints nothing), by the maker: checked premises since step 5a (R570 2).
 TABLE_WRAPPERS = ("LogWrapper", "make_logger")
@@ -85,6 +92,16 @@ PREMISE_TEXTS: dict[str, str] = {
                   "it is stopped (a record read through a definition's callers; R572 (d), R580)",
     PANDALOGGER_FILE_RULE: "pandacommon's PandaLogger.getLogger(name) writes <logdir>/panda-<name>.log (read from "
                            "PandaLogger.py; holds while the pin's file is that one)",
+    PANDALOGGER_LINE_FORM: (
+        "pandacommon's PandaLogger writes each line of its files with PandaLogger.py's one Formatter: '%(asctime)s "
+        "%(name)-12s: %(levelname)-8s %(message)s', the time in logging's default form from the process's localtime; "
+        "the code sets TZ=UTC at import (PandaLogger.py:18), whose effect depends on the C library and on later TZ "
+        "re-reads in the process, so the zone is not fixed by code (read from PandaLogger.py; holds while the pin's "
+        "file is that one)"
+    ),
+    STANDARD_LEVEL_NAMES: "every level a line's level name shows is one of logging's (DEBUG, INFO, WARNING, ERROR, "
+                          "CRITICAL) or 'Level <n>': no code the census reads adds a level name or logs at a level "
+                          "it does not name",
     **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
        for kind in TABLE_WRAPPERS},
     **{f"{kind}:none-prints-nothing": f"panda-common's {kind}: handed None as its logger, it prints nothing"
@@ -94,7 +111,9 @@ PREMISE_KEYS = tuple(PREMISE_TEXTS)
 #: The census each premise rests on.
 RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFFIX_MAKERS,
             MODULE_NAME: CHOSEN_NAME_LOADS, MODULE_STORES_SEEN: MODULE_STORES, CALLERS_SEEN: UNHELD_REFERENCES,
-            **{key: TABLE_FACTS for key in PREMISE_TEXTS if key == PANDALOGGER_FILE_RULE or ":" in key}}  # fmt: skip
+            STANDARD_LEVEL_NAMES: LEVEL_NAMES,
+            **{key: TABLE_FACTS for key in PREMISE_TEXTS
+               if key in (PANDALOGGER_FILE_RULE, PANDALOGGER_LINE_FORM) or ":" in key}}  # fmt: skip
 
 HOLDS, BROKEN, ASSUMED = "holds", "broken", "assumed"
 VERDICTS = (HOLDS, BROKEN, ASSUMED)
@@ -134,6 +153,7 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     TABLE_FACTS: ("runtime-configuration", "library-dependencies"),
     UNHELD_REFERENCES: ("computed-names", "exec-eval", *_EVERY),
     NESTED_NONLOCAL_STORES: ("computed-names", "exec-eval", *_EVERY),
+    LEVEL_NAMES: ("computed-names", "exec-eval", *_EVERY),
 }
 
 

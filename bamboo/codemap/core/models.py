@@ -5488,7 +5488,11 @@ DUMP_FORMAT_PUTS = 2
 #: {kind, transforms}, may}) and persisted_open causes ({cause: a closed name, at: Span}; v0.45's four names and six
 #: added), read by panda.persisted over the build's views, never "not-read-yet"; every bulk put's Statement.deferred,
 #: tied or opened (R1066 / R1085 2 / R1088 / R1089 / R1096 - R1102).
-KEYS_SCHEMA = "0.45.12"
+#: 0.45.13: the line form (spec v0.44 N6, built) -- the stamp's census level-names and the premises
+#: pandalogger-line-form (a table fact on PandaLogger.py, the table-facts census) and standard-level-names
+#: (PremiseKey gains both); read by panda.logfiles.line_form_of and core.texts.cuts, no other record
+#: (design_lineform d3; R1117 / R1118).
+KEYS_SCHEMA = "0.45.13"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

@@ -121,7 +121,7 @@ def _fragment(root: Path, files: dict[str, str], *, censuses: bool = True,  # ty
     prints = PB.build(flow, sites, walk, loggers)
     handed = HB.build(flow, sites, walk, prints, forms)
     stamps = CB.stamps((), (), True, (), (), (), (), (), [], [one for one in hits if one.def_ in walk.read_callers],
-                       nonlocal_stores=())
+                       nonlocal_stores=(), level_names=())
     return SimpleNamespace(
         loggers=[L.logger_json(one) for one in loggers],
         print_sites=[P.print_site_json(one) for one in prints],

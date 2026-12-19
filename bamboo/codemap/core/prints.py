@@ -182,6 +182,13 @@ def _lazy_one(one: E.Expr) -> _Operand:
     return _Operand([one], None)
 
 
+def formatter_template(fmt: str) -> Optional[E.Template]:
+    """A logging Formatter's format string as a percent Template (spec 7.4 / v0.44 N6, built at v0.45.13): Formatter
+    writes ``fmt % record.__dict__``, so every hole is keyed (``%(name)-12s``, its conversion as written) and holds no
+    value -- a LogRecord's attribute.  None where Python's parser refuses the text."""
+    return _percent_template(fmt, _Operand(None, True), None)
+
+
 def _percent_template(text: str, operand: _Operand, span: Optional[Span]) -> Optional[E.Template]:
     parts = _percent(text, operand)
     return None if parts is None else E.Template("percent", parts, span)

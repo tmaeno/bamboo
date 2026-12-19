@@ -101,7 +101,7 @@ def _answer(tmp_path: Path, source: str, text: str = '"atlas run"', lifted: bool
     prints = PB.build(flow, sites, walk, loggers)
     handed = HB.build(flow, sites, walk, prints, forms)
     stamps = CB.stamps((), (), True, (), (), (), (), (), [], [one for one in hits if one.def_ in walk.read_callers],
-                       nonlocal_stores=())  # fmt: skip
+                       nonlocal_stores=(), level_names=())  # fmt: skip
     reader = LF.LogFilesReader(SimpleNamespace(
         loggers=[L.logger_json(one) for one in loggers], print_sites=[P.print_site_json(one) for one in prints],
         handed_loggers=[P.handed_json(one) for one in handed], censuses=[C.census_json(one) for one in stamps],

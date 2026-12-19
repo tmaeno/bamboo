@@ -24,6 +24,7 @@ calling function's name) + (" <token>" or " :")``; create_tagged_logger a LogWra
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, NamedTuple, Optional, Union
 
@@ -31,6 +32,7 @@ from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import prints as core_prints
+from bamboo.codemap.core import texts as core_texts
 from bamboo.codemap.core.evaluator import Env, evaluate
 from bamboo.codemap.core.keys import Module, SiteKey
 
@@ -466,3 +468,41 @@ def _prints_nothing_on_none(logger: Logger) -> bool:
         return logger.why("prefix") != "maker body not read"
     return facts.falls_back is False
 
+
+# --- the line form of PandaLogger's files (spec v0.44 N6, built at v0.45.13; design_lineform d3, R1117 / R1118) ---
+
+#: PandaLogger.py:211's one Formatter, on its two file handlers: 241 (panda.log, on "panda.mon") and 327 (getLogger's
+#: panda-<x>.log, on ``panda.log.<x>``); 224 / 236 are HTTP handlers.  No datefmt: the time is logging's default form.
+#: A table fact read from PandaLogger.py, pinned with the file rule's blob (censusbuild.FACT_SOURCES): premise
+#: pandalogger-line-form.
+PANDALOGGER_FORMAT = "%(asctime)s %(name)-12s: %(levelname)-8s %(message)s"
+PANDALOGGER_TIME_FORM = "%Y-%m-%d %H:%M:%S,%03d"
+#: The file names PandaLogger writes: getLogger's panda-<x>.log and panda.mon's panda.log.  The name does not fix the
+#: writing logger: OraDBProxy moves panda-DBProxyFiltered.log's handler onto ``panda.log.DBProxy`` (R1117 1).
+PANDALOGGER_FILE = re.compile(r"panda-.+\.log|panda\.log")
+
+
+def pandalogger_form(standard_levels: bool) -> core_texts.LineForm:
+    """The line form of PandaLogger's files; its level hole closed on logging's names where *standard_levels*
+    (premise standard-level-names holds), else open."""
+    template = core_prints.formatter_template(PANDALOGGER_FORMAT)
+    assert template is not None  # a constant Python's parser takes
+    return core_texts.LineForm(template, PANDALOGGER_TIME_FORM, core_texts.LOG_LEVELS if standard_levels else None)
+
+
+def opened_sites(loggers: Iterable["Logger"]) -> tuple[dict[str, list[str]], int]:
+    """The sites of the makers that open a PandaLogger file, by the file a constant name opens (``panda-<name>.log``),
+    and how many name it by no constant (R1117 3): getLogger adds a FileHandler on every call, so a name made at two
+    sites in one process writes each record twice.  Counted for the build log, never applied."""
+    by_file: dict[str, list[str]] = {}
+    unnamed = 0
+    for one in loggers:
+        facts = MAKERS.get(one.kind)
+        if facts is None or not facts.opens:
+            continue
+        if isinstance(one.name, E.Constant) and isinstance(one.name.value, str):
+            span = one.key.span
+            by_file.setdefault(f"panda-{one.name.value}.log", []).append(f"{span.module.path}:{span.line}")
+        else:
+            unnamed += 1
+    return {file: sorted(sites) for file, sites in sorted(by_file.items())}, unnamed

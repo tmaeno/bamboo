@@ -5,6 +5,7 @@ here: :func:`table_fact_hits`, which the plugin's prepare runs, refusing a pin w
 
 from __future__ import annotations
 
+import ast
 import hashlib
 from collections import Counter
 from pathlib import Path
@@ -36,12 +37,44 @@ FACT_SOURCES = {
 #: Each table fact's sources: the files whose code the fact describes (make_logger's wraps a LogWrapper).
 FACT_FILES: dict[str, tuple[str, ...]] = {
     C.PANDALOGGER_FILE_RULE: ("pandacommon/pandalogger/PandaLogger.py",),
+    C.PANDALOGGER_LINE_FORM: ("pandacommon/pandalogger/PandaLogger.py",),
     **{f"LogWrapper:{fact}": ("pandacommon/pandalogger/LogWrapper.py",)
        for fact in ("wrapped-name", "none-prints-nothing")},
     **{f"make_logger:{fact}": ("pandacommon/pandalogger/logger_utils.py", "pandacommon/pandalogger/LogWrapper.py")
        for fact in ("wrapped-name", "none-prints-nothing")},
 }  # fmt: skip
 TABLE_FACT_FORMS = ("blob differs", "file missing")
+#: The level-names census's forms (v0.45.13, R1117 6): an addLevelName call; a ``.log(`` call whose level is not one of
+#: logging's constants (``logging.INFO`` or a bare ``INFO``) -- math's, cmath's and numpy's log are not a logger's.
+LEVEL_NAME_FORMS = ("addLevelName", "log at an unnamed level")
+_LOGGING_LEVELS = frozenset({"CRITICAL", "FATAL", "ERROR", "WARNING", "WARN", "INFO", "DEBUG"})
+_NOT_LOGGERS = frozenset({"math", "cmath", "numpy", "np"})
+
+
+def level_name_hits(trees: Iterable[tuple[Module, ast.AST]]) -> list[Hit]:
+    """The level-names census over *trees* (the corpus and the walked-past files): each call that may make a line's
+    level name one logging does not give -- addLevelName, or ``.log(level, ...)`` with a level that is not one of
+    logging's constants.  A hit opens the line form's level hole (premise standard-level-names); what the census
+    cannot see is its boundary (a library in the process, a computed name, exec)."""
+    found: list[Hit] = []
+    for module, tree in trees:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+            if name == "addLevelName":
+                found.append((module, node.lineno, LEVEL_NAME_FORMS[0]))
+            elif name == "log" and isinstance(func, ast.Attribute):
+                if isinstance(func.value, ast.Name) and func.value.id in _NOT_LOGGERS:
+                    continue
+                level = node.args[0] if node.args else None
+                named = (isinstance(level, ast.Attribute) and isinstance(level.value, ast.Name)
+                         and level.value.id == "logging" and level.attr in _LOGGING_LEVELS) or \
+                        (isinstance(level, ast.Name) and level.id in _LOGGING_LEVELS)  # fmt: skip
+                if not named:
+                    found.append((module, node.lineno, LEVEL_NAME_FORMS[1]))
+    return sorted(found, key=lambda one: (one[0].path, one[1], one[2]))
 #: The Logger kinds whose readings rest on FACT_SOURCES' code (R578 (a)): a table maker whose MAKERS row is read from
 #: one of those files (LogWrapper, make_logger, PandaLogger's getLogger, setup_logger), and a kind whose methods are
 #: LogWrapper's table (create_tagged_logger's Loggers are LogWrappers).  Not the standard library's getLogger, nor
@@ -146,7 +179,7 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
            corpus_loads: Sequence[Hit], past_loads: Sequence[Hit], wsgi: Collection[str],
            module_stores: Sequence[ModuleStore], writers: Sequence[P.UnreadWriter],
            table_hits: Optional[Sequence[Hit]], unheld: Sequence[U.Unheld], *,
-           nonlocal_stores: Sequence[Hit]) -> list[C.CensusStamp]:  # fmt: skip
+           nonlocal_stores: Sequence[Hit], level_names: Sequence[Hit]) -> list[C.CensusStamp]:  # fmt: skip
     """The censuses of one build, in :data:`core.census.NAMES`' order.
 
     - memory-profile-turns (P: memory-profiling-off, broken by any hit);
@@ -168,7 +201,9 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
       cannot see is its boundary (R580);
     - nested-nonlocal-stores (M1 step 5a-3; R622): a function storing to a variable it declares nonlocal; no premise --
       the build refuses any (:func:`refuse_nested_nonlocal_stores`), so a dump's count is 0.  *nonlocal_stores* is
-      required: a caller that does not run the census says so by no default."""
+      required: a caller that does not run the census says so by no default;
+    - level-names (v0.45.13, :func:`level_name_hits`): standard-level-names, broken by any hit -- the line form's
+      level hole is then open (logfiles.line_form_of); *level_names* is required alike."""
     loads = [*corpus_loads, *past_loads]
     stores = tuple({"module": one.module.path, "line": one.line, "form": one.form, "target": one.target,
                     "name": one.name, "value_read": one.value is not None} for one in module_stores)  # fmt: skip
@@ -200,4 +235,7 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
     made.append(C.CensusStamp(C.NESTED_NONLOCAL_STORES, C.OVER[C.NESTED_NONLOCAL_STORES], NONLOCAL_STORE_FORMS,
                               C.BOUNDARIES[C.NESTED_NONLOCAL_STORES], len(nonlocal_stores),
                               _hits(nonlocal_stores)))  # fmt: skip
+    made.append(C.CensusStamp(C.LEVEL_NAMES, C.OVER[C.LEVEL_NAMES], LEVEL_NAME_FORMS, C.BOUNDARIES[C.LEVEL_NAMES],
+                              len(level_names), _hits(level_names),
+                              premises=(_verdict(C.STANDARD_LEVEL_NAMES, bool(level_names)),)))  # fmt: skip
     return made
