@@ -348,3 +348,95 @@ def test_a_record_before_covers_to_with_another_covers_from_is_covers_unknown():
     f = _file(covers=["2026-12-01 06:41:00", "2026-12-01 12:00:00"], covers_from="list-old")  # no covers_to
     (got,) = L.searched(_line({"m1": {"status": "listed", "files": [f]}}))
     assert got.unsearched == "covers-unknown"
+
+
+# R-d2: coverage over the ask's window, in DB time, by each bound's clock
+
+W = ["2026-12-01 10:00:00", "2026-12-01 11:00:00"]
+
+
+def _cov_line(files: list[dict[str, Any]], status: str = "listed", strings=("key=1",)) -> L.RecordLine:
+    ask = {**_ask(strings=strings), "window": W}
+    record = _record(ask, 1, machines={"m1": {"status": status, "files": files}})
+    return L.RecordLine(L.Token("q0", 1, "records-r1.jsonl", 3), record)
+
+
+def _head(t: str, text: str = "x") -> dict[str, Any]:
+    return {"offset": 0, "head": True, "lines": [f"{t},000 panda.log.x: INFO     {text}"], "cut": False}
+
+
+def test_an_mtime_file_over_the_window_is_searched_on_the_host_clocks():
+    f = _file(covers=["2026-12-01 06:00:00", "2026-12-01 12:00:00"], covers_from="mtime", covers_to="rotation")
+    (c,) = L.coverage(_cov_line([f]))
+    assert c.unsearched == () and c.premises == ("host-clocks-in-step",)
+    assert c.searched == ((L._at(W[0]), L._at(W[1])),)
+
+
+def test_a_log_bound_without_the_clock_key_is_clock_unknown_and_with_it_names_the_key():
+    f = _file(covers=["2026-12-01 09:00:00", "2026-12-01 12:00:00"], covers_from="first_stamp", covers_to="end_stamp")
+    (c,) = L.coverage(_cov_line([f]))
+    assert c.searched == () and c.unsearched[0][2] == "clock-unknown"
+    (c,) = L.coverage(_cov_line([f]), {"m1": "server-log-clock"})
+    assert c.unsearched == () and c.premises == ("server-log-clock",)
+
+
+def test_absent_is_read_up_to_a_second_before_the_right_end():
+    f = _file(covers=["2026-12-01 06:00:00", "2026-12-01 10:30:00"], covers_from="mtime", covers_to="rotation")
+    (c,) = L.coverage(_cov_line([f]))
+    assert c.searched == ((L._at(W[0]), L._at("2026-12-01 10:29:59")),)
+    assert [(a, b) for a, b, _ in c.unsearched] == [(L._at("2026-12-01 10:30:00"), L._at(W[1]))]
+
+
+def test_a_rotated_files_absence_ends_at_its_mtime_not_its_covers_end():
+    # covers end = mtime + margin_s (the recording step wrote the margin in); a record stamped inside the margin is
+    # in the next file, so absence here ends a second before the mtime (R1142 1 / 2)
+    f = _file(covers=["2026-12-01 06:00:00", "2026-12-01 10:40:00"], covers_from="mtime", covers_to="rotation",
+              margin_s=600)
+    (c,) = L.coverage(_cov_line([f]))
+    assert c.searched[0][1] == L._at("2026-12-01 10:29:59")
+
+
+def test_a_truncated_rotated_files_rows_stop_at_its_mtime_too():
+    # a read row ending at the covers end (mtime + margin) is cut at the mtime as the whole file is (R1144)
+    f = _file(covers=["2026-12-01 09:00:00", "2026-12-01 10:40:00"], covers_from="mtime", covers_to="rotation",
+              margin_s=600, truncated=True, read={"key=1": [["2026-12-01 09:00:00", "2026-12-01 10:40:00"]]})
+    (c,) = L.coverage(_cov_line([f]))
+    assert c.searched[0][1] == L._at("2026-12-01 10:29:59")
+
+
+def test_the_last_returned_record_is_the_one_at_the_largest_offset_not_the_largest_stamp():
+    later_stamp_first = {**_head("2026-12-01 10:20:00"), "offset": 100}
+    earlier_stamp_last = {**_head("2026-12-01 10:15:00"), "offset": 200}
+    f = _file(covers=["2026-12-01 06:00:00", "2026-12-01 12:00:00"], covers_from="mtime", covers_to="rotation",
+              truncated=True, records=[later_stamp_first, earlier_stamp_last])
+    (c,) = L.coverage(_cov_line([f], strings=("absent=1",)), {"m1": "server-log-clock"})
+    assert c.searched[0][1] == L._at("2026-12-01 10:14:59")
+
+
+def test_a_truncated_file_without_read_is_never_searched_to_its_covers_end():
+    f = _file(covers=["2026-12-01 06:00:00", "2026-12-01 12:00:00"], covers_from="mtime", covers_to="rotation",
+              truncated=True, records=[_head("2026-12-01 10:15:00")])
+    (c,) = L.coverage(_cov_line([f], strings=("absent=1",)), {"m1": "server-log-clock"})
+    assert c.searched[0][1] == L._at("2026-12-01 10:14:59")  # up to the last returned record, not 12:00
+    (c,) = L.coverage(_cov_line([f], strings=("absent=1",)))
+    assert c.searched == () and "clock-unknown" in c.unsearched[0][2]  # the last record's stamp is a log time
+
+
+def test_a_file_holding_a_hit_without_the_clock_is_unsearched_for_that_string():
+    f = _file(covers=["2026-12-01 06:00:00", "2026-12-01 12:00:00"], covers_from="mtime", covers_to="rotation",
+              records=[_head("2026-12-01 10:15:00", "key=1 done")])
+    (c,) = L.coverage(_cov_line([f]))
+    assert c.searched == () and c.unsearched[0][2] == "clock-unknown"
+    (c,) = L.coverage(_cov_line([f]), {"m1": "server-log-clock"})
+    assert c.unsearched == ()
+
+
+def test_no_such_log_is_nothing_to_search():
+    (c,) = L.coverage(_cov_line([], status="no such log"))
+    assert c.nothing_to_search and c.unsearched == ()
+
+
+def test_a_time_of_another_shape_stops_with_the_records_place():
+    f = _file(covers=["2026/12/01 06:00", "2026-12-01 12:00:00"], covers_from="mtime", covers_to="rotation")
+    with pytest.raises(L.RecordsError, match=r"records-r1\.jsonl:3: a time of another shape"):
+        L.coverage(_cov_line([f]))
