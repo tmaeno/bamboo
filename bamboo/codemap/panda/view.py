@@ -22,6 +22,21 @@ from bamboo.codemap.core import view as _view
 from bamboo.codemap.core.corpus import (
     DefIndex as DefIndex,  # stmt_at / def_at are its methods
 )
+from bamboo.codemap.core.view import CENSUS_ASSUMED as CENSUS_ASSUMED
+from bamboo.codemap.core.view import CENSUS_BROKEN as CENSUS_BROKEN
+from bamboo.codemap.core.view import CENSUS_HOLDS as CENSUS_HOLDS
+from bamboo.codemap.core.view import CENSUS_VERDICTS as CENSUS_VERDICTS
+from bamboo.codemap.core.view import (
+    FRAME_AMBIGUOUS as FRAME_AMBIGUOUS,  # v0.45.17: frame reasons, census verdicts, class_of
+)
+from bamboo.codemap.core.view import FRAME_DETAILS as FRAME_DETAILS
+from bamboo.codemap.core.view import FRAME_LIBRARY as FRAME_LIBRARY
+from bamboo.codemap.core.view import FRAME_NO_SOURCE as FRAME_NO_SOURCE
+from bamboo.codemap.core.view import FRAME_OTHER as FRAME_OTHER
+from bamboo.codemap.core.view import FRAME_OTHER_VERSION as FRAME_OTHER_VERSION
+from bamboo.codemap.core.view import FRAME_UNREAD_IN_PACKAGE as FRAME_UNREAD_IN_PACKAGE
+from bamboo.codemap.core.view import ClassAnswer as ClassAnswer
+from bamboo.codemap.core.view import ClassIndex as ClassIndex
 
 # a log file's line form (v0.45.13) and moving_off with its shared parts (M2 step 6), for readers
 from bamboo.codemap.core.view import Cut as Cut
@@ -31,7 +46,9 @@ from bamboo.codemap.core.view import FrameNotPlaced as FrameNotPlaced
 from bamboo.codemap.core.view import FramePlaced as FramePlaced
 from bamboo.codemap.core.view import HoleKey as HoleKey
 from bamboo.codemap.core.view import LineForm as LineForm
+from bamboo.codemap.core.view import NotAClass as NotAClass
 from bamboo.codemap.core.view import PrintSite as PrintSite
+from bamboo.codemap.core.view import ReadChange as ReadChange
 from bamboo.codemap.core.view import carried_from_json as carried_from_json
 from bamboo.codemap.core.view import cuts as cuts
 from bamboo.codemap.core.view import filled as filled

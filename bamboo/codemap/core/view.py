@@ -29,6 +29,8 @@ from typing import (
 )
 
 from bamboo.codemap.core import calls as C
+from bamboo.codemap.core import census as _census
+from bamboo.codemap.core import frames as _frames
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import reach
 from bamboo.codemap.core import unheld as _unheld
@@ -40,6 +42,12 @@ from bamboo.codemap.core.callsites import (
     Outcome,
     Target,
 )
+from bamboo.codemap.core.classes import (
+    ClassAnswer as ClassAnswer,  # the class of a value (v0.45.17, P-d2)
+)
+from bamboo.codemap.core.classes import ClassIndex as ClassIndex
+from bamboo.codemap.core.classes import NotAClass as NotAClass
+from bamboo.codemap.core.classes import ReadChange as ReadChange
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, DefRecord, base_name
 from bamboo.codemap.core.flowview import END as END
 from bamboo.codemap.core.flowview import UNSET as UNSET
@@ -91,6 +99,14 @@ if TYPE_CHECKING:
     from bamboo.codemap.core.models import MapFragment, ReachNode
 
 Scope = Union[DefKey, ModuleBody, ClassBody]
+
+#: A frame's reasons and details (v0.45.17) and a census premise's verdicts, for readers (the querier's P-c / P-e),
+#: prefixed so a public view's names say whose they are (R1223 3).
+FRAME_AMBIGUOUS, FRAME_DETAILS, FRAME_LIBRARY = _frames.AMBIGUOUS, _frames.DETAILS, _frames.LIBRARY
+FRAME_NO_SOURCE, FRAME_OTHER, FRAME_OTHER_VERSION = _frames.NO_SOURCE, _frames.OTHER, _frames.OTHER_VERSION
+FRAME_UNREAD_IN_PACKAGE = _frames.UNREAD_IN_PACKAGE
+CENSUS_HOLDS, CENSUS_BROKEN, CENSUS_ASSUMED, CENSUS_VERDICTS = (_census.HOLDS, _census.BROKEN, _census.ASSUMED,
+                                                               _census.VERDICTS)  # fmt: skip
 
 
 class SourceMismatch(ValueError):
