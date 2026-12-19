@@ -179,3 +179,85 @@ def test_a_question_that_is_not_q0_or_a_hash_stops(tmp_path: Path):
     _write(tmp_path, 1, [_record(_ask(), 1)])
     with pytest.raises(L.RecordsError):
         L.read_records(tmp_path, "Q1")
+
+
+# R-c: tracebacks as CPython prints them; the frames are read, not placed
+
+TB = [
+    "Traceback (most recent call last):",
+    '  File "/opt/pkg/things/mod.py", line 12, in handler',
+    "    value = table[key]",
+    "            ~~~~~^^^^^",
+    '  File "/opt/pkg/things/other.py", line 40, in lookup',
+    "    return rows[0]",
+    "KeyError: 'k'",
+]
+
+
+def test_a_traceback_gives_its_frames_and_exception():
+    (chain,) = L.chains("2026-12-01 10:00:00,000 x: ERROR    failed", TB)
+    assert [(f.path, f.line, f.func, f.source) for f in chain.frames] == [
+        ("/opt/pkg/things/mod.py", 12, "handler", "value = table[key]"),
+        ("/opt/pkg/things/other.py", 40, "lookup", "return rows[0]"),
+    ]
+    assert (chain.exc_type, chain.exc_message) == ("KeyError", "'k'")
+
+
+def test_a_header_glued_to_the_message_starts_a_block():
+    (chain,) = L.chains("execute() : boom Traceback (most recent call last):", TB[1:])
+    assert len(chain.frames) == 2 and chain.exc_type == "KeyError"
+
+
+def test_a_frame_without_its_source_line_does_not_take_the_next_line():
+    lines = ["Traceback (most recent call last):", '  File "<string>", line 1, in <module>', "ValueError: bad"]
+    (chain,) = L.chains("m", lines)
+    assert chain.frames == (L.Frame("<string>", 1, "<module>", ""),)
+    assert (chain.exc_type, chain.exc_message) == ("ValueError", "bad")
+
+
+def test_chained_exceptions_are_blocks_of_their_own():
+    lines = [*TB, "", "During handling of the above exception, another exception occurred:", "", *TB[:3],
+             "RuntimeError: wrapped", "second line of the message"]
+    first, second = L.chains("m", lines)
+    assert first.exc_type == "KeyError" and second.exc_type == "RuntimeError"
+    assert second.exc_message == "wrapped\nsecond line of the message"
+
+
+def test_an_exception_without_a_message():
+    (chain,) = L.chains("m", ["Traceback (most recent call last):", *TB[1:3], "KeyboardInterrupt"])
+    assert (chain.exc_type, chain.exc_message) == ("KeyboardInterrupt", "")
+
+
+def test_a_cut_record_gives_no_traceback():
+    assert L.chains("m", TB, cut=True) == ()
+
+
+def test_a_record_without_a_traceback_gives_none():
+    assert L.chains("m", ["a plain continuation line"]) == ()
+
+
+def test_a_recursions_repeat_line_does_not_end_the_frames():
+    lines = ["Traceback (most recent call last):", *TB[1:3], '  File "/opt/pkg/things/mod.py", line 20, in walk',
+             "    return walk(n - 1)", "  [Previous line repeated 996 more times]",
+             "RecursionError: maximum recursion depth exceeded"]
+    (chain,) = L.chains("m", lines)
+    assert [f.line for f in chain.frames] == [12, 20]
+    assert chain.exc_type == "RecursionError"
+
+
+def test_a_header_ending_a_continuation_line_starts_a_block():
+    (chain,) = L.chains("m", ["error at step 2: Traceback (most recent call last):", *TB[1:]])
+    assert len(chain.frames) == 2 and chain.exc_type == "KeyError"
+
+
+def test_a_header_glued_on_and_printed_again_is_one_block():
+    (chain,) = L.chains("execute() : boom Traceback (most recent call last):", TB)
+    assert len(chain.frames) == 2 and chain.exc_type == "KeyError"
+
+
+def test_a_header_ending_a_line_right_after_an_exception_starts_the_next_block():
+    lines = ["Traceback (most recent call last):", *TB[1:3], "ValueError: first",
+             "retry failed: Traceback (most recent call last):", *TB[1:]]
+    first, second = L.chains("m", lines)
+    assert (first.exc_type, first.exc_message) == ("ValueError", "first")
+    assert second.exc_type == "KeyError" and len(second.frames) == 2
