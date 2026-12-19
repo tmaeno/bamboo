@@ -1,4 +1,4 @@
-"""RECORDS (design B.3), increment R-a: the records files read, one record per ask, each line with its Token.
+"""RECORDS (design B.3), increments R-a (the records files, one record per ask, with Tokens) and R-c (frames).
 
 The recording step writes one file per round (``records-r<n>.jsonl``), one JSON line per ask: the ask as the asker
 wrote it, the round, the machines searched and their files, and the requests made (format: stage2-record-format.md,
@@ -20,8 +20,9 @@ Each record line has a Token, the output contract's ``Token`` for ``source: "rec
 for (``q0`` or a hop's Question hash), the round, the file relative to the records directory, and ``at``, the line
 number.  The value itself is never copied into a Token.
 
-Later increments (the build note, records-build-note.d3.md): R-b the head cut by the map's line form, R-c frames,
-R-d what was searched with each bound's clock.
+R-c (below :func:`chains`): a record's tracebacks, read as CPython prints them; PLACE places the frames.  Later
+increments (the build note, records-build-note.d3.md): R-b the head cut by the map's line form, R-d what was searched
+with each bound's clock.
 """
 
 from __future__ import annotations
@@ -145,3 +146,91 @@ def read_records(root: Path, question: str = "q0") -> dict[str, RecordLine]:
         for line in _lines(path, base, question):
             by_ask.setdefault(key_of(line.ask), []).append(line)
     return {key: _one_of(got) for key, got in by_ask.items()}
+
+
+# R-c: tracebacks.  The block's form is CPython's (the interpreter's), not PanDA's: a header line, then for each frame
+# a ``File "<path>", line <n>, in <function>`` line and its source line (3.11 adds caret lines under it), then the
+# exception's type and message.  A chained exception ("During handling of the above exception ..." / "The above
+# exception was the direct cause ...") starts a new block.  RECORDS only reads the frames; PLACE places them (B.6,
+# P-c: stmt_at) and stops `other-version` where the printed source is not the pin's (B.3 (iii)), and nothing here
+# reads the corpus.  Limits, named (R1130): an exception group (3.11's "+ Exception Group Traceback", frames behind
+# "| ") is not read; a stamp-less traceback in a stream file reaches the records only as a fragments count (the
+# server's grep keeps a matching line with no stamp outside a kept record as head false, which the recording step
+# only counts), so its frames are not read either.
+
+TRACEBACK = "Traceback (most recent call last):"
+FRAME = re.compile(r'^\s*File "(?P<path>[^"]+)", line (?P<line>\d+), in (?P<func>\S+)')
+#: CPython's line for a frame repeated in a recursion, among the frames
+REPEATED = re.compile(r"^\s*\[Previous line repeated \d+ more times?\]\s*$")
+EXCEPTION = re.compile(r"^(?P<type>[A-Za-z_][\w.]*)(?:: (?P<message>.*))?$")
+CHAINED = ("During handling of the above exception", "The above exception was the direct cause")
+
+
+@dataclass(frozen=True)
+class Frame:
+    """One frame as the traceback printed it: no placing, no corpus read."""
+
+    path: str
+    line: int
+    func: str
+    source: str
+
+
+@dataclass(frozen=True)
+class Chain:
+    """One ``Traceback (most recent call last):`` block and the exception under it ("" where the block was cut)."""
+
+    frames: tuple[Frame, ...]
+    exc_type: str
+    exc_message: str
+
+
+def chains(message: str, continuation: Iterable[str], cut: bool = False) -> tuple[Chain, ...]:
+    """The tracebacks a record holds, read from its message and continuation lines.  A block starts at a line that
+    begins with the header or ends in it: ``f"... {e}" + traceback.format_exc()`` glues the header onto the message,
+    and ``f"failed: {e}\\nTraceback: {traceback.format_exc()}"`` onto a continuation line (R1130 2).  A record the
+    search cut (``cut``) gives none: its block is not whole (B.3 (iii))."""
+    if cut:
+        return ()
+    lines = [message, *continuation]
+    out: list[Chain] = []
+    i = 0
+    def opens(line: str) -> bool:
+        return line.startswith(TRACEBACK) or line.rstrip().endswith(TRACEBACK)
+
+    while i < len(lines):
+        if not opens(lines[i]):
+            i += 1
+            continue
+        i += 1
+        if i < len(lines) and opens(lines[i]):
+            continue  # the header glued on and printed again on its own line: one block, not an empty one
+        frames: list[Frame] = []
+        while i < len(lines):
+            if REPEATED.match(lines[i]):  # a recursion's repeat line sits among the frames (R1130 1)
+                i += 1
+                continue
+            m = FRAME.match(lines[i])
+            if not m:
+                break
+            # CPython indents a frame's line by two blanks and its source line by four; a frame whose file it could
+            # not read has no source line, and the next line is a frame or the exception, not indented by four
+            has_source = i + 1 < len(lines) and lines[i + 1].startswith("    ") and not FRAME.match(lines[i + 1])
+            source = lines[i + 1].strip() if has_source else ""
+            i += 2 if has_source else 1
+            while i < len(lines) and lines[i].strip() and set(lines[i].strip()) <= {"^", "~"}:
+                i += 1
+            frames.append(Frame(m["path"], int(m["line"]), m["func"], source))
+        exc_type, message_lines = "", []
+        if i < len(lines) and not opens(lines[i]):
+            m = EXCEPTION.match(lines[i])
+            if m:
+                exc_type = m["type"]
+                message_lines.append(m["message"] or "")
+                i += 1
+                while (i < len(lines) and lines[i].strip() and not opens(lines[i])
+                       and not lines[i].startswith(CHAINED)):
+                    message_lines.append(lines[i])
+                    i += 1
+        out.append(Chain(tuple(frames), exc_type, "\n".join(message_lines)))
+    return tuple(out)
