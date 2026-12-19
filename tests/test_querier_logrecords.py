@@ -6,6 +6,7 @@ record, machine or name.
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 from pathlib import Path
@@ -440,3 +441,123 @@ def test_a_time_of_another_shape_stops_with_the_records_place():
     f = _file(covers=["2026/12/01 06:00", "2026-12-01 12:00:00"], covers_from="mtime", covers_to="rotation")
     with pytest.raises(L.RecordsError, match=r"records-r1\.jsonl:3: a time of another shape"):
         L.coverage(_cov_line([f]))
+
+
+# R-b: heads cut by the map's line form, handed in (DRIVER wires panda.view); a fixture of the map's own shapes
+# (core.texts.Cut: every field a text; panda.logfiles.LineFormAnswer), typed so mypy holds it to R-b's Protocols
+
+from dataclasses import dataclass as _dataclass  # noqa: E402
+from typing import NamedTuple, Sequence  # noqa: E402
+
+
+class FixtureCut(NamedTuple):
+    time: str
+    name: str
+    level: str
+    message: str
+
+
+@_dataclass(frozen=True)
+class FixtureAnswer:
+    form: Any
+    premises: Sequence[tuple[str, str | None]]
+    reason: str | None
+    sources: Sequence[str]
+
+
+def _answer(form: Any = "FORM",
+            premises: Sequence[tuple[str, str | None]] = (("pandalogger-line-form", "holds"),
+                                                          ("standard-level-names", "holds")),
+            reason: str | None = None, sources: Sequence[str] = ()) -> FixtureAnswer:
+    return FixtureAnswer(form, premises, reason, sources)
+
+
+def _cut_two_ways(form: Any, head: str) -> list[FixtureCut]:
+    # a fixture: a head "T N: LEVEL M" whose message holds ": INFO" splits two ways, as an unknown name may
+    if not head[:19].replace("-", "").replace(":", "").replace(" ", "").isdigit():
+        return []
+    time, rest = head[:23], head[24:]
+    out = []
+    at = rest.find(": ")
+    while at >= 0:
+        name, tail = rest[:at], rest[at + 2:]
+        level, _, msg = tail.partition(" ")
+        if level in ("INFO", "ERROR"):
+            out.append(FixtureCut(time, name, level, msg.lstrip()))
+        at = rest.find(": ", at + 1)
+    return out
+
+
+def _rb_line(records, name="panda-x.log"):
+    files = [{"file": name, "status": "answered", "truncated": False, "records": records, "fragments": 0}]
+    return L.RecordLine(L.Token("q0", 1, "records-r1.jsonl", 2),
+                        _record(_ask(name), 1, machines={"m1": {"status": "listed", "files": files}}))
+
+
+def _rec(head, *rest, offset=10):
+    return {"offset": offset, "head": True, "lines": [head, *rest], "cut": False}
+
+
+def test_a_head_keeps_every_cut_and_fixes_no_logger():
+    head = "2026-12-01 10:00:00,123 a.b: INFO     x: INFO     y"
+    (rec,) = L.records(_rb_line([_rec(head)]), lambda n: _answer(), _cut_two_ways)
+    assert rec.kind == "formed" and rec.time_text == "2026-12-01 10:00:00,123"
+    assert rec.time == L._at("2026-12-01 10:00:00") + datetime.timedelta(milliseconds=123)
+    assert [c[0] for c in rec.cuts] == ["a.b", "a.b: INFO     x"]
+    assert rec.premises == (("pandalogger-line-form", "holds"), ("standard-level-names", "holds"))
+    assert rec.token.at == 2
+
+
+def test_a_head_with_no_cut_is_a_message_only_record_counted_by_file():
+    recs = L.records(_rb_line([_rec("not stamped at all"), _rec("also not", offset=20)]), lambda n: _answer(),
+                     _cut_two_ways)
+    assert {r.kind for r in recs} == {"no-cut"} and all(r.time is None and r.cuts == () for r in recs)
+    assert L.no_cut_counts(recs) == {"panda-x.log": 2}
+
+
+def test_a_stream_file_has_no_form_and_names_its_premise():
+    answer = _answer(form=None, premises=(("stream-process", "assumed"),), reason="stream file",
+                     sources=("templates/panda_daemon.service:12",))
+    (rec,) = L.records(_rb_line([_rec("2026-12-01 10:00:00 plain print")], "panda_daemon_stdout.log"),
+                       lambda n: answer, _cut_two_ways)
+    assert (rec.kind, rec.reason, rec.premises) == ("stream", "stream file", (("stream-process", "assumed"),))
+    assert rec.sources == ("templates/panda_daemon.service:12",)
+    assert rec.time is None and rec.cuts == ()
+
+
+def test_a_form_whose_premise_does_not_hold_names_it():
+    answer = _answer(form=None, premises=(("pandalogger-line-form", "fails"),), reason="premise not holding")
+    (rec,) = L.records(_rb_line([_rec("2026-12-01 10:00:00,000 a: INFO     m")]), lambda n: answer, _cut_two_ways)
+    assert rec.kind == "no-form" and rec.reason == "premise not holding"
+
+
+def test_the_continuation_is_kept_and_never_split_again():
+    head = "2026-12-01 10:00:00,000 a: ERROR    failed"
+    (rec,) = L.records(_rb_line([_rec(head, "Traceback (most recent call last):", "2026-12-01 10:00:01 x")]),
+                       lambda n: _answer(), _cut_two_ways)
+    assert rec.continuation == ("Traceback (most recent call last):", "2026-12-01 10:00:01 x")
+
+
+def test_the_line_form_is_asked_by_the_asks_log_name():
+    asked = []
+    L.records(_rb_line([_rec("x")], "panda-y.log"), lambda n: asked.append(n) or _answer(), _cut_two_ways)
+    assert asked == ["panda-y.log"]
+
+
+def test_a_record_with_no_lines_stops_with_its_place():
+    with pytest.raises(L.RecordsError, match=r"records-r1\.jsonl:2: a record with no lines"):
+        L.records(_rb_line([{"offset": 5, "head": True, "lines": [], "cut": False}]), lambda n: _answer(),
+                  _cut_two_ways)
+
+
+def test_a_verdict_not_recorded_stays_none_never_the_text_none():
+    answer = _answer(premises=(("pandalogger-line-form", None),))
+    (rec,) = L.records(_rb_line([_rec("x")]), lambda n: answer, _cut_two_ways)
+    assert rec.premises == (("pandalogger-line-form", None),)
+
+
+def test_a_cut_time_of_another_shape_stops_with_its_place():
+    def cut_bad(form: Any, head: str) -> list[FixtureCut]:
+        return [FixtureCut("2026/12/01 10:00", "a", "INFO", "m")]
+    with pytest.raises(L.RecordsError, match="a cut time of another shape"):
+        L.records(_rb_line([_rec("2026-12-01 10:00:00,000 a: INFO     m")]), lambda n: _answer(), cut_bad)
