@@ -20,7 +20,8 @@ either side is unknown, and the candidate names that widening (B.6 (i-a)):
 The map's views are handed in (files_of, names_of), typed by Protocols that mirror the map's definitions at
 25bf4467 (listed with the blobs, R1162); DRIVER wires them through panda.view once step 6 publishes them.  The
 only map module imported is core.expr (public since spec v0.42), for a Template's parts (R1195).  Later
-increments, each under its own comment: P-b (placings: the match, per caller for a parameter print) and P-d1 (runs).
+increments, each under its own comment: P-b (placings: the match, per caller for a parameter print), P-d1 (runs)
+and P-d2 (the key tie).
 """
 
 from __future__ import annotations
@@ -438,3 +439,131 @@ def runs(placed: Iterable[tuple[Record, Sequence[Placed]]]) -> tuple[Run, ...]:
         line = ((rec, kept),)
         out.append(Run(rec.machine, rec.file, None, (), line, span(line), why, (), None))
     return tuple(sorted(out, key=lambda r: (r.machine, r.file, _order(r.lines[0]))))
+
+
+# P-d2: the key tie (B.6 (ii); 3.15.1, R430 2; R1193 3).  A placed record ties to the asked row only where, in every
+# placement it has, each identity column of the row's table (TableRecord.identity, as R0 reads it) is held by a sole
+# hole of that placement meeting both conditions for that column: (1) every way of the hole's value ends at that
+# column with no stop (ORIGIN's sources in B.18.1's static mode; handed in as `holds`, since the map's answer on the
+# class of a way's end is pending, R1193 -- with none handed in, no capture ties); (2) the capture is the column's
+# laid value (R0's key_values) as a print shows it -- an int's or a str's text; another type ties nothing.  A set of
+# holes covering part of the identity ties to no row; a family of rows needs a rule that names it (none).  Never by
+# the mark's spelling.  Within a placement each identity column takes its own hole.  A tied line with no mark joins
+# the one run of its own Logger on its machine and file whose every line ties to the row -- only where every
+# placement it has names that Logger (the print's, or the one handed to a parameter print), so a line of another
+# component's Logger in the same file is never read as one of that Logger's passes (R1210 1); otherwise it stays a
+# run of its own, still tied, saying why.
+
+NO_IDENTITY = "the row's table names no identity column"
+NOT_LAID = "an identity value is not laid"
+NO_HOLDS = "condition (1) not answered: no sources rule handed in"
+NOT_COVERED = "an identity column held by no sole hole of a placement"
+UNPRINTABLE = "a laid identity value no print shows as one text"
+NOT_PLACED = "not placed"
+#: the rule a joined run rests on besides F39
+KEY_TIE = "key-tie"
+#: why a tied line with no mark stays a run of its own (added to its run's `alone`)
+JOIN_LOGGERS = "tied, not joined: its placements name no one Logger"
+JOIN_NO_HOME = "tied, not joined: no all-tied run of its Logger on its machine and file"
+JOIN_SEVERAL = "tied, not joined: more than one all-tied run of its Logger on its machine and file"
+
+
+class HoldsFn(Protocol):
+    """Condition (1): whether every way of *hole*'s value in *placed* ends at *column*, with no stop -- True only
+    then (DRIVER builds it from ORIGIN's static sources and the map's class answer, R1193); positional only, so any
+    function of three arguments serves."""
+
+    def __call__(self, placed: Placed, hole: Any, column: Any, /) -> bool: ...
+
+
+@dataclass(frozen=True)
+class Tie:
+    """A placed record against the asked row: ``tied`` only where every placement holds every identity column;
+    ``holes`` per placement the hole holding each column (empty where not tied); ``why`` where not tied."""
+
+    record: Record
+    tied: bool
+    why: str | None
+    holes: tuple[Mapping[Any, Any], ...]
+
+
+def _printed(value: Any) -> str | None:
+    """The text a print shows for a laid identity value: an int's (not a bool's) or a str's; None for another type."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    return str(value)
+
+
+def tie(rec: Record, placements: Sequence[Placed], identity: Sequence[Any], laid: Any,
+        holds: HoldsFn | None) -> Tie:
+    """Whether *rec* ties to the row whose identity columns are *identity* (ColumnKeys) with values in *laid* (R0's
+    KeyValues: ``value(column)`` a Laid or None)."""
+    def no(why: str) -> Tie:
+        return Tie(rec, False, why, ())
+
+    if not placements:
+        return no(NOT_PLACED)
+    if not identity:
+        return no(NO_IDENTITY)
+    texts: dict[Any, str] = {}
+    for column in identity:
+        got = laid.value(column)
+        if got is None:
+            return no(NOT_LAID)
+        text = _printed(got.value)
+        if text is None:
+            return no(UNPRINTABLE)
+        texts[column] = text
+    if holds is None:
+        return no(NO_HOLDS)
+    held_by: list[Mapping[Any, Any]] = []
+    for pl in placements:
+        covered: dict[Any, Any] = {}
+        for column, text in texts.items():
+            for hole, capture in pl.captures.items():
+                if hole in pl.sole and capture == text and hole not in covered.values() and holds(pl, hole, column):
+                    covered[column] = hole
+                    break
+        if len(covered) != len(texts):
+            return no(NOT_COVERED)
+        held_by.append(covered)
+    return Tie(rec, True, None, tuple(held_by))
+
+
+def _logger_of(pl: Placed) -> Any:
+    """The Logger key a placement's line was printed through: the print's, or the one handed to a parameter print."""
+    return pl.handed if isinstance(pl.print.key.logger, int) else pl.print.key.logger
+
+
+def join_tied(found: Sequence[Run], ties: Mapping[Record, Tie]) -> tuple[Run, ...]:
+    """The runs with each tied line that has no mark joined to the one run of its own Logger on its machine and file
+    whose every line ties (by *ties*, keyed by record); otherwise the line stays alone, its run saying why."""
+    tied_runs = [r for r in found if r.alone is None and all(rec in ties and ties[rec].tied for rec, _ in r.lines)]
+    joins: dict[int, list[tuple[Record, tuple[Placed, ...]]]] = {}
+    kept: list[Run] = []
+    for r in found:
+        if any(r is home for home in tied_runs):
+            continue
+        line = r.lines[0]
+        tied = ties.get(line[0])
+        if r.alone is None or tied is None or not tied.tied:
+            kept.append(r)
+            continue
+        loggers = {_logger_of(pl) for pl in line[1]}
+        (logger,) = loggers if len(loggers) == 1 else (None,)
+        why = JOIN_LOGGERS
+        if logger is not None and logger != UNKNOWN_LOGGER:
+            homes = [i for i, home in enumerate(tied_runs)
+                     if (home.machine, home.file, home.logger) == (r.machine, r.file, logger)]
+            if len(homes) == 1:
+                joins.setdefault(homes[0], []).append(line)
+                continue
+            why = JOIN_SEVERAL if homes else JOIN_NO_HOME
+        kept.append(Run(r.machine, r.file, r.logger, r.mark, r.lines, r.span, f"{r.alone}; {why}", r.rules, r.passes))
+    for i, home in enumerate(tied_runs):
+        lines = tuple(sorted((*home.lines, *joins.get(i, [])), key=_order))
+        times = [rec.time for rec, _ in lines if rec.time is not None]
+        span = (min(times), max(times)) if times else None
+        rules = home.rules + ((KEY_TIE,) if i in joins else ())
+        kept.append(Run(home.machine, home.file, home.logger, home.mark, lines, span, None, rules, home.passes))
+    return tuple(sorted(kept, key=lambda r: (r.machine, r.file, _order(r.lines[0]))))

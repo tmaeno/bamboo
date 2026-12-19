@@ -5,7 +5,9 @@
   "print_sites AtlasTaskGenerator.py:107 (a Logger-key print, mark prefix) and PandaUtils.py:183",
   "(a {parameter: 0} print); handed_loggers try_malloc_trim param 0; loggers the one Logger its",
   "caller hands (jedi_job_generator_msg_processor.py:78).  hand_ins is cut: premise_status and",
-  "relays as written, unnamed and relayed_sites left empty (handed_loggers_of reads premise_status only)."
+  "relays as written, unnamed and relayed_sites left empty (handed_loggers_of reads premise_status only).",
+  "tables: jedi_tasks as written, its column_values cut to [] (R0 reads name, rows_of, identity and",
+  "identity_attrs only)."
  ],
  "hand_ins": {
   "premise_status": [
@@ -531,6 +533,60 @@
     },
     "style": "concat"
    }
+  }
+ ],
+ "tables": [
+  {
+   "column_values": [],
+   "creation": [
+    "JediTaskSpec.creationDate"
+   ],
+   "family": [],
+   "history_of": "",
+   "identity": [
+    "jeditaskid"
+   ],
+   "identity_attrs": [
+    "JediTaskSpec.jediTaskID"
+   ],
+   "inserted": true,
+   "key": [
+    "jeditaskid"
+   ],
+   "name": "jedi_tasks",
+   "partition_kind": "range",
+   "partitioned_by": [
+    "jeditaskid"
+   ],
+   "partitioned_by_attrs": [
+    "JediTaskSpec.jediTaskID"
+   ],
+   "references": [
+    {
+     "attrs": [
+      "JediTaskSpec.workQueue_ID"
+     ],
+     "columns": [
+      "workqueue_id"
+     ],
+     "table": "jedi_work_queue",
+     "table_attrs": [
+      "WorkQueue.queue_id"
+     ],
+     "table_columns": [
+      "queue_id"
+     ]
+    }
+   ],
+   "rows_of": "JediTaskSpec",
+   "schema_names": [
+    "ATLAS_PANDA"
+   ],
+   "spec_class": "JediTaskSpec",
+   "spellings": [
+    "JEDI_Tasks",
+    "jedi_tasks"
+   ]
   }
  ]
 }

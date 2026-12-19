@@ -386,3 +386,118 @@ def test_a_parameter_print_filled_with_a_handed_logger_groups_with_that_loggers_
     got = P.runs([(_at(1), [_placed(logger="w1")]), (_at(2), [_placed(logger=0, handed="w1", site="s9")])])
     (run,) = got
     assert run.logger == "w1" and len(run.lines) == 2
+
+
+# P-d2: the key tie.  Laid values through R0's real KeyValues / Laid and sql.keys' ColumnKey; condition (1) is a
+# fake `holds` naming which hole holds which column.
+
+from bamboo.codemap.sql.keys import ColumnKey, TableKey  # noqa: E402
+from bamboo.querier import laidrows as R  # noqa: E402
+
+TASK = ColumnKey(TableKey("jedi_datasets"), "jeditaskid")
+DATASET = ColumnKey(TableKey("jedi_datasets"), "datasetid")
+
+
+def _laid(**values: Any) -> R.KeyValues:
+    keys = {"jeditaskid": TASK, "datasetid": DATASET}
+    return R.KeyValues({keys[k]: R.Laid(v, R.RowsToken(1, "rows.json", "/x")) for k, v in values.items()})
+
+
+def _two(tid: str = "7", did: str = "3", sole: bool = True) -> P.Placed:
+    key = PrintKey("s1", "lg")
+    holes = {HK(key, True, 0): tid, HK(key, True, 1): did}
+    template = Tpl((Lit("<"), Hole("t"), Lit(" "), Hole("d"), Lit("> ")))
+    return P.Placed(PrintSite(key, "INFO", None), None, holes, 0, "as built", None, None, template,
+                    frozenset(holes) if sole else frozenset())
+
+
+def _holds_by_place(pl: Any, hole: Any, column: Any) -> bool:
+    return (hole.index, column) in {(0, TASK), (1, DATASET)}
+
+
+def test_a_line_ties_only_where_every_identity_column_is_held_by_a_sole_hole_meeting_both_conditions():
+    both = P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place)
+    assert both.tied and both.why is None and [sorted(h, key=str) for h in both.holes] == [[DATASET, TASK]]
+    # a hole holding the task id only: part of the identity ties no row (R1193 3)
+    part = P.tie(_at(1), [_placed(tid="7")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place)
+    assert (part.tied, part.why) == (False, P.NOT_COVERED)
+    assert P.tie(_at(1), [_two(did="4")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place).why \
+        == P.NOT_COVERED
+    assert P.tie(_at(1), [_two(sole=False)], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3),
+                 _holds_by_place).why == P.NOT_COVERED
+    # condition (1) says no: the equal capture ties nothing
+    assert P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3),
+                 lambda pl, hole, column: False).why == P.NOT_COVERED
+
+
+def test_every_placement_must_tie_and_each_missing_input_says_why():
+    laid = _laid(jeditaskid=7, datasetid=3)
+    assert P.tie(_at(1), [_two(), _two(did="9")], [TASK, DATASET], laid, _holds_by_place).why == P.NOT_COVERED
+    assert P.tie(_at(1), [_two()], [TASK, DATASET], laid, None).why == P.NO_HOLDS
+    assert P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7), _holds_by_place).why == P.NOT_LAID
+    assert P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7.0, datasetid=3), _holds_by_place).why \
+        == P.UNPRINTABLE
+    assert P.tie(_at(1), [_two()], [], laid, _holds_by_place).why == P.NO_IDENTITY
+    assert P.tie(_at(1), [], [TASK, DATASET], laid, _holds_by_place).why == P.NOT_PLACED
+    # a print shows an int's text: "07" is not 7
+    assert P.tie(_at(1), [_two(tid="07")], [TASK, DATASET], laid, _holds_by_place).why == P.NOT_COVERED
+
+
+ONE = ColumnKey(TableKey("jedi_tasks"), "jeditaskid")
+
+
+def _all(pl: Any, hole: Any, column: Any) -> bool:
+    return True
+
+
+def _unsigned(logger: Union[str, None], capture: str, site: str = "s2") -> P.Placed:
+    """A line of *logger* whose mark is not signed sole, its message hole (sole) holding *capture*: no mark."""
+    key = PrintKey(site, logger)
+    mark, message = HK(key, True, 0), HK(key, False, 0)
+    return P.Placed(PrintSite(key, "INFO", None), None, {mark: capture, message: capture}, 0, "as built", None, None,
+                    MARKED_T, frozenset({message}))
+
+
+def _tie_all(placed: Any) -> dict[Any, P.Tie]:
+    laid = R.KeyValues({ONE: R.Laid(7, R.RowsToken(1, "rows.json", "/x"))})
+    return {rec: P.tie(rec, pls, [ONE], laid, _all) for rec, pls in placed}
+
+
+def test_a_tied_line_with_no_mark_joins_the_one_tied_run_of_its_own_logger_on_its_machine_and_file():
+    placed = [(_at(1), [_placed(tid="7")]), (_at(2), [_unsigned("lg", "7")]), (_at(3), [_placed(tid="7")]),
+              (_at(4), [_unsigned("lg", "8")]), (_at(5, log="panda-y.log"), [_unsigned("lg", "7")])]
+    got = P.join_tied(P.runs(placed), _tie_all(placed))
+    joined = [r for r in got if r.alone is None]
+    assert [[rec.time.minute for rec, _ in r.lines] for r in joined] == [[1, 2, 3]]
+    assert joined[0].rules == (P.F39, P.KEY_TIE)
+    alone = {rec.time.minute: r.alone for r in got if r.alone for rec, _ in r.lines}
+    # the untied line keeps its own reason; the tied line in another file names the missing home
+    assert alone == {4: P.NOT_SOLE, 5: f"{P.NOT_SOLE}; {P.JOIN_NO_HOME}"}
+
+
+def test_a_tied_line_of_another_logger_in_the_same_file_stays_alone():
+    placed = [(_at(1), [_placed(tid="7")]), (_at(2), [_unsigned("other", "7")]), (_at(3), [_unsigned(None, "7")]),
+              (_at(4), [_unsigned("lg", "7"), _unsigned("other", "7", site="s3")])]
+    got = P.join_tied(P.runs(placed), _tie_all(placed))
+    alone = {rec.time.minute: r.alone for r in got if r.alone for rec, _ in r.lines}
+    assert alone == {2: f"{P.NOT_SOLE}; {P.JOIN_NO_HOME}", 3: f"{P.NO_LOGGER}; {P.JOIN_LOGGERS}",
+                     4: f"{P.NOT_SOLE}; {P.JOIN_LOGGERS}"}
+    assert [len(r.lines) for r in got if r.alone is None] == [1]
+
+
+def test_a_tied_line_with_two_homes_of_its_logger_stays_alone():
+    wide = Tpl((Lit("<"), Hole("t"), Lit(" "), Hole("x"), Lit("> ")))
+
+    def marked(x: str) -> P.Placed:
+        key = PrintKey("s1", "lg")
+        holes = {HK(key, True, 0): "7", HK(key, True, 1): x}
+        return P.Placed(PrintSite(key, "INFO", None), None, holes, 0, "as built", None, None, wide, frozenset(holes))
+
+    placed = [(_at(1), [marked("a")]), (_at(2), [marked("b")]), (_at(3), [_unsigned("lg", "7")])]
+    got = P.join_tied(P.runs(placed), _tie_all(placed))
+    assert [r.alone for r in got if r.alone] == [f"{P.NOT_SOLE}; {P.JOIN_SEVERAL}"]
+
+
+def test_one_hole_never_holds_two_identity_columns_of_a_placement():
+    got = P.tie(_at(1), [_placed(tid="7")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=7), _all)
+    assert (got.tied, got.why) == (False, P.NOT_COVERED)
