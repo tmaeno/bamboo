@@ -114,6 +114,11 @@ class Write:
     #: R760 1 / R762 1); whether it is written only where its column changed (a repeated SET part, R760 2).
     statement: Optional[Any] = None
     if_changed: bool = False
+    #: v0.45.11 (M2 step 5, the bulk tie; R1067 / R1068): where a deferred SQL Write runs -- the executemany that
+    #: runs what its put stored (panda.bulktie).  Its site stays the put, where its text and binds are stored: a reader
+    #: that times or orders the row's change reads runs_at; ``many`` stays the put's own rows.  None: it runs at its
+    #: site.
+    runs_at: Optional[SiteKey] = None
 
 
 class WriteBuilder:
@@ -966,6 +971,8 @@ def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
         out["statement"] = key(write.statement)
     if write.if_changed:
         out["if_changed"] = True
+    if write.runs_at is not None:
+        out["runs_at"] = key(write.runs_at)
 
     if write.attribute is not None:
         out["attribute"] = key(write.attribute)

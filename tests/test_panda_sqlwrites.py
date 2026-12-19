@@ -535,7 +535,12 @@ def test_a_way_not_constant_a_stop_or_no_setfrom_leaves_it_open(binds) -> None: 
     write = _bind_write(site, scope)
     for froms in ([_set_from(site, "kept", ("'done'", "status"), ("constant", "parameter"))],
                   [_set_from(site, "kept", ("'done'",), stops=(SimpleNamespace(kind="no_bind"),))],
-                  [_set_from(site, "kept", ("'done'", "object()"))]):
+                  [_set_from(site, "kept", ("'done'", "object()"))],
+                  # a container source, a literal or not: a closed bind value is a bool / str / int / float / None
+                  # literal only, so an in-place change of a value object cannot falsify it (R1076; the bulk tie's
+                  # census closes the containers, spec 11.3)
+                  [_set_from(site, "kept", ("'done'", "[]"))],
+                  [_set_from(site, "kept", ("'done'", "{}"))]):
         (out,), _, _ = S.with_bind_values([write], froms, flow)
         assert out.value.bind_values == W.BindValues((E.Constant("done", "str"),), False)
     # an exact bind only: a case-different one holds nothing, and is named among the keys no Write holds

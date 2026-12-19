@@ -79,6 +79,7 @@ from bamboo.codemap.core.pathcond import (
 )
 from bamboo.codemap.panda import (
     aftermade,
+    bulktie,
     callreturns,
     censusbuild,
     corpora,
@@ -791,6 +792,22 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             statements, statement_runs, statement_counts = sqlruns.statement_records(
                 flow_view, iter(run_list), rendered.records_texts, stand.attribute_of,
             )  # fmt: skip
+            # the bulk tie (M2 step 5, panda.bulktie): each deferred put's run, the keys each run runs, and the puts
+            # whose binds may differ at their run (the positive list: mypy's receivers for a fresh answer, a forward
+            # and the spread, the column-method census for the def each runs) -- read once, here, for the statements,
+            # the SQL Writes and the SetFroms below
+            bulk_types = bulktie.Types(self._calls.typed.receiver_classes, rendered.columns,
+                                       mro=self._calls.typed.mro)  # fmt: skip
+            self._bulk = bulktie.census(index.trees.items(), run_list, corpus_span_of, bulk_types)
+            statements = bulktie.with_deferred(statements, self._bulk)
+            bulk_runs = bulktie.with_runs_deferred(statement_runs, self._bulk)
+            logger.info("PandaCodeMapPlugin: bulk tie: %d put(s), %d tied to %d run(s), %d rewritten before the run, "
+                        "%d opened; segments read: %d; listed uses by form: %s; uses off the list: %s; the pinned "
+                        "list's lookups: %s; put calls by form: %s; stops: %s", len(self._bulk.puts),
+                        len(self._bulk.runs_at), bulk_runs, len(self._bulk.rewritten), len(self._bulk.opened),
+                        len(self._bulk.segments), dict(sorted(self._bulk.listed.items())), self._bulk.uses,
+                        self._bulk.pins, self._bulk.handed,
+                        self._bulk.stops)  # fmt: skip
             fragment.statements.extend(statement_json(one) for one in statements)
             fragment.statement_runs.extend(sqlruns.run_json(one) for one in statement_runs)
             logger.info("PandaCodeMapPlugin: %d statement(s) over %d runner call(s); %s", len(statements),
@@ -813,6 +830,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 sqlwrites.many_sites(run_list, corpus_span_of), sqltext.table_columns, view.of(fragment).sites.calls_from,
                 view.of(fragment).sites.callers_of,
             ).writes()  # fmt: skip
+            # a deferred put's Writes run at the bulk run; a put the census opens gets a tableless open Write (R767)
+            sql_list = bulktie.with_runs_at(sql_list, self._bulk)
             logger.info("PandaCodeMapPlugin: %d SQL write(s); %s", len(sql_list), store_writes.counts(sql_list))
             # a Write whose table is not read opens every class's columns (writes.on_tables): fail-closed, and loud,
             # so a new hole no parameter's default fills is seen (R772 4)
@@ -1259,6 +1278,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # closed only where every way ends at a constant and the run's dict is let out nowhere in its function (M2
         # step 3b, R773 / R775; sqlwrites.with_bind_values).  Nothing reads fragment.writes before the dump.
         if self._calls is not None:
+            # a put whose vars change before its run: the SetFroms at it stop, so its binds read open (R1067 2)
+            rewritten = bulktie.with_rewrite_stops(fragment.set_froms, getattr(self, "_bulk", None))
+            logger.info("PandaCodeMapPlugin: bulk tie: %d SetFrom(s) at a rewritten put stopped", rewritten)
             store_list, bind_counts, unheld_binds = sqlwrites.with_bind_values(store_list, fragment.set_froms,
                                                                               flow_view)  # fmt: skip
             fragment.writes.extend(store_writes.write_json(one) for one in store_list)

@@ -104,6 +104,12 @@ class Shape:
     via: Optional[str] = None
 
 
+#: The __getattribute__ bodies read as returning what object.__getattribute__ found unless it is None (then "NULL"):
+#: a bound method, never None, is returned as found (R1079 P2).  JobSpec (pandaserver/taskbuffer/JobSpec.py 389 on
+#: pin s) and FileSpec (FileSpec.py 93), pins s and j alike: ``ret = object.__getattribute__(self, name); if ret is
+#: None: return "NULL"; return ret``.
+TRANSPARENT_GETATTRIBUTE = frozenset({"b78e1142"})
+
 #: The bodies read (pins s and j are the same, M2 walk 16 / 18), by (method, body hash), with the classes seen.
 KNOWN: dict[tuple[str, str], Shape] = {
     # columnNames
@@ -275,6 +281,7 @@ class ColumnMethods:
         self._values_maps: dict[DefKey, Optional[ValuesMapRead]] = {}
         self._mros: dict[DefKey, Optional[list[DefKey]]] = {}
         self._all_classes: Optional[list[DefKey]] = None
+        self._nested_classes: Optional[list[ast.ClassDef]] = None
 
     # --- the hook ---
 
@@ -625,6 +632,136 @@ class ColumnMethods:
             self._values_maps[cls] = None if self.differs_below(cls) else self._values_map(cls)
         return self._values_maps[cls]
 
+    def node(self, def_: DefKey) -> Optional[ast.AST]:
+        """The node of the def or class *def_*, or None where the view holds none."""
+        return self._node_or_none(def_)
+
+    def method_def(self, cls: DefKey, method: str,
+                   mro: Optional[Callable[[DefKey], Any]] = None) -> Optional[DefKey]:  # fmt: skip
+        """The one def *method* runs on an object of *cls* or of any corpus class below it (:meth:`lookup`), or
+        None."""
+        found = self.lookup(cls, method, mro)
+        return found[0] if found is not None else None
+
+    def lookup(self, cls: DefKey, method: str, mro: Optional[Callable[[DefKey], Any]] = None
+               ) -> Optional[tuple[DefKey, frozenset[DefKey], frozenset[str]]]:  # fmt: skip
+        """The one def *method* runs on an object of *cls* or of any corpus class below it (the bulk tie, R1076 C / D,
+        R1079 P1 / P2, R1080 / R1081's member list), with the class set it rests on (the corpus classes of the MROs of
+        *cls* and of every class below) and the outside classes in those MROs.  *mro*: mypy's MROs
+        (types_mypy.Types.mro), read where given; else this census's own, by the bases' names.
+
+        Along each MRO, the first class whose body binds the name binds it exactly once, at its body's top level, by a
+        ``def`` with no decorator, and that def is the same for every class.  In every class of the set: no class
+        decorator, no keyword (a metaclass), and ``__getattribute__`` bound nowhere or once, at the top level, by an
+        undecorated def whose body is in :data:`TRANSPARENT_GETATTRIBUTE`; no outside class in an MRO but ``object``.
+
+        None where it is not so, where an MRO does not resolve, where no corpus class binds the name, or where a class
+        may be below: one whose MRO does not resolve, or one not at a module's top level (its MRO is not read), naming
+        among its bases *cls* or a class below it."""
+        order_of = self._mro_reader(mro)
+        orders = [order_of(cls)]
+        mine, read = self._bound_def(orders[0], method)
+        if not read or mine is None or not self._lookup_facts(orders[0]):
+            return None
+        below = {cls.qualname.rsplit(".", 1)[-1]}
+        unresolved: list[ast.AST] = []
+        for other in self._classes_all():
+            if other == cls:
+                continue
+            order = order_of(other)
+            if order is None:
+                node = self._node_or_none(other)
+                if node is not None:
+                    unresolved.append(node)
+                continue
+            if cls in order:
+                if self._bound_def(order, method) != (mine, True) or not self._lookup_facts(order):
+                    return None
+                below.add(other.qualname.rsplit(".", 1)[-1])
+                orders.append(order)
+        if any(isinstance(node, ast.ClassDef) and below & _base_names(node) for node in [*unresolved, *self._nested()]):
+            return None  # it may be below
+        classes = frozenset(one for order in orders for one in order or () if isinstance(one, DefKey))
+        outside = frozenset(getattr(one, "fqname", "") for order in orders for one in order or ()
+                            if not isinstance(one, DefKey))  # fmt: skip
+        return mine, classes, outside
+
+    def _lookup_facts(self, order: Optional[list[Any]]) -> bool:
+        """The member list's facts for the classes of one MRO (R1081): no outside class but object, no class decorator
+        or keyword, ``__getattribute__`` absent or the transparent body (R1079 P2)."""
+        for one in order or ():
+            if not isinstance(one, DefKey):
+                if getattr(one, "fqname", None) != "builtins.object":
+                    return False
+                continue
+            node = self._node_or_none(one)
+            if not isinstance(node, ast.ClassDef) or node.decorator_list or node.keywords:
+                return False
+            hooks = [st for st in _class_statements(node.body) if "__getattribute__" in _bound_names(st)]
+            if not hooks:
+                continue
+            (only, *more) = hooks
+            if (more or not isinstance(only, ast.FunctionDef) or only.decorator_list
+                    or not any(only is st for st in node.body)
+                    or body_hash(only, one.qualname.rsplit(".", 1)[-1]) not in TRANSPARENT_GETATTRIBUTE):  # fmt: skip
+                return False
+        return True
+
+    def _mro_reader(self, mro: Optional[Callable[[DefKey], Any]]) -> Callable[[DefKey], Optional[list[Any]]]:
+        """A class's MRO as :meth:`method_def` reads it: mypy's where given (corpus classes and outside ones; None
+        where mypy names none or ends it unknown), else this census's own."""
+        if mro is None:
+            return self.mro
+
+        def read(cls: DefKey) -> Optional[list[Any]]:
+            found = mro(cls)
+            if not isinstance(found, tuple) or not found:
+                return None
+            if not all(isinstance(one, DefKey) or type(one).__name__ == "OutsideType" for one in found):
+                return None
+            return list(found)
+
+        return read
+
+    def _nested(self) -> list[ast.ClassDef]:
+        """Every class of the corpus's trees not at a module's top level."""
+        if self._nested_classes is None:
+            top = {id(node) for tree in self._trees.values() for node in tree.body}
+            self._nested_classes = [node for tree in self._trees.values() for node in ast.walk(tree)
+                                    if isinstance(node, ast.ClassDef) and id(node) not in top]  # fmt: skip
+        return self._nested_classes
+
+    def _bound_def(self, order: Optional[list[Any]], method: str) -> tuple[Optional[DefKey], bool]:
+        """The def the first class of *order* (an MRO) binding *method* binds it to (None: another form, or a class
+        outside the corpus that may bind it), and whether the MRO was read (False: none, or a class node not held)."""
+        if order is None:
+            return None, False
+        for one in order:
+            if not isinstance(one, DefKey):
+                if getattr(one, "fqname", None) == "builtins.object" and not hasattr(object, method):
+                    continue
+                return None, True
+            node = self._node_or_none(one)
+            if not isinstance(node, ast.ClassDef):
+                return None, False
+            bindings = [st for st in _class_statements(node.body) if method in _bound_names(st)]
+            if not bindings:
+                continue
+            (only, *more) = bindings
+            if (more or not isinstance(only, (ast.FunctionDef, ast.AsyncFunctionDef)) or only.decorator_list
+                    or not any(only is st for st in node.body)):  # fmt: skip
+                return None, True  # a second binding, another form, a decorator, or a def in an arm (R1079 P1)
+            return DefKey(one.module, f"{one.qualname}.{method}"), True
+        return None, True
+
+    def body_key(self, def_: DefKey) -> Optional[str]:
+        """The hash (:func:`body_hash`) the def *def_* is known by, its own class's name read as ``CLS``; None where the
+        view holds no function there."""
+        node = self._node_or_none(def_)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        return body_hash(node, def_.qualname.rsplit(".", 1)[0].rsplit(".", 1)[-1])  # type: ignore[arg-type]
+
     def differs_below(self, cls: DefKey) -> list[tuple[DefKey, str]]:
         """The (class, method) pairs where a corpus class below *cls* resolves a method of :data:`CARRY_METHODS` to
         another def than *cls* does; a class whose MRO does not resolve while a base's name is *cls*'s counts too
@@ -862,3 +999,60 @@ def _bind_update(shape: Shape, cols: _Columns, args: dict[str, Any], at: Optiona
     if shape.trailing:
         parts.append(T.Literal(shape.trailing, at))  # type: ignore[arg-type]
     return T.SqlTemplate(tuple(parts))
+
+
+def _base_names(node: ast.ClassDef) -> set[str]:
+    """The bare names of a class's bases (``a.B[T]`` -> ``B``)."""
+    return {ast.unparse(base).split("[")[0].rsplit(".", 1)[-1] for base in node.bases}
+
+
+def _class_statements(body: Sequence[ast.stmt]) -> list[ast.stmt]:
+    """A class body's statements, those of its compound statements (if / try / for / while / with arms) included, a
+    nested def's or class's body not."""
+    out: list[ast.stmt] = []
+    for st in body:
+        out.append(st)
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for name in ("body", "orelse", "finalbody"):
+            out.extend(_class_statements(getattr(st, name, None) or []))
+        for handler in getattr(st, "handlers", None) or []:
+            out.extend(_class_statements(handler.body))
+        for case in getattr(st, "cases", None) or []:
+            out.extend(_class_statements(case.body))
+    return out
+
+
+def _bound_names(st: ast.stmt) -> set[str]:
+    """The names *st* binds in its own scope: a def's or class's name, an assignment's (an annotation without a value
+    binds none), a loop's or a with's target, an import's, a walrus's in its header, a handler's ``as``."""
+    if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {st.name}
+    targets: list[ast.AST] = []
+    if isinstance(st, ast.Assign):
+        targets = list(st.targets)
+    elif isinstance(st, (ast.AnnAssign, ast.AugAssign)) and (st.value is not None):
+        targets = [st.target]
+    elif isinstance(st, (ast.For, ast.AsyncFor)):
+        targets = [st.target]
+    elif isinstance(st, (ast.With, ast.AsyncWith)):
+        targets = [item.optional_vars for item in st.items if item.optional_vars is not None]
+    elif isinstance(st, (ast.Import, ast.ImportFrom)):
+        return {(alias.asname or alias.name).split(".")[0] for alias in st.names}
+    found = {one.id for target in targets for one in ast.walk(target) if isinstance(one, ast.Name)}
+    if isinstance(st, (ast.If, ast.While)):
+        header: list[ast.AST] = [st.test]
+    elif isinstance(st, (ast.For, ast.AsyncFor)):
+        header = [st.iter]
+    elif isinstance(st, (ast.With, ast.AsyncWith)):
+        header = [item.context_expr for item in st.items]
+    elif isinstance(st, getattr(ast, "Match", ())):
+        header = [st.subject]  # type: ignore[attr-defined]
+    elif isinstance(st, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+        header = []
+    else:
+        header = [st]
+    found |= {one.target.id for part in header for one in ast.walk(part)
+              if isinstance(one, ast.NamedExpr) and isinstance(one.target, ast.Name)}  # fmt: skip
+    found |= {handler.name for handler in getattr(st, "handlers", None) or [] if handler.name}
+    return found

@@ -63,6 +63,9 @@ class StatementRun:
         self.via = via
         self.complete = complete
         self.source = source
+        #: v0.45.11 (M2 step 5): the keys of the deferred puts this run runs, in its key list's order (panda.bulktie);
+        #: empty for a run of its own text only.
+        self.runs_deferred: tuple[str, ...] = ()
 
 
 def _arms(view: FlowView, via: Iterable[StmtKey]) -> list[ArmKey]:
@@ -737,7 +740,8 @@ def run_json(run: StatementRun, table: Optional[Any] = None) -> dict[str, Any]:
     """*run* as the dump writes it: the call, its statements, the statements each text passed through, and whether
     they are every text the call runs (``source``: ``literal``; ``rendered``, every text; ``rendered covering``,
     the cover past set-bound; ``rendered incomplete``, any other answer short of every text, no cover -- before
-    7.6b's switch (1) ``stand-in`` / ``stand-in covering``, the texts stand-in's)."""
+    7.6b's switch (1) ``stand-in`` / ``stand-in covering``, the texts stand-in's); and, where the run runs deferred
+    puts, their keys (``runs_deferred``, v0.45.11, panda.bulktie), written only there."""
     from bamboo.codemap.core import keys as core_keys
 
     return {
@@ -748,6 +752,7 @@ def run_json(run: StatementRun, table: Optional[Any] = None) -> dict[str, Any]:
         ],
         "complete": run.complete,
         "source": run.source,
+        **({"runs_deferred": list(run.runs_deferred)} if run.runs_deferred else {}),
     }
 
 
@@ -763,4 +768,6 @@ def run_from_json(value: Any, table: Optional[Any] = None) -> StatementRun:
         assert isinstance(key, sql_keys.StatementKey)
         keys.append(key)
         via[key] = tuple(core_keys.from_json(step, "StmtKey", table) for step in one["via"])  # type: ignore[misc]
-    return StatementRun(site, keys, via, bool(value["complete"]), str(value["source"]))
+    run = StatementRun(site, keys, via, bool(value["complete"]), str(value["source"]))
+    run.runs_deferred = tuple(str(one) for one in value.get("runs_deferred") or ())
+    return run

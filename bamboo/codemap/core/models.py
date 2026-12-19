@@ -5482,7 +5482,9 @@ DUMP_FORMAT_PUTS = 2
 #: commit (s7 ask 1; the querier's 2a, R898).
 #: 0.45.10: MapFragment.hand_ins -- the stops, relay marks and premise status a build hands its view, read back by a
 #: dump's reader; a premise applies only there, never in a record (design hand-ins d2; R1033 / R1035).
-KEYS_SCHEMA = "0.45.10"
+#: 0.45.11: the bulk tie -- a deferred SQL Write's ``runs_at``, a Statement's ``deferred`` and a run's
+#: ``runs_deferred``; a put whose binds change before the run reads them open (M2 step 5, panda.bulktie; R1067).
+KEYS_SCHEMA = "0.45.11"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

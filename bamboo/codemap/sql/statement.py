@@ -186,6 +186,16 @@ class BindUse:
 
 
 @dataclass(frozen=True, slots=True)
+class Deferred:
+    """Where a statement is stored with its binds to run later (spec 11.1 v0.45, statements run later; M2 step 5):
+    the mapping a put stores it in (``extracted_sqls``) and its key (``"job"``).  The run that runs it names the key in
+    its ``runs_deferred`` (panda.bulktie)."""
+
+    mapping: str
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
 class Statement:
     """One text a call runs (spec 11.1): its key, the text normalized, and what it reads."""
 
@@ -203,6 +213,8 @@ class Statement:
     for_update: bool
     binds: tuple[BindUse, ...]
     unresolved: tuple[str, ...]
+    #: v0.45.11: where the statement is stored to run later (a deferred run's put); None for one run where it is.
+    deferred: Optional[Deferred] = None
 
     def __post_init__(self) -> None:
         if self.op not in OPS:
@@ -507,10 +519,10 @@ def read_statement(
 
 # --- JSON ---------------------------------------------------------------------------------------------------------
 
-_RECORDS = (TextSpan, Piece, UsedTable, Pair, Value, Rows, Cond, Limit, SetItem, Item, BindUse, Statement)
+_RECORDS = (TextSpan, Piece, UsedTable, Pair, Value, Rows, Cond, Limit, SetItem, Item, BindUse, Deferred, Statement)
 #: Fields added after a form was fixed: written only where they differ from their default, read as the default where
-#: absent, so no record without them moves (SetItem.may, spec v0.45.3).
-_ADDITIVE = {(SetItem, "may")}
+#: absent, so no record without them moves (SetItem.may, spec v0.45.3; Statement.deferred, v0.45.11).
+_ADDITIVE = {(SetItem, "may"), (Statement, "deferred")}
 _CORE_KEYS = {Span: "Span", AttributeKey: "AttributeKey"}
 _SQL_KEYS = {TableKey: "TableKey", ColumnKey: "ColumnKey", StatementKey: "StatementKey"}
 
