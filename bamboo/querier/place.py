@@ -21,7 +21,7 @@ The map's views are handed in (files_of, names_of), typed by Protocols that mirr
 25bf4467 (listed with the blobs, R1162); DRIVER wires them through panda.view once step 6 publishes them.  The
 map modules imported are core.expr (public since spec v0.42), for a Template's parts (R1195), and core.view's frame
 answer types (spec v0.45.16).  Later increments, each under its own comment: P-b (placings: the match, per caller for
-a parameter print), P-d1 (runs), P-d2 (the key tie) and P-c (traceback frames).
+a parameter print), P-d1 (runs), P-d2 (the key tie), P-c (traceback frames) and P-e (the stops).
 """
 
 from __future__ import annotations
@@ -637,3 +637,118 @@ def frames_of(rec: Record, index: FramesLike) -> RecordFrames:
             kept.append(FrameRead(fr, answer, placed))
         blocks.append(Block(chain, tuple(kept)))
     return RecordFrames(rec, tuple(blocks), other, tuple(premises))
+
+
+# P-e: PLACE's stops (B.16; 3.15.75, R1219, R1221).  Each is the output contract's Code {part, form, reason}; the
+# reason is a closed key and the evidence a step names beside it (writers, classes, premises) is data, for ANSWER to
+# render.  line-unplaced: a record no candidate placed, its key from the map's unread_writers_of answer for the
+# record's log -- outside-corpus only where the answer has no writers and every premise holds; no writers resting on
+# an assumed or a broken premise is assumed-premise / broken-premise, naming it (fail-closed); writers ->
+# unread-writers; no answer -> no-map-answer.  write-not-tied: a writer's placed print that P-d2 does not tie,
+# reason the tie's why.  run-ambiguous: more than one run of one Logger with one mark.  A needed frame:
+# unread-in-package -> PLACE/frame-outside-corpus, a record of another version -> RECORDS/other-version, each with
+# the answer's detail;
+# any other not-placed frame gives no Code here, and the part that needs it names its own stop (3.15.75's open item).
+
+PLACE = "PLACE"
+LINE_UNPLACED, RUN_AMBIGUOUS, WRITE_NOT_TIED, FRAME_OUTSIDE = (
+    "line-unplaced", "run-ambiguous", "write-not-tied", "frame-outside-corpus")
+OUTSIDE_CORPUS, UNREAD_WRITERS, NO_MAP_ANSWER, ASSUMED_PREMISE, BROKEN_PREMISE = (
+    "outside-corpus", "unread-writers", "no-map-answer", "assumed-premise", "broken-premise")
+#: core.census VERDICTS, spelled until a follow-up imports panda.view's CENSUS_* names (R1224); a misspelling only
+#: fails closed: a wrong holds never yields outside-corpus, a wrong broken reads as assumed-premise (R1225)
+HOLDS, ASSUMED, BROKEN = "holds", "assumed", "broken"
+#: core.frames' reason a needed frame of a corpus package with no module answers
+UNREAD_IN_PACKAGE = "unread-in-package"
+SEVERAL_RUNS = "several runs of one Logger and mark"
+
+
+class UnreadEntryLike(Protocol):
+    """panda/logfiles.py:323 UnreadEntry(form, why, sites, count, files)."""
+
+    @property
+    def form(self) -> str: ...
+    @property
+    def why(self) -> Sequence[str]: ...
+    @property
+    def count(self) -> int: ...
+
+
+class UnreadLike(Protocol):
+    """panda/logfiles.py:342 UnreadWriters(file, writers, premises: (key, verdict)), unread_writers_of's answer."""
+
+    @property
+    def writers(self) -> Sequence[UnreadEntryLike]: ...
+    @property
+    def premises(self) -> Sequence[tuple[str, str]]: ...
+
+
+@dataclass(frozen=True)
+class Unplaced:
+    """A line-unplaced stop and its evidence: the unread writers by form and count, the writers counted for every file
+    by their why classes with counts (a writer counted under each class it names), and the premises with verdicts."""
+
+    record: Record
+    code: Mapping[str, str]
+    writers: tuple[tuple[str, int], ...]
+    classes: tuple[tuple[str, int], ...]
+    premises: tuple[tuple[str, str], ...]
+
+
+def _code(part: str, form: str, reason: str | None) -> dict[str, str]:
+    return {"part": part, "form": form, **({"reason": reason} if reason else {})}
+
+
+def line_unplaced(rec: Record, placed: Sequence[Placed], unread_of: Callable[[str], UnreadLike | None]
+                  ) -> Unplaced | None:
+    """The line-unplaced stop for *rec* where no placement placed it (None where one did); *unread_of(log)* is the
+    map's unread_writers_of for the record's log name."""
+    if placed:
+        return None
+    answer = unread_of(rec.log)
+    if answer is None:
+        return Unplaced(rec, _code(PLACE, LINE_UNPLACED, NO_MAP_ANSWER), (), (), ())
+    premises = tuple((str(k), str(v)) for k, v in answer.premises)
+    writers: dict[str, int] = {}
+    classes: dict[str, int] = {}
+    for entry in answer.writers:
+        writers[entry.form] = writers.get(entry.form, 0) + entry.count
+        for why in entry.why:
+            classes[why] = classes.get(why, 0) + entry.count
+    verdicts = {v for _, v in premises}
+    if writers:
+        key = UNREAD_WRITERS
+    elif BROKEN in verdicts:
+        key = BROKEN_PREMISE
+    elif verdicts - {HOLDS}:
+        key = ASSUMED_PREMISE
+    else:
+        key = OUTSIDE_CORPUS
+    return Unplaced(rec, _code(PLACE, LINE_UNPLACED, key), tuple(writers.items()), tuple(classes.items()), premises)
+
+
+def write_not_tied(found: Tie) -> dict[str, str] | None:
+    """The write-not-tied stop for a writer's placed print P-d2 does not tie to the row (None where it ties)."""
+    return None if found.tied else _code(PLACE, WRITE_NOT_TIED, found.why)
+
+
+def run_for(found: Sequence[Run], logger: Any, mark: tuple[tuple[int, str], ...]) -> Run | dict[str, str] | None:
+    """The one grouped run of *logger* with *mark*; the run-ambiguous stop where more than one (another machine or
+    file); None where none."""
+    hits = [r for r in found if r.alone is None and r.logger == logger and r.mark == mark]
+    if len(hits) > 1:
+        return _code(PLACE, RUN_AMBIGUOUS, SEVERAL_RUNS)
+    return hits[0] if hits else None
+
+
+def frame_stop(read: FrameRead, record: RecordFrames) -> dict[str, str] | None:
+    """The stop a part needing *read* (a frame of *record*) takes from P-e: PLACE/frame-outside-corpus for a frame of a
+    corpus package with no module, RECORDS/other-version for a record of another version, with the answer's detail;
+    None for a placed frame and for a not-placed reason no PLACE form names (the needing part names its own)."""
+    if record.other_version:
+        detail = next(fr.answer.detail for blk in record.blocks for fr in blk.frames
+                      if isinstance(fr.answer, FrameNotPlaced) and fr.answer.reason == OTHER_VERSION)
+        return _code("RECORDS", OTHER_VERSION, detail)
+    if isinstance(read.answer, FrameNotPlaced) and read.answer.reason == UNREAD_IN_PACKAGE:
+        return _code(PLACE, FRAME_OUTSIDE, read.answer.detail)
+    return None
