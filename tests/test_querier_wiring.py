@@ -169,3 +169,35 @@ def test_a_real_marked_line_ties_to_its_task_row_through_r0_and_the_real_sole_ho
     rec = _formed(heads[0])
     pls = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None, sole=PV.sole_holes)
     assert P.tie(rec, pls, [column], laid, None).why == P.NO_HOLDS
+
+
+def test_frames_of_reads_a_real_traceback_through_the_real_frame_view(tmp_path: Path) -> None:
+    from bamboo.codemap.core.flowview import read_pin
+
+    pin = tmp_path / "pin"
+    (pin / "pandaserver").mkdir(parents=True)
+    (pin / "pandaserver" / "__init__.py").write_text("")
+    (pin / "pandaserver" / "work.py").write_text(
+        "def run(x):\n    return step(x)\n\n\ndef step(x):\n    raise ValueError(x)\n")
+    distributions = [{"system": "panda", "distribution": "panda-server", "packages": ["pandaserver"]}]
+    index = PV.FrameIndex.of(read_pin(pin, distributions), pin, distributions)
+    prefix = "/opt/panda/lib/python3.11/site-packages"
+    block = ["Traceback (most recent call last):",
+             f'  File "{prefix}/pandaserver/work.py", line 2, in run', "    return step(x)",
+             f'  File "{prefix}/requests/api.py", line 59, in request', "    return session.request(method=method)",
+             f'  File "{prefix}/pandaserver/work.py", line 6, in step', "    raise ValueError(x)",
+             "ValueError: 1"]
+    rec = _formed()
+    real = L.Record(rec.token, rec.machine, rec.file, rec.log, rec.offset, rec.head, tuple(block), False, rec.kind,
+                    rec.time, rec.cuts, rec.premises, rec.reason)
+    got = P.frames_of(real, index)
+    (b,) = got.blocks
+    assert [(fr.placed, type(fr.answer).__name__) for fr in b.frames] == [
+        (True, "FramePlaced"), (False, "FrameNotPlaced"), (True, "FramePlaced")]
+    assert b.frames[1].answer == PV.FrameNotPlaced("library", "site-packages")
+    assert not got.other_version and set(got.premises) == {"frame-code-on-disk", "cpython311-frame-form"}
+    # the deployed file holds other code at line 6: the whole record places no frame
+    moved = tuple(line.replace("raise ValueError(x)", "raise KeyError(x)") for line in block)
+    other = P.frames_of(L.Record(rec.token, rec.machine, rec.file, rec.log, rec.offset, rec.head, moved, False,
+                                 rec.kind, rec.time, rec.cuts, rec.premises, rec.reason), index)
+    assert other.other_version and not any(fr.placed for blk in other.blocks for fr in blk.frames)
