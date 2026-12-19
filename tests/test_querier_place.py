@@ -564,3 +564,63 @@ def test_a_cut_record_or_one_with_no_traceback_has_no_blocks():
     plain = L.Record(L.Token("q0", 1, "records-r1.jsonl", 1), "m1", "f", "f", 0, "head", ("more",), False, "formed",
                      None, (), (), None)
     assert P.frames_of(plain, index) == P.RecordFrames(plain, (), False, ())
+
+
+# P-e: the stops.  unread_writers_of's answers are the map's real UnreadWriters / UnreadEntry (their checks run).
+
+from bamboo.codemap.panda.logfiles import UnreadEntry, UnreadWriters  # noqa: E402
+
+HELD = (("memory-profiling-off", "holds"), ("module-name", "holds"))
+
+
+def _answer(*entries: UnreadEntry, premises: tuple[tuple[str, str], ...] = HELD) -> UnreadWriters:
+    return UnreadWriters("panda-x.log", tuple(entries), premises)
+
+
+def test_line_unplaced_takes_its_key_from_the_unread_writers_answer() -> None:
+    rec = _at(1)
+    assert P.line_unplaced(rec, [_placed()], lambda log: None) is None  # placed: no stop
+    keys = {
+        "none": P.line_unplaced(rec, [], lambda log: None),
+        "outside": P.line_unplaced(rec, [], lambda log: _answer()),
+        "assumed": P.line_unplaced(rec, [], lambda log: _answer(premises=HELD + (("module-name", "assumed"),))),
+        "broken": P.line_unplaced(rec, [], lambda log: _answer(premises=(("a", "assumed"), ("b", "broken")))),
+    }
+    assert {k: (v.code["reason"] if v else None) for k, v in keys.items()} == {
+        "none": P.NO_MAP_ANSWER, "outside": P.OUTSIDE_CORPUS, "assumed": P.ASSUMED_PREMISE,
+        "broken": P.BROKEN_PREMISE}
+    outside = keys["outside"]
+    assert outside is not None and outside.code == {"part": "PLACE", "form": "line-unplaced",
+                                                    "reason": "outside-corpus"} and outside.premises == HELD
+
+
+def test_unread_writers_are_named_by_form_and_count_and_by_their_why_classes() -> None:
+    got = P.line_unplaced(_at(1), [], lambda log: _answer(
+        UnreadEntry("logger.info", (), ("s1", "s2"), 2),
+        UnreadEntry("logger.info", ("path-unknown",), ("s3",), 1),
+        UnreadEntry("print", ("path-unknown", "assumed:stream-process"), ("s4",), 1)))
+    assert got is not None and got.code["reason"] == P.UNREAD_WRITERS
+    assert got.writers == (("logger.info", 3), ("print", 1))
+    assert got.classes == (("path-unknown", 2), ("assumed:stream-process", 1))
+
+
+def test_write_not_tied_run_ambiguous_and_frame_stops() -> None:
+    assert P.write_not_tied(P.Tie(_at(1), True, None, ())) is None
+    assert P.write_not_tied(P.Tie(_at(1), False, P.NOT_COVERED, ())) == {
+        "part": "PLACE", "form": "write-not-tied", "reason": P.NOT_COVERED}
+    found = P.runs([(_at(1), [_placed()]), (_at(2, log="panda-y.log"), [_placed()]), (_at(3), [_placed(tid="9")]),
+                    (_at(4), [_placed(sole=False)])])
+    assert P.run_for(found, "lg", ((0, "1"),)) == {"part": "PLACE", "form": "run-ambiguous",
+                                                    "reason": P.SEVERAL_RUNS}
+    one = P.run_for(found, "lg", ((0, "9"),))
+    assert isinstance(one, P.Run) and len(one.lines) == 1 and P.run_for(found, "lg", ((0, "5"),)) is None
+    index = FakeFrames({"/a/pkg/x.py": PLACED, "/a/pkg/gone.py": FrameNotPlaced("unread-in-package", "not-in-pin"),
+                        "/a/site-packages/lib/y.py": FrameNotPlaced("library", "site-packages")})
+    rf = P.frames_of(_with_traceback((("/a/pkg/x.py", "a()"), ("/a/pkg/gone.py", "b()"),
+                                      ("/a/site-packages/lib/y.py", "c()"))), index)
+    placed, gone, lib = rf.blocks[0].frames
+    assert P.frame_stop(placed, rf) is None and P.frame_stop(lib, rf) is None
+    assert P.frame_stop(gone, rf) == {"part": "PLACE", "form": "frame-outside-corpus", "reason": "not-in-pin"}
+    old = FakeFrames({"/a/pkg/x.py": PLACED, "/a/pkg/old.py": FrameNotPlaced("other-version", "name")})
+    ro = P.frames_of(_with_traceback((("/a/pkg/x.py", "a()"), ("/a/pkg/old.py", "b()"))), old)
+    assert P.frame_stop(ro.blocks[0].frames[0], ro) == {"part": "RECORDS", "form": "other-version", "reason": "name"}
