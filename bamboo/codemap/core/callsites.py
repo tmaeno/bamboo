@@ -1102,7 +1102,9 @@ class Builder:
             placing = PLACING.get(placed.unplaced)
             if placing is None:
                 raise ValueError(f"a reason with no code: {placed.unplaced!r}")
-        return Outcome(for_classes, targets, placing, typed=placed.typed or None)
+        # mypy's reason goes with a placing only (Outcome.typed): a call placed with targets says its origin by their
+        # rule (A67 2), and a reason there would be one a dump never holds (site_json writes it inside the placing)
+        return Outcome(for_classes, targets, placing, typed=(placed.typed or None) if placing is not None else None)
 
     def _targets(
         self,

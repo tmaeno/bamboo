@@ -2046,6 +2046,41 @@ def test_step6a_b_a_module_s_function_in_unreachable_code_is_named_as_checked_co
         assert [outcome.typed for outcome in site.outcomes] == ["unreachable"]
 
 
+_PLACED_UNREACHABLE = """\
+class Box:
+    def grow(self) -> int:
+        return 1
+
+def go(o: int, box: Box) -> None:
+    a = box.grow()
+    if isinstance(o, str):
+        b = box.grow()
+"""
+
+
+def test_a_call_placed_in_unreachable_code_has_no_typed_reason_and_every_site_reads_back_as_built(tmp_path):
+    """A67 2: a call placed in code mypy finds unreachable says its origin by its targets' rule, with no placing --
+    and so with no typed reason, which goes with a placing only (Outcome.typed).  Before, the builder kept mypy's
+    reason there, site_json (which writes it inside the placing) dropped it, and a dump-made view's site was not the
+    build's (step B's whole-pin check: 17 sites on pin s, 18 on j).  Every site of the unreachable fixtures reads
+    back from its dump row as the build made it."""
+    from bamboo.codemap.core.callsites import site_json
+    from bamboo.codemap.core.view import call_site_from_json
+
+    _builder, found = _built(tmp_path / "placed", m=_PLACED_UNREACHABLE)
+    (site,) = _sites_in(found, "m", _line(_PLACED_UNREACHABLE, "b = box.grow()"))
+    (outcome,) = site.outcomes
+    assert [(target.def_.qualname, target.rule) for target in outcome.targets] == [
+        ("Box.grow", "python:mypy-unreachable")
+    ]
+    assert (outcome.placing, outcome.typed) == (None, None)
+    for name, text in (("placed", _PLACED_UNREACHABLE), ("modules", _UNREACHABLE_MODULES),
+                       ("outside", _UNREACHABLE_OUTSIDE)):  # fmt: skip
+        _builder, built = _built(tmp_path / name, m=text)
+        for one in built:
+            assert call_site_from_json(site_json(one)) == one, one.site
+
+
 def test_step6a_b_a_module_semantic_analysis_leaves_without_a_node_stays_outside(tmp_path):
     """The auditor's guard on B: an attribute of a module mypy found nowhere (a third-party missing import) has no
     definition to bind -- the call is read as before (mypy's binding of the name, missing-import; else D1's import
