@@ -22,6 +22,7 @@ from bamboo.codemap.core import view as CV
 from bamboo.codemap.core.models import MapFragment
 from bamboo.codemap.panda import censusbuild as CB
 from bamboo.codemap.panda import view as PV
+from bamboo.querier import laidrows as R
 from bamboo.querier import logrecords as L
 from bamboo.querier import place as P
 
@@ -145,3 +146,26 @@ def test_runs_group_real_marked_lines_by_the_real_sole_holes() -> None:
     unsigned = [(rec, P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None))
                 for rec, _ in placed]
     assert [r.alone for r in P.runs(unsigned)] == [P.NOT_SOLE] * 3
+
+
+def test_a_real_marked_line_ties_to_its_task_row_through_r0_and_the_real_sole_holes() -> None:
+    printed = _print_at(MARKED_AT)
+    tables = _fragment(tables=REAL["tables"]).tables  # the std13s jedi_tasks TableRecord, read by the model
+    rows = {"classes": {"task": "JediTaskSpec"}, "spellings": {"task": []},
+            "rows": {"task": {"jediTaskID": {"value": 7, "source": "s", "as_of": "t", "clock": "db"}}}}
+    laid = R.key_values(rows, tables, 1, "rows.json")
+    (column,) = laid.values  # jedi_tasks.jeditaskid, by identity_attrs JediTaskSpec.jediTaskID
+    heads = [f"2026-12-19 17:13:5{s},183 panda.log.DBProxy: INFO     <jediTaskID={tid}> done" for s, tid in ((1, 7),
+                                                                                                         (3, 8))]
+    got = []
+    for head in heads:
+        rec = _formed(head)
+        pls = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None, sole=PV.sole_holes)
+        # condition (1) stands in as "the mark's one hole holds the column" until the map's class answer (R1193)
+        got.append(P.tie(rec, pls, [column], laid, lambda pl, hole, col: bool(hole.in_prefix) and col == column))
+    assert [(t.tied, t.why) for t in got] == [(True, None), (False, P.NOT_COVERED)]
+    assert got[0].holes == ({column: PV.HoleKey(printed.key, True, 0)},)
+    # with no sources rule handed in, nothing ties (fail-closed)
+    rec = _formed(heads[0])
+    pls = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None, sole=PV.sole_holes)
+    assert P.tie(rec, pls, [column], laid, None).why == P.NO_HOLDS
