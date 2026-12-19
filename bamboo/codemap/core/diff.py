@@ -377,6 +377,11 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the premise facts the build was handed (spec 11.3; M2a premise work): each key's source, as_of, answers and "
         "pins, an input of the build like deployment (core.bounds)"
     ),
+    "hand_ins": (
+        "what the build hands its CallSite view beyond the records (design hand-ins d2): unnamed stops, relay marks "
+        "and premise status, read back by a dump's reader -- like handed_loggers, no stored node; checked by the "
+        "round trip and the whole-pin check that callers_of is the build's"
+    ),
     "diagnostics": _REPORT,
     "enumeration_writes": _REPORT,
     "coverage": _REPORT,

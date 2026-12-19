@@ -6,8 +6,11 @@ shape read."""
 from __future__ import annotations
 
 import ast
+import json
 import textwrap
 from pathlib import Path
+
+import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import view
@@ -245,11 +248,19 @@ def _facts(pins):
     return bounds.PremiseFacts("facts.json", "1" * 64, {"mcp-dated": premise})
 
 
-def test_the_dated_mcp_premise_drops_only_mcps_stops_and_names_itself(tmp_path):
-    """s7 ask 1 (the querier's 2a / 2b, the auditor's R1011): with mcp-dated given and its pinned files unchanged,
-    MCP's request stops drop and nothing else -- panda.py's stay, an __init__'s dynamic stop stays -- and a list that
-    turns complete names the premise; not given, or a pinned file changed, nothing drops (fail closed)."""
+def test_the_dated_mcp_premise_applies_only_on_a_dump_made_view_where_held(tmp_path, monkeypatch):
+    """s7 ask 1 as design hand-ins d2 places it (R1032 / R1035): the build drops nothing -- its view keeps MCP's
+    request stops, so no record rests on the premise -- and records mcp-dated's status (its pins checked) in hand_ins.
+    A view made from the dump drops MCP's stops, and only those, where the status is held and the rule is registered
+    (bamboo.codemap.panda.view); a list that turns complete names the premise, and the reader's handed_loggers_of
+    names it on the same list.  Not given, a pinned file changed, no pins or no pin root, or no rule registered:
+    nothing drops."""
     import hashlib
+
+    import bamboo.codemap.panda.view  # noqa: F401 -- registers mcp-dated's rule
+    from bamboo.codemap.core import prints as P
+    from bamboo.codemap.core.callsites import def_json, defs_in_order, site_json
+    from bamboo.codemap.core.models import MapFragment
 
     index, found = _tree(tmp_path, api__v1__job_api_DOT_py=_JOB_API_CALLED)
     unnamed = dispatch.dispatched(index)[0]
@@ -260,14 +271,25 @@ def test_the_dated_mcp_premise_drops_only_mcps_stops_and_names_itself(tmp_path):
     def key(name):
         return next(one for one in index.records if one.module == api and one.qualname == name)
 
-    def read(kept, premised):
-        sites = view.Sites(found, index, unheld={})
-        sites.unnamed, sites.premised = kept, premised
-        return {name: sites.callers_of(key(name)) for name in ("_private", "update_job", "Thing.__init__")}
+    names = ("_private", "update_job", "Thing.__init__")
+    built = view.Sites(found, index, unheld={})
+    built.unnamed = unnamed
+    assert all(not built.callers_of(key(name)).complete for name in names)  # the build's view drops nothing
+    rows, defs = [site_json(one) for one in found], [def_json(one) for one in defs_in_order(index)]
 
-    kept, premised, status = dispatch.drop_mcp_stops(unnamed, _facts(((mcp_file, sha),)), tmp_path)
-    assert status == "held"
-    held = read(kept, premised)
+    def read(status):
+        hand_ins = json.loads(json.dumps(view.hand_ins_json(built, {dispatch.MCP_DATED: status})))
+        sites = view.sites_from_dump(rows, defs, index, unheld={}, hand_ins=hand_ins)
+        return hand_ins, {name: sites.callers_of(key(name)) for name in names}
+
+    def handed(hand_ins):
+        record = P.HandedLoggers(key("_private"), 0, (), False, built.callers_of(key("_private")).stops)
+        return MapFragment(map_id="panda", derived_from="source-root:/pin", handed_loggers=[P.handed_json(record)],
+                           hand_ins=hand_ins)  # fmt: skip
+
+    status = dispatch.mcp_status(_facts(((mcp_file, sha),)), tmp_path)
+    assert status == "held" and dispatch.mcp_defs(unnamed) >= 1
+    hand_ins, held = read(status)
     assert held["_private"].complete and held["_private"].premises == ("mcp-dated",)
     update = held["update_job"]  # also panda.py's v1 dispatch: its stop stays
     assert not update.complete and update.premises == ()
@@ -275,8 +297,21 @@ def test_the_dated_mcp_premise_drops_only_mcps_stops_and_names_itself(tmp_path):
     assert requests == [f"{dispatch.STOP} pandaserver/server/panda.py:20"]
     init = held["Thing.__init__"]  # MCP-only, but INIT_DYNAMIC is not this premise's
     assert not init.complete and any(one.startswith(view.INIT_DYNAMIC) for one in init.stops) and init.premises == ()
-    for facts, expected in ((None, "not given"), (_facts(((mcp_file, "f" * 64),)), f"pin changed: {mcp_file}")):
-        kept, premised, status = dispatch.drop_mcp_stops(unnamed, facts, tmp_path)
-        assert status == expected and premised == {} and kept == {k: tuple(v) for k, v in unnamed.items()}
-        closed = read(kept, premised)
-        assert not closed["_private"].complete and closed["_private"].premises == ()
+    answer = view.handed_loggers_of(handed(hand_ins), key("_private"), 0)  # the same list, the same premise
+    assert answer.complete and answer.stops == () and answer.premises == ("mcp-dated",)
+    assert P.handed_loggers_of(handed(hand_ins), key("_private"), 0).premises == ()  # the record rests on none
+    with pytest.raises(ValueError, match="never rests on a premise"):
+        P.handed_json(answer)
+    for facts, root, expected in ((None, tmp_path, "not given"),
+                                  (_facts(((mcp_file, "f" * 64),)), tmp_path, f"pin changed: {mcp_file}"),
+                                  (_facts(()), tmp_path, "pin changed: no pin read"),
+                                  (_facts(((mcp_file, sha),)), None, "pin changed: no pin read")):  # fmt: skip
+        status = dispatch.mcp_status(facts, root)
+        assert status == expected
+        hand_ins, closed = read(status)
+        assert all(not closed[name].complete and closed[name].premises == () for name in names)
+        assert not view.handed_loggers_of(handed(hand_ins), key("_private"), 0).complete
+    monkeypatch.setattr(view, "_PREMISE_RULES", {})  # a reader that registered no rule: held drops nothing
+    hand_ins, bare = read("held")
+    assert not bare["_private"].complete and bare["_private"].premises == ()
+    assert not view.handed_loggers_of(handed(hand_ins), key("_private"), 0).complete

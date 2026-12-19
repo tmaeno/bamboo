@@ -33,6 +33,7 @@ from typing import Any, Mapping, Optional
 
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, base_name
 from bamboo.codemap.core.keys import DefKey
+from bamboo.codemap.core.view import HELD
 from bamboo.codemap.panda.columnmethods import body_hash
 
 PANDA = "pandaserver/server/panda.py"
@@ -286,36 +287,42 @@ def _mcp(reach: _Reach) -> None:
 MCP_DATED = "mcp-dated"
 
 
-def drop_mcp_stops(unnamed: Mapping[DefKey, Sequence[str]], facts: Any, source_root: Optional[Path]
-                   ) -> tuple[dict[DefKey, tuple[str, ...]], dict[DefKey, tuple[str, ...]], str]:  # fmt: skip
-    """The request stops with MCP's dropped, where the dated premise holds (s7 ask 1; the querier's 2a / 2b, the
-    auditor's R1011): the premise-facts input (*facts*, core.bounds.PremiseFacts) names ``mcp-dated`` and every file
-    it is pinned to has its recorded sha256 under *source_root*.  Only the stops of MCP's dispatch
-    (``request:dispatched by name at pandaserver/pandamcp/mcp_main.py:<line>``) drop; panda.py's stay.  Returns the
-    stops, the keys whose MCP stops dropped (each with the premise it rests on, for Callers.premises), and the
-    status for the build's log: ``not given``; ``pin changed: no pin read`` (the premise has no pins, or the build
-    no source root) or ``pin changed: <path>`` (that file missing or of another sha256), both fail closed; or
-    ``held``."""
+#: The prefix of MCP's dispatch stops (``request:dispatched by name at pandaserver/pandamcp/mcp_main.py:<line>``).
+MCP_STOP = f"{STOP} {MCP}"
+
+
+def is_mcp_stop(stop: str) -> bool:
+    """mcp-dated's rule (design hand-ins d2 section 2): whether *stop* is one of MCP's dispatch stops, which a reader
+    drops where the build's status for mcp-dated is held; panda.py's stops are not.  bamboo.codemap.panda.view
+    registers it with core.view."""
+    return stop.startswith(MCP_STOP)
+
+
+def mcp_status(facts: Any, source_root: Optional[Path]) -> str:
+    """The build's status for the dated MCP premise (s7 ask 1; the querier's 2a / 2b, the auditor's R1011), which the
+    dump records in hand_ins.premise_status and the build logs: ``held`` where the premise-facts input (*facts*,
+    core.bounds.PremiseFacts) names ``mcp-dated`` and every file it is pinned to has its recorded sha256 under
+    *source_root*; else ``not given``, ``pin changed: no pin read`` (the premise has no pins, or the build no source
+    root) or ``pin changed: <path>`` (that file missing or of another sha256), each of which drops nothing.  No stop
+    drops at build time (design hand-ins d2): a reader applies :func:`is_mcp_stop` where this is held."""
     import hashlib
 
-    kept = {key: tuple(stops) for key, stops in unnamed.items()}
     premise = facts.premises.get(MCP_DATED) if facts is not None else None
     if premise is None:
-        return kept, {}, "not given"
+        return "not given"
     if not premise.pins or source_root is None:
-        return kept, {}, "pin changed: no pin read"
+        return "pin changed: no pin read"
     for path, sha in premise.pins:
         held = Path(source_root) / path
         if not held.is_file() or hashlib.sha256(held.read_bytes()).hexdigest() != sha:
-            return kept, {}, f"pin changed: {path}"
-    mine = f"{STOP} {MCP}"
-    dropped: dict[DefKey, tuple[str, ...]] = {}
-    for key, stops in kept.items():
-        rest = tuple(stop for stop in stops if not stop.startswith(mine))
-        if len(rest) < len(stops):
-            kept[key] = rest
-            dropped[key] = (MCP_DATED,)
-    return kept, dropped, "held"
+            return f"pin changed: {path}"
+    return HELD
+
+
+def mcp_defs(unnamed: Mapping[DefKey, Sequence[str]]) -> int:
+    """How many definitions hold one of MCP's dispatch stops (:func:`is_mcp_stop`): what a reader may drop where
+    mcp-dated is held, for the build's log."""
+    return sum(1 for stops in unnamed.values() if any(is_mcp_stop(one) for one in stops))
 
 
 def dispatched(index: DefIndex) -> tuple[dict[DefKey, tuple[str, ...]], dict[str, int]]:

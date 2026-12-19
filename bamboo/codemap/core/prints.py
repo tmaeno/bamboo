@@ -671,17 +671,22 @@ class HandedLoggers:
     PrintSite's ``{parameter: i}``): one entry per caller Sites.callers_of lists, *complete* where that list is every
     call, else *stops* naming what may be missing -- callers_of's, and ``reference:<form>`` for each form the
     unheld-references census found the definition's name loaded in (core.unheld).  A reader filling per caller adds
-    one fill of its own where the list is not complete (R575 (d))."""
+    one fill of its own where the list is not complete (R575 (d)).  *premises*: the keys a list rests on where a held
+    premise's rule dropped its last stops -- named only by the reader's core.view.handed_loggers_of on a dump, never in
+    a record (design hand-ins d2 section 4): :func:`handed_json` refuses a record that names one."""
 
     def_: K.DefKey
     param: int
     callers: tuple[HandedCaller, ...]
     complete: bool
     stops: tuple[str, ...]
+    premises: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.complete != (not self.stops):
             raise ValueError("a handed list is complete exactly where it has no stop")
+        if self.premises and not self.complete:
+            raise ValueError("a handed list names premises only where it is complete")
         if isinstance(self.param, bool) or not isinstance(self.param, int) or self.param < 0:
             raise ValueError("a parameter's place is an int from 0")
         if len({one.caller_site for one in self.callers}) != len(self.callers):
@@ -689,7 +694,10 @@ class HandedLoggers:
 
 
 def handed_json(record: HandedLoggers) -> dict[str, Any]:
-    """*record* as the dump's ``handed_loggers`` holds it: reasons and premises written only where some."""
+    """*record* as the dump's ``handed_loggers`` holds it: reasons and premises written only where some.  A record
+    never rests on a premise (design hand-ins d2 section 4): one whose list names premises is refused."""
+    if record.premises:
+        raise ValueError("a handed_loggers record never rests on a premise: a reader names them at read time")
     return {
         "def": K.to_json(record.def_),
         "param": record.param,

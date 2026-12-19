@@ -107,6 +107,22 @@ def test_a_row_read_from_a_dump_has_no_view():
         view.edges_of(row)
 
 
+def test_view_of_a_fragment_read_from_a_dump_makes_no_unguarded_sites():
+    """view.of builds no Sites (R1040): on a fragment read from a dump it raises where a row has no view, and with no
+    rows it gives the empty view, whose lists all stop (no-caller).  So sites_from_dump, guarded unless the dump's
+    hand_ins are given, is the one load path that makes a Sites (design hand-ins d2 section 3)."""
+    from bamboo.codemap.core.keys import DefKey, Module
+    from bamboo.codemap.core.models import MapFragment, ReachNode
+    from tests.codemap_roots import FIXTURE
+
+    row = ReachNode(name="n", map_id="m", derived_from="v", owner="pkg/m.py::f", function="f")
+    with pytest.raises(LookupError, match="a dump read has none"):
+        view.of(MapFragment(map_id="m", derived_from="v", reach_graph=[row]))
+    empty = view.of(MapFragment(map_id="m", derived_from="v")).sites
+    said = empty.callers_of(DefKey(Module(FIXTURE, "pkg/m.py"), "f", 0))
+    assert not said.complete and said.stops == ("no-caller",) and said.premises == ()
+
+
 # --- carried to step 9 (the auditor's A38, A41 S3): the interim views go with today's spellings ------------------
 
 #: What ``core.view`` may hold once records carry keys: spec 2.3's views (an allow-list, so an interim name added

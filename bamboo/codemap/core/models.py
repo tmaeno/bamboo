@@ -5480,7 +5480,9 @@ DUMP_FORMAT_PUTS = 2
 #: the commit's records must refuse them.
 #: 0.45.9: MapFragment.premise_facts, and lists made complete by a premise (mcp-dated) -- the dated MCP premise's
 #: commit (s7 ask 1; the querier's 2a, R898).
-KEYS_SCHEMA = "0.45.9"
+#: 0.45.10: MapFragment.hand_ins -- the stops, relay marks and premise status a build hands its view, read back by a
+#: dump's reader; a premise applies only there, never in a record (design hand-ins d2; R1033 / R1035).
+KEYS_SCHEMA = "0.45.10"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7674,9 +7676,15 @@ class MapFragment(BaseModel):
     #: The premise facts the build was handed (spec 11.3; M2a premise work, design d2 section 4): the input's file
     #: name and sha256, and per key its source, ``as_of`` (the time of the word or the read), ``agrees_with``, the
     #: answers it rests on (name and sha256) and the files it is pinned to; ``None`` without the input -- no premise
-    #: of that kind is used.  Today the key read is ``mcp-dated`` (s7 ask 1: MCP's request stops drop where its pins
-    #: hold).
+    #: of that kind is used.  Today the key read is ``mcp-dated`` (s7 ask 1: a dump's reader drops MCP's request
+    #: stops where the build's status for it, hand_ins.premise_status, is held).
     premise_facts: Optional[dict[str, Any]] = Field(default=None, exclude_if=lambda value: value is None)
+    #: What the build hands its CallSite view beyond the records (design hand-ins d2; KEYS_SCHEMA 0.45.10): the
+    #: unnamed stops by definition before any premise is applied (R860's dispatch, R864's by-name), the relay marks
+    #: by rule and by site (R873), and each premise key's status (held / pin changed: ... / not given).  A dump's reader
+    #: reads it back (core.view.sites_from_dump(hand_ins=...)), so callers_of there is the build's, each held premise
+    #: applied; ``None`` in an older dump, whose views stop every list (hand-ins:not-in-dump).
+    hand_ins: Optional[dict[str, Any]] = Field(default=None, exclude_if=lambda value: value is None)
     subjects: list[SubjectNode] = Field(default_factory=list)
     entities: list[EntityNode] = Field(default_factory=list)
     junctions: list[JunctionNode] = Field(default_factory=list)
@@ -7988,8 +7996,10 @@ class MapFragment(BaseModel):
     def extend(self, other: "MapFragment") -> None:
         """Merge *other* into this fragment in place.
 
-        Every part but the nine that name the build and its inputs, read off
-        the model rather than listed here: a list of fields written out by hand
+        Every part but the nine that name the build and its inputs, and the
+        build's hand-ins to its view (hand_ins: one build's, as no merged view
+        is read back), read off the model rather than listed here: a list of
+        fields written out by hand
         is a second copy of the model, and the part added next is the one it
         drops.  Two fragments merge only where they follow one keys-schema
         version (R893), an empty stamp included: an empty one is a build before
@@ -8002,7 +8012,7 @@ class MapFragment(BaseModel):
             )
         for part in type(self).model_fields:
             if part in ("map_id", "derived_from", "instance_record", "types_from", "keys_schema", "distributions",
-                        "censuses", "deployment", "premise_facts"):
+                        "censuses", "deployment", "premise_facts", "hand_ins"):
                 continue
             held = getattr(self, part)
             if type(self).model_fields[part].default is None and (held is None or getattr(other, part) is None):

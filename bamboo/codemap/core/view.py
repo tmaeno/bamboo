@@ -11,6 +11,7 @@ keys.  It is deleted at step 9 (a strict xfail test holds that).
 from __future__ import annotations
 
 import ast
+import json
 import re
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -142,6 +143,7 @@ def sites_from_dump(
     index: Optional[DefIndex] = None,
     *,
     unheld: Optional[Mapping[DefKey, Sequence[str]]],
+    hand_ins: Optional[Mapping[str, Any]] = None,
 ) -> "Sites":
     """Spec 2.3's views over a dump read: its ``call_sites`` read back, with *index* -- the reader's, from the pin tree
     (:func:`read_pin`).  With *index*, the dump's *defs* are required and checked both ways: each must be the index's
@@ -150,9 +152,11 @@ def sites_from_dump(
     calls but no definition passes it): the pin check (``check_pin``), and later spec 8.5's stamp, do that.  A closing
     rule a site names must be registered first: a reader of a PanDA dump imports :mod:`bamboo.codemap.panda.view`,
     which registers PanDA's.  *defs* are read only to check them against *index*: without one they are refused
-    (ValueError), not silently ignored.  No dump holds the stops, relay marks or premise status a build hands its own
-    view (:attr:`Sites.unnamed` and the rest): the view made here says so in :attr:`Sites.hand_ins_missing`, and every
-    list it gives stops on it (design hand-ins d1 step A; R1033)."""
+    (ValueError), not silently ignored.  *hand_ins* is the dump's ``hand_ins`` part (KEYS_SCHEMA 0.45.10,
+    :func:`hand_ins_json`): the stops, relay marks and premise status the build handed its own view, read back here
+    (design hand-ins d2), so callers_of is the build's -- with each held premise applied (:func:`premise_drop`).  An
+    older dump has none (None): the view says so in :attr:`Sites.hand_ins_missing`, and every list it gives stops on it
+    (design hand-ins d1 step A; R1033)."""
     if index is None and defs is not None:
         raise ValueError("a dump's defs are read only to check them against an index: pass the index")
     if index is not None:
@@ -169,7 +173,12 @@ def sites_from_dump(
             first = min(extra, key=lambda key: (key.module.path, key.qualname, key.ordinal))
             raise SourceMismatch(f"{len(extra)} definition(s) of the tree are not the dump's, first {K.display(first)}")
     sites = Sites([call_site_from_json(row) for row in call_sites], index, unheld=unheld)
-    sites.hand_ins_missing = HAND_INS_MISSING
+    if hand_ins is None:
+        sites.hand_ins_missing = HAND_INS_MISSING
+    else:
+        read = hand_ins_from_json(hand_ins)
+        sites.unnamed, sites.relays, sites.relayed_sites = read.unnamed, read.relays, read.relayed_sites
+        sites.premise_status = read.premise_status
     return sites
 
 
@@ -216,9 +225,9 @@ class Callers:
     complete: bool
     stops: tuple[str, ...]
     #: The premise keys a complete list rests on: where the dynamic-lookup stop was lifted from an ``__init__`` (design
-    #: d1 section 3, d2 section 6), or a premise dropped one of its stops (MCP's request stops under mcp-dated, s7
-    #: ask 1).  A reader names them, ORIGIN carries them on.  Empty where no premise did either, and on a list still
-    #: stopped.
+    #: d1 section 3, d2 section 6), or, on a view made from a dump, a held premise's rule dropped one of its stops
+    #: (MCP's request stops under mcp-dated, s7 ask 1; design hand-ins d2).  A reader names them, ORIGIN carries them
+    #: on.  Empty where no premise did either, on a list still stopped, and on every view a build makes.
     premises: tuple[str, ...] = ()
 
 
@@ -240,6 +249,129 @@ NO_CENSUS = "reference:no-census"
 #: (Sites.unnamed: R860's dispatch, R864's by-name), its relay marks and its premise status are in no dump, so no list
 #: there reads complete (design hand-ins d1 step A; R1033).
 HAND_INS_MISSING = "hand-ins:not-in-dump"
+#: The status under which a premise's rule drops stops: the build's pin check held (panda.dispatch.mcp_status).
+HELD = "held"
+#: The premise rules a reader of a PanDA dump registers by importing bamboo.codemap.panda.view, as it registers
+#: PanDA's closing rules: a premise key -> whether a stop is one that key drops.  A key with no rule here drops nothing,
+#: whatever its status (design hand-ins d2 section 2; R1035 5).
+_PREMISE_RULES: dict[str, Callable[[str], bool]] = {}
+#: The dump's ``hand_ins`` part's fields (KEYS_SCHEMA 0.45.10).
+HAND_INS_FIELDS = frozenset({"unnamed", "relays", "relayed_sites", "premise_status"})
+
+
+def register_premise_rule(key: str, drops: Callable[[str], bool]) -> None:
+    """Register *key*'s rule: which stops a held *key* drops (design hand-ins d2 section 2).  Registering another
+    rule under a key already held is refused."""
+    held = _PREMISE_RULES.get(key)
+    if held is not None and held is not drops:
+        raise ValueError(f"a premise rule for {key!r} is registered already")
+    _PREMISE_RULES[key] = drops
+
+
+def premise_drop(stops: Sequence[str], status: Mapping[str, str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """*stops* with each premise applied whose *status* is :data:`HELD` and whose rule is registered, and the keys a
+    list then rests on: those that dropped a stop, named only where no stop is left (a list still stopped rests on
+    none).  The one rule both a dump-made view's callers_of and :func:`handed_loggers_of` apply (design hand-ins d2;
+    the querier's condition 2), so they agree on which lists rest on a premise."""
+    kept = list(stops)
+    named: list[str] = []
+    for key in sorted(status):
+        drops = _PREMISE_RULES.get(key)
+        if status[key] != HELD or drops is None:
+            continue
+        rest = [one for one in kept if not drops(one)]
+        if len(rest) != len(kept):
+            named.append(key)
+            kept = rest
+    return tuple(kept), (tuple(named) if not kept else ())
+
+
+@dataclass(frozen=True)
+class HandIns:
+    """The dump's ``hand_ins`` part, read (:func:`hand_ins_from_json`)."""
+
+    unnamed: Mapping[DefKey, tuple[str, ...]]
+    relays: Mapping[str, str]
+    relayed_sites: Mapping[SiteKey, str]
+    premise_status: Mapping[str, str]
+
+
+def _key_order(key: Any) -> str:
+    return json.dumps(K.to_json(key), sort_keys=True)
+
+
+def hand_ins_json(sites: "Sites", status: Mapping[str, str]) -> dict[str, Any]:
+    """What a build hands its view, as the dump's ``hand_ins`` part holds it (design hand-ins d2 section 1): the
+    unnamed stops before any premise is applied, the relay marks by rule and by site, and *status* -- each premise
+    key with a rule and the build's status for it (held / pin changed: ... / not given).  Every list sorted."""
+    return {
+        "unnamed": [{"def": K.to_json(key), "stops": list(sites.unnamed[key])}
+                    for key in sorted(sites.unnamed, key=_key_order)],
+        "relays": [{"rule": rule, "mark": sites.relays[rule]} for rule in sorted(sites.relays)],
+        "relayed_sites": [{"site": K.to_json(site), "mark": sites.relayed_sites[site]}
+                          for site in sorted(sites.relayed_sites, key=_key_order)],
+        "premise_status": [{"key": key, "status": status[key]} for key in sorted(status)],
+    }  # fmt: skip
+
+
+def hand_ins_from_json(value: Any) -> HandIns:
+    """The part :func:`hand_ins_json` writes; raises ValueError on another form: a dump the schema refuses is not read
+    on."""
+    if not isinstance(value, Mapping) or set(value) != HAND_INS_FIELDS:
+        raise ValueError(f"not a hand_ins part's fields {sorted(HAND_INS_FIELDS)}")
+
+    def rows(name: str, fields: frozenset[str]) -> list[Mapping[str, Any]]:
+        held = value[name]
+        if not isinstance(held, list) or not all(isinstance(row, Mapping) and set(row) == fields for row in held):
+            raise ValueError(f"hand_ins {name}: rows of fields {sorted(fields)}")
+        return held
+
+    def text(*values: Any) -> bool:
+        return all(isinstance(one, str) for one in values)
+
+    unnamed: dict[DefKey, tuple[str, ...]] = {}
+    for row in rows("unnamed", frozenset({"def", "stops"})):
+        key = K.from_json(row["def"], "DefKey")
+        if not isinstance(key, DefKey) or not isinstance(row["stops"], list) or not text(*row["stops"]):
+            raise ValueError("hand_ins unnamed: a DefKey and its stops, strs")
+        unnamed[key] = tuple(row["stops"])
+    relays: dict[str, str] = {}
+    for row in rows("relays", frozenset({"rule", "mark"})):
+        if not text(row["rule"], row["mark"]):
+            raise ValueError("hand_ins relays: a rule and its mark, strs")
+        relays[row["rule"]] = row["mark"]
+    relayed: dict[SiteKey, str] = {}
+    for row in rows("relayed_sites", frozenset({"site", "mark"})):
+        site = K.from_json(row["site"], "SiteKey")
+        if not isinstance(site, SiteKey) or not text(row["mark"]):
+            raise ValueError("hand_ins relayed_sites: a SiteKey and its mark, a str")
+        relayed[site] = row["mark"]
+    status: dict[str, str] = {}
+    for row in rows("premise_status", frozenset({"key", "status"})):
+        if not text(row["key"], row["status"]):
+            raise ValueError("hand_ins premise_status: a key and its status, strs")
+        status[row["key"]] = row["status"]
+    return HandIns(unnamed, relays, relayed, status)
+
+
+def handed_loggers_of(fragment: "MapFragment", def_: DefKey, param: int) -> Any:
+    """The reader's handed_loggers_of (spec 11.3; a public module's, R1038 3): the dump's record
+    (core.prints.handed_loggers_of), with the dump's held premises applied to its stops by :func:`premise_drop` -- the
+    rule callers_of applies on a view made from that dump -- and the keys named where the list turns complete.  The
+    record itself never rests on a premise; an in-build reader reads core.prints' (no premise applied).  A dump with no
+    ``hand_ins`` (older) applies none."""
+    from dataclasses import replace
+
+    from bamboo.codemap.core import prints as P
+
+    record = P.handed_loggers_of(fragment, def_, param)
+    held = fragment.hand_ins
+    if record is None or record.complete or held is None:
+        return record
+    kept, named = premise_drop(record.stops, hand_ins_from_json(held).premise_status)
+    if kept == record.stops:
+        return record
+    return replace(record, complete=not kept, stops=kept, premises=named)
 #: A dunder's name: Python may call such a def with no call written (Callers.stops' ``implicit:<name>``).
 _DUNDER = re.compile(r"__\w+__")
 #: ``__init__``'s stops, by cause (R845 / R846): a class read through strings (``__import__`` / getattr / a registry
@@ -440,9 +572,11 @@ class Sites:
         #: The lift a build hands in with the switch on (:class:`Lift`); None: the stop is today's on every
         #: ``__init__``.
         self.lift: Optional[Lift] = None
-        #: The premise keys a definition's dropped stops rest on (the build hands them in where a premise dropped a
-        #: stop: MCP's request stops under mcp-dated, panda.dispatch.drop_mcp_stops): a complete list names them.
-        self.premised: Mapping[DefKey, tuple[str, ...]] = {}
+        #: The build's status of each premise key with a rule (the dump's hand_ins.premise_status; design hand-ins d2):
+        #: set only on a view made from a dump, where :meth:`callers_of` applies each held key's registered rule
+        #: (:func:`premise_drop`) and names the key on a list that turns complete.  Empty on a view the build makes, so
+        #: no record rests on a premise.
+        self.premise_status: Mapping[str, str] = {}
         #: Why the build's hand-ins above are missing: set by :func:`sites_from_dump`, as no dump holds them
         #: (HAND_INS_MISSING); :meth:`callers_of` then stops every list.  None on a view the build makes.
         self.hand_ins_missing: Optional[str] = None
@@ -553,10 +687,13 @@ class Sites:
         stops.extend(one for one in self.unnamed.get(key, ()) if one not in stops)  # a caller no call names (R860)
         if self.hand_ins_missing is not None:
             stops.append(self.hand_ins_missing)  # a dump-made view: the build's hand-ins are not here (R1033)
+        named: tuple[str, ...] = ()
+        if self.premise_status:  # a dump-made view: each held premise's rule (design hand-ins d2; R848: named)
+            kept, named = premise_drop(stops, self.premise_status)
+            stops = list(kept)
         lifted = name == "__init__" and self.lift is not None and not self.lift.unbound and not stops
         premises = self.lift.premises if lifted and self.lift is not None else ()
-        if not stops:  # a premise that dropped one of this list's stops (R848: a reader names it, ORIGIN carries it)
-            premises = (*premises, *(one for one in self.premised.get(key, ()) if one not in premises))
+        premises = (*premises, *(one for one in named if one not in premises))
         return Callers(tuple(found.values()), not stops, tuple(stops), premises)
 
     def _dynamic_stop(self) -> str:

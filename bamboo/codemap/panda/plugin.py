@@ -369,7 +369,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # the premise work's switch (design d2 section 5): off, the dynamic-lookup stop stays today's (R985)
         self._premise_facts = Path(premise_facts) if premise_facts is not None else None
         # read here, so a premise-facts input of another form is refused before the build (core.bounds), and used
-        # whatever the lift's switch: mcp-dated drops MCP's request stops where its pins hold (s7 ask 1)
+        # whatever the lift's switch: mcp-dated's status (its pins checked) goes into hand_ins, and a dump's reader
+        # drops MCP's request stops where it is held (s7 ask 1; design hand-ins d2)
         self._premise_facts_read = core_bounds.read_premise_facts(self._premise_facts) \
             if self._premise_facts is not None else None  # fmt: skip
         self._lift_premises = lift_premises
@@ -755,16 +756,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             for key, stop in by_name.stops.items():
                 merged.setdefault(key, []).append(stop)
             sites_view = view.of(fragment).sites
-            # the dated MCP premise (s7 ask 1): MCP's request stops drop where mcp-dated is given and its pins hold
+            # the dated MCP premise (s7 ask 1; design hand-ins d2): no stop drops at build time, so no record rests on
+            # it -- the build records mcp-dated's status (its pins checked) and a dump's reader applies its rule where
+            # the status is held
             pin_root = Path(self._source_root) if self._source_root else None
-            mcp_kept, premised, mcp_status = dispatch.drop_mcp_stops(
-                merged, getattr(self, "_premise_facts_read", None), pin_root
-            )
-            logger.info("PandaCodeMapPlugin: mcp-dated %s: MCP's request stops dropped from %d definition(s)",
-                        mcp_status, len(premised))  # fmt: skip
-            sites_view.unnamed = mcp_kept
-            sites_view.premised = premised
+            mcp_status = dispatch.mcp_status(getattr(self, "_premise_facts_read", None), pin_root)
+            logger.info("PandaCodeMapPlugin: mcp-dated %s: MCP's request stops a reader may drop on %d definition(s)",
+                        mcp_status, dispatch.mcp_defs(merged) if mcp_status == dispatch.HELD else 0)  # fmt: skip
+            sites_view.unnamed = merged
             sites_view.relays, sites_view.relayed_sites = relays.rules, relays.sites
+            # what the build hands its view, for a dump's reader to read back (KEYS_SCHEMA 0.45.10; R1033)
+            fragment.hand_ins = view.hand_ins_json(sites_view, {dispatch.MCP_DATED: mcp_status})
             if getattr(self, "_lift_premises", False):
                 # the dynamic-lookup stop's lift, switched on (design d2 sections 5-7): set before any callers_of reader
                 lifted, lift_report = lift.build_lift(index, past_trees, self._calls.typed, sites_view,

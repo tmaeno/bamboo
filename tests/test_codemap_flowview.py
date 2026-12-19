@@ -470,6 +470,67 @@ def test_a_dump_made_view_holds_no_build_hand_ins_so_no_list_reads_complete(tmp_
     assert dispatch not in read.callers_of(keys["helper"]).stops  # the hand-in the guard stands in for
 
 
+def test_a_dump_s_hand_ins_read_back_give_the_build_s_callers_of(tmp_path):
+    """The dump's hand_ins part (KEYS_SCHEMA 0.45.10, design hand-ins d2): the unnamed stops (a dispatch stop, a by-name
+    stop), the relay marks by rule and by site and the premise status, read back by sites_from_dump, give callers_of as
+    the build's view does -- calls, complete, stops, premises, relayed -- with no premise held, and no guard; a part
+    of another form is refused."""
+    import json
+
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import keys as K
+    from bamboo.codemap.core import view
+    from bamboo.codemap.core.callsites import (
+        Builder,
+        def_json,
+        defs_in_order,
+        site_json,
+    )
+    from tests.codemap_roots import fixture_roots
+
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(
+        textwrap.dedent(
+            """\
+            def helper():
+                pass
+
+            def caller():
+                helper()
+
+            def outer():
+                caller()
+            """
+        )
+    )
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": root}), {}))
+    index = calls.index
+    built = Builder(calls, index).build()
+    keys = {key.qualname: key for key in index.records}
+    in_build = view.Sites(built, index, unheld={})
+    in_build.unnamed = {keys["helper"]: ("request:dispatched by name at pkg/m.py:1",),
+                        keys["outer"]: ("implicit:called by name at pkg/m.py:7",)}  # fmt: skip
+    into_helper = in_build.callers_of(keys["helper"]).calls[0]
+    in_build.relayed_sites = {into_helper.site.site: "relay:by-site"}
+    in_build.relays = {"python:some-rule": "relay:by-rule"}  # the fixture's targets carry no rule: read back as is
+    hand_ins = json.loads(json.dumps(view.hand_ins_json(in_build, {"some-premise": "not given"})))
+    rows = [site_json(one) for one in built]
+    defs = [def_json(one) for one in defs_in_order(index)]
+    read = view.sites_from_dump(rows, defs, index, unheld={}, hand_ins=hand_ins)
+    assert read.hand_ins_missing is None and read.premise_status == {"some-premise": "not given"}
+    for key in index.records:
+        assert read.callers_of(key) == in_build.callers_of(key)
+    assert read.callers_of(keys["helper"]).calls[0].relayed == "relay:by-site"
+    held = (in_build.unnamed, in_build.relays, in_build.relayed_sites)
+    assert (read.unnamed, read.relays, read.relayed_sites) == held
+    for bad in ({**hand_ins, "extra": []}, {**hand_ins, "relays": [{"rule": 1, "mark": "m"}]},
+                {**hand_ins, "unnamed": [{"def": {}, "stops": []}]}):  # fmt: skip
+        with pytest.raises((ValueError, K.KeyFormError)):
+            view.sites_from_dump(rows, defs, index, unheld={}, hand_ins=bad)
+
+
 def test_a_dump_s_definition_the_tree_does_not_hold_is_refused():
     from bamboo.codemap.core import view
     from bamboo.codemap.core.callsites import def_json
