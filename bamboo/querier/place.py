@@ -20,8 +20,9 @@ either side is unknown, and the candidate names that widening (B.6 (i-a)):
 The map's views are handed in (files_of, names_of), typed by Protocols that mirror the map's definitions at
 25bf4467 (listed with the blobs, R1162); DRIVER wires them through panda.view once step 6 publishes them.  The
 map modules imported are core.expr (public since spec v0.42), for a Template's parts (R1195), and core.view's frame
-answer types (spec v0.45.16).  Later increments, each under its own comment: P-b (placings: the match, per caller for
-a parameter print), P-d1 (runs), P-d2 (the key tie), P-c (traceback frames) and P-e (the stops).
+answer types and the frame reasons and census verdicts it publishes (spec v0.45.16, v0.45.17).  Later increments,
+each under its own comment: P-b (placings: the match, per caller for a parameter print), P-d1 (runs), P-d2 (the key
+tie), P-c (traceback frames) and P-e (the stops).
 """
 
 from __future__ import annotations
@@ -30,7 +31,15 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 from bamboo.codemap.core import expr as core_expr
-from bamboo.codemap.core.view import FrameNotPlaced, FramePlaced
+from bamboo.codemap.core.view import (
+    CENSUS_ASSUMED,
+    CENSUS_BROKEN,
+    CENSUS_HOLDS,
+    FRAME_OTHER_VERSION,
+    FRAME_UNREAD_IN_PACKAGE,
+    FrameNotPlaced,
+    FramePlaced,
+)
 from bamboo.querier.logrecords import TRACEBACK, Chain, Frame, Record, chains
 
 #: how-found values whose file list a filter may rest on (panda.logfiles FOLLOWED, STREAM)
@@ -582,7 +591,8 @@ def join_tied(found: Sequence[Run], ties: Mapping[Record, Tie]) -> tuple[Run, ..
 # part that needs a frame stops (frame-outside-corpus, other-version) when the frame it needs does not place.  A
 # record the search cut gives no blocks (RECORDS' rule).
 
-OTHER_VERSION = "other-version"
+#: the frame view's reason for a frame of other code than the pin (core.view's FRAME_OTHER_VERSION, spec v0.45.17)
+OTHER_VERSION = FRAME_OTHER_VERSION
 
 
 class FramesLike(Protocol):
@@ -655,11 +665,10 @@ LINE_UNPLACED, RUN_AMBIGUOUS, WRITE_NOT_TIED, FRAME_OUTSIDE = (
     "line-unplaced", "run-ambiguous", "write-not-tied", "frame-outside-corpus")
 OUTSIDE_CORPUS, UNREAD_WRITERS, NO_MAP_ANSWER, ASSUMED_PREMISE, BROKEN_PREMISE = (
     "outside-corpus", "unread-writers", "no-map-answer", "assumed-premise", "broken-premise")
-#: core.census VERDICTS, spelled until a follow-up imports panda.view's CENSUS_* names (R1224); a misspelling only
-#: fails closed: a wrong holds never yields outside-corpus, a wrong broken reads as assumed-premise (R1225)
-HOLDS, ASSUMED, BROKEN = "holds", "assumed", "broken"
-#: core.frames' reason a needed frame of a corpus package with no module answers
-UNREAD_IN_PACKAGE = "unread-in-package"
+#: core.census VERDICTS, as core.view publishes them (spec v0.45.17; R1224, R1225)
+HOLDS, ASSUMED, BROKEN = CENSUS_HOLDS, CENSUS_ASSUMED, CENSUS_BROKEN
+#: core.frames' reason a needed frame of a corpus package with no module answers (core.view, spec v0.45.17)
+UNREAD_IN_PACKAGE = FRAME_UNREAD_IN_PACKAGE
 SEVERAL_RUNS = "several runs of one Logger and mark"
 
 
