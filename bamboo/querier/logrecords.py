@@ -27,11 +27,12 @@ with each bound's clock.
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 #: a records file's name: its round is the number
 RECORDS_FILE = re.compile(r"records-r(\d+)\.jsonl")
@@ -233,4 +234,110 @@ def chains(message: str, continuation: Iterable[str], cut: bool = False) -> tupl
                     message_lines.append(lines[i])
                     i += 1
         out.append(Chain(tuple(frames), exc_type, "\n".join(message_lines)))
+    return tuple(out)
+
+
+# R-d1: what each file entry says was searched, each bound with its clock (R1119 1, R1135; the build note's R-d).
+# The recording step writes covers [start, end] and, for a truncated file, per string the stretches read.  Their ends
+# come from four clocks: the log host's file-system time (mtime), the recording step's own now (recorder), a log
+# stamp (log), and the ask's window (db).  An mtime or recorder bound is compared with DB time as it is, on the
+# assumption that the hosts' clocks keep step with the DB's (HOST_CLOCKS, not measured); a log bound reaches DB time
+# only through the clock key or a pair offset (R-d2).  Nothing here compares with the window: R-d2 does.
+
+MTIME, RECORDER, LOG = "mtime", "recorder", "log"
+#: an end the record does not say: a log stamp or the recorder's now.  R-d2 reads it as a log bound (it reaches DB
+#: time only through the clock key or a pair), and it rests on the host clocks too.
+LOG_OR_RECORDER = "log-or-recorder"
+#: the assumed premise every mtime / recorder bound rests on (R1135; the map's premise_facts key)
+HOST_CLOCKS = "host-clocks-in-step"
+TIME_FORM = "%Y-%m-%d %H:%M:%S"
+#: covers_from -> the start bound's clock; "list" is a file not read, covers null covers nothing
+START_CLOCK = {"mtime": MTIME, "rotation": MTIME, "first_stamp": LOG, "unstamped": MTIME}
+#: covers_to -> the end bound's clock ("either": see END_BEFORE_COVERS_TO)
+END_CLOCK = {"rotation": MTIME, "end_stamp": LOG, "asked": RECORDER, "either": LOG_OR_RECORDER}
+#: a record written before covers_to existed (the recording step's 48db44a3, 2026-11-02): the end its covers_from
+#: implies, as window_covers wrote it then -- a whole .gz ends at its mtime; an unstamped file at the read's asked
+#: time; a rotation or first_stamp file at the stamp its read stopped before or at the asked time, which the record
+#: does not tell apart ("either").  Any other covers_from without covers_to is covers-unknown.
+END_BEFORE_COVERS_TO = {"mtime": "rotation", "unstamped": "asked", "rotation": "either", "first_stamp": "either"}
+
+
+@dataclass(frozen=True)
+class Bound:
+    """One end of a stretch: a time on its clock, or None where that end is open."""
+
+    at: datetime.datetime | None
+    clock: str
+
+    @property
+    def premises(self) -> tuple[str, ...]:
+        return (HOST_CLOCKS,) if self.at is not None and self.clock in (MTIME, RECORDER, LOG_OR_RECORDER) else ()
+
+
+@dataclass(frozen=True)
+class FileSearch:
+    """What one file entry of a record says was searched on one machine.  ``unsearched`` names why none of it
+    counts (a machine not listed, a listed machine with no file over the window, a file not answered or not read,
+    covers unknown); else ``covers`` is the file's stretch, and ``read`` (a truncated file only) the stretches read
+    per string of the ask.  ``no_such_log``: the machine holds no file of the name, so there is nothing on it to
+    search -- not a hole (the old door's reading of `no such log`)."""
+
+    machine: str
+    file: str
+    covers: tuple[Bound, Bound] | None
+    unsearched: str | None
+    truncated: bool
+    read: Mapping[str, tuple[tuple[Bound, Bound], ...]] | None
+    no_such_log: bool = False
+
+
+def _at(text: str | None) -> datetime.datetime | None:
+    return None if text is None else datetime.datetime.strptime(text[:19], TIME_FORM)
+
+
+def _read_stretches(rows: Iterable[Sequence[str | None]], covers: tuple[Bound, Bound]
+                    ) -> tuple[tuple[Bound, Bound], ...]:
+    """A truncated file's stretches: an end equal to a covers bound keeps that bound's clock; any other end is where
+    the API's read stopped, a log stamp."""
+    def bound(text: str | None, side: Bound) -> Bound:
+        at = _at(text)
+        return side if at == side.at else Bound(at, LOG)
+    return tuple((bound(lo, covers[0]), bound(hi, covers[1])) for lo, hi in rows)
+
+
+def searched(line: RecordLine) -> tuple[FileSearch, ...]:
+    """Each file entry of the record, its bounds with their clocks and why it is not searched where it is not."""
+    out: list[FileSearch] = []
+    for machine, m in sorted((line.record.get("machines") or {}).items()):
+        status = m.get("status")
+        files = m.get("files") or []
+        if status == "no such log":
+            out.append(FileSearch(machine, "", None, None, False, None, no_such_log=True))
+            continue
+        if status != "listed" or not files:
+            # a listed machine with no file: the window is outside every file it keeps (stage2 2: files [])
+            gone = f"machine-status {status}" if status != "listed" else "not-covered"
+            out.append(FileSearch(machine, "", None, gone, False, None))
+            continue
+        for f in files:
+            why: str | None = None
+            covers: tuple[Bound, Bound] | None = None
+            raw = f.get("covers")
+            start_clock = START_CLOCK.get(f.get("covers_from", ""))
+            end_clock = END_CLOCK.get(f.get("covers_to") or END_BEFORE_COVERS_TO.get(f.get("covers_from", ""), ""))
+            if f.get("status") != "answered":
+                why = f"file-status {f.get('status')}"
+            elif f.get("covers_from") == "list":
+                why = "not-read"
+            elif raw is None or start_clock is None or end_clock is None:
+                why = "covers-unknown"
+            else:
+                covers = (Bound(_at(raw[0]), start_clock), Bound(_at(raw[1]), end_clock))
+                if covers[0].at is None:
+                    why = "covers-start-unknown"
+            truncated = bool(f.get("truncated"))
+            read = None
+            if truncated and covers is not None and isinstance(f.get("read"), dict):
+                read = {s: _read_stretches(rows, covers) for s, rows in f["read"].items()}
+            out.append(FileSearch(machine, f.get("file", ""), covers, why, truncated, read))
     return tuple(out)

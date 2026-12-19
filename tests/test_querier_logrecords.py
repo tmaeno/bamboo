@@ -261,3 +261,90 @@ def test_a_header_ending_a_line_right_after_an_exception_starts_the_next_block()
     first, second = L.chains("m", lines)
     assert (first.exc_type, first.exc_message) == ("ValueError", "first")
     assert second.exc_type == "KeyError" and len(second.frames) == 2
+
+
+# R-d1: each file entry's bounds with their clocks, and why a file is not searched
+
+def _line(machines: dict[str, Any]) -> L.RecordLine:
+    return L.RecordLine(L.Token("q0", 1, "records-r1.jsonl", 1), _record(_ask(), 1, machines=machines))
+
+
+def _file(**more: Any) -> dict[str, Any]:
+    entry = {"file": "panda-x.log", "status": "answered", "truncated": False, "records": [], "fragments": 0}
+    entry.update(more)
+    return entry
+
+
+def test_a_rotated_files_bounds_are_mtimes_resting_on_the_host_clocks():
+    f = _file(file="panda-x.log-20261201.gz", covers=["2026-11-30 06:40:00", "2026-12-01 06:41:00"],
+              covers_from="mtime", covers_to="rotation", margin_s=600)
+    (got,) = L.searched(_line({"m1": {"status": "listed", "files": [f]}}))
+    assert got.unsearched is None and [b.clock for b in got.covers] == ["mtime", "mtime"]
+    assert got.covers[0].premises == ("host-clocks-in-step",)
+
+
+@pytest.mark.parametrize("covers_from, covers_to, clocks", [
+    ("first_stamp", "end_stamp", ["log", "log"]),
+    ("first_stamp", "asked", ["log", "recorder"]),
+    ("rotation", "end_stamp", ["mtime", "log"]),
+    ("unstamped", "asked", ["mtime", "recorder"]),
+])
+def test_a_current_files_bounds_take_their_clocks(covers_from, covers_to, clocks):
+    f = _file(covers=["2026-12-01 06:41:00", "2026-12-01 12:00:00"], covers_from=covers_from, covers_to=covers_to)
+    (got,) = L.searched(_line({"m1": {"status": "listed", "files": [f]}}))
+    assert [b.clock for b in got.covers] == clocks
+    assert [bool(b.premises) for b in got.covers] == [c in ("mtime", "recorder") for c in clocks]
+
+
+@pytest.mark.parametrize("entry, why", [
+    (_file(covers=["2026-12-01 06:41:00", "2026-12-01 12:00:00"], covers_from="list", covers_to="list"), "not-read"),
+    (_file(covers=None, covers_from="first_stamp"), "covers-unknown"),
+    (_file(covers=[None, "2026-12-01 06:41:00"], covers_from="mtime", covers_to="rotation"), "covers-start-unknown"),
+    (_file(status="failed", covers=["2026-12-01 06:41:00", "2026-12-01 12:00:00"], covers_from="mtime"),
+     "file-status failed"),
+])
+def test_a_file_not_searched_says_why(entry, why):
+    (got,) = L.searched(_line({"m1": {"status": "listed", "files": [entry]}}))
+    assert got.unsearched == why
+
+
+def test_no_such_log_is_nothing_to_search_not_a_hole():
+    (got,) = L.searched(_line({"m1": {"status": "no such log", "files": []}}))
+    assert got.no_such_log and got.unsearched is None
+
+
+@pytest.mark.parametrize(
+    "status, files, why", [("listed", [], "not-covered"), ("list cut", [], "machine-status list cut")]
+)
+def test_a_machine_with_no_file_read_is_not_searched(status, files, why):
+    (got,) = L.searched(_line({"m1": {"status": status, "files": files}}))
+    assert got.unsearched == why and not got.no_such_log
+
+
+def test_a_truncated_files_stretches_keep_a_covers_bounds_clock_else_log():
+    f = _file(covers=["2026-12-01 06:41:00", "2026-12-01 12:00:00"], covers_from="rotation", covers_to="asked",
+              truncated=True, read={"key=1": [["2026-12-01 06:41:00", "2026-12-01 09:00:00"]]})
+    (got,) = L.searched(_line({"m1": {"status": "listed", "files": [f]}}))
+    ((lo, hi),) = got.read["key=1"]
+    assert (lo.clock, hi.clock) == ("mtime", "log") and hi.at.hour == 9
+
+
+@pytest.mark.parametrize("covers_from, end_clock", [
+    ("mtime", "mtime"), ("unstamped", "recorder"), ("rotation", "log-or-recorder"), ("first_stamp", "log-or-recorder"),
+])
+def test_a_record_before_covers_to_takes_the_end_its_covers_from_implies(covers_from, end_clock):
+    f = _file(covers=["2026-12-01 06:41:00", "2026-12-01 12:00:00"], covers_from=covers_from)  # no covers_to
+    (got,) = L.searched(_line({"m1": {"status": "listed", "files": [f]}}))
+    assert got.covers[1].clock == end_clock
+
+
+def test_an_end_the_record_does_not_tell_rests_on_the_host_clocks_too():
+    f = _file(covers=["2026-12-01 06:41:00", "2026-12-01 12:00:00"], covers_from="first_stamp")  # no covers_to
+    (got,) = L.searched(_line({"m1": {"status": "listed", "files": [f]}}))
+    assert got.covers[1].premises == ("host-clocks-in-step",) and got.covers[0].premises == ()
+
+
+def test_a_record_before_covers_to_with_another_covers_from_is_covers_unknown():
+    f = _file(covers=["2026-12-01 06:41:00", "2026-12-01 12:00:00"], covers_from="list-old")  # no covers_to
+    (got,) = L.searched(_line({"m1": {"status": "listed", "files": [f]}}))
+    assert got.unsearched == "covers-unknown"
