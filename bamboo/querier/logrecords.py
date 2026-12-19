@@ -289,10 +289,22 @@ class FileSearch:
     truncated: bool
     read: Mapping[str, tuple[tuple[Bound, Bound], ...]] | None
     no_such_log: bool = False
+    #: R-d2's inputs: a rotated file's margin (the recording step's margin_s, already inside its covers end; absence
+    #: ends at the mtime, R1142), a truncated file's `searched` stretches, the last returned record's stamp (the record
+    #: at the largest offset; log clock; the server's record-start rule, the first 19 characters), and the asked
+    #: strings some returned record holds
+    margin_s: int = 0
+    cut_searched: tuple[tuple[Bound, Bound], ...] | None = None
+    last_head: Bound | None = None
+    holds: frozenset[str] = frozenset()
 
 
 def _at(text: str | None) -> datetime.datetime | None:
     return None if text is None else datetime.datetime.strptime(text[:19], TIME_FORM)
+
+
+#: the server's record-start rule (processor.py _RECORD_START): a record's head begins with its stamp
+RECORD_START = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
 
 def _read_stretches(rows: Iterable[Sequence[str | None]], covers: tuple[Bound, Bound]
@@ -306,7 +318,16 @@ def _read_stretches(rows: Iterable[Sequence[str | None]], covers: tuple[Bound, B
 
 
 def searched(line: RecordLine) -> tuple[FileSearch, ...]:
-    """Each file entry of the record, its bounds with their clocks and why it is not searched where it is not."""
+    """Each file entry of the record, its bounds with their clocks and why it is not searched where it is not.  A
+    time of another shape stops the read with the record's place (R1136 2)."""
+    try:
+        return _searched(line)
+    except ValueError as e:
+        raise RecordsError(f"{_where(line.token)}: a time of another shape ({e})") from None
+
+
+def _searched(line: RecordLine) -> tuple[FileSearch, ...]:
+    strings = [str(s) for s in line.ask.get("strings") or []]
     out: list[FileSearch] = []
     for machine, m in sorted((line.record.get("machines") or {}).items()):
         status = m.get("status")
@@ -337,7 +358,159 @@ def searched(line: RecordLine) -> tuple[FileSearch, ...]:
                     why = "covers-start-unknown"
             truncated = bool(f.get("truncated"))
             read = None
+            cut_searched = None
             if truncated and covers is not None and isinstance(f.get("read"), dict):
                 read = {s: _read_stretches(rows, covers) for s, rows in f["read"].items()}
-            out.append(FileSearch(machine, f.get("file", ""), covers, why, truncated, read))
+            if truncated and covers is not None and isinstance(f.get("searched"), list):
+                cut_searched = _read_stretches(f["searched"], covers)
+            records = f.get("records") or []
+            # the last returned record is the one at the largest offset, where the read stopped -- not the largest
+            # stamp: lines of several processes may sit slightly out of stamp order (R1142 3; that residual
+            # interleaving is a named limit)
+            heads = [r for r in records if r.get("lines") and RECORD_START.match(r["lines"][0])]
+            last = _at(max(heads, key=lambda r: int(r.get("offset") or 0))["lines"][0]) if heads else None
+            holds = frozenset(s for s in strings for r in records if any(s in x for x in r.get("lines") or []))
+            out.append(FileSearch(machine, f.get("file", ""), covers, why, truncated, read,
+                                  margin_s=int(f.get("margin_s") or 0), cut_searched=cut_searched,
+                                  last_head=Bound(last, LOG) if last else None, holds=holds))
+    return tuple(out)
+
+
+# R-d2: what one ask's record says was searched, per machine and asked string, in DB time (the build note's R-d).
+# A bound reaches DB time by its clock: mtime and recorder as they are, naming host-clocks-in-step; log and
+# log-or-recorder only through the machine's log clock key (`log_clock`, machine -> the premise key under which its
+# stamps read as DB time; R-e's pair offsets come later), else the stretch it bounds is unsearched, `clock-unknown`.
+# "Absent" is read only inside a stretch up to a second before its right end.  A file holding a record of the string
+# whose time cannot be placed (no log clock) is unsearched for that string as a whole: a hit somewhere in it may be
+# in the window (R1119 1).  No record is read here beyond its stamp; the hits themselves are R-b's.
+
+SECOND = datetime.timedelta(seconds=1)
+Stretch = tuple[datetime.datetime, datetime.datetime]
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """One machine and one asked string of an ask's record: the stretches searched, in DB time, where a missing
+    record reads as absent; the parts of the window not searched, each with its reason; the premises it rests on.
+    ``nothing_to_search``: the machine holds no file of the name (`no such log`)."""
+
+    machine: str
+    string: str
+    searched: tuple[Stretch, ...]
+    unsearched: tuple[tuple[datetime.datetime, datetime.datetime, str], ...]
+    premises: tuple[str, ...]
+    nothing_to_search: bool = False
+
+
+def _in_db(bound: Bound, machine: str, log_clock: Mapping[str, str]
+           ) -> tuple[datetime.datetime | None, tuple[str, ...]]:
+    """A bound's time in DB time and the premises it takes there; None where its clock does not reach DB time."""
+    if bound.at is None:
+        return None, ()
+    if bound.clock in (MTIME, RECORDER):
+        return bound.at, (HOST_CLOCKS,)
+    key = log_clock.get(machine)
+    if key is None:
+        return None, ()
+    return bound.at, (key, *((HOST_CLOCKS,) if bound.clock == LOG_OR_RECORDER else ()))
+
+
+def _minus(window: Stretch, parts: Iterable[Stretch]) -> list[Stretch]:
+    """The window less the parts (closed stretches; a gap is what lies strictly between them)."""
+    gaps = [window]
+    for lo, hi in sorted(parts):
+        nxt: list[Stretch] = []
+        for a, b in gaps:
+            if hi < a or lo > b:
+                nxt.append((a, b))
+                continue
+            if a < lo:
+                nxt.append((a, lo - SECOND))
+            if hi < b:
+                nxt.append((hi + SECOND, b))
+        gaps = [(a, b) for a, b in nxt if a <= b]
+    return gaps
+
+
+def _file_stretches(fs: FileSearch, string: str, log_clock: Mapping[str, str]
+                    ) -> tuple[list[Stretch], list[tuple[Stretch | None, str]], set[str]]:
+    """One file's searched stretches for *string* in DB time, the stretches lost and why (None: the whole file),
+    and the premises.  A truncated file is read by `read`, else `searched`, else up to its last returned record --
+    never to its covers end (R1136 1)."""
+    assert fs.covers is not None
+    lo, hi = fs.covers
+    if fs.margin_s and hi.at is not None:
+        # the recording step wrote the margin into covers already (covers end = this file's mtime + margin_s, the
+        # next file's start being that mtime); a record stamped inside the margin was written after the rotation, so
+        # it is in the next file: absence here ends at the mtime, and the overlap is the next file's own (R1142 1/2)
+        hi = Bound(hi.at - datetime.timedelta(seconds=fs.margin_s), hi.clock)
+    # every row's right end, whichever source it came from (read, searched, the last head), stops at that mtime: a
+    # row built from the raw covers would keep mtime + margin (R1144)
+    cap = hi.at if fs.margin_s and hi.at is not None else None
+    if not fs.truncated:
+        rows: tuple[tuple[Bound, Bound], ...] = ((lo, hi),)
+    elif fs.read is not None and string in fs.read:
+        rows = fs.read[string]
+    elif fs.cut_searched is not None:
+        rows = fs.cut_searched
+    elif fs.last_head is not None:
+        rows = ((lo, fs.last_head),)
+    else:
+        return [], [(None, "cut-nothing-returned")], set()
+    if string in fs.holds and fs.machine not in log_clock:
+        return [], [(None, "clock-unknown")], set()  # a hit here cannot be placed in DB time
+    out: list[Stretch] = []
+    lost: list[tuple[Stretch | None, str]] = []
+    premises: set[str] = set()
+    for a, b in rows:
+        da, pa = _in_db(a, fs.machine, log_clock)
+        db, pb = _in_db(b, fs.machine, log_clock)
+        if da is None or db is None:
+            lost.append((None, "clock-unknown"))
+            continue
+        premises.update(pa + pb)
+        if cap is not None and db > cap:
+            db = cap
+            premises.add(HOST_CLOCKS)
+        if da <= db - SECOND:
+            out.append((da, db - SECOND))
+    return out, lost, premises
+
+
+def coverage(line: RecordLine, log_clock: Mapping[str, str] | None = None) -> tuple[Coverage, ...]:
+    """Per machine and asked string, what the record says was searched over the ask's window (DB time)."""
+    log_clock = log_clock or {}
+    window = line.ask.get("window") or [None, None]
+    try:
+        w_lo, w_hi = _at(window[0]), _at(window[1])
+    except ValueError as e:
+        raise RecordsError(f"{_where(line.token)}: a window time of another shape ({e})") from None
+    if w_lo is None or w_hi is None:
+        raise RecordsError(f"{_where(line.token)}: an ask without a closed window")
+    strings = [str(s) for s in line.ask.get("strings") or []]
+    by_machine: dict[str, list[FileSearch]] = {}
+    for fs in searched(line):
+        by_machine.setdefault(fs.machine, []).append(fs)
+    out: list[Coverage] = []
+    for machine, files in sorted(by_machine.items()):
+        for string in strings:
+            if any(f.no_such_log for f in files):
+                out.append(Coverage(machine, string, (), (), (), nothing_to_search=True))
+                continue
+            parts: list[Stretch] = []
+            reasons: list[str] = []
+            premises: set[str] = set()
+            for fs in files:
+                if fs.unsearched is not None or fs.covers is None:
+                    reasons.append(fs.unsearched or "covers-unknown")
+                    continue
+                got, lost, used = _file_stretches(fs, string, log_clock)
+                parts += got
+                reasons += [why for _, why in lost]
+                premises |= used
+            gaps = _minus((w_lo, w_hi), parts)
+            why = "; ".join(sorted(set(reasons))) or "not-covered"
+            searched_in = tuple(sorted((max(a, w_lo), min(b, w_hi)) for a, b in parts if a <= w_hi and b >= w_lo))
+            out.append(Coverage(machine, string, searched_in, tuple((a, b, why) for a, b in gaps),
+                                tuple(sorted(premises))))
     return tuple(out)
