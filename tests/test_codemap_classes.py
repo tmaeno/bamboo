@@ -446,3 +446,12 @@ def test_readers_import_it_from_the_views() -> None:
     for name in ("HOLDS", "BROKEN", "ASSUMED", "VERDICTS"):
         assert getattr(panda_view, "CENSUS_" + name) is getattr(core_view, "CENSUS_" + name) is getattr(census, name)
     assert not hasattr(panda_view, "OTHER") and not hasattr(panda_view, "HOLDS")  # prefixed only (R1223 3)
+    for name in ("BINDS", "HOOK", "NONE_AS_NULL", "UNREAD", "NOT_ON_LIST", "NO_CORPUS_CLASS", "AMBIGUOUS_CLASS",
+                 "SEVERAL_FORMS", "ANNOTATION_ANY", "TYPE_IGNORE", "CUSTOM_NEW", "OPEN_CALL", "REASONS"):  # R1235 2
+        assert getattr(panda_view, "CLASS_" + name) is getattr(core_view, "CLASS_" + name) is getattr(K, name)
+    assert set(K.REASONS) == {getattr(panda_view, "CLASS_" + one.upper().replace("-", "_")) for one in K.REASONS}
+    from bamboo.codemap.core.flowview import ViewError
+    from bamboo.codemap.panda.logfiles import LogFilesReader
+
+    assert panda_view.ViewError is core_view.ViewError is ViewError
+    assert panda_view.LogFilesReader is LogFilesReader  # one reader for many prints (DRIVER's cost)

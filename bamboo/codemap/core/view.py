@@ -30,6 +30,7 @@ from typing import (
 
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core import census as _census
+from bamboo.codemap.core import classes as _classes
 from bamboo.codemap.core import frames as _frames
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import reach
@@ -107,6 +108,14 @@ FRAME_NO_SOURCE, FRAME_OTHER, FRAME_OTHER_VERSION = _frames.NO_SOURCE, _frames.O
 FRAME_UNREAD_IN_PACKAGE = _frames.UNREAD_IN_PACKAGE
 CENSUS_HOLDS, CENSUS_BROKEN, CENSUS_ASSUMED, CENSUS_VERDICTS = (_census.HOLDS, _census.BROKEN, _census.ASSUMED,
                                                                _census.VERDICTS)  # fmt: skip
+#: class_of's read-change kinds and forms and its NotAClass reasons (the querier's TieHolds, R1235 2), prefixed alike.
+CLASS_BINDS, CLASS_HOOK, CLASS_NONE_AS_NULL, CLASS_UNREAD = (_classes.BINDS, _classes.HOOK, _classes.NONE_AS_NULL,
+                                                             _classes.UNREAD)  # fmt: skip
+CLASS_NOT_ON_LIST, CLASS_NO_CORPUS_CLASS, CLASS_AMBIGUOUS_CLASS = (_classes.NOT_ON_LIST, _classes.NO_CORPUS_CLASS,
+                                                                   _classes.AMBIGUOUS_CLASS)  # fmt: skip
+CLASS_SEVERAL_FORMS, CLASS_ANNOTATION_ANY, CLASS_TYPE_IGNORE = (_classes.SEVERAL_FORMS, _classes.ANNOTATION_ANY,
+                                                                _classes.TYPE_IGNORE)  # fmt: skip
+CLASS_CUSTOM_NEW, CLASS_OPEN_CALL, CLASS_REASONS = _classes.CUSTOM_NEW, _classes.OPEN_CALL, _classes.REASONS
 
 
 class SourceMismatch(ValueError):

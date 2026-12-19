@@ -27,6 +27,21 @@ from bamboo.codemap.core.view import CENSUS_BROKEN as CENSUS_BROKEN
 from bamboo.codemap.core.view import CENSUS_HOLDS as CENSUS_HOLDS
 from bamboo.codemap.core.view import CENSUS_VERDICTS as CENSUS_VERDICTS
 from bamboo.codemap.core.view import (
+    CLASS_AMBIGUOUS_CLASS as CLASS_AMBIGUOUS_CLASS,  # class_of's values (R1235 2)
+)
+from bamboo.codemap.core.view import CLASS_ANNOTATION_ANY as CLASS_ANNOTATION_ANY
+from bamboo.codemap.core.view import CLASS_BINDS as CLASS_BINDS
+from bamboo.codemap.core.view import CLASS_CUSTOM_NEW as CLASS_CUSTOM_NEW
+from bamboo.codemap.core.view import CLASS_HOOK as CLASS_HOOK
+from bamboo.codemap.core.view import CLASS_NO_CORPUS_CLASS as CLASS_NO_CORPUS_CLASS
+from bamboo.codemap.core.view import CLASS_NONE_AS_NULL as CLASS_NONE_AS_NULL
+from bamboo.codemap.core.view import CLASS_NOT_ON_LIST as CLASS_NOT_ON_LIST
+from bamboo.codemap.core.view import CLASS_OPEN_CALL as CLASS_OPEN_CALL
+from bamboo.codemap.core.view import CLASS_REASONS as CLASS_REASONS
+from bamboo.codemap.core.view import CLASS_SEVERAL_FORMS as CLASS_SEVERAL_FORMS
+from bamboo.codemap.core.view import CLASS_TYPE_IGNORE as CLASS_TYPE_IGNORE
+from bamboo.codemap.core.view import CLASS_UNREAD as CLASS_UNREAD
+from bamboo.codemap.core.view import (
     FRAME_AMBIGUOUS as FRAME_AMBIGUOUS,  # v0.45.17: frame reasons, census verdicts, class_of
 )
 from bamboo.codemap.core.view import FRAME_DETAILS as FRAME_DETAILS
@@ -49,6 +64,7 @@ from bamboo.codemap.core.view import LineForm as LineForm
 from bamboo.codemap.core.view import NotAClass as NotAClass
 from bamboo.codemap.core.view import PrintSite as PrintSite
 from bamboo.codemap.core.view import ReadChange as ReadChange
+from bamboo.codemap.core.view import ViewError as ViewError
 from bamboo.codemap.core.view import carried_from_json as carried_from_json
 from bamboo.codemap.core.view import cuts as cuts
 from bamboo.codemap.core.view import filled as filled
@@ -62,6 +78,9 @@ from bamboo.codemap.panda import (
 from bamboo.codemap.panda import dispatch as _dispatch
 from bamboo.codemap.panda import sql as _sql
 from bamboo.codemap.panda.logfiles import LineFormAnswer as LineFormAnswer
+from bamboo.codemap.panda.logfiles import (
+    LogFilesReader as LogFilesReader,  # log_files_of with the records read once (DRIVER's, the querier's ask)
+)
 from bamboo.codemap.panda.logfiles import line_form_of as line_form_of
 from bamboo.codemap.panda.logfiles import log_files_of as log_files_of
 from bamboo.codemap.panda.logfiles import unread_writers_of as unread_writers_of
