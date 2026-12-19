@@ -58,6 +58,11 @@ from bamboo.codemap.core.flowview import StmtRef as StmtRef
 from bamboo.codemap.core.flowview import ValueStop as ValueStop
 from bamboo.codemap.core.flowview import ViewError as ViewError
 from bamboo.codemap.core.flowview import read_pin as read_pin
+from bamboo.codemap.core.frames import (
+    FrameIndex as FrameIndex,  # a traceback frame placed (v0.45.16, the querier's P-c)
+)
+from bamboo.codemap.core.frames import FrameNotPlaced as FrameNotPlaced
+from bamboo.codemap.core.frames import FramePlaced as FramePlaced
 from bamboo.codemap.core.keys import (
     ClassBody,
     DefKey,

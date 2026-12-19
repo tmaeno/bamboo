@@ -26,6 +26,9 @@ from bamboo.codemap.core.corpus import (
 # a log file's line form (v0.45.13) and moving_off with its shared parts (M2 step 6), for readers
 from bamboo.codemap.core.view import Cut as Cut
 from bamboo.codemap.core.view import FlowView as FlowView  # returns_of is its method
+from bamboo.codemap.core.view import FrameIndex as FrameIndex  # v0.45.16
+from bamboo.codemap.core.view import FrameNotPlaced as FrameNotPlaced
+from bamboo.codemap.core.view import FramePlaced as FramePlaced
 from bamboo.codemap.core.view import HoleKey as HoleKey
 from bamboo.codemap.core.view import LineForm as LineForm
 from bamboo.codemap.core.view import PrintSite as PrintSite
