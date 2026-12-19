@@ -288,3 +288,101 @@ def test_a_list_complete_through_a_premise_names_it_on_every_placement():
     (pl,) = P.placings(_record(), [_param_cand("<PandaID=7> done")], _match, _fill_prefix, None,
                        handed_of=lambda p, i: handed, logger_of=MADE.get)
     assert pl.how == "parameter: caller (list complete through callers-seen)" and (pl.caller, pl.handed) == ("c1", "w2")
+
+
+# P-d1: runs.  Placed records are made directly; a template's prefix holds core.expr's real Literal / Hole (runs
+# tells them apart by isinstance, R1195), and the HoleKey fake mirrors core/texts.py's (only what runs reads).
+
+from bamboo.codemap.core import expr as E  # noqa: E402
+
+
+def Lit(text: str) -> E.Literal:
+    return E.Literal(text)
+
+
+def Hole(value: Any) -> E.Hole:
+    return E.Hole(None if value is None else E.Name(value))
+
+
+@dataclass(frozen=True)
+class Tpl:
+    prefix: tuple[Any, ...] = ()
+
+
+@dataclass(frozen=True)
+class HK:
+    template: Any
+    in_prefix: bool
+    index: int
+
+
+MARKED_T = Tpl((Lit("<jediTaskID="), Hole("tid"), Lit("> ")))
+
+
+def _placed(logger: Union[str, int, None] = "lg", tid: str = "1", sole: bool = True, template: Any = MARKED_T,
+            handed: Any = None, site: str = "s1") -> P.Placed:
+    key = PrintKey(site, logger)
+    hole = HK(key, True, 0)
+    return P.Placed(PrintSite(key, "INFO", None), None, {hole: tid}, 0, "as built", None, handed, template,
+                    frozenset({hole}) if sole else frozenset())
+
+
+def _at(minute: int, machine: str = "m1", log: str = "panda-x.log", offset: int = 0) -> L.Record:
+    return L.Record(L.Token("q0", 1, "records-r1.jsonl", 1), machine, log, log, offset, "head", (), False, "formed",
+                    datetime.datetime(2026, 12, 1, 10, minute), (), (), None)
+
+
+def test_lines_sharing_a_loggers_mark_on_one_machine_and_file_are_one_run_resting_on_f39():
+    got = P.runs([(_at(5), [_placed(tid="1")]), (_at(1), [_placed(tid="1")]), (_at(3), [_placed(tid="2")])])
+    assert [(r.mark, [rec.time.minute for rec, _ in r.lines]) for r in got] == [
+        (((0, "1"),), [1, 5]), (((0, "2"),), [3])]
+    one = got[0]
+    assert one.rules == (P.F39,) and one.passes == P.ONE_OR_MORE and one.alone is None and one.logger == "lg"
+    assert one.span == (datetime.datetime(2026, 12, 1, 10, 1), datetime.datetime(2026, 12, 1, 10, 5))
+
+
+def test_a_mark_groups_by_its_logger_machine_and_file_never_by_its_spelling():
+    got = P.runs([(_at(1), [_placed(logger="lg")]), (_at(2), [_placed(logger="other")]),
+                  (_at(3, machine="m2"), [_placed()]), (_at(4, log="panda-y.log"), [_placed()])])
+    assert len(got) == 4 and all(len(r.lines) == 1 and r.alone is None for r in got)
+
+
+def test_a_line_with_no_sole_mark_is_a_run_of_its_own_saying_why():
+    got = P.runs([(_at(1), [_placed(sole=False)]), (_at(2), [_placed(tid="")]),
+                  (_at(3), [_placed(template=Tpl((Hole(None),)))]), (_at(4), [_placed(logger=None)]),
+                  (_at(5), [_placed(template=Tpl((Lit("x "),)))])])
+    assert [r.alone for r in got] == [P.NOT_SOLE, P.EMPTY_MARK, P.NO_MARK, P.NO_LOGGER, P.NO_MARK]
+    assert all(r.rules == () and r.passes is None for r in got)
+
+
+def test_a_mark_with_any_capture_empty_or_none_is_no_mark():
+    two = Tpl((Lit("<jediTaskID="), Hole("tid"), Lit(" PandaID="), Hole("pid"), Lit("> ")))
+
+    def placed(tid: str, pid: str) -> P.Placed:
+        key = PrintKey("s1", "lg")
+        holes = {HK(key, True, 0): tid, HK(key, True, 1): pid}
+        return P.Placed(PrintSite(key, "INFO", None), None, holes, 0, "as built", None, None, two,
+                        frozenset(holes))
+
+    # an f-string hole whose value is None prints "None"; one empty hole beside a valued one would merge two jobs of
+    # task 7 (R1194)
+    got = P.runs([(_at(1), [placed("7", "")]), (_at(2), [placed("7", "")]), (_at(3), [_placed(tid="None")]),
+                  (_at(4), [placed("7", "11")]), (_at(5), [placed("7", "11")])])
+    assert [(r.alone, len(r.lines)) for r in got] == [(P.EMPTY_MARK, 1), (P.EMPTY_MARK, 1), (P.EMPTY_MARK, 1),
+                                                     (None, 2)]
+
+
+def test_a_line_placed_more_than_one_way_groups_only_where_every_placement_gives_one_mark():
+    same = [_placed(site="s1"), _placed(site="s2")]
+    differ = [_placed(site="s1", tid="1"), _placed(site="s2", tid="2")]
+    partly = [_placed(), _placed(logger=1, handed=None)]  # a parameter fill with no Logger: no mark
+    got = P.runs([(_at(1), same), (_at(2), differ), (_at(3), partly), (_at(4), [_placed()])])
+    grouped = [r for r in got if r.alone is None]
+    assert [[rec.time.minute for rec, _ in r.lines] for r in grouped] == [[1, 4]]
+    assert sorted(r.alone or "" for r in got if r.alone) == [P.DISAGREE, P.DISAGREE]
+
+
+def test_a_parameter_print_filled_with_a_handed_logger_groups_with_that_loggers_prints():
+    got = P.runs([(_at(1), [_placed(logger="w1")]), (_at(2), [_placed(logger=0, handed="w1", site="s9")])])
+    (run,) = got
+    assert run.logger == "w1" and len(run.lines) == 2

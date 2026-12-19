@@ -18,8 +18,9 @@ either side is unknown, and the candidate names that widening (B.6 (i-a)):
   nothing; otherwise only the cuts of that level are kept.
 
 The map's views are handed in (files_of, names_of), typed by Protocols that mirror the map's definitions at
-25bf4467 (listed with the blobs, R1162); DRIVER wires them through panda.view once step 6 publishes them.  Nothing
-here imports a map module.
+25bf4467 (listed with the blobs, R1162); DRIVER wires them through panda.view once step 6 publishes them.  The
+only map module imported is core.expr (public since spec v0.42), for a Template's parts (R1195).  Later
+increments, each under its own comment: P-b (placings: the match, per caller for a parameter print) and P-d1 (runs).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
+from bamboo.codemap.core import expr as core_expr
 from bamboo.querier.logrecords import TRACEBACK, Record
 
 #: how-found values whose file list a filter may rest on (panda.logfiles FOLLOWED, STREAM)
@@ -179,6 +181,14 @@ class FillFn(Protocol):
     def __call__(self, template: Any, logger: Any, carried: Sequence[Sequence[Any]] | None) -> Sequence[Any]: ...
 
 
+class SoleFn(Protocol):
+    """core/texts.py:437 sole_holes(template: E.Template, line: str, owner: object) -> frozenset[HoleKey]: the holes
+    whose capture in the line is the only one the template allows -- the only ones a reader may tie a line to a row
+    or group lines on (spec 7.4 v0.44.5); empty where the line does not match."""
+
+    def __call__(self, template: Any, line: str, owner: Any) -> frozenset[Any]: ...
+
+
 class HandedCallerLike(Protocol):
     """core/prints.py:651 HandedCaller(caller_site: SiteKey, loggers: Optional[tuple[SiteKey, ...]], reasons, premises):
     one call into the print's function and the Logger keys it hands the parameter ("any of these"), or None with
@@ -222,16 +232,21 @@ class Placed:
     how: str
     caller: Any = None
     handed: Any = None
+    #: the Template the text matched (the print's own or a filled one) and the holes the map's sole_holes signs for
+    #: that text (P-d: runs and ties read only these; empty where no sole function was handed in)
+    template: Any = None
+    sole: frozenset[Any] = frozenset()
 
 
 def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: FillFn,
              carried: Sequence[Sequence[Any]] | None, *,
              handed_of: Callable[[PrintSiteLike, int], HandedLoggersLike | None] | None = None,
-             logger_of: Callable[[Any], Any] | None = None) -> tuple[Placed, ...]:
+             logger_of: Callable[[Any], Any] | None = None, sole: SoleFn | None = None) -> tuple[Placed, ...]:
     """Every print a record's text matches, every cut and every template choice kept (none preferred).  A print
     whose logger is the parameter i is filled per caller (P-b2): ``handed_of(print, i)`` is the map's
     handed_loggers_of for the print's def and i, ``logger_of(key)`` the dump's Logger record for a handed SiteKey
-    (a LoggerTexts: prefix, suffixes()), which filled takes as it is."""
+    (a LoggerTexts: prefix, suffixes()), which filled takes as it is.  ``sole`` is the map's sole_holes, read on the
+    text that matched (P-d)."""
     out: list[Placed] = []
     for c in cands:
         logger = c.print.key.logger
@@ -245,11 +260,14 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
         for cut, first in firsts:
             whole, before = _texts(first, rec.continuation)
             for i, (template, how, caller, handed) in enumerate(fills):
+                text = whole
                 captures = match(template, whole, c.print.key)
                 if captures is None and before is not None:
+                    text = before
                     captures = match(template, before, c.print.key)
                 if captures is not None:
-                    out.append(Placed(c.print, cut, captures, i, how, caller, handed))
+                    signed = sole(template, text, c.print.key) if sole is not None else frozenset()
+                    out.append(Placed(c.print, cut, captures, i, how, caller, handed, template, frozenset(signed)))
     return tuple(out)
 
 
@@ -293,3 +311,130 @@ def _texts(first: str, continuation: Sequence[str]) -> tuple[str, str | None]:
             head = line[: line.rstrip().rfind(TRACEBACK)].rstrip() if not line.startswith(TRACEBACK) else ""
             return whole, "\n".join([first, *continuation[:i], *([head] if head else [])])
     return whole, None
+
+
+# P-d1: runs (B.6 (ii), build note problem 3).  A run is the placed lines that share a Logger's mark captures, on one
+# machine and in one file: a record carries no process (the line form has no pid, the records file none), so the
+# grouping rests on F39 -- a mover's passes on one machine do not interleave -- named on every run it makes.  F39
+# says "no interleaving", not "one pass": a run may hold sequential passes (a retry, a later cycle), so a run reads
+# "one or more passes" until a step names a pass boundary; and lines may repeat (two handlers), so a count of lines
+# is no count of passes.  The mark is the Logger's, never its spelling: the captures of the prefix holes that carry a
+# value (a valueless prefix hole is a hole whose value is not read -- the map's D2 "prefix not known" is one case,
+# a wrapped logger's unread part or create_tagged_logger's unread method name others -- and marks nothing, hole by
+# hole), compared by the Logger's key and the hole's place among the prefix's holes, only where the map's sole_holes
+# signs every one of them.  A mark with any capture empty or "None" (an f-string hole whose value is None) is no
+# mark: entities that print the same placeholder would merge (R1194).  A line that matches more
+# than one way groups only where every placement gives one and the same mark.  No grouping by nearness in time; one
+# run across files is parked (no hand step needs it).  A line with no mark is a run of its own here; P-d2's key tie
+# may join it to the row's run.
+
+#: the rule a grouped run rests on (B.6 (iii)): a mover's passes on one machine run one at a time
+F39 = "F39"
+#: what a grouped run says of its passes until a step names a pass boundary
+ONE_OR_MORE = "one or more passes"
+#: why a line is a run of its own
+NO_LOGGER = "no mark: the logger is not known"
+NO_MARK = "no mark: the Logger's prefix marks nothing"
+NOT_SOLE = "mark not the line's only split"
+EMPTY_MARK = "a mark capture empty or None"
+#: captures that say the mark's value was not there: grouping on them would merge entities (R1194)
+PLACEHOLDERS = frozenset({"", "None"})
+DISAGREE = "placements disagree on the mark"
+
+
+class HoleKeyLike(Protocol):
+    """core/texts.py:223 HoleKey(template, in_prefix: bool, index: int, in_suffix: bool)."""
+
+    @property
+    def in_prefix(self) -> bool: ...
+    @property
+    def index(self) -> int: ...
+
+
+@dataclass(frozen=True)
+class Run:
+    """Placed lines grouped by one Logger's mark on one machine and file, or one line alone (``alone`` says why).
+    ``lines`` hold each record with its placements, in time order (a record with no time last, by offset); ``span``
+    is the first and last time among them (None where none has one)."""
+
+    machine: str
+    file: str
+    logger: Any
+    mark: tuple[tuple[int, str], ...]
+    lines: tuple[tuple[Record, tuple[Placed, ...]], ...]
+    span: tuple[Any, Any] | None
+    alone: str | None
+    rules: tuple[str, ...]
+    passes: str | None
+
+
+def _mark_holes(template: Any) -> list[int]:
+    """The places, among the prefix's holes (every top-level hole, valued or not, from 0, as core/texts.py's
+    hole_keys numbers HoleKey.index), of the holes that carry a value (core/expr.py:190 Hole.value): the Logger's
+    mark."""
+    out: list[int] = []
+    index = 0
+    for part in getattr(template, "prefix", ()) or ():
+        if not isinstance(part, core_expr.Hole):
+            continue  # a Literal
+        if part.value is not None:
+            out.append(index)
+        index += 1
+    return out
+
+
+def _mark_of(pl: Placed) -> tuple[Any, tuple[tuple[int, str], ...]] | str:
+    """The placement's (Logger key, mark captures), or why it has none to group by."""
+    logger = pl.handed if isinstance(pl.print.key.logger, int) else pl.print.key.logger
+    if logger is None or logger == UNKNOWN_LOGGER:
+        return NO_LOGGER
+    places = _mark_holes(pl.template)
+    if not places:
+        return NO_MARK
+    prefix: dict[int, tuple[Any, str]] = {}
+    for key, value in pl.captures.items():
+        hole: HoleKeyLike = key
+        if hole.in_prefix:
+            prefix[hole.index] = (key, value)
+    caps: list[tuple[int, str]] = []
+    for i in places:
+        if i not in prefix or prefix[i][0] not in pl.sole:
+            return NOT_SOLE
+        caps.append((i, prefix[i][1]))
+    if any(value in PLACEHOLDERS for _, value in caps):
+        return EMPTY_MARK
+    return logger, tuple(caps)
+
+
+def _order(item: tuple[Record, tuple[Placed, ...]]) -> tuple[bool, Any, int]:
+    rec = item[0]
+    return rec.time is None, rec.time if rec.time is not None else 0, rec.offset
+
+
+def runs(placed: Iterable[tuple[Record, Sequence[Placed]]]) -> tuple[Run, ...]:
+    """The runs of the placed records (each record with every placement placings gave it)."""
+    groups: dict[tuple[str, str, Any, tuple[tuple[int, str], ...]], list[tuple[Record, tuple[Placed, ...]]]] = {}
+    alone: list[tuple[str, Record, tuple[Placed, ...]]] = []
+    for rec, pls in placed:
+        kept = tuple(pls)
+        got = [_mark_of(pl) for pl in kept]
+        marks = {m for m in got if not isinstance(m, str)}
+        whys = sorted({m for m in got if isinstance(m, str)})
+        if len(marks) == 1 and not whys:
+            ((logger, mark),) = marks
+            groups.setdefault((rec.machine, rec.file, logger, mark), []).append((rec, kept))
+        else:
+            alone.append((DISAGREE if marks else "; ".join(whys) or NO_MARK, rec, kept))
+
+    def span(lines: Sequence[tuple[Record, tuple[Placed, ...]]]) -> tuple[Any, Any] | None:
+        times = [rec.time for rec, _ in lines if rec.time is not None]
+        return (min(times), max(times)) if times else None
+
+    out: list[Run] = []
+    for (machine, file, logger, mark), lines in groups.items():
+        ordered = tuple(sorted(lines, key=_order))
+        out.append(Run(machine, file, logger, mark, ordered, span(ordered), None, (F39,), ONE_OR_MORE))
+    for why, rec, kept in alone:
+        line = ((rec, kept),)
+        out.append(Run(rec.machine, rec.file, None, (), line, span(line), why, (), None))
+    return tuple(sorted(out, key=lambda r: (r.machine, r.file, _order(r.lines[0]))))
