@@ -324,8 +324,9 @@ def _texts(first: str, continuation: Sequence[str]) -> tuple[str, str | None]:
 # value (a valueless prefix hole is a hole whose value is not read -- the map's D2 "prefix not known" is one case,
 # a wrapped logger's unread part or create_tagged_logger's unread method name others -- and marks nothing, hole by
 # hole), compared by the Logger's key and the hole's place among the prefix's holes, only where the map's sole_holes
-# signs every one of them.  A mark with any capture empty or "None" (an f-string hole whose value is None) is no
-# mark: entities that print the same placeholder would merge (R1194).  A line that matches more
+# signs every one of them.  A mark with any capture empty, "None" (an f-string hole whose value is None) or "NULL"
+# (a JobSpec / FileSpec / DatasetSpec attribute holding None, which their __getattribute__ prints as "NULL") is no
+# mark: entities that print the same placeholder would merge (R1194, R1217).  A line that matches more
 # than one way groups only where every placement gives one and the same mark.  No grouping by nearness in time; one
 # run across files is parked (no hand step needs it).  A line with no mark is a run of its own here; P-d2's key tie
 # may join it to the row's run.
@@ -338,9 +339,10 @@ ONE_OR_MORE = "one or more passes"
 NO_LOGGER = "no mark: the logger is not known"
 NO_MARK = "no mark: the Logger's prefix marks nothing"
 NOT_SOLE = "mark not the line's only split"
-EMPTY_MARK = "a mark capture empty or None"
-#: captures that say the mark's value was not there: grouping on them would merge entities (R1194)
-PLACEHOLDERS = frozenset({"", "None"})
+EMPTY_MARK = "a mark capture empty, None or NULL"
+#: captures that say the mark's value was not there: grouping on them would merge entities (R1194; "NULL", R1217:
+#: JobSpec.py / FileSpec.py / DatasetSpec.py's __getattribute__ turns None into "NULL")
+PLACEHOLDERS = frozenset({"", "None", "NULL"})
 DISAGREE = "placements disagree on the mark"
 
 
