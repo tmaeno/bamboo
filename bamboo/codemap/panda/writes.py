@@ -5,7 +5,8 @@ class with columns -- one per (site, class) where the receiver's class is known,
 and the stored ``name`` kept (v0.45.1).  Fields set here (step 2): site, scope, attribute, name, kind, many, value
 (WriteValue), via; columns / table are left empty on these Writes and resolved by writers_of until M3 (R735 4);
 co_writes / records_history come with step 3, persisted_by with step 4 -- until then ``persisted_open`` says
-"not-read-yet", so no reader takes the empty list for "none".
+"not-read-yet", so no reader takes the empty list for "none".  The wiring (v0.45.12, panda.persisted.with_persisted)
+rewrites both on every attribute Write: persisted_open's causes a closed name each, with the Span they open at.
 
 A store whose name is computed is placed by where it sits (the querier's R735 ask; R737's conditions), so that
 writers_of is open only where a store may truly write any attribute:
@@ -60,6 +61,20 @@ from bamboo.codemap.panda import stores
 
 NOT_READ_YET = "not-read-yet"
 ROLES = ("setattr-impl", "birth", "pickle-load", "fill", "listed", "open")
+
+
+@dataclass(frozen=True)
+class PersistedEntry:
+    """One statement an attribute store reaches its row by (spec 11.1 Write.persisted_by, v0.45.12; the wiring,
+    R1088): the statement (its StatementKey), the hops taken on the ways to it (panda.persisted.HOPS), how the stored
+    value reaches it (``as-stored`` / ``transformed`` with the transforms in order / ``unknown``), and whether it is
+    kept on doubt (``may``: whether the flush carries the attribute is not decided)."""
+
+    statement: Any
+    hops: tuple[str, ...] = ()
+    kind: str = "unknown"
+    transforms: tuple[str, ...] = ()
+    may: bool = False
 
 
 @dataclass(frozen=True)
@@ -949,6 +964,16 @@ def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
                                     "closed": value.bind_values.closed, "by": value.bind_values.by}  # fmt: skip
         return found
 
+    def entry_json(one: Any) -> Any:
+        if not isinstance(one, PersistedEntry):
+            return one
+        return {"statement": key(one.statement), "hops": list(one.hops),
+                "value": {"kind": one.kind, "transforms": list(one.transforms)}, "may": one.may}  # fmt: skip
+
+    def open_json(one: dict[str, Any]) -> dict[str, Any]:
+        # spec v0.45.12 PersistedOpen: a closed cause name and the Span it opens at; not-read-yet has no `at`
+        return {"cause": one["cause"], **({"at": key(one["at"])} if "at" in one else {})}
+
     def co_write_json(item: dict[str, Any]) -> dict[str, Any]:
         found = {"attribute": key(item["attribute"]), "value": value_json(item["value"])}
         if item.get("if_changed"):
@@ -964,8 +989,8 @@ def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
         "columns": [key(one) for one in write.columns],
         "co_writes": [co_write_json(one) for one in write.co_writes],
         "records_history": [key(one) for one in write.records_history],
-        "persisted_by": list(write.persisted_by),
-        "persisted_open": list(write.persisted_open),
+        "persisted_by": [entry_json(one) for one in write.persisted_by],
+        "persisted_open": [open_json(one) for one in write.persisted_open],
     }
     if write.statement is not None:
         out["statement"] = key(write.statement)

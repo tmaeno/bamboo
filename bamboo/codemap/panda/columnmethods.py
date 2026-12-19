@@ -658,11 +658,108 @@ class ColumnMethods:
         None where it is not so, where an MRO does not resolve, where no corpus class binds the name, or where a class
         may be below: one whose MRO does not resolve, or one not at a module's top level (its MRO is not read), naming
         among its bases *cls* or a class below it."""
-        order_of = self._mro_reader(mro)
-        orders = [order_of(cls)]
-        mine, read = self._bound_def(orders[0], method)
-        if not read or mine is None or not self._lookup_facts(orders[0]):
+        orders = self._orders(cls, mro)
+        if orders is None:
             return None
+        mine, read = self._bound_def(orders[0], method)
+        if not read or mine is None:
+            return None
+        if any(self._bound_def(order, method) != (mine, True) or not self._lookup_facts(order) for order in orders):
+            return None
+        classes, outside = _the_set(orders)
+        return mine, classes, outside
+
+    def family(self, cls: DefKey, mro: Optional[Callable[[DefKey], Any]] = None
+               ) -> Optional[tuple[frozenset[DefKey], frozenset[str]]]:  # fmt: skip
+        """The class set an object of *cls* may be of (:meth:`lookup`'s): the corpus classes of the MROs of *cls* and
+        of every class below it, and the outside classes in them; None where an MRO does not resolve or a class may be
+        below."""
+        orders = self._orders(cls, mro)
+        return _the_set(orders) if orders is not None else None
+
+    def store_plain(self, cls: DefKey, attribute: str, mro: Optional[Callable[[DefKey], Any]] = None) -> Optional[str]:
+        """Why a store of *attribute* on an object of *cls* may run code beside setting it, or None where it is plain
+        (the wiring, R1089 2): every class of the set binds ``__setattr__`` nowhere or once, at its top level, by an
+        undecorated def whose body is in :data:`KNOWN` storing the value as given (its helper too); no class of the
+        set binds the attribute but as a slot or a plain class value (a constant or a display of constants: no
+        property, no object with ``__set__``); no outside class in an MRO but ``object``."""
+        orders = self._orders(cls, mro)
+        if orders is None:
+            return "a class of the object's set not read (its MRO, or a class that may be below)"
+        for one in {member for order in orders for member in order}:
+            if not isinstance(one, DefKey):
+                if getattr(one, "fqname", None) != "builtins.object":
+                    return f"an outside class in its MRO ({getattr(one, 'fqname', one)})"
+                continue
+            node = self._node_or_none(one)
+            if not isinstance(node, ast.ClassDef):
+                return f"a class not read ({one.qualname})"
+            if node.decorator_list or node.keywords:
+                return f"a class decorator or keyword on {one.qualname}"
+            for name in ("__setattr__", attribute):
+                bindings = [st for st in _class_statements(node.body) if name in _bound_names(st)]
+                if not bindings:
+                    continue
+                (only, *more) = bindings
+                top = any(only is st for st in node.body)
+                if name == "__setattr__":
+                    shape = KNOWN.get(("__setattr__", body_hash(only, one.qualname.rsplit(".", 1)[-1]))) if (
+                        isinstance(only, ast.FunctionDef) and not only.decorator_list) else None  # fmt: skip
+                    if more or not top or shape is None or not shape.stores_given or (
+                            shape.via is not None and not self._via_read(one, shape.via)):  # fmt: skip
+                        return f"a __setattr__ not read in {one.qualname}"
+                elif more or not top or not _plain_value(only):
+                    return f"{attribute} bound in {one.qualname} by a form that may run code on a store"
+        return None
+
+    def construction(self, cls: DefKey, mro: Optional[Callable[[DefKey], Any]] = None
+                     ) -> tuple[Optional[DefKey], Optional[str]]:  # fmt: skip
+        """What a call of the class *cls* runs on the new object (R1089 1): the first ``__init__`` along its MRO (None:
+        object's, which runs nothing), and why it is not read where it is not -- an MRO not resolved, an outside class
+        in it but ``object``, a class keyword (a metaclass's ``__call__``) or a ``__new__`` in a class of it, an
+        ``__init__`` bound by another form than one top-level undecorated def."""
+        order = self._mro_reader(mro)(cls)
+        if order is None:
+            return None, "its MRO not read"
+        for one in order:
+            if not isinstance(one, DefKey):
+                if getattr(one, "fqname", None) != "builtins.object":
+                    return None, f"an outside class in its MRO ({getattr(one, 'fqname', one)})"
+                continue
+            node = self._node_or_none(one)
+            if not isinstance(node, ast.ClassDef):
+                return None, f"a class not read ({one.qualname})"
+            if node.keywords:
+                return None, f"a class keyword (a metaclass) on {one.qualname}"
+            if any("__new__" in _bound_names(st) for st in _class_statements(node.body)):
+                return None, f"a __new__ in {one.qualname}"
+        for one in order:
+            if not isinstance(one, DefKey):
+                continue
+            node = self._node_or_none(one)
+            bindings = [st for st in _class_statements(node.body) if "__init__" in _bound_names(st)]  # type: ignore
+            if not bindings:
+                continue
+            (only, *more) = bindings
+            if (more or not isinstance(only, (ast.FunctionDef, ast.AsyncFunctionDef)) or only.decorator_list
+                    or not any(only is st for st in node.body)):  # type: ignore[union-attr]  # fmt: skip
+                return None, f"an __init__ of another form in {one.qualname}"
+            return DefKey(one.module, f"{one.qualname}.__init__"), None
+        return None, None
+
+    def _via_read(self, cls: DefKey, via: str) -> bool:
+        _body, shape = self._known(cls, via)
+        return shape is not None and shape.stores_given
+
+    def _orders(self, cls: DefKey, mro: Optional[Callable[[DefKey], Any]]) -> Optional[list[list[Any]]]:
+        """The MROs of *cls* and of every class below it (mypy's where given), *cls*'s first; None where one does not
+        resolve or a class may be below (one whose MRO does not resolve, or one not at a module's top level, naming
+        among its bases *cls* or a class below)."""
+        order_of = self._mro_reader(mro)
+        first = order_of(cls)
+        if first is None:
+            return None
+        orders = [first]
         below = {cls.qualname.rsplit(".", 1)[-1]}
         unresolved: list[ast.AST] = []
         for other in self._classes_all():
@@ -675,16 +772,11 @@ class ColumnMethods:
                     unresolved.append(node)
                 continue
             if cls in order:
-                if self._bound_def(order, method) != (mine, True) or not self._lookup_facts(order):
-                    return None
                 below.add(other.qualname.rsplit(".", 1)[-1])
                 orders.append(order)
         if any(isinstance(node, ast.ClassDef) and below & _base_names(node) for node in [*unresolved, *self._nested()]):
             return None  # it may be below
-        classes = frozenset(one for order in orders for one in order or () if isinstance(one, DefKey))
-        outside = frozenset(getattr(one, "fqname", "") for order in orders for one in order or ()
-                            if not isinstance(one, DefKey))  # fmt: skip
-        return mine, classes, outside
+        return orders
 
     def _lookup_facts(self, order: Optional[list[Any]]) -> bool:
         """The member list's facts for the classes of one MRO (R1081): no outside class but object, no class decorator
@@ -999,6 +1091,23 @@ def _bind_update(shape: Shape, cols: _Columns, args: dict[str, Any], at: Optiona
     if shape.trailing:
         parts.append(T.Literal(shape.trailing, at))  # type: ignore[arg-type]
     return T.SqlTemplate(tuple(parts))
+
+
+def _the_set(orders: list[list[Any]]) -> tuple[frozenset[DefKey], frozenset[str]]:
+    """The corpus classes of *orders* (MROs) and the outside classes' names in them."""
+    classes = frozenset(one for order in orders for one in order if isinstance(one, DefKey))
+    outside = frozenset(getattr(one, "fqname", "") for order in orders for one in order if not isinstance(one, DefKey))
+    return classes, outside
+
+
+def _plain_value(st: ast.stmt) -> bool:
+    """A class-body binding that cannot run code on an instance's store: an assignment of a constant or a display of
+    constants (no call, no name: a property or an object with ``__set__`` would)."""
+    value = getattr(st, "value", None) if isinstance(st, (ast.Assign, ast.AnnAssign)) else None
+    if value is None:
+        return False
+    return all(isinstance(node, (ast.Constant, ast.Tuple, ast.List, ast.Set, ast.Dict, ast.Load, ast.UnaryOp, ast.USub))
+               for node in ast.walk(value))  # fmt: skip
 
 
 def _base_names(node: ast.ClassDef) -> set[str]:

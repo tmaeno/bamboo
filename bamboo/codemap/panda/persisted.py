@@ -75,6 +75,8 @@ BUILTIN_DUNDERS = {"str": ("__str__", "__repr__"), "repr": ("__repr__",), "len":
                    "print": ("__str__", "__repr__")}  # fmt: skip
 #: The calls a read-back's value ends in (R801): tests by builtins, and the logger methods and print (by name, the
 #: stated limit as R779's readers).  Not the runners: a runner's argument may be the SQL text itself.
+#: The logger methods among them: read as consumers only where the logger census says the receiver logs (R1093 1).
+_LOGGER_METHODS = frozenset({"debug", "info", "warning", "error", "exception", "critical"})
 VALUE_CONSUMERS = frozenset({"isinstance", "issubclass", "len", "type", "id", "hash", "bool", "print", "debug", "info",
                              "warning", "error", "exception", "critical"})  # fmt: skip
 #: The calls whose result holds the value they are handed (R801): conversions, format, the re functions.
@@ -99,6 +101,45 @@ SHARED = "an object from a call / a container (may be shared)"
 #: The stored attribute read again after the store (here, in a callee or a method of it): its value may reach a bind
 #: or another object, which the rule does not follow.
 READ_BACK = "the stored attribute read back (may reach a bind)"
+#: The hops a persisted_by entry names (R1088 1 (b)), each a kind of way from the store to the statement:
+IN_FUNCTION = "in-function"  # a flush in a function the object was followed into (the store's own included)
+BULK_PUT = "bulk-put"  # a valuesMap snapshot a deferred put takes (step 5's census ties it to its run)
+BIND = "bind"  # the stored attribute read back and bound into a run's dict under A's own column
+CALL = "call"  # through a callee's summary for the parameter the object binds (v0.45's "callee-store")
+PICKLE = "pickle"  # through the JEDI taskBufferIF pipe (v0.45's "pickle")
+CONTAINER = "container"  # a list holding the object, handed whole
+CALLER = "caller"  # into a caller of the store's function, from the call on (callers_of; v0.45's caller?)
+LATER_PASS = "a later pass"  # a read before the store, on a later pass of a loop holding the store
+HOPS = (IN_FUNCTION, BULK_PUT, BIND, CALL, PICKLE, CONTAINER, CALLER, LATER_PASS)
+#: persisted_open's closed cause names (spec v0.45.12 PersistedOpen.cause: v0.45's four, six added by line 1042's
+#: "with a note"; design_open_names.md, R1100 - R1102).  Each cause is set at the site that finds it, with the Span
+#: where the answer opens (``at``); the reading beside it is the build log's.  not-read-yet (writes.NOT_READ_YET) is
+#: a dump's mark of before the wiring: no wired path writes it.
+#: After the store the object goes where the walk does not follow it (returned, stored, used in an expression or a
+#: nested scope, handed on by a form not read): at the use.
+CAUSE_ESCAPE = "escape"
+#: Put in a container the walk does not follow whole: at the use, or the list's call.
+CAUSE_CONTAINER = "container"
+#: A call the object is handed to or that runs on it, whose code the walk does not read -- the store's own unread
+#: __setattr__ / descriptor too: at the call, or the store.
+CAUSE_UNRESOLVED_CALL = "unresolved-call"
+#: Handed through the JEDI taskBufferIF pipe, left open: at the call.
+CAUSE_JEDI_PIPE = "jedi-pipe"
+#: The stored attribute read back; its value may reach a bind the walk does not end: at the use whose end is not read.
+CAUSE_READ_BACK = "read-back"
+#: The object comes from a call, a container or a loop -- others may hold and flush it: at the store, or the call.
+CAUSE_SHARED = "shared"
+#: The object came in from a caller and the function's callers are not all known, not read, or none: at the function.
+CAUSE_CALLERS_UNKNOWN = "callers-unknown"
+#: The walk stops here: the map does not read the place it needs, or a cycle or the depth limit cuts it -- at the
+#: store, the call, or the function (the summarised def) where it stopped.
+CAUSE_WALK_STOPPED = "walk-stopped"
+#: A valuesMap snapshot in a deferred put the census does not tie, or changed before its run: at the valuesMap call.
+CAUSE_DEFERRED_PUT = "deferred-put"
+#: A store of a role the flush question is not read for (writes.NOT_WRITERS): at the store.
+CAUSE_ROLE_UNREAD = "role-unread"
+CAUSE_NAMES = (CAUSE_ESCAPE, CAUSE_CONTAINER, CAUSE_UNRESOLVED_CALL, CAUSE_JEDI_PIPE, CAUSE_READ_BACK, CAUSE_SHARED,
+               CAUSE_CALLERS_UNKNOWN, CAUSE_WALK_STOPPED, CAUSE_DEFERRED_PUT, CAUSE_ROLE_UNREAD)  # fmt: skip
 #: How A's value reaches a statement (1b, R817 / R825): as stored, through the listed transforms, or not known.
 AS_STORED = "as-stored"
 TRANSFORMED = "transformed"
@@ -125,13 +166,39 @@ class Reached:
     #: Diagnostic, not a record: statement -> why its value is UNKNOWN (R830 3): "bind", "no values-map read",
     #: "__setattr__ not known", "__getattribute__ not known", or "conflict" (two ways giving different values).
     why: dict = field(default_factory=dict)
+    #: statement -> the hops taken on the ways to it (the wiring's persisted_by entry, R1088 1): :data:`HOPS`.
+    statement_hops: dict = field(default_factory=dict)
+    #: persisted_open's record: (a name of :data:`CAUSE_NAMES`, the Span where the answer opens), one per pair (spec
+    #: v0.45.12).  Each comes with its reading in *causes*, both added by :meth:`open`.
+    opens: set = field(default_factory=set)
+
+    def open(self, name: str, at: Span, reading: str) -> "Reached":
+        """Leave the answer open: *name* (a :data:`CAUSE_NAMES`) at *at*, read as *reading* (the build log's)."""
+        self.causes.add(reading)
+        self.opens.add((name, at))
+        return self
+
+    @classmethod
+    def opened(cls, name: str, at: Span, reading: str) -> "Reached":
+        """A Reached open by one cause only."""
+        return cls().open(name, at, reading)
+
+    def open_part(self) -> "Reached":
+        """Only what leaves the answer open (its readings and opens): a summary read before the store."""
+        return Reached(causes=set(self.causes), opens=set(self.opens))
 
     def add(self, other: "Reached", hop: Optional[str] = None) -> None:
         self.statements |= other.statements
         self.hops |= other.hops
         if hop is not None and other.statements:
             self.hops.add(hop)
+        for statement in other.statements:
+            held = self.statement_hops.setdefault(statement, set())
+            held |= other.statement_hops.get(statement, set())
+            if hop is not None:
+                held.add(hop)
         self.causes |= other.causes
+        self.opens |= other.opens
         self.ends |= other.ends
         self.may |= other.may
         for statement, value in other.values.items():
@@ -152,6 +219,12 @@ class Reached:
         if may:
             self.may.add(statement)
 
+    def hop(self, hop: str, statements: Iterable[Any]) -> None:
+        """Mark each of *statements* (held here) as reached by *hop*."""
+        self.hops.add(hop)
+        for statement in statements:
+            self.statement_hops.setdefault(statement, set()).add(hop)
+
     def outcome(self) -> str:
         if self.statements:
             return FOUND_OPEN if self.causes else FOUND
@@ -167,12 +240,34 @@ class Persisted:
                  depth: int = 12, tables_of: Optional[Callable[[Any, str], Iterable[str]]] = None,
                  statement_runs: Optional[Iterable[Any]] = None,
                  values_map: Optional[Callable[[Any], Any]] = None,
-                 callers_of: Optional[Callable[[DefKey], Any]] = None) -> None:  # fmt: skip
+                 callers_of: Optional[Callable[[DefKey], Any]] = None,
+                 store_plain: Optional[Callable[[Any, str], Optional[str]]] = None,
+                 construction: Optional[Callable[[DefKey], tuple[Optional[DefKey], Optional[str]]]] = None,
+                 changed_puts: Optional[dict[SiteKey, str]] = None,
+                 consumer: Optional[Callable[[Any, ast.Call], Optional[str]]] = None) -> None:  # fmt: skip
         self.view = view
+        #: The wiring's hand-ins (R1089): *store_plain*(owner, attribute) says why a store may run code beside setting
+        #: the attribute (a __setattr__ or a descriptor not read), None where it is plain; *construction*(class) gives
+        #: the first __init__ along the class's MRO and why it is not read (a __new__, a metaclass); *changed_puts*,
+        #: the bulk census's puts rewritten or opened before their run (site -> where / why, step 5).  None: not read,
+        #: as before the wiring.
+        self.store_plain = store_plain
+        self.construction = construction
+        self.changed_puts = changed_puts or {}
+        #: *consumer*(module, call): for a logger-named call, None where it only logs what it is handed, else why not
+        #: (loggerbuild.LoggerConsumers, R1093 1); None: the name alone, as before the wiring.
+        self.consumer = consumer
         #: Sites.callers_of, the reader's hand-in (step 4 part 3): a store on self or on a parameter's object is
         #: followed into each caller (:meth:`_callers_reached`).  None: "self store, per caller" / "parameter, per
         #: caller", as before.
         self.callers_of = callers_of
+        #: The hand-ins whose absence reads a store closer than the wiring does (R1095): without callers_of a self
+        #: store reads "per caller" with no cause, without the R1089 / R1093 / R1088 2.5 ones the shapes they open
+        #: read empty or found.  :func:`with_persisted` refuses a Persisted lacking any.  tables_of, values_map and
+        #: statement_runs absent read unknown, never closer.
+        self.missing = tuple(name for name, given in (("callers_of", callers_of), ("store_plain", store_plain),
+                                                      ("construction", construction), ("changed_puts", changed_puts),
+                                                      ("consumer", consumer)) if given is None)  # fmt: skip
         self.calls_from = calls_from
         self.depth = depth
         #: tables_of(owner, attribute): the tables, lowered, holding the rows of a class of the owner's family
@@ -299,22 +394,24 @@ class Persisted:
         reached."""
         reached = Reached()
         scope = write.scope
+        store_at = write.site if isinstance(write.site, Span) else write.site.span  # a cause about the store itself
         try:
             func = self.view.node_of(scope) if isinstance(scope, DefKey) else None
             stmt = self.view._stmt(write.site) if isinstance(write.site, Span) else self.view._expr(write.site.span)
         except Exception:  # noqa: BLE001
-            reached.causes.add("a store the view does not place")
+            reached.open(CAUSE_WALK_STOPPED, store_at, "a store the view does not place")
             return OPEN, reached
         receiver = _receiver(stmt)
         if func is None or receiver is None:
-            reached.causes.add("a store on no bare name" if receiver is None else "a store outside a function")
+            reached.open(CAUSE_WALK_STOPPED, store_at,
+                         "a store on no bare name" if receiver is None else "a store outside a function")
             return OPEN, reached
-        module = (write.site if isinstance(write.site, Span) else write.site.span).module
+        module = store_at.module
         args = getattr(func, "args", None)
         first = (args.posonlyargs + args.args)[0].arg if args is not None and (args.posonlyargs + args.args) else None
         bindings = self._reaching(module, receiver)
         if not bindings:
-            reached.causes.add("a receiver the view does not read")
+            reached.open(CAUSE_WALK_STOPPED, store_at, "a receiver the view does not read")
             return OPEN, reached
         record = self.view.index.records.get(scope)
         self_store = first is not None and receiver.id == first and record is not None and record.cls is not None \
@@ -331,49 +428,56 @@ class Persisted:
         self._owner = owner
         self._tables = frozenset(one.lower() for one in (self.tables_of(owner, self._attr) or ())) \
             if self.tables_of is not None and owner is not None and self._attr is not None else frozenset()  # fmt: skip
+        if self.store_plain is not None and isinstance(owner, DefKey) and self._attr is not None:
+            hooked = self.store_plain(owner, self._attr)
+            if hooked is not None:  # the store runs a hook or a descriptor that may let the object out (R1089 2)
+                reached.open(CAUSE_UNRESOLVED_CALL, store_at, f"the store may run code beside setting it ({hooked})")
         made = "self" if self_store else self._made_here(module, scope, bindings)
         try:
             reached.add(self._follow(module, scope, func, receiver.id, set(bindings), after, False, 0))
             if self.callers_of is not None and made in ("self", "parameter") and isinstance(scope, DefKey):
                 # part 3: the caller's flush, after the call -- in each caller, from the call on
-                reached.add(self._callers_reached(scope, receiver.id, 0, frozenset()))
+                reached.add(self._callers_reached(scope, receiver.id, 0, frozenset(), store_at))
         finally:
             self._store_loops, self._attr, self._tables, self._owner = set(), None, frozenset(), None
         if made == "parameter" and self.callers_of is None:
             if not reached.statements and not reached.causes:
                 return PER_CALLER, reached
-            reached.causes.add(PER_CALLER)  # found here, and its caller may flush it again: not every flush
+            # found here, and its caller may flush it again: not every flush (unreached under R1095's guard)
+            reached.open(CAUSE_CALLERS_UNKNOWN, self._def_at(scope) or store_at, PER_CALLER)
         elif made == "shared":
-            reached.causes.add(SHARED)
+            reached.open(CAUSE_SHARED, store_at, SHARED)
         return reached.outcome(), reached
 
     # --- part 3: a store on self or on a parameter's object, followed in its callers (R927) ---
 
-    def _callers_reached(self, def_: DefKey, param: str, depth: int, seen: frozenset) -> Reached:
+    def _callers_reached(self, def_: DefKey, param: str, depth: int, seen: frozenset, near: Span) -> Reached:
         """What the object *def_*'s parameter *param* holds reaches in *def_*'s callers, each from its call on
         (:meth:`_in_caller`), hop "caller": the union.  A caller list with stops adds "callers not all known: <the
         stops' kinds>" -- callers_of always carries ``implicit:__setattr__`` for a ``__setattr__`` and the dynamic
         lookup's stop for an ``__init__``, so a store there is "found, open" at best (R927 3); none: "no caller".
         Up a caller whose object is its own self or parameter again, to that caller's callers, within persisted's
-        depth, a (def, parameter) seen on the way a cycle."""
+        depth, a (def, parameter) seen on the way a cycle.  A cause here is at the function (its def's span); *near*,
+        the store or the call it was reached from, where the view places no def."""
         key = (def_, param)
+        at = self._def_at(def_) or near
         if key in seen:
-            return Reached(causes={"a cycle"})
+            return Reached.opened(CAUSE_WALK_STOPPED, at, "a cycle")
         if depth > self.depth:
-            return Reached(causes={"too deep"})
+            return Reached.opened(CAUSE_WALK_STOPPED, at, "too deep")
         reached = Reached()
         try:
             callers = self.callers_of(def_) if self.callers_of is not None else None
         except Exception:  # noqa: BLE001
             callers = None
         if callers is None:
-            reached.causes.add("callers not read")
+            reached.open(CAUSE_CALLERS_UNKNOWN, at, "callers not read")
             return reached
         if not callers.complete:
             kinds = sorted({_stop_kind(one) for one in callers.stops})
-            reached.causes.add("callers not all known: " + "; ".join(kinds))
+            reached.open(CAUSE_CALLERS_UNKNOWN, at, "callers not all known: " + "; ".join(kinds))
         if not callers.calls:
-            reached.causes.add("no caller")
+            reached.open(CAUSE_CALLERS_UNKNOWN, at, "no caller")
         for caller in callers.calls:
             reached.add(self._in_caller(caller, def_, param, depth, seen | {key}), "caller")
         return reached
@@ -388,14 +492,15 @@ class Persisted:
         held = self._caller_memo.get(key)
         if held is not None:
             return held
-        self._caller_memo[key] = Reached(causes={"a cycle"})  # read while it is built: open
+        call_at = site.span  # every cause here is at the call (the memo's key)
+        self._caller_memo[key] = Reached.opened(CAUSE_WALK_STOPPED, call_at, "a cycle")  # read while built: open
         reached = Reached()
         scope = caller.site.scope
         found = self._caller_object(caller, def_, param) if isinstance(scope, DefKey) else (None, "a caller outside a"
                                                                                           " function")  # fmt: skip
         node, why = found
         if node is None:
-            reached.causes.add(why)
+            reached.open(CAUSE_WALK_STOPPED, call_at, why)
         else:
             try:
                 func = self.view.node_of(scope)
@@ -407,7 +512,7 @@ class Persisted:
             except Exception:  # noqa: BLE001
                 func, module, bindings = None, None, None
             if func is None or not bindings:
-                reached.causes.add("a caller's object not read")
+                reached.open(CAUSE_WALK_STOPPED, call_at, "a caller's object not read")
             else:
                 after = (site.span.end_line, site.span.end_col)
                 reached.add(self._follow(module, scope, func, node.id, set(bindings), after, False, depth + 1))
@@ -419,11 +524,11 @@ class Persisted:
                     all(one.stmt == record.span for one in bindings)  # fmt: skip
                 made = "self" if own_self else self._made_here(module, scope, bindings)
                 if made in ("self", "parameter"):
-                    reached.add(self._callers_reached(scope, node.id, depth + 1, seen))
+                    reached.add(self._callers_reached(scope, node.id, depth + 1, seen, call_at))
                 elif made == "shared":
                     # as of() reads a store's object (R789 2): a call's value, a container's item, a loop's target
                     # may be held elsewhere too -- TaskBuffer.activateJobs' `for job in jobs: proxy.activateJob(job)`
-                    reached.causes.add(SHARED)
+                    reached.open(CAUSE_SHARED, call_at, SHARED)
         self._caller_memo[key] = reached
         return reached
 
@@ -467,6 +572,18 @@ class Persisted:
                 return up.targets[0], ""
             return None, "a constructed object not bound to a name"
         return None, "a caller's object not read"
+
+    def _def_at(self, def_: Any) -> Optional[Span]:
+        """Where the function *def_* is (a cause about it, e.g. its callers): its def's span from the index's records,
+        else from the view's node; None where neither holds it."""
+        record = self.view.index.records.get(def_) if isinstance(def_, DefKey) else None
+        if record is not None and isinstance(getattr(record, "span", None), Span):
+            return record.span  # type: ignore[no-any-return]
+        try:
+            node = self.view.node_of(def_)
+        except Exception:  # noqa: BLE001
+            return None
+        return span_of(def_.module, node) if node is not None and hasattr(node, "lineno") else None
 
     def _param_names(self, def_: DefKey) -> list[str]:
         try:
@@ -516,6 +633,41 @@ class Persisted:
                 record = self.view.index.records.get(target.def_)
                 if record is None or not (record.kind == "class" or target.def_.qualname.endswith(".__init__")):
                     return False
+                if self.construction is not None and not self._construction_closed(target, record.kind == "class"):
+                    return False
+        return True
+
+    def _not_a_logger(self, module: Any, call: ast.Call, name: Optional[str]) -> Optional[str]:
+        """Why a logger-named by-name consumer is not read as one (R1093 1), or None: a name not a logger method, or
+        no consumer hand-in, keeps the name's reading."""
+        if self.consumer is None or name not in _LOGGER_METHODS or not isinstance(call.func, ast.Attribute):
+            return None
+        return self.consumer(module, call)
+
+    def _construction_closed(self, target: Any, is_class: bool) -> bool:
+        """Whether constructing each class *target* may make (a class target: it and its runs_as; an __init__ target:
+        its runs_as, else the __init__'s own class) lets the new object out nowhere (R1089 1): its first __init__ along
+        the MRO read as a summary of its first parameter with no cause, and no __new__, metaclass or outside class in
+        the way."""
+        assert self.construction is not None
+        if is_class:
+            classes = (target.def_, *target.runs_as)
+        else:
+            own = DefKey(target.def_.module, target.def_.qualname.rsplit(".", 1)[0])
+            classes = tuple(target.runs_as) or (own,)
+        for cls in classes:
+            init, why = self.construction(cls)
+            if why is not None:
+                return False
+            if init is None:
+                continue  # object's __init__: runs nothing
+            try:
+                first = next(iter(self.view.params_of(init)), None)
+            except Exception:  # noqa: BLE001 -- a def the view does not hold
+                return False
+            summary = self.summary(init, first.name, False, 1) if first is not None else None
+            if summary is None or summary.causes:
+                return False
         return True
 
     # --- following an object or a container ---
@@ -531,11 +683,11 @@ class Persisted:
                 continue
             if _nested(node, func, parents):
                 # the view places no read in a nested scope (its bindings are empty): any may be this object (R804 1)
-                reached.causes.add("used in a nested scope")
+                reached.open(CAUSE_ESCAPE, span_of(module, node), "used in a nested scope")
                 continue
             read = self._reaching(module, node)
             if read is None:
-                reached.causes.add("a read the view does not place")
+                reached.open(CAUSE_WALK_STOPPED, span_of(module, node), "a read the view does not place")
                 continue
             if not bindings & set(read):
                 continue
@@ -552,7 +704,7 @@ class Persisted:
                                                              for one in _enclosing(node, func, parents))  # fmt: skip
         reached = self._use_at(module, scope, func, node, parents, after, later or loop, items, depth)
         if loop and reached.statements:
-            reached.hops.add("a later pass")
+            reached.hop(LATER_PASS, reached.statements)
         return reached
 
     def _use_at(self, module: Any, scope: DefKey, func: ast.AST, node: ast.Name, parents: dict[int, ast.AST],
@@ -564,20 +716,30 @@ class Persisted:
             if items:
                 if up.attr in LIST_PUTS and isinstance(outer, ast.Call) and outer.func is up:
                     return reached  # more objects put in: each is followed from its own store
-                reached.causes.add(f"a list used by its {up.attr}")
+                used = outer if isinstance(outer, ast.Call) and outer.func is up else up
+                reached.open(CAUSE_CONTAINER, span_of(module, used), f"a list used by its {up.attr}")
                 return reached
             if up.attr == FLUSH_METHOD and isinstance(outer, ast.Call) and outer.func is up:
                 flush = self.flushes.get(span_of(module, outer))
                 if flush is None:
-                    reached.causes.add("a valuesMap snapshot not read as a run (deferred, step 5)")
+                    reached.open(CAUSE_DEFERRED_PUT, span_of(module, outer),
+                                 "a valuesMap snapshot not read as a run (deferred, step 5)")
                 elif later:
                     carried = self._carries(outer)
                     if carried is not None:  # else the call surely does not carry A (1b): not A's flush
                         value, may, why = carried
                         reached.statements |= set(flush[0])
-                        reached.hops.add(flush[1] or "in-function")
+                        reached.hop(flush[1] or IN_FUNCTION, flush[0])
+                        changed = [self.changed_puts[one.site] for one in flush[0]
+                                   if flush[1] == BULK_PUT and getattr(one, "site", None) in self.changed_puts]
                         for statement in flush[0]:
-                            reached.note(statement, value, may, why)
+                            if changed:
+                                reached.note(statement, (UNKNOWN, ()), may, "the put changed before its run")
+                            else:
+                                reached.note(statement, value, may, why)
+                        for where in changed:  # the census rewrote or opened the put (step 5): its vars may differ
+                            reached.open(CAUSE_DEFERRED_PUT, span_of(module, outer),
+                                         f"the put rewritten or opened before its run ({where})")
                 return reached
             if isinstance(outer, ast.Call) and outer.func is up:
                 return self._method(module, scope, outer, later, depth)  # a method of it (R789 1)
@@ -590,7 +752,7 @@ class Persisted:
                 item = Binding(span_of(module, up), target.id)
                 reached.add(self._follow(module, scope, func, target.id, {item}, after, False, depth))
             else:
-                reached.causes.add("a loop over the list unpacking its items")
+                reached.open(CAUSE_CONTAINER, span_of(module, up), "a loop over the list unpacking its items")
             return reached
         if isinstance(up, (ast.List, ast.Tuple)) and not items:
             outer = parents.get(id(up))
@@ -603,7 +765,7 @@ class Persisted:
                                       depth)  # fmt: skip
                 reached.add(listed, "container")
                 return reached
-            reached.causes.add("put in another container")
+            reached.open(CAUSE_CONTAINER, span_of(module, up), "put in another container")
             return reached
         if isinstance(up, ast.keyword) and up.value is node:
             return self._keyword(module, scope, func, node, up, parents, later, items, depth)
@@ -613,11 +775,12 @@ class Persisted:
                 return ruled
             if not items and isinstance(up.func, ast.Attribute) and up.func.attr in LIST_PUTS and \
                     isinstance(up.func.value, ast.Name):  # fmt: skip
-                return self._listed(module, scope, func, up.func.value, after, depth)
+                return self._listed(module, scope, func, up.func.value, after, depth, up)
             return self._handed(module, scope, func, up, node, later, items, depth)
         if isinstance(up, ast.Compare):
             return reached  # a test reads it
-        reached.causes.add(f"used in {type(up).__name__}" if not isinstance(up, ast.Return) else "returned")
+        reached.open(CAUSE_ESCAPE, _at(module, up, node),
+                     f"used in {type(up).__name__}" if not isinstance(up, ast.Return) else "returned")
         return reached
 
     def _by_rule(self, module: Any, scope: DefKey, func: ast.AST, call: ast.Call, given: ast.Name,
@@ -648,7 +811,7 @@ class Persisted:
             if args[0] is given:
                 return self._class_setattr(module, scope, call, later, depth) if kind == "setattr" else reached
             if args[2] is given:
-                reached.causes.add("put in a field by setattr")
+                reached.open(CAUSE_ESCAPE, span_of(module, call), "put in a field by setattr")
                 return reached
             return None
         if kind == "object.__getattribute__" and not items and len(args) == 2 and args[0] is given:
@@ -666,7 +829,7 @@ class Persisted:
             target = loop.target
             element = target.elts[place] if isinstance(target, ast.Tuple) and len(target.elts) > place else None
             if not isinstance(element, ast.Name):
-                reached.causes.add("a loop over the list unpacking its items")
+                reached.open(CAUSE_CONTAINER, span_of(module, loop), "a loop over the list unpacking its items")
                 return reached
             item = Binding(span_of(module, loop), element.id)
             reached.add(self._follow(module, scope, func, element.id, {item}, after, False, depth))
@@ -685,13 +848,13 @@ class Persisted:
         sites = [one for one in self.calls_from(scope) if one.site.span == span]
         reached = Reached()
         if not sites:
-            reached.causes.add("a setattr no site holds")
+            reached.open(CAUSE_UNRESOLVED_CALL, span, "a setattr no site holds")
             return reached
         for site in sites:
             reached.add(self._on_self(site, later, depth, builtin_passes=True))
         return reached
 
-    def _dunders_run(self, builtin: str, depth: int) -> Reached:
+    def _dunders_run(self, builtin: str, depth: int, at: Span) -> Reached:
         """What a builtin of BUILTIN_READERS runs on the object it is handed where a corpus class the object may be
         (:meth:`_family`) defines the dunder (BUILTIN_DUNDERS; R913 2): that dunder's summary for its first parameter,
         read through as :meth:`_on_self` reads a method -- but, for getattr / hasattr, the named attribute's value
@@ -716,12 +879,17 @@ class Persisted:
                 except Exception:  # noqa: BLE001
                     params = []
                 if not params:
-                    reached.causes.add("a dunder the view does not bind")
+                    reached.open(CAUSE_UNRESOLVED_CALL, at, "a dunder the view does not bind")
                     continue
-                causes = set(self.summary(def_, params[0].name, False, depth + 1).causes)
-                if builtin in ("getattr", "hasattr"):
-                    causes.discard(READ_BACK)
-                reached.causes |= causes
+                summary = self.summary(def_, params[0].name, False, depth + 1)
+                if summary is None:
+                    reached.open(CAUSE_UNRESOLVED_CALL, at, "a callee the view does not hold")
+                    continue
+                part = summary.open_part()
+                if builtin in ("getattr", "hasattr"):  # the value read back: getattr's rule follows it, hasattr's drops
+                    part.causes.discard(READ_BACK)
+                    part.opens = {one for one in part.opens if one[0] != CAUSE_READ_BACK}
+                reached.add(part)
         return reached
 
     def _family(self, owner: Any) -> tuple[frozenset, bool]:
@@ -804,9 +972,9 @@ class Persisted:
         """A keyword argument (R785 1): a hand-off to the parameter it names; a ``**`` spread is open."""
         call = parents.get(id(keyword))
         if keyword.arg is None:
-            return Reached(causes={"spread by **"})
+            return Reached.opened(CAUSE_ESCAPE, _at(module, keyword, node), "spread by **")
         if not isinstance(call, ast.Call):
-            return Reached(causes={"used in keyword"})
+            return Reached.opened(CAUSE_ESCAPE, _at(module, keyword, node), "used in keyword")
         return self._handed(module, scope, func, call, node, later, items, depth)
 
     def _method(self, module: Any, scope: DefKey, call: ast.Call, later: bool, depth: int) -> Reached:
@@ -815,9 +983,7 @@ class Persisted:
         span = span_of(module, call)
         site = next((one for one in self.calls_from(scope) if one.site.span == span), None)
         if site is None:
-            reached = Reached()
-            reached.causes.add("a method call no site holds")
-            return reached
+            return Reached.opened(CAUSE_UNRESOLVED_CALL, span, "a method call no site holds")
         return self._on_self(site, later, depth)
 
     def _on_self(self, site: Any, later: bool, depth: int, builtin_passes: bool = False) -> Reached:
@@ -828,14 +994,15 @@ class Persisted:
         own ``__setattr__``, an attribute store, nothing.  An outside base's ``__setattr__`` runs outside code with
         the object, so there, and under any other closing, it stays open."""
         reached = Reached()
+        at = site.site.span  # every cause here is at the call
         for outcome in site.outcomes:
             if outcome.open is not None:
-                reached.causes.add("an unknown method")
+                reached.open(CAUSE_UNRESOLVED_CALL, at, "an unknown method")
                 continue
             if outcome.closed is not None and not outcome.targets:
                 if not (builtin_passes and outcome.closed.name == BUILTIN_RUNS_NO_CORPUS_CODE
                         and not self._family(self._owner)[1]):  # fmt: skip
-                    reached.causes.add(f"a closed method call ({outcome.closed.name})")
+                    reached.open(CAUSE_UNRESOLVED_CALL, at, f"a closed method call ({outcome.closed.name})")
                 continue
             for target in outcome.targets:
                 try:
@@ -843,25 +1010,29 @@ class Persisted:
                 except Exception:  # noqa: BLE001
                     params = []
                 if not params or target.via != "instance":
-                    reached.causes.add("a method the view does not bind")
+                    reached.open(CAUSE_UNRESOLVED_CALL, at, "a method the view does not bind")
                     continue
                 summary = self.summary(target.def_, params[0].name, False, depth + 1)
+                if summary is None:
+                    reached.open(CAUSE_UNRESOLVED_CALL, at, "a callee the view does not hold")
+                    continue
                 if not later:
-                    summary = Reached(causes=set(summary.causes))
+                    summary = summary.open_part()
                 reached.add(summary, "call")
         return reached
 
     def _listed(self, module: Any, scope: DefKey, func: ast.AST, lst: ast.Name, after: tuple[int, int],
-                depth: int) -> Reached:  # fmt: skip
+                depth: int, call: ast.Call) -> Reached:  # fmt: skip
         """The object appended / extended into the list *lst*: the list's binding, followed as a list from the store
         on (a list handed before the store does not take its value)."""
         reached = Reached()
         bindings = self._reaching(module, lst)
         if not bindings:
-            reached.causes.add("a list the view does not read")
+            reached.open(CAUSE_WALK_STOPPED, span_of(module, call), "a list the view does not read")
             return reached
         if self._made_here(module, scope, bindings) != "made":
-            reached.causes.add("put in a list held elsewhere")  # a parameter's or another holder's list
+            # a parameter's or another holder's list
+            reached.open(CAUSE_CONTAINER, span_of(module, call), "put in a list held elsewhere")
         reached.add(self._follow(module, scope, func, lst.id, set(bindings), after, True, depth), "container")
         return reached
 
@@ -876,41 +1047,47 @@ class Persisted:
                 # A's name, or a name not read (it may be A's, R830 2): where its value ends
                 reached.add(self._value(module, scope, func, call, self._parents_of(func), depth), "bind")
             if not items:
-                reached.add(self._dunders_run(call.func.id, depth))  # its class's own dunder, read through (R913 2)
+                reached.add(self._dunders_run(call.func.id, depth, span_of(module, call)))  # its own dunder (R913 2)
             return reached  # a builtin that only reads it (R785 4)
         span = span_of(module, call)
         site = next((one for one in self.calls_from(scope) if one.site.span == span), None)
         if site is None:
-            reached.causes.add("a call no site holds")
+            reached.open(CAUSE_UNRESOLVED_CALL, span, "a call no site holds")
             return reached
         callee = ast.unparse(call.func)
         for outcome in site.outcomes:
             if outcome.open is not None:
-                reached.causes.add("the JEDI pipe left open" if "taskBufferIF" in callee else "an unknown call")
+                if "taskBufferIF" in callee:
+                    reached.open(CAUSE_JEDI_PIPE, span, "the JEDI pipe left open")
+                else:
+                    reached.open(CAUSE_UNRESOLVED_CALL, span, "an unknown call")
                 continue
             if outcome.closed is not None and not outcome.targets:
-                reached.causes.add(f"a closed call ({outcome.closed.name})")
+                reached.open(CAUSE_UNRESOLVED_CALL, span, f"a closed call ({outcome.closed.name})")
                 continue
             for target in outcome.targets:
                 record = self.view.index.records.get(target.def_)
                 defs = self._constructed(target) if record is not None and record.kind == "class" else [target.def_]
                 if not defs:
-                    reached.causes.add("a class whose __init__ is not read")
+                    reached.open(CAUSE_UNRESOLVED_CALL, span, "a class whose __init__ is not read")
                     continue
                 for def_ in defs:
                     try:
                         bound = self.view.arguments_at(site.site, def_, target.via)
                     except Exception:  # noqa: BLE001
-                        reached.causes.add("a call the view does not bind")
+                        reached.open(CAUSE_UNRESOLVED_CALL, span, "a call the view does not bind")
                         continue
                     at = span_of(module, given)
                     names = [name for name, arg in bound.items() if getattr(arg, "expr", None) == at]
                     if len(names) != 1:
-                        reached.causes.add(self._unbound(def_))
+                        reached.open(CAUSE_UNRESOLVED_CALL, span, self._unbound(def_))
                         continue
                     summary = self.summary(def_, names[0], items, depth + 1)
+                    if summary is None:
+                        reached.open(CAUSE_UNRESOLVED_CALL, span, "a callee the view does not hold")
+                        continue
                     if not later:
-                        summary = Reached(causes=set(summary.causes))  # handed before the store: only what lets it out
+                        summary = summary.open_part()  # handed before the store: only what lets it out
                     hop = "pickle" if target.rule == PIPE_RULE else "call"
                     reached.add(summary, hop)
         return reached
@@ -989,7 +1166,9 @@ class Persisted:
     # --- where a read-back's value ends (R799 / R801 / R802 / R803: READ_BACK narrowed to A's own column) ---
 
     def _unknown(self, module: Any, node: Any, why: str) -> Reached:
-        return Reached(causes={READ_BACK}, ends={(module.path, getattr(node, "lineno", 0), why)})
+        """The read-back value's end not read at *node*: open, read-back, at *node*."""
+        return Reached(causes={READ_BACK}, opens={(CAUSE_READ_BACK, span_of(module, node))},
+                       ends={(module.path, getattr(node, "lineno", 0), why)})  # fmt: skip
 
     def _value(self, module: Any, scope: Any, func: ast.AST, node: ast.AST, parents: dict[int, ast.AST],
                depth: int, seen: frozenset = frozenset()) -> Reached:  # fmt: skip
@@ -1091,7 +1270,9 @@ class Persisted:
         if untargeted:
             by_name = isinstance(call.func, ast.Attribute) or (name is not None and self._builtin(module, name))
             if name in VALUE_CONSUMERS and by_name:
-                pass
+                why = self._not_a_logger(module, call, name)
+                if why is not None:
+                    return self._unknown(module, call, f"handed to {name} on {why}")
             elif name in VALUE_CARRIERS and by_name:
                 reached.add(self._value(module, scope, func, call, parents, depth, seen), "bind")
             else:
@@ -1105,10 +1286,13 @@ class Persisted:
             names = [one for one, arg in bound.items() if getattr(arg, "expr", None) == at]
             if len(names) != 1:
                 return self._unknown(module, call, "handed where no one parameter takes it")
-            reached.add(self._value_param(target.def_, names[0], depth + 1, seen), "bind")
+            callee = self._value_param(target.def_, names[0], depth + 1, seen)
+            if callee is None:
+                return self._unknown(module, call, "a callee the view does not hold")
+            reached.add(callee, "bind")
         return reached
 
-    def _value_param(self, def_: DefKey, param: str, depth: int, seen: frozenset) -> Reached:
+    def _value_param(self, def_: DefKey, param: str, depth: int, seen: frozenset) -> Optional[Reached]:
         """A callee's parameter holding the value: its reads followed (the value summary, memoised with the
         attribute and its tables by _value's key)."""
         try:
@@ -1117,7 +1301,7 @@ class Persisted:
         except Exception:  # noqa: BLE001
             func, record = None, None
         if func is None or record is None:
-            return Reached(causes={READ_BACK}, ends={(def_.module.path, 0, "a callee the view does not hold")})
+            return None  # the caller opens it at its call
         parents = self._parents_of(func)
         return self._value_local(def_.module, def_, func, param, Binding(record.span, param), parents, depth, seen)
 
@@ -1227,7 +1411,10 @@ class Persisted:
                 _site, targets, untargeted = self._corpus_site(module, scope, up)
                 by_name = isinstance(up.func, ast.Attribute) or (callee is not None and self._builtin(module, callee))
                 if not targets and untargeted and callee in VALUE_CONSUMERS and by_name:
-                    continue
+                    why = self._not_a_logger(module, up, callee)
+                    if why is None:
+                        continue
+                    return self._unknown(module, node, f"the dict handed to {callee} on {why}")
                 return self._unknown(module, node, f"the dict handed to {callee or 'a call'}")
             return self._unknown(module, node, f"the dict used in {type(up).__name__}")
         return reached
@@ -1273,26 +1460,26 @@ class Persisted:
 
     # --- summaries (a) ---
 
-    def summary(self, def_: DefKey, param: str, items: bool, depth: int = 0) -> Reached:
+    def summary(self, def_: DefKey, param: str, items: bool, depth: int = 0) -> Optional[Reached]:
         """What *def_* does with its parameter *param* (with *items*, with each item of the list it is): the flushes
-        persisting it, and the causes letting it out, transitively."""
+        persisting it, and the causes letting it out, transitively.  A cut here (a cycle, the depth limit) is at
+        *def_* -- the summary is shared by every store reaching it, so never at a store.  None where the view does
+        not hold *def_*: the caller opens it at its own call ("a callee the view does not hold")."""
         key = (def_, param, items, self._attr, self._tables, _keyed(self._owner))
         held = self._summaries.get(key)
         if held is not None:
             return held
-        if depth > self.depth:
-            return Reached(causes={"too deep"})
-        self._summaries[key] = Reached(causes={"a cycle"})  # read while it is built: open
-        reached = Reached()
         try:
             func = self.view.node_of(def_)
             record = self.view.index.records.get(def_)
         except Exception:  # noqa: BLE001
             func, record = None, None
         if func is None or record is None:
-            reached.causes.add("a callee the view does not hold")
-        else:
-            reached = self._follow(def_.module, def_, func, param, {Binding(record.span, param)}, (0, 0), items, depth)
+            return None
+        if depth > self.depth:
+            return Reached.opened(CAUSE_WALK_STOPPED, record.span, "too deep")
+        self._summaries[key] = Reached.opened(CAUSE_WALK_STOPPED, record.span, "a cycle")  # read while built: open
+        reached = self._follow(def_.module, def_, func, param, {Binding(record.span, param)}, (0, 0), items, depth)
         self._summaries[key] = reached
         return reached
 
@@ -1402,6 +1589,18 @@ def _stored_attr(stmt: ast.AST) -> Optional[str]:
     return None
 
 
+def _at(module: Any, node: Any, inner: ast.AST) -> Span:
+    """The Span a cause opens at: *node*'s, or *inner*'s (the read inside it) where *node* has no place of its own --
+    a withitem, a comprehension, a match case, or none."""
+    return span_of(module, node if node is not None and hasattr(node, "lineno") else inner)
+
+
+def _open_order(one: tuple[str, Span]) -> tuple[Any, ...]:
+    """persisted_open's order: by name, then by place."""
+    name, at = one
+    return (name, repr(at.module), at.line, at.col, at.end_line, at.end_col)
+
+
 def _receiver(stmt: ast.AST) -> Optional[ast.Name]:
     """The bare name a store statement stores an attribute on (``b.a = v``, ``b.a += v``, ``b.a: T = v``,
     ``setattr(b, "a", v)``), else None."""
@@ -1441,3 +1640,97 @@ def _nested(node: ast.AST, func: ast.AST, parents: dict[int, ast.AST]) -> bool:
 
 __all__ = ["EMPTY", "FOUND", "FOUND_OPEN", "OPEN", "PER_CALLER", "Persisted", "READ_BACK", "Reached", "SELF_STORE",
            "SHARED"]
+
+
+def record(reached: Reached) -> tuple[tuple[Any, ...], tuple[dict[str, Any], ...]]:
+    """The persisted_by entries and the persisted_open causes for what a store reached (the wiring, R1088): one entry
+    per statement, sorted by its key, with its hops, its value and whether it is kept on doubt; one cause per (name,
+    at) -- a closed name and the Span where the answer opens (spec v0.45.12, R1096 - R1102)."""
+    from bamboo.codemap.panda.writes import PersistedEntry
+
+    entries = []
+    for statement in sorted(reached.statements, key=repr):
+        kind, transforms = reached.values.get(statement, (UNKNOWN, ()))
+        entries.append(PersistedEntry(statement, tuple(sorted(reached.statement_hops.get(statement, ()))), kind,
+                                      tuple(transforms), statement in reached.may))  # fmt: skip
+    return tuple(entries), tuple({"cause": name, "at": at} for name, at in sorted(reached.opens, key=_open_order))
+
+
+def with_persisted(writes: Iterable[Any], persisted: "Persisted") -> tuple[list[Any], dict[str, int]]:
+    """*writes* with each attribute store's persisted_by / persisted_open read (the wiring, R1066 / R1088): a store of
+    an attribute whose role is a writer's, by :meth:`Persisted.of`; one whose role is in writes.NOT_WRITERS, or with
+    no attribute read, by its stated cause.  An SQL Write is its own flush: unchanged.  The counts by outcome.  A
+    *persisted* lacking a hand-in the wiring needs (:attr:`Persisted.missing`) is refused (R1095): its answers are the
+    measure's, closer than the wiring's."""
+    import dataclasses
+
+    from bamboo.codemap.panda.writes import NOT_WRITERS
+
+    if persisted.missing:
+        raise ValueError(f"persisted_by not written from a Persisted without {', '.join(persisted.missing)} (R1095)")
+    out: list[Any] = []
+    counts: dict[str, int] = {}
+    by: tuple[Any, ...]
+    causes: tuple[dict[str, Any], ...]
+    for one in writes:
+        if getattr(one, "statement", None) is not None:
+            out.append(one)
+            continue
+        # outside the population (R1088 3), never an empty persisted_open: a NOT_WRITERS role ("not a store a flush is
+        # read for"), or no attribute read ("the attribute is not read") -- at the store; the build log counts them
+        store_at = one.site if isinstance(one.site, Span) else one.site.span
+        if one.role in NOT_WRITERS:
+            label, by, causes = "not a writer", (), ({"cause": CAUSE_ROLE_UNREAD, "at": store_at},)
+        elif one.attribute is None:
+            label, by, causes = "no attribute", (), ({"cause": CAUSE_WALK_STOPPED, "at": store_at},)
+        else:
+            outcome, reached = persisted.of(one)
+            by, causes = record(reached)
+            label = outcome
+        counts[label] = counts.get(label, 0) + 1
+        out.append(dataclasses.replace(one, persisted_by=by, persisted_open=causes))
+    return out, dict(sorted(counts.items()))
+
+
+def family_tables(runs_as: Callable[[Any], tuple[Iterable[Any], Any]], mro: Optional[Callable[[Any], Any]],
+                  schema: dict[str, frozenset[str]], classes: dict[str, frozenset[str]],
+                  spec_tables: Callable[[str], Iterable[str]], table_columns: Callable[[str], frozenset[str]],
+                  values_map: Optional[Callable[[Any], Any]]) -> Callable[[Any, str], list[str]]:
+    """Persisted's *tables_of* (R804 3, 1b's R814 1 (b); step 4's probe_p3.tables_after made a shared part, R1088 4):
+    the tables holding the rows of a class of A's family -- writers_of's family: the classes below the owner
+    (*runs_as*) and each one's MRO -- by the schema's reading (recognizers.tables.rows_of over *schema*'s columns and
+    *classes*, the declared attributes lowered); and, for an attribute its class's valuesMap overrides, the family's
+    learned spec_class tables (*spec_tables*) that have A's column."""
+    from bamboo.codemap.panda.recognizers.tables import rows_of
+
+    rows: dict[str, set[str]] = {}
+    for table, columns in schema.items():
+        cls = rows_of(columns, classes)
+        if cls:
+            rows.setdefault(cls, set()).add(table)
+
+    def family(owner: Any) -> set[str]:
+        name = getattr(owner, "qualname", None)
+        if not name:
+            return set()
+        if not isinstance(owner, DefKey):
+            return {name.rsplit(".", 1)[-1]}
+        below, _unresolved = runs_as(owner)
+        found: set[Any] = set()
+        for one in below:
+            order = mro(one) if mro is not None else None
+            found.update(order or [one])
+        return {one.qualname.rsplit(".", 1)[-1] for one in found}
+
+    def tables_of(owner: Any, attribute: str) -> list[str]:
+        names = family(owner)
+        found = {table for name in names for table in rows.get(name, ())}
+        read = values_map(owner) if values_map is not None and hasattr(owner, "module") else None
+        if read is not None and attribute in read.overridden:
+            for name in names:
+                for table in spec_tables(name):
+                    if attribute.lower() in table_columns(table):
+                        found.add(table.rsplit(".", 1)[-1].lower())
+        return sorted(found)
+
+    return tables_of

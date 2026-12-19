@@ -352,6 +352,9 @@ class _Reader:
         otherwise = self._handed_otherwise(puts, origins)
         referenced = self._referenced({put.func for put in puts})
         for put in puts:
+            # every put is a deferred store, tied or not (R1085 2): an opened put's statement is deferred with no
+            # runs_at, its run not read -- never an immediate run at its site
+            c.deferred[put.site] = (put.mapping, put.key if isinstance(put.key, str) else repr(put.key))
             if put.func in referenced:
                 self._open(put, f"(c) the put function {put.func} is referenced other than by a call "
                                 f"({', '.join(referenced[put.func])}): a hand-off through it may be "
@@ -387,7 +390,6 @@ class _Reader:
                                 f"of the run at {runner.func}:{runner.line}: it may never run")  # fmt: skip
                 continue
             c.runs_at[put.site] = runner.site
-            c.deferred[put.site] = (put.mapping, put.key)
         for runner in runners:
             ran = [key for key in runner.keys or () if any(
                 c.runs_at.get(put.site) == runner.site and put.key == key for put in puts)]  # fmt: skip
@@ -1597,7 +1599,8 @@ def with_runs_at(writes: list[Any], found: Census) -> list[Any]:
 
 
 def with_deferred(statements: list[Any], found: Census) -> list[Any]:
-    """*statements* with each one at a tied put marked ``deferred`` (its mapping and key; spec v0.45.11)."""
+    """*statements* with each one at a put marked ``deferred`` (its mapping and key; spec v0.45.11 for a tied put,
+    v0.45.12 for every put, tied or opened: R1085 2)."""
     from bamboo.codemap.sql.statement import Deferred
 
     out = []

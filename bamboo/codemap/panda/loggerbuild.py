@@ -1230,3 +1230,51 @@ def loaded_elsewhere(corpus_loads: Sequence[object], past_loads: Sequence[object
     the census finds a chosen-name load in the corpus or in a file it walks past (pandacommon's: library code that
     runs in the services; the file it loads is not read, R501), else the WSGI scripts mod_wsgi loads (R497)."""
     return set(corpus) if corpus_loads or past_loads else set(wsgi)
+
+
+#: The logger methods a value is handed to as a by-name consumer (panda.persisted.VALUE_CONSUMERS' logger part).
+LOGGER_METHODS = frozenset({"debug", "info", "warning", "error", "exception", "critical"})
+
+
+class LoggerConsumers:
+    """Whether a logger-named call consumes what it is handed (the persisted_by wiring, R1088 4 / R1093 1): a call
+    ``x.m(v)`` with *m* in :data:`LOGGER_METHODS` only logs *v* where mypy types *x* as ``logging.Logger`` (a), or
+    the logger census (:class:`WrapsWalk`) reaches from *x* only calls of ``logging.getLogger`` (b).  Anything else is
+    not read as a consumer: panda-common's makers (PandaLogger.getLogger, setup_logger, LogWrapper, make_logger) are
+    outside the corpus's trees and mypy's reach (a missing import), and the corpus's wrappers (MsgWrapper,
+    create_tagged_logger's LogWrapper) keep the message in a buffer a later call reads back (keepMsg / dumpToString),
+    LogWrapper's methods hand it to a hook too.  *counts*: by verdict, for the build log."""
+
+    def __init__(self, walk: WrapsWalk, flow: FlowView, receivers: Callable[[Span], Any]) -> None:
+        self.walk, self.flow, self.receivers = walk, flow, receivers
+        self.counts: Counter = Counter()
+
+    def __call__(self, module: Module, call: ast.Call) -> Optional[str]:
+        """None where the call only logs what it is handed; else why it is not read so."""
+        receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+        if receiver is None:
+            return self._no("a call on no receiver")
+        answer = self.receivers(span_of(module, receiver))
+        if isinstance(answer, tuple) and answer and all(getattr(one, "fqname", None) == "logging.Logger"
+                                                        for one in answer):  # fmt: skip
+            self.counts["consumed: mypy's logging.Logger"] += 1
+            return None
+        reached = self.walk.of(span_of(module, receiver))
+        if reached.reasons:
+            return self._no(f"its logger not read ({reached.reasons[0]})")
+        if not reached.makers:
+            return self._no("no logger construction reached")
+        for site in reached.makers:
+            try:
+                x = self.flow.expr_of(site.span)
+            except ViewError:
+                return self._no("a maker the view does not hold")
+            kind = maker_kind(x) if isinstance(x, E.Call) else None
+            if kind != KIND_STDLIB:
+                return self._no(f"a {kind or 'maker'} logger (not logging's own)")
+        self.counts["consumed: the logger census, logging.getLogger"] += 1
+        return None
+
+    def _no(self, why: str) -> str:
+        self.counts[f"not a consumer: {why.split(' (')[0]}"] += 1
+        return why

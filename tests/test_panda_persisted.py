@@ -1088,14 +1088,16 @@ def test_part_2_reads_the_outside_calls_by_their_own_rules(built) -> None:  # ty
         assert persisted._family(owner)[1] is False
         builtin = SimpleNamespace(open=None, closed=SimpleNamespace(name="builtin_runs_no_corpus_code"), targets=())
         other = SimpleNamespace(open=None, closed=SimpleNamespace(name="outside_calls_back_only_handed"), targets=())
-        assert persisted._on_self(SimpleNamespace(outcomes=[builtin]), True, 0, builtin_passes=True).causes == set()
-        assert persisted._on_self(SimpleNamespace(outcomes=[other]), True, 0, builtin_passes=True).causes == {
+        at = SimpleNamespace(span=stores["2: an attribute store by setattr"].site)  # the call a cause is at (v0.45.12)
+        assert persisted._on_self(SimpleNamespace(outcomes=[builtin], site=at), True, 0,
+                                  builtin_passes=True).causes == set()  # fmt: skip
+        assert persisted._on_self(SimpleNamespace(outcomes=[other], site=at), True, 0, builtin_passes=True).causes == {
             "a closed method call (outside_calls_back_only_handed)"}
         outside = DefKey(module, "OutsideBased")
         assert persisted._family(outside) == (frozenset({outside}), True)
         persisted._owner = outside
-        assert persisted._on_self(SimpleNamespace(outcomes=[builtin]), True, 0, builtin_passes=True).causes == {
-            "a closed method call (builtin_runs_no_corpus_code)"}
+        closed = persisted._on_self(SimpleNamespace(outcomes=[builtin], site=at), True, 0, builtin_passes=True)
+        assert closed.causes == {"a closed method call (builtin_runs_no_corpus_code)"}
     finally:
         persisted._owner = None
 

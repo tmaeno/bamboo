@@ -5484,7 +5484,11 @@ DUMP_FORMAT_PUTS = 2
 #: dump's reader; a premise applies only there, never in a record (design hand-ins d2; R1033 / R1035).
 #: 0.45.11: the bulk tie -- a deferred SQL Write's ``runs_at``, a Statement's ``deferred`` and a run's
 #: ``runs_deferred``; a put whose binds change before the run reads them open (M2 step 5, panda.bulktie; R1067).
-KEYS_SCHEMA = "0.45.11"
+#: 0.45.12: the persisted_by wiring -- an attribute store's Write.persisted_by entries ({statement, hops, value
+#: {kind, transforms}, may}) and persisted_open causes ({cause: a closed name, at: Span}; v0.45's four names and six
+#: added), read by panda.persisted over the build's views, never "not-read-yet"; every bulk put's Statement.deferred,
+#: tied or opened (R1066 / R1085 2 / R1088 / R1089 / R1096 - R1102).
+KEYS_SCHEMA = "0.45.12"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

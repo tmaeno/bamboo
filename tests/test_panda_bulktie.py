@@ -825,3 +825,18 @@ def test_a_deferred_statement_and_a_run_s_deferred_keys_round_trip():
     assert B.with_runs_deferred([run], found) == 1
     back = sqlruns.run_from_json(sqlruns.run_json(run))
     assert back.runs_deferred == ("one", "row", "count", "log")
+
+
+def test_an_opened_put_s_statement_is_deferred_and_its_writes_have_no_runs_at():
+    # R1085 2: a put the census cannot tie is still a deferred store -- its run not read, never an immediate run
+    found = _census(_BULK.replace('sql_key_list = ["one", "row", "count", "log"]', "sql_key_list = list(keys())"))
+    assert len(found.opened) == 4 and found.runs_at == {}
+    assert {site: found.deferred.get(site) for site in found.opened} == {
+        put.site: ("extracted_sqls", put.key) for put in found.puts}
+    text = "INSERT INTO t_one (a) VALUES (:a)"
+    put = _by_key(found)["one"]
+    statement = read_statement(K.StatementKey(put.site, K.digest(text)), text, (), lambda _column: None)
+    (marked,) = B.with_deferred([statement], found)
+    assert marked.deferred == Deferred("extracted_sqls", "one")
+    (write,) = B.with_runs_at([_write(put.site, "t_one")], found)[:1]
+    assert write.runs_at is None

@@ -108,6 +108,7 @@ from bamboo.codemap.panda import (
     objects,
     offrow,
     orderdraw,
+    persisted,
     printbuild,
     processes,
     promotion,
@@ -874,6 +875,33 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             related = loggerbuild.related_of(self._calls.typed, index)
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
                                                unheld=unheld_forms)  # fmt: skip
+            # Where each attribute store reaches its row (spec 11.1 Write.persisted_by / persisted_open, v0.45.12; the
+            # wiring, R1066 / R1088 / R1089): panda.persisted over the build's views -- the flushes its object reaches
+            # after it, followed into callees and callers; a store's own hooks, a construction's __init__, the bulk
+            # census's changed puts read -- written into the store Writes before the dump
+            typed = self._calls.typed
+            column_census = rendered.columns
+            # a logger-named call consumes what it is handed only where the receiver is a standard library Logger,
+            # by mypy or by the logger census reaching only logging.getLogger (R1093 1)
+            # (a walk of its own: a walk notes the callers it reads, which M1's census stamps, R580)
+            consumer_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
+                                                  unheld=unheld_forms)  # fmt: skip
+            logger_consumers = loggerbuild.LoggerConsumers(consumer_walk, flow_view, typed.receiver_classes)
+            measure = persisted.Persisted(
+                flow_view, view.of(fragment).sites.calls_from, sql_list,
+                tables_of=persisted.family_tables(
+                    store_builder.runs_as, column_census.mro, self._schema or {}, tables.lowered_classes(attributor),
+                    attributor.tables_of, sqltext.table_columns, column_census.values_map,
+                ),
+                statement_runs=statement_runs, values_map=column_census.values_map,
+                callers_of=view.of(fragment).sites.callers_of,
+                store_plain=lambda owner, attr: column_census.store_plain(owner, attr, typed.mro),
+                construction=lambda cls: column_census.construction(cls, typed.mro),
+                changed_puts={**self._bulk.rewritten, **self._bulk.opened}, consumer=logger_consumers,
+            )  # fmt: skip
+            store_list, persisted_counts = persisted.with_persisted(store_list, measure)
+            logger.info("PandaCodeMapPlugin: persisted_by over the attribute stores: %s; logger-named consumers: %s",
+                        persisted_counts, dict(sorted(logger_consumers.counts.items())))  # fmt: skip
             # the suffix (v0.44.7): the censuses its premises rest on, over the corpus and the walked-past files --
             # every maker that may write the memory figure (R506 (b)) and every form that may turn make_logger's
             # flag on (P)
