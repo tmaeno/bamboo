@@ -501,3 +501,63 @@ def test_a_tied_line_with_two_homes_of_its_logger_stays_alone():
 def test_one_hole_never_holds_two_identity_columns_of_a_placement():
     got = P.tie(_at(1), [_placed(tid="7")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=7), _all)
     assert (got.tied, got.why) == (False, P.NOT_COVERED)
+
+
+# P-c: traceback frames.  The fake index answers with core.view's real FramePlaced / FrameNotPlaced.
+
+from bamboo.codemap.core import keys as K  # noqa: E402
+from bamboo.codemap.core.view import FrameNotPlaced, FramePlaced  # noqa: E402
+
+_MODULE = K.Module(K.Corpus("panda", "panda-server"), "pkg/x.py")
+PLACED = FramePlaced(K.Span(_MODULE, 3, 4, 3, 7), K.DefKey(_MODULE, "f", 0), (),
+                     ("frame-code-on-disk", "cpython311-frame-form"))
+
+
+class FakeFrames:
+    def __init__(self, answers: dict[str, Any]) -> None:
+        self.answers = answers
+
+    def place(self, path: str, line: int, name: str, source: str) -> Any:
+        return self.answers[path]
+
+
+def _with_traceback(*blocks: tuple[tuple[str, str], ...], cut: bool = False) -> L.Record:
+    lines: list[str] = []
+    for i, frames in enumerate(blocks):
+        if i:
+            lines += ["", "During handling of the above exception, another exception occurred:", ""]
+        lines.append("Traceback (most recent call last):")
+        for path, source in frames:
+            lines += [f'  File "{path}", line 3, in f', f"    {source}"]
+        lines.append("ValueError: x")
+    return L.Record(L.Token("q0", 1, "records-r1.jsonl", 1), "m1", "panda-x.log", "panda-x.log", 0,
+                    "2026-12-01 10:00:00,000 panda.log.X: ERROR    failed", tuple(lines), cut, "formed",
+                    datetime.datetime(2026, 12, 1, 10), (("panda.log.X", "ERROR", "failed"),), (), None)
+
+
+def test_every_frame_of_each_block_is_kept_in_order_placed_or_named():
+    index = FakeFrames({"/a/pkg/x.py": PLACED, "/a/site-packages/lib/y.py": FrameNotPlaced("library", "site-packages"),
+                        "/a/pkg/z.py": PLACED})
+    got = P.frames_of(_with_traceback((("/a/pkg/x.py", "y()"), ("/a/site-packages/lib/y.py", "z()"),
+                                       ("/a/pkg/z.py", "raise ValueError"))), index)
+    (block,) = got.blocks
+    assert [(fr.frame.path, fr.placed) for fr in block.frames] == [
+        ("/a/pkg/x.py", True), ("/a/site-packages/lib/y.py", False), ("/a/pkg/z.py", True)]
+    assert block.frames[1].answer == FrameNotPlaced("library", "site-packages")
+    assert not got.other_version and got.premises == ("frame-code-on-disk", "cpython311-frame-form")
+
+
+def test_one_frame_of_another_version_places_no_frame_of_the_record():
+    index = FakeFrames({"/a/pkg/x.py": PLACED, "/a/pkg/old.py": FrameNotPlaced("other-version", "text")})
+    got = P.frames_of(_with_traceback((("/a/pkg/x.py", "y()"),), (("/a/pkg/old.py", "w()"),)), index)
+    assert got.other_version and len(got.blocks) == 2
+    assert [fr.placed for b in got.blocks for fr in b.frames] == [False, False]
+    assert got.blocks[0].frames[0].answer is PLACED and got.premises == ()
+
+
+def test_a_cut_record_or_one_with_no_traceback_has_no_blocks():
+    index = FakeFrames({"/a/pkg/x.py": PLACED})
+    assert P.frames_of(_with_traceback((("/a/pkg/x.py", "y()"),), cut=True), index).blocks == ()
+    plain = L.Record(L.Token("q0", 1, "records-r1.jsonl", 1), "m1", "f", "f", 0, "head", ("more",), False, "formed",
+                     None, (), (), None)
+    assert P.frames_of(plain, index) == P.RecordFrames(plain, (), False, ())

@@ -19,9 +19,9 @@ either side is unknown, and the candidate names that widening (B.6 (i-a)):
 
 The map's views are handed in (files_of, names_of), typed by Protocols that mirror the map's definitions at
 25bf4467 (listed with the blobs, R1162); DRIVER wires them through panda.view once step 6 publishes them.  The
-only map module imported is core.expr (public since spec v0.42), for a Template's parts (R1195).  Later
-increments, each under its own comment: P-b (placings: the match, per caller for a parameter print), P-d1 (runs)
-and P-d2 (the key tie).
+map modules imported are core.expr (public since spec v0.42), for a Template's parts (R1195), and core.view's frame
+answer types (spec v0.45.16).  Later increments, each under its own comment: P-b (placings: the match, per caller for
+a parameter print), P-d1 (runs), P-d2 (the key tie) and P-c (traceback frames).
 """
 
 from __future__ import annotations
@@ -30,7 +30,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 from bamboo.codemap.core import expr as core_expr
-from bamboo.querier.logrecords import TRACEBACK, Record
+from bamboo.codemap.core.view import FrameNotPlaced, FramePlaced
+from bamboo.querier.logrecords import TRACEBACK, Chain, Frame, Record, chains
 
 #: how-found values whose file list a filter may rest on (panda.logfiles FOLLOWED, STREAM)
 FILTERING = frozenset({"followed", "stream"})
@@ -567,3 +568,70 @@ def join_tied(found: Sequence[Run], ties: Mapping[Record, Tie]) -> tuple[Run, ..
         rules = home.rules + ((KEY_TIE,) if i in joins else ())
         kept.append(Run(home.machine, home.file, home.logger, home.mark, lines, span, None, rules, home.passes))
     return tuple(sorted(kept, key=lambda r: (r.machine, r.file, _order(r.lines[0]))))
+
+
+# P-c: traceback frames (B.6 P-c; 3.15.74 from R1190 / R1191; spec v0.45.16 11.3 FrameIndex.place).  RECORDS reads a
+# record's CPython traceback blocks (chains); the map's frame view answers each frame as printed -- placed (the
+# statement and scope of the code object whose printed name matched, with the two premises it rests on) or not placed
+# with a closed reason.  P-c keeps each block's whole frame list in order, every frame placed or named, so a reader
+# never reads two placed corpus frames as a direct call across a library frame between them.  One frame of another
+# version (other-version) says the process ran other code than the pin: then no frame of the record places (every
+# block of one record is one process at one print), each still named with its own answer.  P-c raises no STOP: the
+# part that needs a frame stops (frame-outside-corpus, other-version) when the frame it needs does not place.  A
+# record the search cut gives no blocks (RECORDS' rule).
+
+OTHER_VERSION = "other-version"
+
+
+class FramesLike(Protocol):
+    """core/frames.py FrameIndex.place(path, line, name, source) -> FramePlaced | FrameNotPlaced (spec v0.45.16)."""
+
+    def place(self, path: str, line: int, name: str, source: str) -> FramePlaced | FrameNotPlaced: ...
+
+
+@dataclass(frozen=True)
+class FrameRead:
+    """One printed frame and the map's answer; ``placed`` is False where the answer is not placed or the record is of
+    another version."""
+
+    frame: Frame
+    answer: FramePlaced | FrameNotPlaced
+    placed: bool
+
+
+@dataclass(frozen=True)
+class Block:
+    """One traceback block (RECORDS' Chain) with its frames read, in the printed order."""
+
+    chain: Chain
+    frames: tuple[FrameRead, ...]
+
+
+@dataclass(frozen=True)
+class RecordFrames:
+    """A record's blocks; ``other_version`` where some frame of it answered other-version (no frame places then);
+    ``premises`` the keys the placed frames rest on, in the map's order, each once."""
+
+    record: Record
+    blocks: tuple[Block, ...]
+    other_version: bool
+    premises: tuple[str, ...]
+
+
+def frames_of(rec: Record, index: FramesLike) -> RecordFrames:
+    """Every traceback frame of *rec* read by the map's frame view (*index*: a FrameIndex on the case's pin)."""
+    read: list[tuple[Chain, list[tuple[Frame, FramePlaced | FrameNotPlaced]]]] = []
+    for chain in chains(rec.head, rec.continuation, rec.cut):
+        read.append((chain, [(fr, index.place(fr.path, fr.line, fr.func, fr.source)) for fr in chain.frames]))
+    other = any(isinstance(a, FrameNotPlaced) and a.reason == OTHER_VERSION for _, got in read for _, a in got)
+    premises: list[str] = []
+    blocks: list[Block] = []
+    for chain, got in read:
+        kept: list[FrameRead] = []
+        for fr, answer in got:
+            placed = isinstance(answer, FramePlaced) and not other
+            if placed and isinstance(answer, FramePlaced):
+                premises += [key for key in answer.premises if key not in premises]
+            kept.append(FrameRead(fr, answer, placed))
+        blocks.append(Block(chain, tuple(kept)))
+    return RecordFrames(rec, tuple(blocks), other, tuple(premises))
