@@ -25,9 +25,9 @@ here imports a map module.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Protocol, Sequence
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
-from bamboo.querier.logrecords import Record
+from bamboo.querier.logrecords import TRACEBACK, Record
 
 #: how-found values whose file list a filter may rest on (panda.logfiles FOLLOWED, STREAM)
 FILTERING = frozenset({"followed", "stream"})
@@ -141,3 +141,86 @@ def candidates(rec: Record, prints: Iterable[PrintSiteLike],
                 continue
         out.append(Candidate(p, cuts, tuple(widen), tuple(dict.fromkeys(premises))))
     return tuple(out)
+
+
+# P-b1: each candidate matched against the record's text (B.6 (i-a): match on each candidate; the prefix and the
+# suffix).  What each compared side holds (R1169): the print's side is PrintSite.template, the message's Template
+# with its Logger's prefix (a LogWrapper mark) and suffix as built; the record's side is a kept cut's message, the
+# text after the line form's level -- e.g. the line "2026-12-19 17:13:53,183 panda.log.DBProxy: INFO     <jediTaskID=1>
+# done" cuts to the message "<jediTaskID=1> done", which a print whose prefix is the mark "<jediTaskID=" hole ">"
+# matches with the hole "1".  A record with no cut (a stream line, a no-cut head) is matched whole by its head.
+# The record's text is its whole message: the cut's message, "\n", then its continuation lines (a format_exc() hole
+# spans lines); where that does not match and a traceback block begins (R-c's header rule), the text up to the block
+# is tried too (logger.exception() and a Formatter append a traceback no Template holds) (R1171 2).  A print whose
+# logger is not known is read as the dump holds it -- the dump's records are filled's answers, a twin per carried
+# suffix -- and never filled again; only a print whose logger is a parameter is filled, with no logger and the
+# chain's carried suffixes, until P-b2 fills it per caller (handed_loggers_of), and the placement names it (R1171 1).
+
+#: core.prints UNKNOWN_LOGGER: a PrintKey's logger when no Logger is known
+UNKNOWN_LOGGER = "unknown"
+
+
+class MatchFn(Protocol):
+    """core/texts.py:424 match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleKey, str]]: the
+    line's message region read by the template, each hole's text by its HoleKey (owner: the record's PrintKey), or
+    None where it does not match whole."""
+
+    def __call__(self, template: Any, line: str, owner: Any) -> Mapping[Any, str] | None: ...
+
+
+class FillFn(Protocol):
+    """core/prints.py:418 filled(template, logger: Optional[LoggerTexts], carried: Optional[Sequence[Sequence[Part]]])
+    -> list[E.Template]: one Template per suffix the logger may write, the one without first; logger None = not
+    known, whose suffix is none or any the chain carries (carried: the dump's carried_suffixes, None where no one set
+    is known)."""
+
+    def __call__(self, template: Any, logger: Any, carried: Sequence[Sequence[Any]] | None) -> Sequence[Any]: ...
+
+
+@dataclass(frozen=True)
+class Placed:
+    """A record placed at a print: the cut it matched (None: the record's head, no cut), the captures by HoleKey,
+    the Template index it matched (0 the print's own; >0 a filled suffix choice), and how the template was had."""
+
+    print: PrintSiteLike
+    cut: tuple[str, str | None, str] | None
+    captures: Mapping[Any, str]
+    template_index: int
+    how: str
+
+
+def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: FillFn,
+             carried: Sequence[Sequence[Any]] | None) -> tuple[Placed, ...]:
+    """Every print a record's text matches, every cut and every template choice kept (none preferred)."""
+    out: list[Placed] = []
+    for c in cands:
+        logger = c.print.key.logger
+        if isinstance(logger, int):
+            templates, how = list(fill(c.print.template, None, carried)), "parameter: one fill with no logger (P-b2)"
+        else:
+            templates = [c.print.template]
+            how = "as built" if logger is not None and logger != UNKNOWN_LOGGER else "as built: logger not known"
+        firsts: list[tuple[tuple[str, str | None, str] | None, str]] = (
+            [(cut, cut[2]) for cut in c.cuts] if c.cuts else [(None, rec.head)])
+        for cut, first in firsts:
+            whole, before = _texts(first, rec.continuation)
+            for i, template in enumerate(templates):
+                captures = match(template, whole, c.print.key)
+                if captures is None and before is not None:
+                    captures = match(template, before, c.print.key)
+                if captures is not None:
+                    out.append(Placed(c.print, cut, captures, i, how))
+    return tuple(out)
+
+
+def _texts(first: str, continuation: Sequence[str]) -> tuple[str, str | None]:
+    """The record's whole message, and the message up to its first traceback block (None where none begins): a
+    block begins at a line that starts with the header or ends in it, the message included (R-c's rule)."""
+    whole = "\n".join([first, *continuation])
+    if first.rstrip().endswith(TRACEBACK):
+        return whole, first[: first.rstrip().rfind(TRACEBACK)].rstrip()
+    for i, line in enumerate(continuation):
+        if line.startswith(TRACEBACK) or line.rstrip().endswith(TRACEBACK):
+            head = line[: line.rstrip().rfind(TRACEBACK)].rstrip() if not line.startswith(TRACEBACK) else ""
+            return whole, "\n".join([first, *continuation[:i], *([head] if head else [])])
+    return whole, None

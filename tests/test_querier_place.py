@@ -132,3 +132,90 @@ def test_a_makers_name_set_would_drop_every_pandalogger_line():
     assert P.candidates(_record(), [_p()], maker_names.files_of, maker_names.line_names_of) == ()
     line_names = Map({"s1": FOLLOWED}, {"lg": Names(frozenset({"panda.log.X"}))})
     assert len(P.candidates(_record(), [_p()], line_names.files_of, line_names.line_names_of)) == 1
+
+
+# P-b1: match on each candidate's template; the fixtures' templates are regexes standing for the map's Templates,
+# and match / filled mirror core/texts.py:424 and core/prints.py:418 in what they take and give
+
+import re  # noqa: E402
+from typing import Mapping, Sequence  # noqa: E402
+
+
+def _match(template: Any, line: str, owner: Any) -> Optional[Mapping[Any, str]]:
+    found = re.fullmatch(template, line, re.S)  # core.texts.match: a fullmatch under re.S
+    return None if found is None else {(owner.site, i): v for i, v in enumerate(found.groups())}
+
+
+def _fill(template: Any, logger: Any, carried: Optional[Sequence[Sequence[Any]]]) -> list[Any]:
+    return [template] + [template + str(s[0]) for s in (carried or [])]
+
+
+def _cand(site: str = "s1", logger: Union[str, int, None] = "lg", template: str = r"<jediTaskID=(\d+)> done",
+          cuts=(("panda.log.X", "INFO", "<jediTaskID=1> done"),)) -> P.Candidate:
+    return P.Candidate(PrintSite(PrintKey(site, logger), "INFO", template), tuple(cuts), (), ())
+
+
+def test_a_kept_cuts_message_is_matched_against_the_print_as_built():
+    (pl,) = P.placings(_record(), [_cand()], _match, _fill, None)
+    assert pl.captures == {("s1", 0): "1"} and pl.how == "as built" and pl.template_index == 0
+
+
+def test_only_the_cut_whose_message_matches_is_placed():
+    cuts = (("panda.log.X", "INFO", "x: INFO     <jediTaskID=1> done"), ("panda.log.X: INFO     x", "INFO",
+                                                                         "<jediTaskID=2> done"))
+    (pl,) = P.placings(_record(), [_cand(cuts=cuts)], _match, _fill, None)
+    assert pl.cut == cuts[1] and pl.captures == {("s1", 0): "2"}
+
+
+def _no_fill(template: Any, logger: Any, carried: Optional[Sequence[Sequence[Any]]]) -> list[Any]:
+    raise AssertionError("filled must not be called here")
+
+
+def test_a_logger_not_known_is_read_as_the_dump_holds_it_never_filled_again():
+    cand = _cand(logger="unknown")  # the dump's record: the valueless prefix hole and its twins, already filled
+    (pl,) = P.placings(_record(), [cand], _match, _no_fill, [[r" \(retry\)"]])
+    assert pl.template_index == 0 and pl.how == "as built: logger not known"
+
+
+def test_a_parameter_logger_gets_one_fill_named_until_p_b2():
+    (pl,) = P.placings(_record(), [_cand(logger=0)], _match, _fill, None)
+    assert pl.how == "parameter: one fill with no logger (P-b2)"
+
+
+def test_a_record_with_no_cut_is_matched_by_its_head():
+    rec = L.Record(L.Token("q0", 1, "r", 1), "m1", "panda_x_stdout.log", "panda_x_stdout.log", 0, "plain 7", (),
+                   False, "stream", None, (), (), "stream file")
+    (pl,) = P.placings(rec, [_cand(template=r"plain (\d+)", cuts=())], _match, _fill, None)
+    assert pl.cut is None and pl.captures == {("s1", 0): "7"}
+
+
+def test_every_print_a_record_matches_is_kept():
+    got = P.placings(_record(), [_cand("s1"), _cand("s2"), _cand("s3", template="other")], _match, _fill, None)
+    assert [p.print.key.site for p in got] == ["s1", "s2"]
+
+
+
+def _rec_lines(first: str, *continuation: str) -> L.Record:
+    return L.Record(L.Token("q0", 1, "r", 1), "m1", "panda-x.log", "panda-x.log", 0, "head", tuple(continuation),
+                    False, "formed", None, (("panda.log.X", "ERROR", first),), (), None)
+
+
+TRACE = ("Traceback (most recent call last):", '  File "/x.py", line 1, in f', "    g()", "ValueError: bad")
+
+
+def test_a_format_exc_hole_spanning_lines_matches_the_whole_message():
+    rec = _rec_lines("failed: Traceback (most recent call last):", *TRACE[1:])
+    cand = _cand(template=r"failed: (.*)", cuts=rec.cuts)
+    (pl,) = P.placings(rec, [cand], _match, _fill, None)
+    assert pl.captures[("s1", 0)].endswith("ValueError: bad") and "\n" in pl.captures[("s1", 0)]
+
+
+def test_an_exception_appended_traceback_matches_the_message_before_it():
+    rec = _rec_lines("<jediTaskID=1> done", *TRACE)
+    (pl,) = P.placings(rec, [_cand(cuts=rec.cuts)], _match, _fill, None)
+    assert pl.captures == {("s1", 0): "1"}
+
+
+def test_a_one_line_message_with_a_traceback_does_not_place_on_another_print():
+    rec = _rec_lines("<jediTaskID=1> done", *TRACE)
+    assert P.placings(rec, [_cand(template=r"other (\d+)", cuts=rec.cuts)], _match, _fill, None) == ()
