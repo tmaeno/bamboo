@@ -177,9 +177,9 @@ def test_a_logger_not_known_is_read_as_the_dump_holds_it_never_filled_again():
     assert pl.template_index == 0 and pl.how == "as built: logger not known"
 
 
-def test_a_parameter_logger_gets_one_fill_named_until_p_b2():
+def test_a_parameter_logger_with_no_handed_record_gets_one_fill_named():
     (pl,) = P.placings(_record(), [_cand(logger=0)], _match, _fill, None)
-    assert pl.how == "parameter: one fill with no logger (P-b2)"
+    assert pl.how == "parameter: no handed record, one fill with no logger"
 
 
 def test_a_record_with_no_cut_is_matched_by_its_head():
@@ -219,3 +219,70 @@ def test_an_exception_appended_traceback_matches_the_message_before_it():
 def test_a_one_line_message_with_a_traceback_does_not_place_on_another_print():
     rec = _rec_lines("<jediTaskID=1> done", *TRACE)
     assert P.placings(rec, [_cand(template=r"other (\d+)", cuts=rec.cuts)], _match, _fill, None) == ()
+
+
+
+# P-b2: a parameter logger filled per caller; the fixtures mirror core/prints.py:651 HandedCaller, :676 HandedLoggers
+# and a Logger as filled takes it (prefix; core/prints.py:408 LoggerTexts)
+
+@dataclass(frozen=True)
+class HandedCaller:
+    caller_site: str
+    loggers: Optional[tuple[str, ...]]
+    reasons: tuple[str, ...] = ()
+    premises: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class HandedLoggers:
+    callers: tuple[HandedCaller, ...]
+    complete: bool = True
+    stops: tuple[str, ...] = ()
+    premises: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MadeLogger:
+    prefix: str
+
+
+def _fill_prefix(template: Any, logger: Any, carried: Optional[Sequence[Sequence[Any]]]) -> list[Any]:
+    # the dump's parameter record has a valueless prefix hole; filled puts the handed Logger's prefix in its place
+    return [(logger.prefix if logger is not None else r"(?:.*?)") + template]
+
+
+MADE = {"w1": MadeLogger(r"<jediTaskID=(\d+)> "), "w2": MadeLogger(r"<PandaID=(\d+)> ")}
+
+
+def _param_cand(message: str) -> P.Candidate:
+    return _cand(logger=1, template="done", cuts=(("panda.log.X", "INFO", message),))
+
+
+def test_a_parameter_print_is_filled_per_caller_and_matches_the_logger_it_was_handed():
+    handed = HandedLoggers((HandedCaller("c1", ("w1",)), HandedCaller("c2", ("w2",), premises=("callers-seen",))))
+    got = P.placings(_record(), [_param_cand("<PandaID=7> done")], _match, _fill_prefix, None,
+                     handed_of=lambda p, i: handed, logger_of=MADE.get)
+    assert [(pl.captures, pl.how) for pl in got] == [
+        ({("s1", 0): "7"}, "parameter: caller 'c2' (premises callers-seen)")]
+
+
+def test_a_caller_whose_loggers_are_not_known_gives_one_fill_named_by_its_reasons():
+    handed = HandedLoggers((HandedCaller("c1", None, ("argument-not-followed",)),))
+    (pl,) = P.placings(_record(), [_param_cand("<PandaID=7> done")], _match, _fill_prefix, None,
+                       handed_of=lambda p, i: handed, logger_of=MADE.get)
+    assert pl.how == "parameter: caller's loggers not known (argument-not-followed)"
+
+
+def test_callers_not_complete_add_one_fill_named_by_their_stops():
+    handed = HandedLoggers((HandedCaller("c1", ("w1",)),), complete=False, stops=("callers-unread",))
+    got = P.placings(_record(), [_param_cand("<PandaID=7> done")], _match, _fill_prefix, None,
+                     handed_of=lambda p, i: handed, logger_of=MADE.get)
+    assert [pl.how for pl in got] == ["parameter: callers not complete (callers-unread)"]
+
+
+
+def test_a_list_complete_through_a_premise_names_it_on_every_placement():
+    handed = HandedLoggers((HandedCaller("c1", ("w2",)),), complete=True, premises=("callers-seen",))
+    (pl,) = P.placings(_record(), [_param_cand("<PandaID=7> done")], _match, _fill_prefix, None,
+                       handed_of=lambda p, i: handed, logger_of=MADE.get)
+    assert pl.how == "parameter: caller 'c1' (list complete through callers-seen)"
