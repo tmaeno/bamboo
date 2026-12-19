@@ -27,6 +27,7 @@ class PrintSite:
     level: str
     template: Any = None
     premises: tuple[str, ...] = ()
+    scope: Any = None
 
 
 @dataclass(frozen=True)
@@ -262,8 +263,9 @@ def test_a_parameter_print_is_filled_per_caller_and_matches_the_logger_it_was_ha
     handed = HandedLoggers((HandedCaller("c1", ("w1",)), HandedCaller("c2", ("w2",), premises=("callers-seen",))))
     got = P.placings(_record(), [_param_cand("<PandaID=7> done")], _match, _fill_prefix, None,
                      handed_of=lambda p, i: handed, logger_of=MADE.get)
-    assert [(pl.captures, pl.how) for pl in got] == [
-        ({("s1", 0): "7"}, "parameter: caller 'c2' (premises callers-seen)")]
+    # the caller and the Logger key it hands are keys on the placement; how holds no key's text
+    assert [(pl.captures, pl.how, pl.caller, pl.handed) for pl in got] == [
+        ({("s1", 0): "7"}, "parameter: caller (premises callers-seen)", "c2", "w2")]
 
 
 def test_a_caller_whose_loggers_are_not_known_gives_one_fill_named_by_its_reasons():
@@ -285,4 +287,4 @@ def test_a_list_complete_through_a_premise_names_it_on_every_placement():
     handed = HandedLoggers((HandedCaller("c1", ("w2",)),), complete=True, premises=("callers-seen",))
     (pl,) = P.placings(_record(), [_param_cand("<PandaID=7> done")], _match, _fill_prefix, None,
                        handed_of=lambda p, i: handed, logger_of=MADE.get)
-    assert pl.how == "parameter: caller 'c1' (list complete through callers-seen)"
+    assert pl.how == "parameter: caller (list complete through callers-seen)" and (pl.caller, pl.handed) == ("c1", "w2")

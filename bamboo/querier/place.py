@@ -52,6 +52,8 @@ class PrintSiteLike(Protocol):
     @property
     def key(self) -> PrintKeyLike: ...
     @property
+    def scope(self) -> Any: ...
+    @property
     def level(self) -> str: ...
     @property
     def template(self) -> Any: ...
@@ -209,13 +211,17 @@ class HandedLoggersLike(Protocol):
 @dataclass(frozen=True)
 class Placed:
     """A record placed at a print: the cut it matched (None: the record's head, no cut), the captures by HoleKey,
-    the Template index it matched (0 the print's own; >0 a filled suffix choice), and how the template was had."""
+    the Template index it matched (0 the print's own; >0 a filled suffix choice), and how the template was had.  A
+    parameter print's fill from a caller's Logger carries that caller's site (``caller``) and the Logger key it
+    hands (``handed``) as keys, for the reader to render: ``how`` holds no key's text."""
 
     print: PrintSiteLike
     cut: tuple[str, str | None, str] | None
     captures: Mapping[Any, str]
     template_index: int
     how: str
+    caller: Any = None
+    handed: Any = None
 
 
 def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: FillFn,
@@ -233,44 +239,44 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
             fills = _per_caller(c.print, logger, fill, carried, handed_of, logger_of)
         else:
             how = "as built" if logger is not None and logger != UNKNOWN_LOGGER else "as built: logger not known"
-            fills = [(c.print.template, how)]
+            fills = [(c.print.template, how, None, None)]
         firsts: list[tuple[tuple[str, str | None, str] | None, str]] = (
             [(cut, cut[2]) for cut in c.cuts] if c.cuts else [(None, rec.head)])
         for cut, first in firsts:
             whole, before = _texts(first, rec.continuation)
-            for i, (template, how) in enumerate(fills):
+            for i, (template, how, caller, handed) in enumerate(fills):
                 captures = match(template, whole, c.print.key)
                 if captures is None and before is not None:
                     captures = match(template, before, c.print.key)
                 if captures is not None:
-                    out.append(Placed(c.print, cut, captures, i, how))
+                    out.append(Placed(c.print, cut, captures, i, how, caller, handed))
     return tuple(out)
 
 
 def _per_caller(p: PrintSiteLike, param: int, fill: FillFn, carried: Sequence[Sequence[Any]] | None,
                 handed_of: Callable[[PrintSiteLike, int], HandedLoggersLike | None] | None,
-                logger_of: Callable[[Any], Any] | None) -> list[tuple[Any, str]]:
+                logger_of: Callable[[Any], Any] | None) -> list[tuple[Any, str, Any, Any]]:
     """The parameter print's templates, one fill per Logger each caller hands (B.6 (i-a), 3.15.33): a caller whose
     loggers are not known, a list not complete, or no record at all gives one fill with no logger, each named."""
-    def none_fill(why: str) -> list[tuple[Any, str]]:
-        return [(t, why) for t in fill(p.template, None, carried)]
+    def none_fill(why: str) -> list[tuple[Any, str, Any, Any]]:
+        return [(t, why, None, None) for t in fill(p.template, None, carried)]
     handed = handed_of(p, param) if handed_of is not None else None
     if handed is None:
         return none_fill("parameter: no handed record, one fill with no logger")
     # the keys the list rests on where a held premise's rule dropped its last stops (HandedLoggers.premises): every
     # per-caller placement rests on them too (R1174)
     listed = " (list complete through " + ", ".join(handed.premises) + ")" if handed.premises else ""
-    out: list[tuple[Any, str]] = []
+    out: list[tuple[Any, str, Any, Any]] = []
     for caller in handed.callers:
         if caller.loggers is None:
             out += none_fill("parameter: caller's loggers not known (" + ", ".join(caller.reasons) + ")" + listed)
             continue
         for key in caller.loggers:
             made = logger_of(key) if logger_of is not None else None
-            why = f"parameter: caller {caller.caller_site!r}" + ("" if made is not None else ", its Logger not held")
+            why = "parameter: caller" + ("" if made is not None else ", its Logger not held")
             if caller.premises:
                 why += " (premises " + ", ".join(caller.premises) + ")"
-            out += [(t, why + listed) for t in fill(p.template, made, carried)]
+            out += [(t, why + listed, caller.caller_site, key) for t in fill(p.template, made, carried)]
     if not handed.complete:
         out += none_fill("parameter: callers not complete (" + ", ".join(handed.stops) + ")")
     return out
