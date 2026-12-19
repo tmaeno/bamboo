@@ -370,6 +370,9 @@ def test_a_mark_with_any_capture_empty_or_none_is_no_mark():
                   (_at(4), [placed("7", "11")]), (_at(5), [placed("7", "11")])])
     assert [(r.alone, len(r.lines)) for r in got] == [(P.EMPTY_MARK, 1), (P.EMPTY_MARK, 1), (P.EMPTY_MARK, 1),
                                                      (None, 2)]
+    # a spec class's __getattribute__ prints None as "NULL" (R1217): two jobs printing <PandaID=NULL> never merge
+    nulls = P.runs([(_at(1), [_placed(tid="NULL")]), (_at(2), [_placed(tid="NULL")])])
+    assert [(r.alone, len(r.lines)) for r in nulls] == [(P.EMPTY_MARK, 1), (P.EMPTY_MARK, 1)]
 
 
 def test_a_line_placed_more_than_one_way_groups_only_where_every_placement_gives_one_mark():
