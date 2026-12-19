@@ -15,6 +15,7 @@ import json
 import re
 from collections import Counter, deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -30,6 +31,7 @@ from typing import (
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import reach
+from bamboo.codemap.core import unheld as _unheld
 from bamboo.codemap.core.callsites import (
     BUILDER_PLACING,
     PLACING,
@@ -180,6 +182,24 @@ def sites_from_dump(
         sites.unnamed, sites.relays, sites.relayed_sites = read.unnamed, read.relays, read.relayed_sites
         sites.premise_status = read.premise_status
     return sites
+
+
+def sites_of_dump(fragment: "MapFragment", root: Path) -> "Sites":
+    """The views over a dump as a reader loads it -- spec 0.5's public read path,
+    :func:`bamboo.codemap.core.dump.load_dump` -> here -> :meth:`Sites.callers_of` (R1043, R1044):
+    :func:`sites_from_dump` on *fragment*'s call_sites and defs, with the index :func:`read_pin` makes from the pin tree
+    at *root* for the dump's distributions, the stamp's unheld references
+    (:func:`bamboo.codemap.core.unheld.forms_of`) and the dump's hand_ins.  It adds no rule:
+    each refusal stays its part's -- :class:`SourceMismatch`, ``reference:no-census`` where the stamp holds no census,
+    ``hand-ins:not-in-dump`` where the dump holds no hand_ins (an older dump).  A dump that names no distributions is
+    refused (ValueError): no index can be read for it.  A reader of a PanDA dump imports
+    :mod:`bamboo.codemap.panda.view` first, for PanDA's closing and premise rules: without it a closed site raises
+    LookupError, and no premise drops a stop."""
+    if fragment.distributions is None:
+        raise ValueError("the dump names no distributions: no pin index can be read for it (spec 1.5)")
+    index = read_pin(root, fragment.distributions)
+    return sites_from_dump(fragment.call_sites, fragment.defs, index, unheld=_unheld.forms_of(fragment),
+                           hand_ins=fragment.hand_ins)  # fmt: skip
 
 
 #: A Target's mode for a send: an HTTP request whose handler runs in another process (spec 2.2); a send is no caller.

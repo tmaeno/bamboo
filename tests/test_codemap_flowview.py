@@ -531,6 +531,86 @@ def test_a_dump_s_hand_ins_read_back_give_the_build_s_callers_of(tmp_path):
             view.sites_from_dump(rows, defs, index, unheld={}, hand_ins=bad)
 
 
+def test_a_reader_s_public_path_loads_a_dump_and_gives_the_build_s_callers_of(tmp_path):
+    """Spec 0.5's public read path (R1042 5, R1043 1, R1044): a fixture build written as a dump (store.factored_json),
+    loaded by core.dump.load_dump, made into views by core.view.sites_of_dump, gives callers_of as the build's view
+    does on every definition: the index from read_pin on the loaded fragment's distributions -- DistributionStamp
+    models, the form a first reader crashed on, one index with the JSON dicts' --, unheld from the stamp's census, the
+    hand-ins read back.  A dump with no hand_ins gets the guard; one with no census stops every list on it; one that
+    names no distributions is refused."""
+    from pathlib import Path
+
+    from bamboo.codemap.core import calls as calls_mod
+    from bamboo.codemap.core import census as C
+    from bamboo.codemap.core import dump, store, view
+    from bamboo.codemap.core import keys as K
+    from bamboo.codemap.core import unheld as U
+    from bamboo.codemap.core.callsites import (
+        Builder,
+        def_json,
+        defs_in_order,
+        site_json,
+    )
+    from bamboo.codemap.core.models import DistributionStamp, MapFragment
+    from tests.codemap_roots import fixture_roots
+
+    root = tmp_path / "pin"
+    package = root / "pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(
+        textwrap.dedent(
+            """\
+            def helper():
+                pass
+
+            def caller():
+                helper()
+
+            def outer():
+                caller()
+            """
+        )
+    )
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": package}), {}))
+    index = calls.index
+    built = Builder(calls, index).build()
+    keys = {key.qualname: key for key in index.records}
+    unheld = {keys["outer"]: ("store",)}
+    in_build = view.Sites(built, index, unheld=unheld)
+    in_build.unnamed = {keys["helper"]: ("request:dispatched by name at pkg/m.py:1",)}
+    hit = {"module": "pkg/m.py", "line": 7, "form": "store", "def": K.to_json(keys["outer"])}
+    census = C.CensusStamp(C.UNHELD_REFERENCES, C.OVER[C.UNHELD_REFERENCES], U.FORMS,
+                           C.BOUNDARIES[C.UNHELD_REFERENCES], 1, (hit,))  # fmt: skip
+
+    def written(name: str, **parts) -> Path:  # type: ignore[no-untyped-def]
+        fields = {"map_id": "panda", "derived_from": f"source-root:{root}",
+                  "distributions": [DistributionStamp(system="test", distribution="fixture", packages=["pkg"])],
+                  "call_sites": [site_json(one) for one in built],
+                  "defs": [def_json(one) for one in defs_in_order(index)],
+                  "censuses": [C.census_json(census)], "hand_ins": view.hand_ins_json(in_build, {})}  # fmt: skip
+        path = tmp_path / name
+        path.write_text(store.factored_json(MapFragment(**{**fields, **parts})))
+        return path
+
+    assert dump.load_dump is store.load_dump
+    loaded = dump.load_dump(written("map.json"), root)
+    assert isinstance(loaded.distributions[0], DistributionStamp)
+    as_json = [one.model_dump() for one in loaded.distributions]
+    assert view.read_pin(root, loaded.distributions).records == view.read_pin(root, as_json).records == index.records
+    read = view.sites_of_dump(loaded, root)
+    for key in index.records:
+        assert read.callers_of(key) == in_build.callers_of(key)
+    assert "reference:store" in read.callers_of(keys["outer"]).stops
+    older = view.sites_of_dump(dump.load_dump(written("older.json", hand_ins=None), root), root)
+    no_census = view.sites_of_dump(dump.load_dump(written("no_census.json", censuses=None), root), root)
+    for key in index.records:
+        assert view.HAND_INS_MISSING in older.callers_of(key).stops and not older.callers_of(key).complete
+        assert "reference:no-census" in no_census.callers_of(key).stops
+    with pytest.raises(ValueError, match="no distributions"):
+        view.sites_of_dump(dump.load_dump(written("bare.json", distributions=None), root), root)
+
+
 def test_a_dump_s_definition_the_tree_does_not_hold_is_refused():
     from bamboo.codemap.core import view
     from bamboo.codemap.core.callsites import def_json

@@ -34,6 +34,7 @@ import ast
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Iterable,
@@ -44,6 +45,9 @@ from typing import (
     Sequence,
     Union,
 )
+
+if TYPE_CHECKING:
+    from bamboo.codemap.core.models import DistributionStamp
 
 from bamboo.codemap.core import calls as _calls
 from bamboo.codemap.core.calls import is_test_module, left_out
@@ -251,17 +255,22 @@ class ArmsInconsistent(ViewError):
     stop = "arms-inconsistent"
 
 
-def read_pin(root: Path, distributions: Iterable[Mapping]) -> DefIndex:
+def read_pin(root: Path, distributions: Iterable[Union[Mapping[str, Any], DistributionStamp]]) -> DefIndex:
     """The definition index a reader makes from a pin's tree at read time (spec 8.5): each distribution's packages
     under *root* (``root/<package>/...``), every ``.py`` file but the build's tests and left-out files
     (:func:`bamboo.codemap.core.calls.is_test_module`, :func:`~bamboo.codemap.core.calls.left_out`), each a
     :class:`Module` of its distribution's corpus -- the files and keys the build's own index (``Calls.index``) has.
-    *distributions* as a dump's ``distributions`` gives them: ``{system, distribution, packages}``.  The source
-    check of 8.5 (``source-mismatch``) is not made here."""
+    *distributions* either as a dump's JSON gives them (``{system, distribution, packages}``) or as a loaded
+    fragment holds them (:class:`~bamboo.codemap.core.models.DistributionStamp`, what
+    :func:`bamboo.codemap.core.dump.load_dump` gives; R1042 5): one index either way.  The source check of 8.5
+    (``source-mismatch``) is not made here."""
     modules: list[tuple[Module, ast.Module]] = []
     for one in distributions:
-        corpus = Corpus(one["system"], one["distribution"])
-        for package in one.get("packages") or []:
+        if isinstance(one, Mapping):
+            corpus, packages = Corpus(one["system"], one["distribution"]), one.get("packages") or []
+        else:
+            corpus, packages = Corpus(one.system, one.distribution), one.packages or []
+        for package in packages:
             base = root / package
             for path in sorted(base.rglob("*.py")):
                 file = f"{package}/{path.relative_to(base).as_posix()}"
