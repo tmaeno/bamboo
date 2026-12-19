@@ -32,7 +32,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 #: a records file's name: its round is the number
 RECORDS_FILE = re.compile(r"records-r(\d+)\.jsonl")
@@ -514,3 +514,126 @@ def coverage(line: RecordLine, log_clock: Mapping[str, str] | None = None) -> tu
             out.append(Coverage(machine, string, searched_in, tuple((a, b, why) for a, b in gaps),
                                 tuple(sorted(premises))))
     return tuple(out)
+
+
+# R-b: each returned record, its head cut by the map's line form (the build note's R-b; R1117, R1118, R1148).  The
+# map answers per log name (`line_form_of(fragment, ask.name)`): a form, or form None with a reason -- "premise not
+# holding", "stream file" (naming the stream-process premise), "no form known".  `cuts(form, line)` gives every
+# split the form allows; RECORDS fixes no logger and keeps them all (PLACE narrows them by its candidates' names).
+# The two map calls are handed in (`answer_of`, `cut`): DRIVER wires them to panda.view, so this module imports no
+# map module.  A record's boundaries are the recording step's, as the server's grep made them: RECORDS never splits
+# one again (a stamped line inside a message is a head of its own -- a phantom head the records cannot tell).
+
+FORMED, NO_CUT, STREAM, NO_FORM = "formed", "no-cut", "stream", "no-form"
+#: the line form's time text, logging's default (23 characters, milliseconds after a comma)
+CUT_TIME_FORM = "%Y-%m-%d %H:%M:%S,%f"
+
+
+class LineFormAnswerLike(Protocol):
+    """What RECORDS reads of the map's LineFormAnswer (panda.view; checked by mypy here, wired by DRIVER)."""
+
+    @property
+    def form(self) -> Any: ...
+    @property
+    def premises(self) -> Sequence[tuple[str, str | None]]: ...
+    @property
+    def reason(self) -> str | None: ...
+    @property
+    def sources(self) -> Sequence[str]: ...
+
+
+class CutLike(Protocol):
+    """What RECORDS reads of the map's Cut (core.texts, re-exported by panda.view): every field a text."""
+
+    @property
+    def time(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def level(self) -> str: ...
+    @property
+    def message(self) -> str: ...
+
+
+@dataclass(frozen=True)
+class Record:
+    """One returned record: where it was read, its head cut by the line form, its continuation."""
+
+    token: Token
+    machine: str
+    file: str
+    log: str
+    offset: int
+    head: str
+    continuation: tuple[str, ...]
+    cut: bool
+    kind: str
+    #: the head's stamp (log clock), parsed from the cut's time text; None where the head has no cut or the file has
+    #: no form.  ``time_text`` keeps the text as the line form cut it.
+    time: datetime.datetime | None
+    #: every cut's (logger, level, message); empty where the head has no cut or the file has no form
+    cuts: tuple[tuple[str, str | None, str], ...]
+    #: the line form's premises as the map gives them, (key, verdict) pairs, and its sources (a stream redirect's
+    #: template:line)
+    premises: tuple[tuple[str, str | None], ...]
+    reason: str | None
+    sources: tuple[str, ...] = ()
+    time_text: str | None = None
+
+
+def records(line: RecordLine, answer_of: Callable[[str], LineFormAnswerLike],
+            cut: Callable[[Any, str], Iterable[CutLike]]) -> tuple[Record, ...]:
+    """Every returned record of the ask's line, read by its log name's line form.  ``answer_of(name)`` is the map's
+    line_form_of answer (form, premises, reason); ``cut(form, head)`` its cuts (time, name, level, message)."""
+    name = str(line.ask.get("name") or "")
+    answer = answer_of(name)
+    form = answer.form
+    premises = tuple(_pair(p) for p in answer.premises or ())
+    reason = answer.reason
+    sources = tuple(str(s) for s in answer.sources or ())
+    out: list[Record] = []
+    for machine, m in sorted((line.record.get("machines") or {}).items()):
+        for f in m.get("files") or []:
+            for r in f.get("records") or []:
+                lines = [str(x) for x in r.get("lines") or []]
+                if not lines:
+                    raise RecordsError(f"{_where(line.token)}: a record with no lines (offset {r.get('offset')})")
+                head, rest = lines[0], tuple(lines[1:])
+                time: datetime.datetime | None = None
+                time_text: str | None = None
+                split: tuple[tuple[str, str | None, str], ...] = ()
+                if form is None:
+                    kind = STREAM if reason == "stream file" else NO_FORM
+                else:
+                    got = list(cut(form, head))
+                    if got:
+                        kind = FORMED
+                        time_text = got[0].time
+                        try:
+                            time = datetime.datetime.strptime(time_text, CUT_TIME_FORM)
+                        except ValueError as e:
+                            raise RecordsError(f"{_where(line.token)}: a cut time of another shape ({e})") from None
+                        split = tuple((c.name, c.level, c.message) for c in got)
+                    else:
+                        kind = NO_CUT  # a message-only record; time, logger and level unknown, never guessed
+                out.append(Record(line.token, machine, str(f.get("file", "")), name, int(r.get("offset") or 0),
+                                  head, rest, bool(r.get("cut")), kind, time, split, premises, reason, sources,
+                                  time_text))
+    return tuple(out)
+
+
+def _pair(premise: Any) -> tuple[str, str | None]:
+    """A premise as (key, verdict): the map gives pairs, a verdict None where the census is not recorded -- kept
+    None, never the text "None" (R1152 3); a bare key has no verdict."""
+    if isinstance(premise, (tuple, list)) and len(premise) == 2:
+        return str(premise[0]), None if premise[1] is None else str(premise[1])
+    return str(premise), None
+
+
+def no_cut_counts(recs: Iterable[Record]) -> dict[str, int]:
+    """Heads with no cut, per file (R1119 3): a deployment format change or an open level shows here."""
+    counts: dict[str, int] = {}
+    for rec in recs:
+        if rec.kind == NO_CUT:
+            counts[rec.file] = counts.get(rec.file, 0) + 1
+    return counts
