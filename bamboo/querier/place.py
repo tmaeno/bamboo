@@ -481,22 +481,24 @@ JOIN_SEVERAL = "tied, not joined: more than one all-tied run of its Logger on it
 
 
 class HoldsFn(Protocol):
-    """Condition (1): whether every way of *hole*'s value in *placed* ends at *column*, with no stop -- True only
-    then (DRIVER builds it from ORIGIN's static sources and the map's class answer, R1193); positional only, so any
-    function of three arguments serves."""
+    """Condition (1): where every way of *hole*'s value in *placed* ends at *column*, with no stop, the premises that
+    rests on (a tuple, possibly empty); None where it does not (R1233 1).  DRIVER builds it from ORIGIN and the map's
+    class answer (tieholds.TieHolds); positional only, so any function of three arguments serves."""
 
-    def __call__(self, placed: Placed, hole: Any, column: Any, /) -> bool: ...
+    def __call__(self, placed: Placed, hole: Any, column: Any, /) -> tuple[str, ...] | None: ...
 
 
 @dataclass(frozen=True)
 class Tie:
     """A placed record against the asked row: ``tied`` only where every placement holds every identity column;
-    ``holes`` per placement the hole holding each column (empty where not tied); ``why`` where not tied."""
+    ``holes`` per placement the hole holding each column (empty where not tied); ``why`` where not tied;
+    ``premises`` the keys the holes' condition (1) rests on, each once in order (R1233 1)."""
 
     record: Record
     tied: bool
     why: str | None
     holes: tuple[Mapping[Any, Any], ...]
+    premises: tuple[str, ...] = ()
 
 
 def _printed(value: Any) -> str | None:
@@ -529,17 +531,22 @@ def tie(rec: Record, placements: Sequence[Placed], identity: Sequence[Any], laid
     if holds is None:
         return no(NO_HOLDS)
     held_by: list[Mapping[Any, Any]] = []
+    premises: list[str] = []
     for pl in placements:
         covered: dict[Any, Any] = {}
         for column, text in texts.items():
             for hole, capture in pl.captures.items():
-                if hole in pl.sole and capture == text and hole not in covered.values() and holds(pl, hole, column):
+                if hole not in pl.sole or capture != text or hole in covered.values():
+                    continue
+                held = holds(pl, hole, column)
+                if held is not None:
                     covered[column] = hole
+                    premises += [key for key in dict.fromkeys(held) if key not in premises]
                     break
         if len(covered) != len(texts):
             return no(NOT_COVERED)
         held_by.append(covered)
-    return Tie(rec, True, None, tuple(held_by))
+    return Tie(rec, True, None, tuple(held_by), tuple(premises))
 
 
 def _logger_of(pl: Placed) -> Any:
@@ -643,7 +650,7 @@ def frames_of(rec: Record, index: FramesLike) -> RecordFrames:
         for fr, answer in got:
             placed = isinstance(answer, FramePlaced) and not other
             if placed and isinstance(answer, FramePlaced):
-                premises += [key for key in answer.premises if key not in premises]
+                premises += [key for key in dict.fromkeys(answer.premises) if key not in premises]
             kept.append(FrameRead(fr, answer, placed))
         blocks.append(Block(chain, tuple(kept)))
     return RecordFrames(rec, tuple(blocks), other, tuple(premises))
