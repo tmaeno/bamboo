@@ -75,6 +75,16 @@ def _pointer(*parts: str) -> str:
     return "".join("/" + p.replace("~", "~0").replace("/", "~1") for p in parts)
 
 
+def identity_column(table: TableRecordLike, attr: str) -> str | None:
+    """The identity column of *table* an attribute named *attr* holds, by R0's one pairing rule: the column whose
+    lowered name is the attribute's lowered name (identity_attrs spells the attribute; never paired by position,
+    R1157).  P-d2's condition (1) reads the same rule (tieholds)."""
+    for column in table.identity:
+        if column.lower() == attr.lower():
+            return column
+    return None
+
+
 def key_values(rows: Mapping[str, Any], tables: Iterable[TableRecordLike], round_: int, file: str) -> KeyValues:
     """The laid rows' identity values, per table holding that class's rows."""
     out = KeyValues()
@@ -93,9 +103,15 @@ def key_values(rows: Mapping[str, Any], tables: Iterable[TableRecordLike], round
                 continue
             # an attribute names a column only where its lowered name is the column: identity_attrs is never paired
             # with identity by position, whose order the record does not promise (R1157)
-            attrs = {a.split(".", 1)[1].lower(): a.split(".", 1)[1] for a in t.identity_attrs if "." in a}
+            attrs: dict[str, str] = {}
+            for spelled in t.identity_attrs:
+                if "." in spelled:
+                    attr = spelled.split(".", 1)[1]
+                    paired = identity_column(t, attr)
+                    if paired is not None:
+                        attrs[paired] = attr
             for column in t.identity:
-                name = attrs.get(column.lower())
+                name = attrs.get(column)
                 laid = name if name is not None and name in columns else by_lower.get(column.lower())
                 if laid is None:
                     out.not_known.append(f"{laid_class}: {t.name}.{column} is not laid")
