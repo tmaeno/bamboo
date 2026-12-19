@@ -46,6 +46,8 @@ from bamboo.codemap.panda.logfiles import line_form_of as line_form_of
 from bamboo.codemap.panda.logfiles import log_files_of as log_files_of
 from bamboo.codemap.panda.logfiles import unread_writers_of as unread_writers_of
 from bamboo.codemap.panda.loggers import Logger as Logger
+from bamboo.codemap.panda.loggers import line_names as line_names  # v0.45.15
+from bamboo.codemap.panda.loggers import line_names_of_logger as line_names_of_logger
 from bamboo.codemap.panda.loggers import logger_from_json as logger_from_json
 from bamboo.codemap.panda.loggers import logger_names as logger_names
 from bamboo.codemap.panda.movers import Condition as Condition

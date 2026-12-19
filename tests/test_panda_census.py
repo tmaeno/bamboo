@@ -103,12 +103,14 @@ def test_a_print_through_a_module_global_names_the_module_stores_premise(tmp_pat
 
 
 def test_a_premise_key_has_one_text_in_the_stamp_and_in_names():
-    """R543: loggers.PREMISE_TEXTS and core.census.PREMISE_TEXTS agree on every key both hold (module-name)."""
+    """R543: loggers.PREMISE_TEXTS and core.census.PREMISE_TEXTS agree on every key both hold (module-name; v0.45.15
+    line_names' pandalogger-logger-names)."""
     from bamboo.codemap.panda import loggers as L
 
     shared = set(L.PREMISE_TEXTS) & set(C.PREMISE_TEXTS)
     wrappers = {f"{kind}:{fact}" for kind in C.TABLE_WRAPPERS for fact in ("wrapped-name", "none-prints-nothing")}
-    assert shared == {C.MODULE_NAME} | wrappers and set(L.PREMISE_TEXTS) == shared  # Names' keys are all the stamp's
+    names = {C.MODULE_NAME, C.PANDALOGGER_LOGGER_NAMES}
+    assert shared == names | wrappers and set(L.PREMISE_TEXTS) == shared  # Names' keys are all the stamp's
     assert all(L.PREMISE_TEXTS[one] == C.PREMISE_TEXTS[one] for one in shared)
 
 

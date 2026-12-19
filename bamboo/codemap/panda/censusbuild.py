@@ -38,6 +38,7 @@ FACT_SOURCES = {
 FACT_FILES: dict[str, tuple[str, ...]] = {
     C.PANDALOGGER_FILE_RULE: ("pandacommon/pandalogger/PandaLogger.py",),
     C.PANDALOGGER_LINE_FORM: ("pandacommon/pandalogger/PandaLogger.py",),
+    C.PANDALOGGER_LOGGER_NAMES: ("pandacommon/pandalogger/PandaLogger.py", "pandacommon/pandalogger/logger_utils.py"),
     **{f"LogWrapper:{fact}": ("pandacommon/pandalogger/LogWrapper.py",)
        for fact in ("wrapped-name", "none-prints-nothing")},
     **{f"make_logger:{fact}": ("pandacommon/pandalogger/logger_utils.py", "pandacommon/pandalogger/LogWrapper.py")

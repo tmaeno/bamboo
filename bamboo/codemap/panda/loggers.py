@@ -331,8 +331,17 @@ PREMISE_TEXTS: dict[str, str] = {
     PREMISE_MODULE_NAME: census.PREMISE_TEXTS[census.MODULE_NAME],  # one text per key: the stamp's (R543)
     **{key: census.PREMISE_TEXTS[key] for kind in _TABLE_WRAPPERS
        for key in (f"{kind}:wrapped-name", f"{kind}:none-prints-nothing")},  # one text per key: the stamp's
+    census.PANDALOGGER_LOGGER_NAMES: census.PREMISE_TEXTS[census.PANDALOGGER_LOGGER_NAMES],  # line_names' (v0.45.15)
 }  # fmt: skip
 PREMISE_KEYS = tuple(PREMISE_TEXTS)
+#: The name a line carries for each naming maker kind's logger (v0.45.15, R1164 - R1166): PandaLogger.getLogger(name)
+#: makes panda.log.<name> (PandaLogger.py:274), setup_logger is getLogger (logger_utils.py:21-31); the standard
+#: library's logger carries its name as given.  Another naming kind: unknown.
+LINE_PREFIXES = {"getLogger": "panda.log.", "setup_logger": "panda.log.", KIND_STDLIB: ""}
+#: The standard library's names its loggers' lines carry otherwise (R1188 1): getLogger("") and getLogger("root") are
+#: the root logger, whose lines carry "root" (logging.getLogger("").name, CPython 3.11).  getLogger() with no argument
+#: is recorded with no name ("no name argument"): None.
+STDLIB_LINE_NAMES = {"": "root"}
 _MODULE_NAMES = ("__main__", "__mp_main__")
 
 
@@ -365,13 +374,44 @@ def logger_names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int = N
     return None if names is None else Names(names, tuple(sorted(premises)))
 
 
+def line_names_of_logger(key: SiteKey, loggers: Mapping[SiteKey, Logger],
+                         depth: int = NAMES_DEPTH) -> Optional[Names]:  # fmt: skip
+    """The names the lines of the Logger at *key* carry in a log file -- what a line's cut name holds (v0.45.15,
+    R1164 - R1166): :func:`logger_names`' walk, each naming maker's names as its lines carry them
+    (:data:`LINE_PREFIXES`: getLogger / setup_logger "panda.log." + the name, a standard-library logger the name as
+    given, "" as "root"), on the premise pandalogger-logger-names where a PandaLogger maker is read.  None where
+    logger_names is None (setup_logger with no name among them) or a naming maker's kind has no line form here."""
+    premises: set[str] = set()
+    names = _names(key, loggers, depth, frozenset(), premises, lines=True)
+    return None if names is None else Names(names, tuple(sorted(premises)))
+
+
+def line_names(print_key: core_prints.PrintKey, loggers: Mapping[SiteKey, Logger],
+               depth: int = NAMES_DEPTH) -> Optional[Names]:  # fmt: skip
+    """The names a print's lines carry (v0.45.15, the querier's per-print ask, R1166 1): its Logger's
+    :func:`line_names_of_logger` where the print's logger is a Logger key; None for a parameter's logger (the reader
+    fills it per caller, then asks line_names_of_logger of that caller's Logger) and for an unknown one.  No print
+    sits at a LogWrapper.sendMsg call today (its PrintSite is a later item, R1179)."""
+    logger = print_key.logger
+    return line_names_of_logger(logger, loggers, depth) if isinstance(logger, SiteKey) else None
+
+
 def _names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int, reading: frozenset,
-           premises: set[str]) -> Optional[frozenset[str]]:  # fmt: skip
+           premises: set[str], lines: bool = False) -> Optional[frozenset[str]]:  # fmt: skip
     logger = loggers.get(key)
     if logger is None or key in reading:
         return None
     if logger.name is not None:
-        return _named(logger, premises)
+        named = _named(logger, premises)
+        if named is None or not lines:
+            return named
+        prefix = LINE_PREFIXES.get(logger.kind)
+        if prefix is None:
+            return None  # a naming kind whose lines' names are not read here: unknown
+        if prefix:
+            premises.add(census.PANDALOGGER_LOGGER_NAMES)
+            return frozenset(prefix + one for one in named)
+        return frozenset(STDLIB_LINE_NAMES.get(one, one) for one in named)
     if logger.why("name") != "through wraps" or logger.why("wraps") is not None or depth <= 0:
         return None
     if not _prints_nothing_on_none(logger):
@@ -382,7 +422,7 @@ def _names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int, reading:
         premises.update((f"{table}:wrapped-name", f"{table}:none-prints-nothing"))
     found: set[str] = set()
     for wrapped in logger.wraps:
-        names = _names(wrapped, loggers, depth - 1, reading | {key}, premises)
+        names = _names(wrapped, loggers, depth - 1, reading | {key}, premises, lines)
         if names is None:
             return None
         found |= names

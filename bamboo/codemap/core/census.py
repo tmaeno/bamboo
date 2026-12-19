@@ -72,6 +72,8 @@ PANDALOGGER_FILE_RULE = "pandalogger-file-rule"
 #: read from PandaLogger.py; and the level names its level hole reads, resting on the level-names census.
 PANDALOGGER_LINE_FORM = "pandalogger-line-form"
 STANDARD_LEVEL_NAMES = "standard-level-names"
+#: v0.45.15 (line_names, R1164 - R1166 / R1180): the names a PandaLogger logger's lines carry, a table fact.
+PANDALOGGER_LOGGER_NAMES = "pandalogger-logger-names"
 #: The table makers' facts a name set rests on (the wrapper's lines carry the wrapped logger's name; handed None it
 #: prints nothing), by the maker: checked premises since step 5a (R570 2).
 TABLE_WRAPPERS = ("LogWrapper", "make_logger")
@@ -99,6 +101,10 @@ PREMISE_TEXTS: dict[str, str] = {
         "re-reads in the process, so the zone is not fixed by code (read from PandaLogger.py; holds while the pin's "
         "file is that one)"
     ),
+    PANDALOGGER_LOGGER_NAMES: "pandacommon's PandaLogger.getLogger(name) names its logger panda.log.<name>, and "
+                              "setup_logger(name) is getLogger(name) (read from PandaLogger.py and logger_utils.py; "
+                              "holds while the pin's files are those); a store to a logger's name attribute, which "
+                              "would rename its later lines, is read by no census (R1188 3)",
     STANDARD_LEVEL_NAMES: "every level a line's level name shows is one of logging's (DEBUG, INFO, WARNING, ERROR, "
                           "CRITICAL) or 'Level <n>': no code the census reads adds a level name or logs at a level "
                           "it does not name",
@@ -113,7 +119,8 @@ RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFF
             MODULE_NAME: CHOSEN_NAME_LOADS, MODULE_STORES_SEEN: MODULE_STORES, CALLERS_SEEN: UNHELD_REFERENCES,
             STANDARD_LEVEL_NAMES: LEVEL_NAMES,
             **{key: TABLE_FACTS for key in PREMISE_TEXTS
-               if key in (PANDALOGGER_FILE_RULE, PANDALOGGER_LINE_FORM) or ":" in key}}  # fmt: skip
+               if key in (PANDALOGGER_FILE_RULE, PANDALOGGER_LINE_FORM, PANDALOGGER_LOGGER_NAMES)
+               or ":" in key}}  # fmt: skip
 
 HOLDS, BROKEN, ASSUMED = "holds", "broken", "assumed"
 VERDICTS = (HOLDS, BROKEN, ASSUMED)

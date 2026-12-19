@@ -5492,7 +5492,11 @@ DUMP_FORMAT_PUTS = 2
 #: pandalogger-line-form (a table fact on PandaLogger.py, the table-facts census) and standard-level-names
 #: (PremiseKey gains both); read by panda.logfiles.line_form_of and core.texts.cuts, no other record
 #: (design_lineform d3; R1117 / R1118).
-KEYS_SCHEMA = "0.45.13"
+#: 0.45.14: the spec of M2 step 6 (moving_off, query-time views), with the keys schema unmoved (R1150).
+#: 0.45.15: line_names -- the table-facts census gains the premise pandalogger-logger-names (PremiseKey too);
+#: read by panda.loggers.line_names / line_names_of_logger, no other record (design_linenames d2; R1164 -
+#: R1166, R1180).
+KEYS_SCHEMA = "0.45.15"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
