@@ -126,3 +126,22 @@ def test_a_real_parameter_print_is_filled_per_caller_through_the_real_handed_log
     assert (filled.caller, filled.handed) == (caller.caller_site, key)
     assert filled.captures[PV.HoleKey(printed.key, True, 0)] == "w1"  # the handed Logger's mark hole
     assert by_how["parameter: callers not complete (reference:walked-past)"].caller is None
+
+
+def test_runs_group_real_marked_lines_by_the_real_sole_holes() -> None:
+    printed = _print_at(MARKED_AT)
+    heads = [f"2026-12-19 17:13:5{s},183 panda.log.DBProxy: INFO     <jediTaskID={tid}> done"
+             for s, tid in ((1, 7), (3, 8), (5, 7))]
+    placed = []
+    for head in heads:
+        rec = _formed(head)
+        placed.append((rec, P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None,
+                                       sole=PV.sole_holes)))
+    got = P.runs(placed)
+    assert [(r.logger == printed.key.logger, r.mark, len(r.lines)) for r in got] == [
+        (True, ((0, "7"),), 2), (True, ((0, "8"),), 1)]
+    assert all(r.rules == (P.F39,) and r.passes == P.ONE_OR_MORE for r in got)
+    # with no sole function handed in, no hole is signed sole, so nothing groups (fail-closed)
+    unsigned = [(rec, P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None))
+                for rec, _ in placed]
+    assert [r.alone for r in P.runs(unsigned)] == [P.NOT_SOLE] * 3
