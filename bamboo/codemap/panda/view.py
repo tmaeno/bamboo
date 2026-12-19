@@ -11,17 +11,57 @@ record (PrintSite, Write) behind the same call.  Increment (ii): the value stand
 PointStandIns over 7.2's Expr and 7.6's Point and gone at 7.6a2's commit 5, and the tuning constant
 :func:`route_hops` (until Waker is replaced).  The 7.5 increment: the database's runner names
 (:func:`runner_names`), the read-time half of what the panda layer hands the sql layer (the map's design, section 1b).
+v0.45.13 / M2 step 6: a log file's line form (:func:`line_form_of`; core.view publishes ``cuts``) and moving_off with
+the parts B.5 calls (:func:`values_of`, :func:`chain_truth`, :func:`columns_of`), published here for readers; and
+PLACE's views (R1162): log_files_of, unread_writers_of, logger_names, Logger, PrintSite, filled, match, may_overlap,
+and the classes whose methods it calls (DefIndex.stmt_at / def_at, FlowView.returns_of).
 """
 
 from bamboo.codemap.core import calls as _calls
 from bamboo.codemap.core import view as _view
-from bamboo.codemap.core.corpus import DefIndex
+from bamboo.codemap.core.corpus import (
+    DefIndex as DefIndex,  # stmt_at / def_at are its methods
+)
+
+# a log file's line form (v0.45.13) and moving_off with its shared parts (M2 step 6), for readers
+from bamboo.codemap.core.view import Cut as Cut
+from bamboo.codemap.core.view import FlowView as FlowView  # returns_of is its method
+from bamboo.codemap.core.view import HoleKey as HoleKey
+from bamboo.codemap.core.view import LineForm as LineForm
+from bamboo.codemap.core.view import PrintSite as PrintSite
+from bamboo.codemap.core.view import carried_from_json as carried_from_json
+from bamboo.codemap.core.view import cuts as cuts
+from bamboo.codemap.core.view import filled as filled
+from bamboo.codemap.core.view import match as match
+from bamboo.codemap.core.view import may_overlap as may_overlap
+from bamboo.codemap.core.view import print_site_from_json as print_site_from_json
+from bamboo.codemap.core.view import sole_holes as sole_holes
 from bamboo.codemap.panda import (
     closing as closing,  # registers PanDA's closing rules, which a dump's sites name
 )
 from bamboo.codemap.panda import dispatch as _dispatch
 from bamboo.codemap.panda import sql as _sql
+from bamboo.codemap.panda.logfiles import LineFormAnswer as LineFormAnswer
+from bamboo.codemap.panda.logfiles import line_form_of as line_form_of
+from bamboo.codemap.panda.logfiles import log_files_of as log_files_of
+from bamboo.codemap.panda.logfiles import unread_writers_of as unread_writers_of
+from bamboo.codemap.panda.loggers import Logger as Logger
+from bamboo.codemap.panda.loggers import logger_from_json as logger_from_json
+from bamboo.codemap.panda.loggers import logger_names as logger_names
+from bamboo.codemap.panda.movers import Condition as Condition
+from bamboo.codemap.panda.movers import Mover as Mover
+from bamboo.codemap.panda.movers import Movers as Movers
+from bamboo.codemap.panda.movers import Verdict as Verdict
+from bamboo.codemap.panda.movers import WriteValues as WriteValues
+from bamboo.codemap.panda.movers import chain_truth as chain_truth
+from bamboo.codemap.panda.movers import columns_of as columns_of
+from bamboo.codemap.panda.movers import identity_unique as identity_unique
+from bamboo.codemap.panda.movers import moving_off as moving_off
+from bamboo.codemap.panda.movers import values_of as values_of
 from bamboo.codemap.panda.standin import StandIn as StandIn
+from bamboo.codemap.panda.writes import Writers as Writers
+from bamboo.codemap.panda.writes import on_tables as on_tables
+from bamboo.codemap.panda.writes import writers_of as writers_of
 
 # the dated MCP premise's rule: a dump's reader drops MCP's dispatch stops where the build's status for it is held
 _view.register_premise_rule(_dispatch.MCP_DATED, _dispatch.is_mcp_stop)

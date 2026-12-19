@@ -143,10 +143,15 @@ def test_the_level_names_census_counts_added_and_unnamed_levels_only():
         "log.log(logging.INFO, 'x')\n"
         "log.log(WARNING, 'x')\n"
         "y = math.log(8, 2)\n"
+        "logging._levelToName[25] = 'NOTICE'\n"
+        "logging._nameToLevel.update({'NOTICE': 25})\n"
+        "x = logging._levelToName[20]\n"
     )
     hits = CB.level_name_hits([(M, tree)])
     assert [(one[1], one[2]) for one in hits] == [(2, "addLevelName"), (3, "log at an unnamed level"),
-                                                  (4, "log at an unnamed level")]  # fmt: skip
+                                                  (4, "log at an unnamed level"), (8, "level table store"),
+                                                  (9, "level table store")]  # fmt: skip
+    assert "bound-log-aliases" in C.BOUNDARIES[C.LEVEL_NAMES]  # R1129: named, not read
 
 
 def _fragment(table_hits=(), level_names=(), censuses=True):  # type: ignore[no-untyped-def]
@@ -205,3 +210,24 @@ def test_a_pandalogger_file_made_at_two_sites_is_counted():
     opened, unnamed = L.opened_sites([made(28, same), made(38, same), made(40, E.Name("x"))])
     assert opened == {"panda-api_data_carousel.log": ["pkg/m.py:28", "pkg/m.py:38"]}
     assert unnamed == 1
+
+
+_REDIRECT = {"template": "templates/init.d/panda_daemon.exe.template", "line": 77,
+             "entry": "pandaserver/daemons/master.py", "stream": "stdout", "file": "panda_daemon_stdout.log",
+             "path": "/var/log/panda/panda_daemon_stdout.log", "at": [24, 36]}  # fmt: skip
+
+
+def test_a_stream_file_is_its_own_answer_naming_its_redirect():
+    """R1148: a name the build's stream redirects name -- no form, "stream file", the redirect's source and the
+    assumed premise stream-process; a name both a stream file and a PandaLogger file's names both, never a form."""
+    held = _fragment().model_copy(update={"stream_redirects": [_REDIRECT]})
+    answer = LF.line_form_of(held, "panda_daemon_stdout.log")
+    assert answer.form is None and answer.reason == LF.STREAM_FILE
+    assert answer.sources == ("templates/init.d/panda_daemon.exe.template:77",)
+    assert answer.premises == ((LF.STREAM_PROCESS, LF.ASSUMED),)
+    both = held.model_copy(update={"stream_redirects": [{**_REDIRECT, "file": "panda.log"}]})
+    named = LF.line_form_of(both, "panda.log")
+    assert named.form is None and named.reason == LF.STREAM_FILE
+    assert (C.PANDALOGGER_LINE_FORM, C.HOLDS) in named.premises and (LF.STREAM_PROCESS, LF.ASSUMED) in named.premises
+    assert LF.line_form_of(held, "panda-DBProxy.log").form == FORM
+

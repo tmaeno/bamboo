@@ -66,6 +66,21 @@ from bamboo.codemap.core.keys import (
     SiteKey,
     Span,
 )
+from bamboo.codemap.core.prints import PrintSite as PrintSite
+from bamboo.codemap.core.prints import carried_from_json as carried_from_json
+from bamboo.codemap.core.prints import filled as filled
+from bamboo.codemap.core.prints import print_site_from_json as print_site_from_json
+from bamboo.codemap.core.texts import (
+    Cut as Cut,  # a log line's cuts, for readers (v0.45.13)
+)
+from bamboo.codemap.core.texts import HoleKey as HoleKey
+from bamboo.codemap.core.texts import LineForm as LineForm
+from bamboo.codemap.core.texts import cuts as cuts
+from bamboo.codemap.core.texts import (
+    match as match,  # PLACE's views (the querier's ask, R1162)
+)
+from bamboo.codemap.core.texts import may_overlap as may_overlap
+from bamboo.codemap.core.texts import sole_holes as sole_holes
 
 if TYPE_CHECKING:
     from bamboo.codemap.core.models import MapFragment, ReachNode

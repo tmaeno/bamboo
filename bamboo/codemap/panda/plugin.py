@@ -922,10 +922,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         loggerbuild.counts(made_loggers), fragment.carried_suffixes)  # fmt: skip
             # A PandaLogger file made at more than one site (v0.45.13, R1117 3): getLogger adds a FileHandler on every
             # call, so one process making both writes each record twice -- a count of lines overcounts runs.
-            opened, unnamed = panda_loggers.opened_sites(made_loggers)
+            opened, unnamed_makers = panda_loggers.opened_sites(made_loggers)
             logger.info("PandaCodeMapPlugin: PandaLogger files made at more than one site: %s; makers naming no "
                         "constant: %d", {file: sites for file, sites in opened.items() if len(sites) > 1},
-                        unnamed)  # fmt: skip
+                        unnamed_makers)  # fmt: skip
             # One PrintSite per (log call, logger, message template) (spec 11.1 v0.44, M1 step 3): the receiver by the
             # same walk, the print's own function stopping it at its parameters.
             print_notes: dict[str, int] = {}

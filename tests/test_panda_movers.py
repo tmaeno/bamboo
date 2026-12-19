@@ -1,0 +1,318 @@
+"""panda.movers (M2 step 6, design_step6 d3; the auditor's R1114 / R1115 / R1124 / R1126 / R1131, the querier's
+3.15.72 / 3.15.73): values_of with may_write / only_writes, chain_truth on the root AND chain with its Env rule, and
+moving_off's candidates, verbs, drops and can_run -- each on SQL the real reader reads."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.keys import AttributeKey, Corpus, DefKey, Module, SiteKey, Span
+from bamboo.codemap.panda import movers as MV
+from bamboo.codemap.panda import persisted as PR
+from bamboo.codemap.panda import writes as W
+from bamboo.codemap.sql import keys as K
+from bamboo.codemap.sql.statement import read_statement
+
+_M = Module(Corpus("panda", "panda-server"), "pandaserver/taskbuffer/m.py")
+_JOBSPEC = DefKey(Module(Corpus("panda", "panda-server"), "pandaserver/taskbuffer/JobSpec.py"), "JobSpec")
+_A = AttributeKey(_JOBSPEC, "jobStatus")
+
+
+def _site(line: int) -> SiteKey:
+    return SiteKey(Span(_M, line, 8, line, 60), "call")
+
+
+def _statement(text: str, line: int = 10):  # type: ignore[no-untyped-def]
+    return read_statement(K.StatementKey(_site(line), K.digest(text)), text, (), lambda column: None)
+
+
+def _env(statement, value):  # type: ignore[no-untyped-def]
+    return dict.fromkeys(MV.columns_of(statement, "jobstatus"), value)
+
+
+def _verdict(text: str, value: object, binds=None):  # type: ignore[no-untyped-def]
+    statement = _statement(text)
+    return MV.chain_truth(statement, _env(statement, value), binds)
+
+
+# --- values_of -----------------------------------------------------------------------------------------------------
+
+
+def _store(value: W.WriteValue, persisted_by=(), persisted_open=()) -> W.Write:  # type: ignore[no-untyped-def]
+    return W.Write(Span(_M, 5, 4, 5, 30), _JOBSPEC, _A, "jobStatus", "assign", value,
+                   persisted_by=persisted_by, persisted_open=persisted_open)  # fmt: skip
+
+
+def _literal(constant: E.ConstantValue) -> W.WriteValue:
+    return W.WriteValue("literal", E.Constant(constant, type(constant).__name__))
+
+
+def test_a_literal_store_is_its_value_as_each_flush_writes_it():
+    flushed = W.PersistedEntry("s1", kind=PR.AS_STORED)
+    nulled = W.PersistedEntry("s2", kind=PR.TRANSFORMED, transforms=("null-sentinel:none",))
+    held = MV.values_of(_store(_literal("NULL"), (flushed, nulled)))
+    assert held.closed and set(held.values) == {"NULL", None}
+    assert held.only_writes("NULL") is False and held.may_write(None) is True and held.may_write("x") is False
+    cut = MV.values_of(_store(_literal("abcdef"), (W.PersistedEntry("s", kind=PR.TRANSFORMED,
+                                                                     transforms=("truncate:3",)),)))  # fmt: skip
+    assert cut.values == ("abc",) and cut.only_writes("abc") is True
+
+
+def test_an_open_cause_a_flush_not_read_or_a_transform_not_read_opens_the_set():
+    opened = MV.values_of(_store(_literal("sent"), (W.PersistedEntry("s", kind=PR.AS_STORED),),
+                                 ({"cause": "escape", "at": None},)))  # fmt: skip
+    assert not opened.closed and opened.reasons == ("escape",)
+    unread = MV.values_of(_store(_literal("sent"), (W.PersistedEntry("s", kind="unknown"),)))
+    assert not unread.closed and unread.only_writes("sent") is None
+    strange = MV.values_of(_store(_literal(5), (W.PersistedEntry("s", kind=PR.TRANSFORMED,
+                                                                  transforms=("truncate:2",)),)))  # fmt: skip
+    assert not strange.closed
+
+
+def test_the_empty_outcome_and_no_transition_are_closed_with_no_values():
+    assert MV.values_of(_store(_literal("sent"))) == MV.WriteValues((), True)
+    same = MV.values_of(_store(W.WriteValue("no_transition"), (W.PersistedEntry("s"),)))
+    assert same.closed and same.only_writes("sent") is True
+
+
+def test_only_writes_is_three_valued_and_a_backend_pair_decides_nothing():
+    sql = W.Write(_site(9), _JOBSPEC, None, None, "update", _literal("sent"), statement="k")
+    assert MV.values_of(sql).only_writes("sent") is True
+    assert MV.values_of(sql).only_writes("running") is False
+    one = replace(sql, value=_literal("1"))
+    assert MV.values_of(one).only_writes(1) is None and MV.values_of(one).may_write(1) is None
+    empty = replace(sql, value=_literal(""))
+    assert MV.values_of(empty).only_writes(None) is None
+    flag = replace(sql, value=_literal(True))
+    assert MV.values_of(flag).only_writes(1) is None
+
+
+def test_a_bind_list_closed_rests_on_the_runner_premise_and_an_open_one_never_closes():
+    closed = W.Write(_site(9), _JOBSPEC, None, None, "update",
+                     W.WriteValue("runtime", bind=":s", bind_values=W.BindValues(("sent",), True)), statement="k")
+    held = MV.values_of(closed)
+    assert held.only_writes("sent") is True and held.premises == (MV.RUNNER_READS_ONLY,)
+    opened = replace(closed, value=W.WriteValue("runtime", bind=":s", bind_values=W.BindValues(("sent",), False)))
+    assert MV.values_of(opened).only_writes("sent") is None and MV.values_of(opened).may_write("sent") is True
+    assert MV.values_of(replace(closed, value=W.WriteValue("runtime"))).only_writes("sent") is None
+
+
+def test_the_five_type_lock_opens_a_set_holding_another_type():
+    odd = W.Write(_site(9), _JOBSPEC, None, None, "update", _literal(b"x"), statement="k")
+    assert not MV.values_of(odd).closed
+
+
+# --- chain_truth ---------------------------------------------------------------------------------------------------
+
+_TABLE = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus='holding' WHERE PandaID=:id AND "
+
+
+@pytest.mark.parametrize("where, value, expected", [
+    ("jobStatus='sent'", "sent", True),
+    ("jobStatus='sent'", "running", False),
+    ("jobStatus IN ('sent','starting')", "starting", True),
+    ("jobStatus IN ('sent','starting')", "running", False),
+    ("jobStatus<>'sent'", "sent", False),
+    ("jobStatus NOT IN ('sent','starting')", "starting", False),
+    ("jobStatus NOT IN ('sent','starting')", "running", True),
+])
+def test_a_pair_on_the_and_chain_decides_with_a_constant(where, value, expected):  # type: ignore[no-untyped-def]
+    got = _verdict(_TABLE + where, value)
+    assert got.value is (False if expected is False else None)  # PandaID=:id stays undecided: True never comes alone
+    if expected is False:
+        assert got.reasons and "jobstatus" in got.reasons[0]
+
+
+def test_every_pair_decided_true_with_nothing_else_on_the_chain_is_true():
+    statement = _statement("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus='holding' WHERE jobStatus='sent'")
+    assert MV.chain_truth(statement, _env(statement, "sent")).value is True
+
+
+def test_a_pair_under_an_or_never_decides():
+    got = _verdict(_TABLE + "(jobStatus='sent' OR modificationTime<:t)", "running")
+    assert got.value is None
+
+
+def test_null_compares_as_unknown_so_no_row_is_taken():
+    """R1114 2: a value None is NULL -- = / IN / <> / NOT IN take no row; IS NULL True, IS NOT NULL False."""
+    for where in ("jobStatus='sent'", "jobStatus IN ('a','b')", "jobStatus<>'sent'", "jobStatus NOT IN ('a')"):
+        assert _verdict(_TABLE + where, None).value is False, where
+    assert _verdict(_TABLE + "jobStatus=:s", None).value is False  # a bind too: NULL = anything is unknown
+    assert "compared with NULL" in _verdict(_TABLE + "jobStatus=:s", None).reasons[0]
+
+
+def test_an_empty_text_decides_only_where_both_readings_say_false():
+    """R1124 2 and the querier's d3 note: '' is NULL on one backend and a text on others."""
+    assert _verdict(_TABLE + "jobStatus='sent'", "").value is False  # NULL: no row; '': not 'sent'
+    assert _verdict(_TABLE + "jobStatus<>'sent'", "").value is None  # NULL: no row; '': passes
+    assert _verdict(_TABLE + "jobStatus IS NULL", "").value is None
+    assert _verdict(_TABLE + "jobStatus IS NOT NULL", "").value is None
+
+
+def test_is_null_decides_for_a_value_given():
+    assert _verdict(_TABLE + "jobStatus IS NULL", "sent").value is False  # R1124 7
+    assert _verdict(_TABLE + "jobStatus IS NOT NULL", None).value is False
+
+
+def test_a_column_absent_from_the_env_is_unknown_never_null():
+    """R1126 2: Env {A: V} does not decide on another column's IS NULL / IS NOT NULL / =."""
+    for where in ("lockedBy IS NULL", "lockedBy IS NOT NULL", "computingSite='x'"):
+        assert _verdict(_TABLE + where, "sent").value is None, where
+
+
+def test_an_env_holding_another_column_s_null_decides_on_it():
+    statement = _statement(_TABLE + "computingSite IS NOT NULL")
+    env = dict.fromkeys(MV.columns_of(statement, "computingsite"))
+    assert env and MV.chain_truth(statement, env).value is False
+
+
+def test_a_backend_pair_decides_nothing():
+    assert _verdict(_TABLE + "jobStatus='1'", 1).value is None
+    assert _verdict(_TABLE + "jobStatus=1", True).value is None
+
+
+def test_a_bind_decides_only_with_its_closed_list_and_names_the_runner_premise():
+    assert _verdict(_TABLE + "jobStatus=:s", "running").value is None
+    got = _verdict(_TABLE + "jobStatus=:s", "running", {":s": W.BindValues(("sent",), True)})
+    assert got.value is False and got.premises == (MV.RUNNER_READS_ONLY,)
+    assert _verdict(_TABLE + "jobStatus=:s", "running", {":s": W.BindValues(("sent",), False)}).value is None
+
+
+def test_a_null_literal_never_reads_true():
+    """`A <> NULL` takes no row in SQL; the reader gives it no value, so it is not decided -- never True."""
+    assert _verdict(_TABLE + "jobStatus<>NULL", "sent").value is not True
+
+
+# --- moving_off ----------------------------------------------------------------------------------------------------
+
+
+def test_moving_off_keeps_inserts_with_their_verb_drops_only_writes_v_and_reads_can_run():
+    text = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:new WHERE jobStatus='running'"
+    statement = _statement(text, 20)
+    update = W.Write(_site(20), _JOBSPEC, None, None, "update", W.WriteValue("runtime", bind=":new"),
+                     statement=statement.key, table=K.TableKey("jobsactive4"))  # fmt: skip
+    insert = replace(update, kind="insert", statement=None)
+    same = _store(_literal("sent"), (W.PersistedEntry("s", kind=PR.AS_STORED),))
+    other = _store(_literal("failed"), (W.PersistedEntry("s", kind=PR.AS_STORED),))
+    writers = W.Writers((update, insert, same, other), False, ("p",))
+    got = MV.moving_off(writers, (), _A, "sent", {"jobsactive4"}, {statement.key: statement})
+    assert [one.verb for one in got.movers] == ["update", "insert", "store"]
+    assert got.dropped == (same,)
+    by_verb = {one.verb: one for one in got.movers}
+    assert by_verb["update"].can_run.value is False  # WHERE jobStatus='running' takes no 'sent' row
+    assert by_verb["store"].can_run.value is True
+    assert not got.complete and got.premises == ("p",)
+
+
+def test_a_delete_on_a_table_not_read_makes_moving_off_not_complete():
+    text = "DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:id"
+    statement = _statement(text, 30)
+    read = W.Write(_site(30), _JOBSPEC, None, None, "delete", W.WriteValue("runtime"), statement=statement.key,
+                   table=K.TableKey("jobsactive4"))  # fmt: skip
+    unread = replace(read, table=None)
+    writers = W.Writers((), True, ())
+    got = MV.moving_off(writers, (read,), _A, "sent", {"jobsactive4"}, {statement.key: statement})
+    assert got.complete and [one.verb for one in got.movers] == ["delete"]
+    assert not MV.moving_off(writers, (unread,), _A, "sent", {"jobsactive4"}, {statement.key: statement}).complete
+
+
+def test_a_term_not_fully_read_decides_only_where_v_is_among_the_values_read():
+    """R1143 3 (b): a bind with no closed list beside a literal -- V found among those read decides (False for NOT IN
+    / <>); V not found leaves it undecided, since the bind may hold it."""
+    assert _verdict(_TABLE + "jobStatus NOT IN ('sent', :other)", "sent").value is False
+    assert _verdict(_TABLE + "jobStatus NOT IN ('sent', :other)", "running").value is None
+    assert _verdict(_TABLE + "jobStatus IN ('sent', :other)", "running").value is None
+
+
+def test_a_null_literal_inside_not_in_takes_no_row():
+    """R1143 3 (b): NOT IN with a NULL among its values passes no row in SQL.  The reader gives that term no decided
+    pair, so through a statement it stays undecided -- never True; the term rule itself reads it False."""
+    assert _verdict(_TABLE + "jobStatus NOT IN ('a', NULL)", "sent").value is not True
+    assert MV._term_verdict("sent", True, ["a", None]) is False
+    assert MV._term_verdict("a", False, ["a", None]) is True  # = NULL takes no row; the other value decides
+
+
+def test_the_parts_a_reader_calls_are_published_through_panda_view_alone():
+    """The querier's ask, R1147: a reader imports only public modules (test_codemap_layers.PUBLIC) -- every view
+    RECORDS and B.5 call comes from panda.view alone."""
+    from bamboo.codemap.panda.view import (  # noqa: F401 -- each import is the test
+        Condition,
+        Cut,
+        LineForm,
+        LineFormAnswer,
+        Mover,
+        Movers,
+        Verdict,
+        WriteValues,
+        chain_truth,
+        columns_of,
+        cuts,
+        line_form_of,
+        moving_off,
+        values_of,
+    )
+
+    assert moving_off is MV.moving_off and values_of is MV.values_of and chain_truth is MV.chain_truth
+    assert columns_of is MV.columns_of and Movers is MV.Movers and Verdict is MV.Verdict
+
+
+def test_place_s_views_are_published_through_panda_view_alone():
+    """R1162: every view PLACE reads, from panda.view alone (handed_loggers_of is core.view's already); stmt_at /
+    def_at and returns_of are methods of the published DefIndex and FlowView."""
+    from bamboo.codemap.core import prints, texts
+    from bamboo.codemap.panda import logfiles, loggers
+    from bamboo.codemap.panda.view import (
+        DefIndex,
+        FlowView,
+        Logger,
+        PrintSite,
+        carried_from_json,
+        filled,
+        log_files_of,
+        logger_from_json,
+        logger_names,
+        match,
+        may_overlap,
+        print_site_from_json,
+        unread_writers_of,
+    )
+
+    assert log_files_of is logfiles.log_files_of and unread_writers_of is logfiles.unread_writers_of
+    assert logger_names is loggers.logger_names and Logger is loggers.Logger
+    assert PrintSite is prints.PrintSite and filled is prints.filled
+    assert carried_from_json is prints.carried_from_json  # P-b: the dump's carried_suffixes for filled
+    assert print_site_from_json is prints.print_site_from_json and logger_from_json is loggers.logger_from_json
+    from bamboo.codemap.panda import view as panda_view
+
+    assert panda_view.sole_holes is texts.sole_holes and panda_view.HoleKey is texts.HoleKey  # P-d
+    assert panda_view.writers_of is W.writers_of and panda_view.Writers is W.Writers  # B.5's INTO
+    assert panda_view.on_tables is W.on_tables
+    assert match is texts.match and may_overlap is texts.may_overlap
+    assert callable(DefIndex.stmt_at) and callable(DefIndex.def_at) and callable(FlowView.returns_of)
+
+
+def test_a_false_names_only_the_premises_of_the_terms_deciding_it():
+    """R1149 2: a literal deciding False beside a closed bind's term carries no runner premise."""
+    binds = {":s": W.BindValues(("running",), True)}
+    got = _verdict(_TABLE + "computingSite=:s AND jobStatus='sent'", "running", binds)
+    assert got.value is False and got.premises == ()
+    assert MV.PREMISE_TEXTS[MV.RUNNER_READS_ONLY].startswith("a DB runner")
+
+
+def test_an_identity_is_unique_only_where_the_key_is_the_identity():
+    """d3 1.4 as corrected (R1156): the DDL's uniqueness is over key; a partition column in it lets a second row with
+    the same identity stand."""
+    from bamboo.codemap.core.models import TableRecord
+    from bamboo.codemap.panda.view import identity_unique
+
+    assert identity_unique(TableRecord(name="jobsactive4", key=["pandaid"], identity=["pandaid"])) is True
+    archived = TableRecord(name="jobsarchived4", key=["modificationtime", "pandaid"], identity=["pandaid"])
+    assert identity_unique(archived) is False
+    assert identity_unique(TableRecord(name="jobsarchived", key=[], identity=[])) is None
+    reordered = TableRecord(name="jedi_dataset_contents", key=["datasetid", "jeditaskid", "fileid"],
+                            identity=["jeditaskid", "datasetid", "fileid"])  # fmt: skip
+    assert identity_unique(reordered) is True  # R1157: compared as sets
+

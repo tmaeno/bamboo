@@ -501,17 +501,20 @@ def _last_component(target: Optional[Any]) -> Optional[str]:
 #: hold (or its census is not recorded).
 NO_FORM_KNOWN = "no form known"
 PREMISE_NOT_HOLDING = "premise not holding"
+#: A name the build's stream redirects name (a service's stdout / stderr): no single form (M2 step 6, R1148).
+STREAM_FILE = "stream file"
 
 
 @dataclass(frozen=True)
 class LineFormAnswer:
     """line_form_of's answer: the *form* (None: none to read), the *premises* it rests on as (key, verdict) -- a
-    verdict None where the census it rests on is not recorded --, and the *reason* there is no form (None where there
-    is one)."""
+    verdict None where the census it rests on is not recorded --, the *reason* there is no form (None where there
+    is one), and for a stream file the *sources* that name it (each redirect's ``template:line``)."""
 
     form: Optional[core_texts.LineForm]
     premises: tuple[tuple[str, Optional[str]], ...] = ()
     reason: Optional[str] = None
+    sources: tuple[str, ...] = ()
 
 
 def line_form_of(fragment: Any, name: str) -> LineFormAnswer:
@@ -523,18 +526,27 @@ def line_form_of(fragment: Any, name: str) -> LineFormAnswer:
         premise named with its verdict -- never a bare no-form.
       - standard-level-names not holding, or its census not recorded: the form with its level hole open (any text
         that does not end in a blank), the premise named, no reason.
-    - Any other name: no form, reason "no form known".  A stream file (a service's stdout / stderr) is the reader's to
-      tell first: it has no single form.
+    - A name the build's stream redirects name (a service's stdout / stderr, `stream_redirects`' file): no form,
+      reason "stream file", the redirects' sources, and the assumed premise stream-process under which log_files_of
+      names that file (M2 step 6, the querier's ask, R1148).  A name both a stream file and a PandaLogger file's is
+      no form, with both named.
+    - Any other name: no form, reason "no form known".
 
     The file's name does not fix the logger name in its lines (OraDBProxy moves panda-DBProxyFiltered.log's handler
     onto ``panda.log.DBProxy``): core.texts.cuts leaves the name hole open, and a reader that knows which loggers write
     the file narrows the cuts by the name."""
     store.require_fragment(fragment, "line_form_of")
-    if not L.PANDALOGGER_FILE.fullmatch(name):
+    redirects = [one for one in getattr(fragment, "stream_redirects", None) or [] if _field(one, "file") == name]
+    pandalogger = L.PANDALOGGER_FILE.fullmatch(name) is not None
+    if not pandalogger and not redirects:
         return LineFormAnswer(None, (), NO_FORM_KNOWN)
     form_verdict = census.premise_of(fragment, census.PANDALOGGER_LINE_FORM)
     levels_verdict = census.premise_of(fragment, census.STANDARD_LEVEL_NAMES)
     premises = ((census.PANDALOGGER_LINE_FORM, form_verdict), (census.STANDARD_LEVEL_NAMES, levels_verdict))
+    if redirects:
+        sources = tuple(sorted({f"{_field(one, 'template')}:{_field(one, 'line')}" for one in redirects}))
+        stream = ((STREAM_PROCESS, ASSUMED),)
+        return LineFormAnswer(None, (*stream, *(premises if pandalogger else ())), STREAM_FILE, sources)
     if form_verdict != census.HOLDS:
         return LineFormAnswer(None, premises, PREMISE_NOT_HOLDING)
     return LineFormAnswer(L.pandalogger_form(levels_verdict == census.HOLDS), premises, None)

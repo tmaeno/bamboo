@@ -141,6 +141,9 @@ BOUNDARY_TEXTS: dict[str, str] = {
     "runtime-configuration": "behaviour set at run time by configuration the pin does not hold (a log directory, "
                              "handlers configured outside the code)",
     "library-dependencies": "code a compared library file calls in other library files, not compared",
+    "bound-log-aliases": "a logger's log method called through another name (log = logger.log; log(n, ...)) -- the "
+                         "form 'log at an unnamed level' by another spelling: the census reads `.log(` calls only "
+                         "(R1129)",
 }  # fmt: skip
 _EVERY = ("outside-the-pin", "test-modules")
 BOUNDARIES: dict[str, tuple[str, ...]] = {
@@ -153,7 +156,7 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     TABLE_FACTS: ("runtime-configuration", "library-dependencies"),
     UNHELD_REFERENCES: ("computed-names", "exec-eval", *_EVERY),
     NESTED_NONLOCAL_STORES: ("computed-names", "exec-eval", *_EVERY),
-    LEVEL_NAMES: ("computed-names", "exec-eval", *_EVERY),
+    LEVEL_NAMES: ("computed-names", "exec-eval", "bound-log-aliases", *_EVERY),
 }
 
 

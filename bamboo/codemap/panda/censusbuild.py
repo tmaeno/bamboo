@@ -46,16 +46,20 @@ FACT_FILES: dict[str, tuple[str, ...]] = {
 TABLE_FACT_FORMS = ("blob differs", "file missing")
 #: The level-names census's forms (v0.45.13, R1117 6): an addLevelName call; a ``.log(`` call whose level is not one of
 #: logging's constants (``logging.INFO`` or a bare ``INFO``) -- math's, cmath's and numpy's log are not a logger's.
-LEVEL_NAME_FORMS = ("addLevelName", "log at an unnamed level")
+LEVEL_NAME_FORMS = ("addLevelName", "log at an unnamed level", "level table store")
+#: logging's level tables (R1129): a store into one, by subscript or .update, renames or adds a level.
+_LEVEL_TABLES = frozenset({"_levelToName", "_nameToLevel"})
 _LOGGING_LEVELS = frozenset({"CRITICAL", "FATAL", "ERROR", "WARNING", "WARN", "INFO", "DEBUG"})
 _NOT_LOGGERS = frozenset({"math", "cmath", "numpy", "np"})
 
 
 def level_name_hits(trees: Iterable[tuple[Module, ast.AST]]) -> list[Hit]:
     """The level-names census over *trees* (the corpus and the walked-past files): each call that may make a line's
-    level name one logging does not give -- addLevelName, or ``.log(level, ...)`` with a level that is not one of
-    logging's constants.  A hit opens the line form's level hole (premise standard-level-names); what the census
-    cannot see is its boundary (a library in the process, a computed name, exec)."""
+    level name one logging does not give -- addLevelName, ``.log(level, ...)`` with a level that is not one of
+    logging's constants, a store into logging's level tables (``_levelToName`` / ``_nameToLevel``, by subscript or
+    ``.update``; R1129).  A hit opens the line form's level hole (premise standard-level-names); what the census
+    cannot see is its boundary (a library in the process, a computed name, exec, a log method called through another
+    name)."""
     found: list[Hit] = []
     for module, tree in trees:
         for node in ast.walk(tree):
@@ -65,6 +69,8 @@ def level_name_hits(trees: Iterable[tuple[Module, ast.AST]]) -> list[Hit]:
             name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
             if name == "addLevelName":
                 found.append((module, node.lineno, LEVEL_NAME_FORMS[0]))
+            elif name == "update" and isinstance(func, ast.Attribute) and _level_table(func.value):
+                found.append((module, node.lineno, LEVEL_NAME_FORMS[2]))
             elif name == "log" and isinstance(func, ast.Attribute):
                 if isinstance(func.value, ast.Name) and func.value.id in _NOT_LOGGERS:
                     continue
@@ -74,7 +80,22 @@ def level_name_hits(trees: Iterable[tuple[Module, ast.AST]]) -> list[Hit]:
                         (isinstance(level, ast.Name) and level.id in _LOGGING_LEVELS)  # fmt: skip
                 if not named:
                     found.append((module, node.lineno, LEVEL_NAME_FORMS[1]))
+        for node in ast.walk(tree):
+            targets = node.targets if isinstance(node, ast.Assign) else \
+                [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else \
+                node.targets if isinstance(node, ast.Delete) else []  # fmt: skip
+            for target in targets:
+                if isinstance(target, ast.Subscript) and _level_table(target.value):
+                    found.append((module, getattr(node, "lineno", 0), LEVEL_NAME_FORMS[2]))
     return sorted(found, key=lambda one: (one[0].path, one[1], one[2]))
+
+
+def _level_table(node: ast.expr) -> bool:
+    """Whether *node* names one of logging's level tables (``logging._levelToName``, a bare ``_nameToLevel``)."""
+    return (isinstance(node, ast.Attribute) and node.attr in _LEVEL_TABLES) or \
+        (isinstance(node, ast.Name) and node.id in _LEVEL_TABLES)  # fmt: skip
+
+
 #: The Logger kinds whose readings rest on FACT_SOURCES' code (R578 (a)): a table maker whose MAKERS row is read from
 #: one of those files (LogWrapper, make_logger, PandaLogger's getLogger, setup_logger), and a kind whose methods are
 #: LogWrapper's table (create_tagged_logger's Loggers are LogWrappers).  Not the standard library's getLogger, nor
