@@ -328,9 +328,41 @@ def literals(template: E.Template) -> list[str]:
     return [part.text for _, part in _sequence(template) if isinstance(part, E.Literal) and part.text]
 
 
-@lru_cache(maxsize=4096)
+#: Unbounded: the patterns are bounded by the corpus's prints and fills (std15s: 31,854 patterns, 25.5 MiB compiled),
+#: and a bound below that made a run recompile (4,096 against the querier's 8,050 after 80 records; R1242 2 / R1267 3).
+@lru_cache(maxsize=None)
 def _compiled(pattern: str) -> re.Pattern[str]:
     return re.compile(pattern, re.S)
+
+
+def _ends(sequence: list[tuple[str, Union[E.Literal, E.Hole]]]) -> tuple[str, str]:
+    """The literal text a fullmatch of the sequence's pattern starts with and ends with: the first and the last part's
+    where it is a Literal, else "" (any)."""
+    first = sequence[0][1] if sequence else None
+    last = sequence[-1][1] if sequence else None
+    return (first.text if isinstance(first, E.Literal) else "", last.text if isinstance(last, E.Literal) else "")
+
+
+def _possible(texts: list[str], line: str, ends: tuple[str, str]) -> bool:
+    """Whether *line* may fullmatch a pattern whose literals are *texts*, in order, starting and ending with *ends*:
+    each text found from the previous one's end, and the anchored ends (R1262 3, the auditor's R1267).  A fullmatch
+    places its literals in that order at increasing places, and the leftmost search from each previous end finds each
+    no later, so this is False only where no fullmatch exists: a reader asks the regex only where it is True, with
+    every answer the same (a line lacking a carried suffix's literal no longer backtracks through the line, R1249)."""
+    if not (line.startswith(ends[0]) and line.endswith(ends[1])):
+        return False
+    at = 0
+    for text in texts:
+        found = line.find(text, at)
+        if found < 0:
+            return False
+        at = found + len(text)
+    return True
+
+
+def _may_fit(template: E.Template, line: str) -> bool:
+    """:func:`_possible` on *template*'s :func:`literals` -- the walk template_regex writes them by."""
+    return _possible(literals(template), line, _ends(_sequence(template)))
 
 
 # --- a log file's line form (spec 7.4 / v0.44 N6, built at v0.45.13; design_lineform d3, R1117 / R1118) -----------
@@ -427,7 +459,7 @@ def match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleK
     numbered apart, each from 0.  A hole with *after* gives its value without the after-text, and "" where the line
     has none (no mark): a reader strips nothing (R483 2).  Where two splits print the line the first one is read:
     :func:`sole_holes` says which captures are the line's only split, the ones a reader may tie or group on."""
-    found = _compiled(template_regex(template)).fullmatch(line)
+    found = _compiled(template_regex(template)).fullmatch(line) if _may_fit(template, line) else None
     if found is None:
         return None
     keys = list(hole_keys(template, owner).values())
@@ -448,25 +480,29 @@ def sole_holes(template: E.Template, line: str, owner: object) -> frozenset[Hole
     is read in each of its two ways, absent and present (its after-text then a literal): it is sole only where every
     way that matches places it alike -- absent in all, or at one span in all -- and so is every other hole.  A hole
     not shown sole may still be (an integer hole the relaxation widens, a way that matches only in the relaxation)."""
-    if _compiled(template_regex(template)).fullmatch(line) is None:
+    if not _may_fit(template, line) or _compiled(template_regex(template)).fullmatch(line) is None:
         return frozenset()
     sequence = _sequence(template)
+    ends = _ends(sequence)
     optional = [i for i, (_, part) in enumerate(sequence) if isinstance(part, E.Hole) and part.after is not None]
     placed: dict[int, set] = {}
     for present in itertools.product((False, True), repeat=len(optional)):
         shown = dict(zip(optional, present, strict=True))
         holes: list[int] = []
         lazy, greedy = [], []
+        texts: list[str] = []  # the variant's literals as the patterns write them, its after-texts in place
         for i, (_, part) in enumerate(sequence):
             if isinstance(part, E.Literal):
                 lazy.append(re.escape(part.text))
                 greedy.append(re.escape(part.text))
+                texts += [part.text] if part.text else []
             elif shown.get(i, True):
                 holes.append(i)
                 after = re.escape(part.after) if part.after is not None else ""
                 lazy.append("(.*?)" + after)
                 greedy.append("(.*)" + after)
-        least = _compiled("".join(lazy)).fullmatch(line)
+                texts += [part.after] if part.after else []
+        least = _compiled("".join(lazy)).fullmatch(line) if _possible(texts, line, ends) else None
         if least is None:
             continue
         greatest = _compiled("".join(greedy)).fullmatch(line)
@@ -499,9 +535,9 @@ def may_overlap(first: E.Template, second: E.Template) -> Optional[bool]:
     if plain_one and plain_two:
         return text_one == text_two
     if plain_one:
-        return _compiled(template_regex(second)).fullmatch(text_one) is not None
+        return _may_fit(second, text_one) and _compiled(template_regex(second)).fullmatch(text_one) is not None
     if plain_two:
-        return _compiled(template_regex(first)).fullmatch(text_two) is not None
+        return _may_fit(first, text_two) and _compiled(template_regex(first)).fullmatch(text_two) is not None
     head_one, head_two = _end(one, head=True), _end(two, head=True)
     size = min(len(head_one), len(head_two))
     if head_one[:size] != head_two[:size]:

@@ -355,3 +355,89 @@ def test_a_message_ending_in_a_hole_before_the_suffix_keeps_its_sole_capture():
     assert T.sole_holes(held, "done abc (mem usage 7 MB)", OWNER) == {
         T.HoleKey(OWNER, False, 0), T.HoleKey(OWNER, False, 0, True)}  # fmt: skip
     assert T.HoleKey(OWNER, False, 0) not in T.sole_holes(held, "done a (mem usage 1 MB) (mem usage 7 MB)", OWNER)
+
+
+# --- the required-literals pre-test (R1262 3, the auditor's R1267) --------------------------------------------------
+
+
+def _pretest_templates() -> list[E.Template]:
+    """Overlapping literals ("ab" then "b"), an integer hole and an optional hole beside a literal, a suffix after a
+    message hole, and adjacent holes before a suffix (the shape that stalled on real lines, R1249)."""
+    return [
+        _ARCHIVE,
+        _parts("ab", _hole(), "b"),
+        _parts(_hole(), "ab", _hole(), "b"),
+        _parts("n=", _hole("%d"), " rows"),
+        _optional((E.Literal("x"), _hole(), E.Literal("y"))),
+        E.Template("fstring", (E.Literal("done "), E.Hole(E.Name("x"))), None, (), _MEMORY),
+        E.Template("fstring", (_hole(), E.Literal(" "), _hole()), None, (E.Hole(None),), _MEMORY),
+    ]
+
+
+def _pretest_lines() -> list[str]:
+    grid = ["".join(one) for size in range(6) for one in itertools.product("ab y7", repeat=size)]
+    return grid + [
+        "abb", "abab", "n=12 rows", "n= rows", "n=x rows", "xzy", "m xzy", "xy", "abc y", "y abc x",
+        "archiveJob < PandaID=12 > status=a n=5", "archiveJob < PandaID=12 > status=a n=",
+        "done abc (mem usage 7 MB)", "done abc (mem usage 7 MB", "a b (mem usage 7 MB)", "a b (mem usage 7MB)",
+        "w (mem usage 1 MB) (mem usage 2 MB)", "a  b (mem usage  MB)",
+    ]
+
+
+def _answers(templates: list[E.Template], lines: list[str]) -> list[object]:
+    found: list[object] = []
+    for template in templates:
+        for line in lines:
+            found.append((T.match(template, line, OWNER), sorted(map(repr, T.sole_holes(template, line, OWNER))),
+                          T.may_overlap(_literal(line), template) if line else None))
+    return found
+
+
+def test_the_pre_test_is_false_only_where_the_regex_does_not_fullmatch():
+    """_may_fit is a necessary condition: wherever it says no, the regex finds no fullmatch -- on overlapping
+    literals, an integer hole and an optional hole beside a literal, and at and off the anchored ends.  Both answers
+    occur, so the check is not vacuous."""
+    said = {True: 0, False: 0}
+    for template in _pretest_templates():
+        pattern = re.compile(T.template_regex(template), re.S)
+        for line in _pretest_lines():
+            fits = T._may_fit(template, line)
+            said[fits] += 1
+            if not fits:
+                assert pattern.fullmatch(line) is None, (T.template_regex(template), line)
+    assert said[True] and said[False]
+
+
+def test_every_answer_is_the_same_with_and_without_the_pre_test(monkeypatch):
+    """match, sole_holes (its present variants' after-texts too) and may_overlap answer alike with the pre-test and
+    with it always passing; a pre-test broken by one character (each literal searched one place past the previous
+    end) changes some answer, so the comparison sees a wrong pre-test (R1267 2's control)."""
+    templates, lines = _pretest_templates(), _pretest_lines()
+    with_pre = _answers(templates, lines)
+    monkeypatch.setattr(T, "_possible", lambda texts, line, ends: True)
+    assert _answers(templates, lines) == with_pre
+
+    def off_by_one(texts: list[str], line: str, ends: tuple[str, str]) -> bool:
+        if not (line.startswith(ends[0]) and line.endswith(ends[1])):
+            return False
+        at = 0
+        for text in texts:
+            found = line.find(text, at + 1 if at else 0)
+            if found < 0:
+                return False
+            at = found + len(text)
+        return True
+
+    monkeypatch.setattr(T, "_possible", off_by_one)
+    assert _answers(templates, lines) != with_pre
+
+
+def test_the_compile_cache_answers_alike_cleared_and_warm():
+    """_compiled holds compiled patterns only: answers read on a cleared cache and again on the warm one are the
+    same, and the cache is unbounded (R1267 3)."""
+    templates, lines = _pretest_templates(), _pretest_lines()[-40:]
+    T._compiled.cache_clear()
+    cold = _answers(templates, lines)
+    assert T._compiled.cache_info().currsize > 0
+    assert _answers(templates, lines) == cold
+    assert T._compiled.cache_info().maxsize is None
