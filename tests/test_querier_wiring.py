@@ -129,6 +129,67 @@ def test_a_real_parameter_print_is_filled_per_caller_through_the_real_handed_log
     assert by_how["parameter: callers not complete (reference:walked-past)"].caller is None
 
 
+def test_a_handed_logger_whose_real_line_names_are_not_read_narrows_nothing() -> None:
+    """P-b2 through the real line_names_of_logger (panda.view, spec v0.45.15): the fixture's one Logger
+    (jedi_job_generator_msg_processor.py:78) wraps a Logger the std13s cut does not hold, so its line names are None
+    and its fill is tried on every cut, naming no premise and removing nothing.  The narrowed case through the real
+    view is the next test, on std15s records that hold the Logger it wraps."""
+    printed = _print_at(PARAMETER_AT)
+    frag = _fragment(handed_loggers=REAL["handed_loggers"], hand_ins=REAL["hand_ins"])
+    made = {one.key: one for one in (PV.logger_from_json(r) for r in REAL["loggers"])}
+    (key,) = made
+    assert PV.line_names_of_logger(key, made) is None
+    rec = _formed(TRIM_LINE)
+    removed: list[tuple[str, str | None]] = []
+    got = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None,
+                     handed_of=lambda p, i: CV.handed_loggers_of(frag, p.scope, i) if isinstance(p.scope, K.DefKey)
+                     else None, logger_of=made.get, names_of_logger=lambda k: PV.line_names_of_logger(k, made),
+                     removed=removed)
+    assert sorted(pl.how for pl in got) == ["parameter: caller",
+                                            "parameter: callers not complete (reference:walked-past)"]
+    assert all(pl.premises == () for pl in got) and removed == []
+
+
+#: the same print, its handed record and the Logger its caller hands with the Logger that one wraps, cut from std15s
+REAL15 = json.loads((Path(__file__).parent / "fixtures" / "querier_wiring_std15s.json").read_text())
+OWN_LINE = f"2026-12-19 17:13:53,183 panda.log.jedi_job_generator_msg_processor: DEBUG    process <w1> {TRIM}"
+
+
+def test_a_handed_loggers_real_line_names_narrow_its_fill_and_the_removal_names_their_premises() -> None:
+    """P-b2 through the real line_names_of_logger on std15s records (R1266 / R1268): the caller hands the
+    make_logger Logger at jedi_job_generator_msg_processor.py:78, which wraps the module's setup_logger Logger (:19);
+    its lines carry the module's name.  A JobGenerator line is not tried on that fill, and the removal names the
+    names' premises; a line of the module's own name places through it, carrying them."""
+    (printed,) = [PV.print_site_from_json(r) for r in REAL15["print_sites"]]
+    frag = _fragment(handed_loggers=REAL15["handed_loggers"], hand_ins=REAL15["hand_ins"])
+    made = {one.key: one for one in (PV.logger_from_json(r) for r in REAL15["loggers"])}
+    assert isinstance(printed.scope, K.DefKey)
+    handed = CV.handed_loggers_of(frag, printed.scope, 0)
+    assert handed is not None
+    (caller,) = handed.callers
+    (key,) = caller.loggers
+    names = PV.line_names_of_logger(key, made)
+    assert names is not None and names.names == frozenset(
+        {"panda.log.jedi_job_generator_msg_processor", "panda.log.__main__", "panda.log.__mp_main__"})
+    assert "pandalogger-logger-names" in names.premises
+
+    def place(line: str) -> tuple[tuple[P.Placed, ...], list[tuple[str, str | None]]]:
+        rec = _formed(line)
+        removed: list[tuple[str, str | None]] = []
+        got = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None,
+                         handed_of=lambda p, i: CV.handed_loggers_of(frag, p.scope, i)
+                         if isinstance(p.scope, K.DefKey) else None, logger_of=made.get,
+                         names_of_logger=lambda k: PV.line_names_of_logger(k, made), removed=removed)
+        return got, removed
+
+    other, removed = place(TRIM_LINE)  # panda.log.JobGenerator
+    assert all(pl.handed != key for pl in other)
+    assert {k for k, _ in removed} == set(names.premises)
+    own, kept = place(OWN_LINE)
+    (filled,) = [pl for pl in own if pl.handed == key]
+    assert set(names.premises) <= set(filled.premises) and kept == []
+
+
 def test_runs_group_real_marked_lines_by_the_real_sole_holes() -> None:
     printed = _print_at(MARKED_AT)
     heads = [f"2026-12-19 17:13:5{s},183 panda.log.DBProxy: INFO     <jediTaskID={tid}> done"

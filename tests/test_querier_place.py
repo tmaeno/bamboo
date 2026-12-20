@@ -135,6 +135,35 @@ def test_a_makers_name_set_would_drop_every_pandalogger_line():
     assert len(P.candidates(_record(), [_p()], line_names.files_of, line_names.line_names_of)) == 1
 
 
+def test_the_print_index_keeps_what_candidates_keep_and_names_what_it_left_out():
+    """R1272 1: the index's pool gives candidates() the same candidates as the whole list, in the dump's order; its
+    removed premises (file bucket, then each cut name's) together with candidates()' own give the same keys as the
+    whole list's removed -- the planted print whose files exclude the record among them."""
+    m = Map({"s1": FOLLOWED, "s2": FOLLOWED,
+             "s3": LogFiles((LogFile("panda-y.log", "followed"),), (("stream-process", "assumed"),)),
+             "s4": LogFiles((LogFile("panda-y.log", "partly"),), reasons=("a path not followed",)),
+             "s5": FOLLOWED, "s6": FOLLOWED},
+            {"lg": Names(frozenset({"panda.log.X"}), ("pandalogger-logger-names",)),
+             "other": Names(frozenset({"panda.log.Z"}), ("module-name",)), "none": None})
+    prints = [_p("s1"), _p("s2", logger="other"), _p("s3"), _p("s4"), _p("s5", logger=0),
+              _p("s6", logger="none", level="unknown"), _p("s1", level="ERROR")]
+    index = P.PrintIndex(prints, m.files_of, m.line_names_of)
+    for rec in (_record(), _record(cuts=(("panda.log.X", "INFO", "a"), ("panda.log.Y", "INFO", "b"))),
+                _record(cuts=(), kind="stream"), _record(log="panda-y.log")):
+        whole: list[tuple[str, Optional[str]]] = []
+        want = P.candidates(rec, prints, m.files_of, m.line_names_of, removed=whole)
+        pooled = index.pool(rec)
+        assert [prints.index(p) for p in pooled] == sorted(prints.index(p) for p in pooled)  # the dump's order
+        left: list[tuple[str, Optional[str]]] = index.removed(rec)
+        got = P.candidates(rec, pooled, m.files_of, m.line_names_of, removed=left)
+        assert [c.print for c in got] == [c.print for c in want]
+        assert {k for k, _ in left} == {k for k, _ in whole}
+    # the planted print (s3: files panda-y.log only) is left out of panda-x.log's pool and named
+    assert _p("s3") not in index.pool(_record())
+    assert ("stream-process", "assumed") in index.removed(_record())
+    assert ("stream-process", "assumed") not in index.removed(_record(log="panda-y.log"))
+
+
 # P-b1: match on each candidate's template; the fixtures' templates are regexes standing for the map's Templates,
 # and match / filled mirror core/texts.py:424 and core/prints.py:418 in what they take and give
 
@@ -288,6 +317,98 @@ def test_a_list_complete_through_a_premise_names_it_on_every_placement():
     (pl,) = P.placings(_record(), [_param_cand("<PandaID=7> done")], _match, _fill_prefix, None,
                        handed_of=lambda p, i: handed, logger_of=MADE.get)
     assert pl.how == "parameter: caller (list complete through callers-seen)" and (pl.caller, pl.handed) == ("c1", "w2")
+
+
+# line_names_of_logger answers the same Names as line_names (the NamedTuple fixture above, panda/loggers.py:348)
+NAMES: dict[str, Optional[Names]] = {"w1": Names(frozenset({"panda.log.X"}), ("pandalogger-logger-names",)),
+                                     "w2": None}
+TWO = HandedLoggers((HandedCaller("c1", ("w1",)), HandedCaller("c2", ("w2",))))
+
+
+def _pb2(cand: P.Candidate, rec: Optional[L.Record] = None, names: bool = True) -> tuple[P.Placed, ...]:
+    return P.placings(rec or _record(), [cand], _match, _fill_prefix, None, handed_of=lambda p, i: TWO,
+                      logger_of=MADE.get, names_of_logger=NAMES.get if names else None)
+
+
+def _cut(name: str, message: str) -> P.Candidate:
+    return _cand(logger=1, template="done", cuts=((name, "INFO", message),))
+
+
+def test_a_handed_loggers_line_names_narrow_its_fill_to_the_cuts_that_carry_one():
+    """P-b2 (B.6 (i-a), 3.15.74): a per-caller fill is matched only on the cuts whose name its handed Logger's lines
+    carry, the placement naming the names' premises; names not known, or a record with no cut, narrow nothing."""
+    (pl,) = _pb2(_cut("panda.log.X", "<jediTaskID=7> done"))
+    assert (pl.handed, pl.captures, pl.premises) == ("w1", {("s1", 0): "7"}, ("pandalogger-logger-names",))
+    # a cut w1's lines do not carry: w1's fill is not tried there (with no names asked it places)
+    assert _pb2(_cut("panda.log.Y", "<jediTaskID=7> done")) == ()
+    assert [pl.handed for pl in _pb2(_cut("panda.log.Y", "<jediTaskID=7> done"), names=False)] == ["w1"]
+    # w2's names are not known: its fill is matched on any cut and names no premise
+    (pl,) = _pb2(_cut("panda.log.Y", "<PandaID=8> done"))
+    assert (pl.handed, pl.premises) == ("w2", ())
+    # a record with no cut (its head matched whole) narrows nothing
+    head = L.Record(L.Token("q0", 1, "records-r1.jsonl", 1), "m1", "panda-x.log", "panda-x.log", 0,
+                    "<jediTaskID=7> done", (), False, "formed", None, (), (), None)
+    (pl,) = _pb2(_cand(logger=1, template="done", cuts=()), rec=head)
+    assert (pl.handed, pl.cut, pl.premises) == ("w1", None, ())
+
+
+def _sole_all(template: Any, line: str, owner: Any) -> frozenset[Any]:
+    return frozenset(_match(template, line, owner) or {})
+
+
+def test_a_fill_the_names_emptied_puts_their_premise_on_the_tie_and_the_run():
+    """R1266 1: A's fill is not tried on a cut its names lack, B places alone, and the tie and the run resting on B's
+    placement name A's names premise; Placed.premises stays the survivor's own (B was not narrowed)."""
+    rec = _record()
+    removed: list[tuple[str, Optional[str]]] = []
+    placed = P.placings(rec, [_cut("panda.log.Y", "<PandaID=7> done")], _match, _fill_prefix, None,
+                        handed_of=lambda p, i: TWO, logger_of=MADE.get, sole=_sole_all, names_of_logger=NAMES.get,
+                        removed=removed)
+    assert [(pl.handed, pl.premises) for pl in placed] == [("w2", ())]
+    keys = tuple(dict.fromkeys(k for k, _ in removed))
+    assert keys == ("pandalogger-logger-names",)
+    held = P.tie(rec, placed, [TASK], _laid(jeditaskid=7), lambda pl, hole, column: ("held-b",), narrowed=keys)
+    assert held.tied and held.premises == ("held-b", "pandalogger-logger-names")
+    (run,) = P.runs([(rec, placed)], narrowed={rec: keys})
+    assert run.premises == keys
+    # nothing removed names nothing; the defaults collect and carry nothing
+    kept: list[tuple[str, Optional[str]]] = []
+    P.placings(rec, [_cut("panda.log.X", "<jediTaskID=7> done")], _match, _fill_prefix, None,
+               handed_of=lambda p, i: TWO, logger_of=MADE.get, names_of_logger=NAMES.get, removed=kept)
+    assert kept == []
+    assert P.tie(rec, placed, [TASK], _laid(jeditaskid=7), lambda pl, hole, column: ("held-b",)).premises == (
+        "held-b",)
+    assert P.runs([(rec, placed)])[0].premises == ()
+
+
+def test_a_candidate_dropped_by_names_or_by_files_puts_their_premises_in_removed():
+    """R1266 1, P-a: a print the names drop gives their premises, one the filtering files drop gives the files
+    answer's premises; a tie on the placements left names them."""
+    m = Map({"s1": FOLLOWED, "s2": FOLLOWED,
+             "s3": LogFiles((LogFile("panda-y.log", "followed"),), (("stream-process", "assumed"),))},
+            {"lg": Names(frozenset({"panda.log.X"}), ("pandalogger-logger-names",)),
+             "other": Names(frozenset({"panda.log.Z"}), ("pandalogger-logger-names",))})
+    removed: list[tuple[str, Optional[str]]] = []
+    got = P.candidates(_record(), [_p("s1"), _p("s2", logger="other"), _p("s3")], m.files_of, m.line_names_of,
+                       removed=removed)
+    assert [c.print.key.site for c in got] == ["s1"]
+    assert removed == [("pandalogger-logger-names", None), ("stream-process", "assumed")]
+    keys = tuple(dict.fromkeys(k for k, _ in removed))
+    tied = P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place, narrowed=keys)
+    assert tied.premises == ("held-0", "held-1", "pandalogger-logger-names", "stream-process")
+    none: list[tuple[str, Optional[str]]] = []
+    P.candidates(_record(), [_p("s1")], m.files_of, m.line_names_of, removed=none)
+    assert none == []
+
+
+def test_a_tie_names_the_premises_its_one_placement_rests_on():
+    """R1268 2: the print's own premise (module-stores-seen) rides its placement into the tie, after the holds'."""
+    base = _cand(cuts=(("panda.log.X", "INFO", "<jediTaskID=7> done"),))
+    cand = P.Candidate(base.print, base.cuts, (), (("module-stores-seen", None),))
+    (pl,) = P.placings(_record(), [cand], _match, _fill, None, sole=_sole_all)
+    assert pl.premises == ("module-stores-seen",)
+    got = P.tie(_record(), [pl], [TASK], _laid(jeditaskid=7), lambda pl, hole, column: ("held",))
+    assert got.tied and got.premises == ("held", "module-stores-seen")
 
 
 # P-d1: runs.  Placed records are made directly; a template's prefix holds core.expr's real Literal / Hole (runs
@@ -478,6 +599,24 @@ def test_a_tied_line_with_no_mark_joins_the_one_tied_run_of_its_own_logger_on_it
     alone = {rec.time.minute: r.alone for r in got if r.alone for rec, _ in r.lines}
     # the untied line keeps its own reason; the tied line in another file names the missing home
     assert alone == {4: P.NOT_SOLE, 5: f"{P.NOT_SOLE}; {P.JOIN_NO_HOME}"}
+
+
+def test_a_joined_run_keeps_the_premises_of_both_sides():
+    """R1268 1: join_tied rebuilds its runs; the home run keeps its own premises and gains the joined line's
+    (its placements' own and its record's narrowed keys), and a line kept alone keeps its run's."""
+    from dataclasses import replace
+
+    home1, joined, home3 = _at(1), _at(2), _at(3)
+    lonely = _at(5, log="panda-y.log")
+    placed = [(home1, [replace(_placed(tid="7"), premises=("p-home",))]),
+              (joined, [replace(_unsigned("lg", "7"), premises=("p-joined",))]),
+              (home3, [_placed(tid="7")]), (lonely, [_unsigned("lg", "7")])]
+    found = P.runs(placed, narrowed={joined: ("n-joined",), lonely: ("n-lonely",)})
+    got = P.join_tied(found, _tie_all(placed))
+    (run,) = [r for r in got if r.alone is None]
+    assert run.premises == ("p-home", "p-joined", "n-joined")
+    (alone,) = [r for r in got if r.alone]
+    assert alone.premises == ("n-lonely",)
 
 
 def test_a_tied_line_of_another_logger_in_the_same_file_stays_alone():
