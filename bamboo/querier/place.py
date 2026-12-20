@@ -793,9 +793,11 @@ def frames_of(rec: Record, index: FramesLike) -> RecordFrames:
 # P-e: PLACE's stops (B.16; 3.15.75, R1219, R1221).  Each is the output contract's Code {part, form, reason}; the
 # reason is a closed key and the evidence a step names beside it (writers, classes, premises) is data, for ANSWER to
 # render.  line-unplaced: a record no candidate placed, its key from the map's unread_writers_of answer for the
-# record's log -- outside-corpus only where the answer has no writers and every premise holds; no writers resting on
-# an assumed or a broken premise is assumed-premise / broken-premise, naming it (fail-closed); writers ->
-# unread-writers; no answer -> no-map-answer.  write-not-tied: a writer's placed print that P-d2 does not tie,
+# record's log -- outside-corpus only where the answer has no writers, every premise holds and none is callers-seen;
+# no writers resting on an assumed or a broken premise is assumed-premise / broken-premise, naming it (fail-closed);
+# no writers resting on callers-seen (holds) is callers-boundary, naming callers-seen and its census boundary
+# (3.15.83, R1349-R1351: outside-corpus never stands on callers-seen); writers -> unread-writers; no answer ->
+# no-map-answer.  write-not-tied: a writer's placed print that P-d2 does not tie,
 # reason the tie's why.  run-ambiguous: more than one run of one Logger with one mark.  A needed frame:
 # unread-in-package -> PLACE/frame-outside-corpus, a record of another version -> RECORDS/other-version, each with
 # the answer's detail;
@@ -806,6 +808,12 @@ LINE_UNPLACED, RUN_AMBIGUOUS, WRITE_NOT_TIED, FRAME_OUTSIDE = (
     "line-unplaced", "run-ambiguous", "write-not-tied", "frame-outside-corpus")
 OUTSIDE_CORPUS, UNREAD_WRITERS, NO_MAP_ANSWER, ASSUMED_PREMISE, BROKEN_PREMISE = (
     "outside-corpus", "unread-writers", "no-map-answer", "assumed-premise", "broken-premise")
+#: no corpus writer, but the answer stands on callers-seen, whose census boundary holds calls from outside code back
+#: into corpus objects it was handed, made or found by name: outside-corpus is not written (3.15.83, R1349 (C))
+CALLERS_BOUNDARY = "callers-boundary"
+#: spec 1.1's PremiseKey a walk that read a definition's callers stands on (core.census.CALLERS_SEEN, not a public
+#: module; a test pins the equality)
+CALLERS_SEEN = "callers-seen"
 #: core.census VERDICTS, as core.view publishes them (spec v0.45.17; R1224, R1225)
 HOLDS, ASSUMED, BROKEN = CENSUS_HOLDS, CENSUS_ASSUMED, CENSUS_BROKEN
 #: core.frames' reason a needed frame of a corpus package with no module answers (core.view, spec v0.45.17)
@@ -836,23 +844,27 @@ class UnreadLike(Protocol):
 @dataclass(frozen=True)
 class Unplaced:
     """A line-unplaced stop and its evidence: the unread writers by form and count, the writers counted for every file
-    by their why classes with counts (a writer counted under each class it names), and the premises with verdicts."""
+    by their why classes with counts (a writer counted under each class it names), the premises with verdicts, and
+    for callers-boundary the premise that blocks outside-corpus with its census boundary keys (None where no
+    boundary was handed: unknown, not empty)."""
 
     record: Record
     code: Mapping[str, str]
     writers: tuple[tuple[str, int], ...]
     classes: tuple[tuple[str, int], ...]
     premises: tuple[tuple[str, str], ...]
+    blocked: tuple[str, tuple[str, ...] | None] | None = None
 
 
 def _code(part: str, form: str, reason: str | None) -> dict[str, str]:
     return {"part": part, "form": form, **({"reason": reason} if reason else {})}
 
 
-def line_unplaced(rec: Record, placed: Sequence[Placed], unread_of: Callable[[str], UnreadLike | None]
-                  ) -> Unplaced | None:
+def line_unplaced(rec: Record, placed: Sequence[Placed], unread_of: Callable[[str], UnreadLike | None],
+                  boundary_of: Callable[[str], Sequence[str]] | None = None) -> Unplaced | None:
     """The line-unplaced stop for *rec* where no placement placed it (None where one did); *unread_of(log)* is the
-    map's unread_writers_of for the record's log name."""
+    map's unread_writers_of for the record's log name; *boundary_of(key)* the boundary keys of the census a premise
+    rests on (the stamp's, as DRIVER reads it), for callers-boundary's evidence."""
     if placed:
         return None
     answer = unread_of(rec.log)
@@ -866,15 +878,20 @@ def line_unplaced(rec: Record, placed: Sequence[Placed], unread_of: Callable[[st
         for why in entry.why:
             classes[why] = classes.get(why, 0) + entry.count
     verdicts = {v for _, v in premises}
+    blocked: tuple[str, tuple[str, ...] | None] | None = None
     if writers:
         key = UNREAD_WRITERS
     elif BROKEN in verdicts:
         key = BROKEN_PREMISE
     elif verdicts - {HOLDS}:
         key = ASSUMED_PREMISE
+    elif any(k == CALLERS_SEEN for k, _ in premises):
+        key = CALLERS_BOUNDARY
+        blocked = (CALLERS_SEEN, tuple(boundary_of(CALLERS_SEEN)) if boundary_of is not None else None)
     else:
         key = OUTSIDE_CORPUS
-    return Unplaced(rec, _code(PLACE, LINE_UNPLACED, key), tuple(writers.items()), tuple(classes.items()), premises)
+    return Unplaced(rec, _code(PLACE, LINE_UNPLACED, key), tuple(writers.items()), tuple(classes.items()), premises,
+                    blocked)
 
 
 def write_not_tied(found: Tie) -> dict[str, str] | None:
