@@ -89,6 +89,7 @@ def go(
     xs.sort(key=f)
     json.dumps(xs, cls=f)
     json.dump(xs, xs, cls=f)
+    open("x", opener=f)
     json.loads("x")
     json.load(xs)
     pickle.dump(xs, xs)

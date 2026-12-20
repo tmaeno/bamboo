@@ -1011,6 +1011,78 @@ def test_step6_a_builtin_that_runs_a_dunder_is_checked_per_site(tmp_path):
     assert _key("m", "Sized.__len__") in reached
 
 
+_ROWS = """\
+class Path:
+    def __fspath__(self):
+        return "p"
+
+class Num:
+    def __index__(self):
+        return 3
+
+class Shown:
+    def __str__(self):
+        return "s"
+
+class Sized:
+    def __iter__(self):
+        return iter([])
+
+    def __len__(self):
+        return 0
+
+class Mapping:
+    def keys(self):
+        return []
+
+    def __getitem__(self, key):
+        return key
+
+class Sink:
+    def write(self, text):
+        pass
+
+    def flush(self):
+        pass
+
+def my_opener(path, flags):
+    return 0
+
+def go(path: Path, num: Num, shown: Shown, sized: Sized, mapping: Mapping, sink: Sink, kw: dict):
+    a = open(path)
+    b = hex(num)
+    c = input(shown)
+    d = list(sized)
+    e = sorted(sized)
+    f = dict(mapping)
+    print("x", file=sink)
+    print("x", **kw)
+    g = open("p", opener=my_opener)
+"""
+
+
+def test_the_fixed_rows_place_what_hex_input_open_list_sorted_dict_and_print_s_file_run(tmp_path):
+    """R1336 B's row fix: hex, input and open run a dunder of their argument; list / sorted ask a length hint besides
+    iterating; dict(m) reads m[k] for each key; print's file= runs write and flush, and a ``**`` spread may hold it;
+    open's opener= runs what it is handed, inline (before: closed as running no corpus code, or short)."""
+    _builder, found = _built(tmp_path, m=_ROWS)
+    rule = "python:builtin-dunder"
+    assert _state(found, _ROWS, "a = open(path)") == ("targets", (("Path.__fspath__", rule),))
+    assert _state(found, _ROWS, "b = hex(num)") == ("targets", (("Num.__index__", rule),))
+    assert _state(found, _ROWS, "c = input(shown)") == ("targets", (("Shown.__str__", rule),))
+    assert _state(found, _ROWS, "d = list(sized)") == ("targets", (("Sized.__iter__", rule), ("Sized.__len__", rule)))
+    assert _state(found, _ROWS, "e = sorted(sized)") == (
+        "targets", (("Sized.__iter__", rule), ("Sized.__len__", rule)))
+    assert _state(found, _ROWS, "f = dict(mapping)") == (
+        "targets", (("Mapping.keys", rule), ("Mapping.__getitem__", rule)))
+    assert _state(found, _ROWS, 'print("x", file=sink)') == ("targets", (("Sink.write", rule), ("Sink.flush", rule)))
+    assert _state(found, _ROWS, 'print("x", **kw)') == ("open", "receiver-undeclared")
+    (handed,) = _sites_in(found, "m", _line(_ROWS, 'g = open("p", opener=my_opener)'), "handed")
+    assert [(target.def_.qualname, target.mode) for one in handed.outcomes for target in one.targets] == [
+        ("my_opener", "inline")
+    ]
+
+
 _CONSTRUCTED = """\
 class Meta(type):
     def __call__(cls, *args, **kwargs):

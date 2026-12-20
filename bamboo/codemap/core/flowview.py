@@ -1099,6 +1099,10 @@ class FlowView:
           6,064 and setattr ~1,533 of them on s) keep raising, as today: binding them is a precision item, carried
           (R920 (B))."""
         name = def_.qualname.rsplit(".", 1)[-1]
+        if isinstance(node, ast.Call) and site.kind == "call":
+            keyed = self._keyword_binding(site, def_, name, node)
+            if keyed is not None:
+                return keyed
         if not (len(name) > 4 and name.startswith("__") and name.endswith("__")) or name in ("__init__", "__new__"):
             return None
         if not isinstance(node, ast.Call) or site.kind in ("decorate", "handed"):
@@ -1115,6 +1119,25 @@ class FlowView:
                 return self._bind_operand(def_, operand, given)
         return self._bind_operand(def_, None, ())
 
+    def _keyword_binding(self, site: SiteKey, def_: DefKey, name: str, call: ast.Call) -> Optional[dict[str, Arg]]:
+        """(A2) A builtin's call site whose target is a name it runs on a keyword's value
+        (``stdlib_facts.KEYWORD_RUNS``: ``print(..., file=w)`` -> ``w.write``): self is the keyword's value, the next
+        parameters unknown (what print writes is no argument named); a ``**`` spread, self unknown.  None where the
+        callee is no such builtin (or the module rebinds it) or the name is none it runs on a keyword."""
+        from bamboo.codemap.core import stdlib_facts
+
+        callee = call.func.id if isinstance(call.func, ast.Name) else None
+        if callee is None or callee in self._names_bound(site.span.module):
+            return None
+        words = {word for (builtin, word), held in stdlib_facts.KEYWORD_RUNS.items()
+                 if builtin == callee and any(name in chain for chain in held)}  # fmt: skip
+        if not words:
+            return None
+        values = [one.value for one in call.keywords if one.arg in words]
+        if len(values) == 1 and not any(one.arg is None for one in call.keywords):
+            return self._bind_operand(def_, values[0], ())
+        return self._bind_operand(def_, None, ())
+
     def _builtin_binding(self, site: SiteKey, def_: DefKey, name: str, call: ast.Call) -> Optional[dict[str, Arg]]:
         """(A2) A builtin's call site: None where the callee is no such builtin (or the module rebinds it) or the
         target is no dunder it runs, else the table's binding (:func:`_builtin_operand`)."""
@@ -1124,6 +1147,7 @@ class FlowView:
         if callee is None or callee not in stdlib_facts.DUNDERS_RUN or callee in self._names_bound(site.span.module):
             return None
         own, elements = stdlib_facts.DUNDERS_RUN[callee]
+        own = (*own, *(one for chain in stdlib_facts.ALSO_RUN.get(callee, ()) for one in chain))
         if callee in stdlib_facts.COMPARING_SEVERAL and len(call.args) > 1:
             own, elements = stdlib_facts.COMPARED
         if name not in own:

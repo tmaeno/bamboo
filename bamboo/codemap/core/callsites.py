@@ -1020,23 +1020,39 @@ class Builder:
         self, file: str, func: Optional[ast.AST], outcome: Outcome, name: str, call: ast.Call
     ) -> Outcome:
         """What a builtin of :data:`stdlib_facts.DUNDERS_RUN` runs at *call*: the dunders it looks up on each
-        argument's class, as a receiver's (:meth:`_dunders_of`); with no argument, none (``set()``); ``max`` and
-        ``min`` of two or more arguments compare them (:data:`stdlib_facts.COMPARED`).  The dunders it runs on the
-        elements it iterates open the call where a corpus class defines one (the element's class is not read: step
-        6b, locked), as every implicit kind's (spec 2.1)."""
+        argument's class, as a receiver's (:meth:`_dunders_of`), one chain for the row's own and one for each of
+        :data:`stdlib_facts.ALSO_RUN`'s; with no argument, none (``set()``); ``max`` and ``min`` of two or more
+        arguments compare them (:data:`stdlib_facts.COMPARED`).  A keyword of :data:`stdlib_facts.KEYWORD_RUNS`
+        (``print``'s ``file=``) is looked up the same way on its value's class, and a ``**`` spread, which may hold
+        it, reads as a value of no known class.  The dunders it runs on the elements it iterates open the call where a
+        corpus class defines one (the element's class is not read: step 6b, locked), as every implicit kind's (spec
+        2.1)."""
         own, elements = stdlib_facts.DUNDERS_RUN.get(name, ((), ()))
+        chains: tuple[tuple[str, ...], ...] = (own, *stdlib_facts.ALSO_RUN.get(name, ()))
         if name in stdlib_facts.COMPARING_SEVERAL and len(call.args) > 1:
             own, elements = stdlib_facts.COMPARED
+            chains = (own,)
         arguments = call.args[: stdlib_facts.DUNDER_ARGUMENTS.get(name)]
         targets: list[Target] = []
         unknown = False
         for argument in arguments:
-            if isinstance(argument, ast.Starred):
-                unknown = unknown or any(one in self.defined for one in own)
-                continue
-            found, unread = self._dunders_of(file, argument, own, func=func)
-            targets += [one for one in found if one not in targets]
-            unknown = unknown or unread
+            for chain in chains:
+                if isinstance(argument, ast.Starred):
+                    unknown = unknown or any(one in self.defined for one in chain)
+                    continue
+                found, unread = self._dunders_of(file, argument, chain, func=func)
+                targets += [one for one in found if one not in targets]
+                unknown = unknown or unread
+        for keyword in call.keywords:
+            keyed = [chain for (builtin, word), held in stdlib_facts.KEYWORD_RUNS.items()
+                     if builtin == name and (keyword.arg is None or keyword.arg == word) for chain in held]  # fmt: skip
+            for chain in keyed:
+                if keyword.arg is None:
+                    unknown = unknown or any(one in self.defined for one in chain)
+                    continue
+                found, unread = self._dunders_of(file, keyword.value, chain, func=func)
+                targets += [one for one in found if one not in targets]
+                unknown = unknown or unread
         if arguments:
             unknown = unknown or any(one in self.defined for one in elements)
         if targets:

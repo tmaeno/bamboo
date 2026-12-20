@@ -11,10 +11,11 @@ import builtins
 
 #: Builtins that run no corpus code (premise ``python:builtin-runs-no-corpus-code``).  Exception classes are found
 #: by :func:`row` itself; ``type`` only with one argument (three build a class).  ``classmethod``, ``property`` and
-#: ``staticmethod`` only wrap the function they are handed (tmaeno, 2026-12-06, as decorators).
+#: ``staticmethod`` only wrap the function they are handed (tmaeno, 2026-12-06, as decorators).  ``hex``, ``input``
+#: and ``open`` run a dunder of their argument, so they are rows of :data:`DUNDERS_RUN` (R1336 B, probed on the build
+#: venv by ``tests/test_codemap_stdlib_rows.py``).
 RUNS_NO_CORPUS_CODE = frozenset(
-    {"type", "open", "id", "super", "callable", "hex", "input", "globals", "locals", "classmethod", "property",
-     "staticmethod"}
+    {"type", "id", "super", "callable", "globals", "locals", "classmethod", "property", "staticmethod"}
 )  # fmt: skip
 
 #: Builtins that may run a dunder of an argument's class (``len`` -> ``__len__``): checked per site with mypy's types
@@ -22,7 +23,7 @@ RUNS_NO_CORPUS_CODE = frozenset(
 RUNS_A_DUNDER = frozenset(
     {"len", "str", "print", "repr", "format", "bool", "hash", "iter", "next", "list", "tuple", "set", "dict",
      "enumerate", "zip", "any", "all", "sum", "min", "max", "sorted", "int", "float", "range", "round", "abs",
-     "divmod", "vars", "isinstance"}
+     "divmod", "vars", "isinstance", "hex", "input", "open"}
 )  # fmt: skip
 
 #: Builtins that read or write an attribute by a name: as attribute access (the ``getattr`` kind, step 6).
@@ -50,7 +51,7 @@ DUNDERS_RUN: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "list": (_ITERATED, ()),
     "tuple": (_ITERATED, ()),
     "set": (_ITERATED, ("__hash__",)),
-    "dict": (("keys", "__getitem__", *_ITERATED), ("__hash__",)),
+    "dict": (("keys", *_ITERATED), ("__hash__",)),
     "enumerate": (_ITERATED, ()),
     "zip": (_ITERATED, ()),
     "any": (_ITERATED, ("__bool__", "__len__")),
@@ -73,6 +74,26 @@ DUNDERS_RUN: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "delattr": (("__delattr__",), ()),
     "map": (_ITERATED, ()),
     "filter": (_ITERATED, ()),
+    "hex": (("__index__",), ()),
+    "input": (_STR, ()),
+    "open": (("__index__", "__fspath__"), ()),
+}
+#: The further lookups a builtin of :data:`DUNDERS_RUN` makes on the same argument's class, each a chain of its own
+#: (the first its class binds running) beside the row's own: ``list`` / ``tuple`` / ``sorted`` ask a length hint
+#: (``__len__``, else ``__length_hint__``) as well as iterating; ``dict(m)`` reads ``m[k]`` for each key ``m.keys()``
+#: gives (``__getitem__``; listed whether or not the class binds ``keys``, a may).  Probed on the build venv with one
+#: planted class per name and with every name at once (``tests/test_codemap_stdlib_rows.py``).
+ALSO_RUN: dict[str, tuple[tuple[str, ...], ...]] = {
+    "list": (("__len__", "__length_hint__"),),
+    "tuple": (("__len__", "__length_hint__"),),
+    "sorted": (("__len__", "__length_hint__"),),
+    "dict": (("__getitem__",),),
+}
+#: What a builtin runs on the value of one keyword argument, as chains on its class: ``print(..., file=w)`` writes
+#: through ``w.write`` and flushes through ``w.flush`` (only under ``flush=True``; listed always, a may).  A ``**``
+#: spread may hold the keyword, so it reads as an argument of no known class.
+KEYWORD_RUNS: dict[tuple[str, str], tuple[tuple[str, ...], ...]] = {
+    ("print", "file"): (("write",), ("flush",)),
 }
 #: Builtins that, given two or more positional arguments, compare them rather than iterate the one: the dunders run on
 #: each argument's class (:data:`COMPARED`).
@@ -146,7 +167,8 @@ HANDED_MODES: dict[str, str] = {
     ),
 }  # fmt: skip
 
-#: Callees that run what they are handed under one keyword only: ``sorted(xs, key=f)``, ``json.dumps(o, cls=E)``.
+#: Callees that run what they are handed under one keyword only: ``sorted(xs, key=f)``, ``json.dumps(o, cls=E)``,
+#: ``open(path, opener=f)`` (``f(path, flags)`` before the file opens).
 HANDED_BY_KEYWORD: dict[tuple[str, str], str] = {
     ("builtins.sorted", "key"): INLINE,
     ("builtins.min", "key"): INLINE,
@@ -154,6 +176,7 @@ HANDED_BY_KEYWORD: dict[tuple[str, str], str] = {
     ("builtins.list.sort", "key"): INLINE,
     ("json.dumps", "cls"): INLINE,
     ("json.dump", "cls"): INLINE,
+    ("builtins.open", "opener"): INLINE,
 }
 
 

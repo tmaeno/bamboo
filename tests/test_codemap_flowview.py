@@ -1932,6 +1932,38 @@ def test_a_builtin_s_dunder_binds_self_to_its_operand_by_the_table():
     assert _dunder_bound(view, text, "len(x)", "C.__len__") == {"self": ("filled", "x")}
 
 
+_ROW_RUNS = """\
+class C:
+    def __len__(self):
+        return 0
+    def __getitem__(self, key):
+        return key
+    def write(self, text):
+        pass
+
+
+def f(x, m, fh, kw):
+    list(x)
+    dict(m)
+    print(x, file=fh)
+    print(x, **kw)
+"""
+
+
+def test_a_fixed_row_s_further_lookups_and_keyword_runs_bind_self_by_the_table():
+    """R1336 B's row fix (A2): list's length hint and dict's m[k] run on the argument, so self is it; print's file=
+    runs write on the keyword's value, so self is that value and what is written is no argument named; a ``**``
+    spread may hold file=, so self is unknown."""
+    view, text = _view(_ROW_RUNS)
+    assert _dunder_bound(view, text, "list(x)", "C.__len__") == {"self": ("filled", "x")}
+    assert _dunder_bound(view, text, "dict(m)", "C.__getitem__") == {
+        "self": ("filled", "m"), "key": ("unknown", None)}
+    assert _dunder_bound(view, text, "print(x, file=fh)", "C.write") == {
+        "self": ("filled", "fh"), "text": ("unknown", None)}
+    assert _dunder_bound(view, text, "print(x, **kw)", "C.write") == {
+        "self": ("unknown", None), "text": ("unknown", None)}
+
+
 def test_an_implicit_site_on_a_call_binds_its_recorded_operand():
     """R921 (A1): the implicit setattr site of a builtin setattr call, a pickling call, a dataclass construction's
     __post_init__ (its recorded operand is the class, not the new instance: self unknown); an attribute store is no
