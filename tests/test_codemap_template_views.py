@@ -394,14 +394,14 @@ def _answers(templates: list[E.Template], lines: list[str]) -> list[object]:
 
 
 def test_the_pre_test_is_false_only_where_the_regex_does_not_fullmatch():
-    """_may_fit is a necessary condition: wherever it says no, the regex finds no fullmatch -- on overlapping
+    """may_fit is a necessary condition: wherever it says no, the regex finds no fullmatch -- on overlapping
     literals, an integer hole and an optional hole beside a literal, and at and off the anchored ends.  Both answers
     occur, so the check is not vacuous."""
     said = {True: 0, False: 0}
     for template in _pretest_templates():
         pattern = re.compile(T.template_regex(template), re.S)
         for line in _pretest_lines():
-            fits = T._may_fit(template, line)
+            fits = T.may_fit(template, line)
             said[fits] += 1
             if not fits:
                 assert pattern.fullmatch(line) is None, (T.template_regex(template), line)
@@ -441,3 +441,151 @@ def test_the_compile_cache_answers_alike_cleared_and_warm():
     assert T._compiled.cache_info().currsize > 0
     assert _answers(templates, lines) == cold
     assert T._compiled.cache_info().maxsize is None
+
+
+# --- sole_holes' placements without regexes (R1273 1, the auditor's R1274) ------------------------------------------
+
+
+def _regex_spans(sequence: list, shown: dict, line: str, greedy: bool) -> dict[int, tuple[int, int]] | None:
+    """The spans the replaced regexes gave: every hole any text, lazy (.*?) or greedy (.*), its after-text behind it
+    -- re's own answer, the oracle for _hole_spans."""
+    holes, out = [], []
+    for i, (_, part) in enumerate(sequence):
+        if isinstance(part, E.Literal):
+            out.append(re.escape(part.text))
+        elif shown.get(i, True):
+            holes.append(i)
+            out.append(("(.*)" if greedy else "(.*?)") + (re.escape(part.after) if part.after is not None else ""))
+    found = re.fullmatch("".join(out), line, re.S)
+    return None if found is None else {i: found.span(group) for group, i in enumerate(holes, start=1)}
+
+
+def _span_templates() -> list[E.Template]:
+    """The pre-test's shapes, plus adjacent holes (two and three side by side, at the start, the middle and the end)
+    and a run of holes split by one repeated literal (update_job's shape, R1249 S2)."""
+    return [
+        *_pretest_templates(),
+        _parts(_hole(), _hole(), "a", _hole()),
+        _parts("a", _hole(), _hole(), _hole(), "b"),
+        _parts("b", _hole(), _hole()),
+        _parts(_hole(), ", ", _hole(), ", ", _hole(), ", ", _hole()),
+        _optional((_hole(), E.Literal("y"), _hole())),
+        _optional((E.Literal("x"),)),
+        _optional((E.Literal("ab"),)),
+        _optional((E.Literal("done"),)),
+    ]
+
+
+def _every_variant(template: E.Template):
+    sequence = T._sequence(template)
+    optional = [i for i, (_, part) in enumerate(sequence) if isinstance(part, E.Hole) and part.after is not None]
+    for present in itertools.product((False, True), repeat=len(optional)):
+        yield sequence, dict(zip(optional, present, strict=True))
+
+
+def test_the_placement_chain_gives_re_s_lazy_and_greedy_spans():
+    """Each variant's lazy and greedy hole spans, by the find / rfind chain, equal re's own on every generated line --
+    overlapping literals, anchored ends, adjacent holes, an optional hole with and without its after-text, a repeated
+    separator; both outcomes occur (some lines match, some do not)."""
+    matched = 0
+    lines = _pretest_lines() + ["7, 7, 7, 7", "7, , 7, 7, 7, 7", "a , b", "ab b", "bb", "yxy", "m y n",
+                                "a bxzy", "ab xzy", "m n xy", "a b y", " xy", "m  x y",  # after-text apart from x
+                                "x x", "xx", "x", "ab ab", "abXab", "done done"]  # a lone literal at both ends
+    for template in _span_templates():
+        for sequence, shown in _every_variant(template):
+            tokens = T._variant(sequence, shown)
+            for line in lines:
+                for greedy in (False, True):
+                    said = T._hole_spans(tokens, line, greedy)
+                    assert said == _regex_spans(sequence, shown, line, greedy), (template, shown, line, greedy)
+                    matched += said is not None
+    assert matched
+
+
+def test_a_greedy_chain_off_by_one_is_seen(monkeypatch):
+    """R1274's control: the greedy chain searching one place short of the next literal changes some span."""
+    original = T._placed
+
+    def short(texts, line, anchored, greedy=False):
+        if not greedy:
+            return original(texts, line, anchored, greedy)
+        until, places = len(line) - 1, [0] * len(texts)
+        for i in range(len(texts) - 1, -1, -1):
+            found = line.rfind(texts[i], 0, max(until, 0))
+            if found < 0:
+                return None
+            places[i], until = found, found
+        return places
+
+    monkeypatch.setattr(T, "_placed", short)
+    lines = _pretest_lines()
+    differs = any(T._hole_spans(T._variant(sequence, shown), line, True) != _regex_spans(sequence, shown, line, True)
+                  for template in _span_templates() for sequence, shown in _every_variant(template) for line in lines)
+    assert differs
+
+
+def test_adjacent_holes_lazy_first_empty_greedy_last_empty():
+    """re's order for holes side by side: lazily the first is empty, greedily the last is."""
+    template = _parts("a", _hole(), _hole(), "b")
+    tokens = T._variant(T._sequence(template), {})
+    assert T._hole_spans(tokens, "axyb", False) == {1: (1, 1), 2: (1, 3)}
+    assert T._hole_spans(tokens, "axyb", True) == {1: (1, 3), 2: (3, 3)}
+
+
+def test_an_after_text_and_the_literal_after_it_are_placed_together():
+    """A shown mark's after-text and the message's first literal have no hole between: they stand side by side, so a
+    line whose blank and "x" are apart does not match (re's answer), though each is found alone."""
+    template = _optional((E.Literal("x"), _hole(), E.Literal("y")))
+    sequence = T._sequence(template)
+    shown = {0: True}
+    assert T._hole_spans(T._variant(sequence, shown), "a bxzy", False) is None
+    assert _regex_spans(sequence, shown, "a bxzy", False) is None
+    assert T._hole_spans(T._variant(sequence, shown), "a xzy", False) == {0: (0, 1), 2: (3, 4)}
+
+
+def test_literals_side_by_side_across_places_are_placed_together():
+    """R1280 1: a prefix's last literal and the message's first, and the message's last and the suffix's first, have
+    no hole between in the line: _variant merges across the place boundary, and the spans are re's."""
+    held = E.Template("fstring", (E.Literal("done "), E.Hole(E.Name("n")), E.Literal(" rows")), None,
+                      (E.Literal("PandaID="), E.Hole(E.Name("job")), E.Literal(" > ")), _MEMORY)  # fmt: skip
+    sequence = T._sequence(held)
+    tokens = T._variant(sequence, {})
+    assert [value for kind, value in tokens if kind == "lit"] == ["PandaID=", " > done ", " rows (mem usage ", " MB)"]
+    for line in ("PandaID=1 > done 2 rows (mem usage 3 MB)", "PandaID=1 > x done 2 rows (mem usage 3 MB)",
+                 "PandaID=1 > done 2 rows x (mem usage 3 MB)", "PandaID=1 >done 2 rows (mem usage 3 MB)"):
+        for greedy in (False, True):
+            assert T._hole_spans(tokens, line, greedy) == _regex_spans(sequence, {}, line, greedy), (line, greedy)
+    assert T._hole_spans(tokens, "PandaID=1 > x done 2 rows (mem usage 3 MB)", False) is None
+
+
+def test_an_absent_optional_hole_joins_the_literals_on_its_two_sides():
+    """R1280 2: with the mark left out its after-text goes too, so "<" and "x" stand side by side in that variant only;
+    the shown variant keeps the hole and its blank between them.  Both variants' spans are re's."""
+    template = E.Template("concat", (E.Literal("x"), _hole()), None, (E.Literal("<"), E.Hole(E.Name("m"), after=" ")))
+    sequence = T._sequence(template)
+    absent, shown = {1: False}, {1: True}
+    assert [value for kind, value in T._variant(sequence, absent) if kind == "lit"] == ["<x"]
+    assert [value for kind, value in T._variant(sequence, shown) if kind == "lit"] == ["<", " x"]
+    for line in ("<x7", "<a x7", "< x7", "<ax7", "<a  x7", "<a xx", "x7"):
+        for variant in (absent, shown):
+            for greedy in (False, True):
+                assert T._hole_spans(T._variant(sequence, variant), line, greedy) == _regex_spans(
+                    sequence, variant, line, greedy), (line, variant, greedy)
+
+
+def test_a_lone_literal_at_both_ends_must_be_the_whole_line():
+    """R1289: a variant with no hole is one literal anchored at both ends -- the line must be that literal, not start
+    and end with two of its occurrences; both chains, and sole_holes' answer equal to re's."""
+    for line, text in (("x x", "x"), ("abXab", "ab"), ("ab ab", "ab"), ("done done", "done")):
+        assert T._placed([text], line, (True, True)) is None
+        assert T._placed([text], line, (True, True), greedy=True) is None
+        assert re.fullmatch(re.escape(text), line) is None
+    assert T._placed(["x"], "x", (True, True)) == [0] == T._placed(["x"], "x", (True, True), greedy=True)
+    for text, line in (("x", "x x"), ("done", "done done"), ("ab", "ab ab")):
+        template = _optional((E.Literal(text),))
+        sequence = T._sequence(template)
+        for shown in ({0: False}, {0: True}):
+            for greedy in (False, True):
+                assert T._hole_spans(T._variant(sequence, shown), line, greedy) == _regex_spans(
+                    sequence, shown, line, greedy), (text, line, shown, greedy)
+        assert T.sole_holes(template, line, OWNER) == {T.HoleKey(OWNER, True, 0)}

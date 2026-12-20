@@ -14,6 +14,7 @@ PointStandIns over 7.2's Expr and 7.6's Point and gone at 7.6a2's commit 5, and 
 v0.45.13 / M2 step 6: a log file's line form (:func:`line_form_of`; core.view publishes ``cuts``) and moving_off with
 the parts B.5 calls (:func:`values_of`, :func:`chain_truth`, :func:`columns_of`), published here for readers; and
 PLACE's views (R1162): log_files_of, unread_writers_of, logger_names, Logger, PrintSite, filled, match, may_overlap,
+may_fit (the pre-test, 3.15.79),
 and the classes whose methods it calls (DefIndex.stmt_at / def_at, FlowView.returns_of).
 """
 
@@ -72,6 +73,7 @@ from bamboo.codemap.core.view import carried_from_json as carried_from_json
 from bamboo.codemap.core.view import cuts as cuts
 from bamboo.codemap.core.view import filled as filled
 from bamboo.codemap.core.view import match as match
+from bamboo.codemap.core.view import may_fit as may_fit
 from bamboo.codemap.core.view import may_overlap as may_overlap
 from bamboo.codemap.core.view import print_site_from_json as print_site_from_json
 from bamboo.codemap.core.view import sole_holes as sole_holes

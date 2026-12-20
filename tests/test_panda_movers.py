@@ -291,6 +291,7 @@ def test_place_s_views_are_published_through_panda_view_alone():
     assert panda_view.writers_of is W.writers_of and panda_view.Writers is W.Writers  # B.5's INTO
     assert panda_view.on_tables is W.on_tables
     assert match is texts.match and may_overlap is texts.may_overlap
+    assert panda_view.may_fit is texts.may_fit  # the pre-test, for the querier's 3.15.79
     assert callable(DefIndex.stmt_at) and callable(DefIndex.def_at) and callable(FlowView.returns_of)
 
 

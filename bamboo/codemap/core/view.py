@@ -93,6 +93,9 @@ from bamboo.codemap.core.texts import cuts as cuts
 from bamboo.codemap.core.texts import (
     match as match,  # PLACE's views (the querier's ask, R1162)
 )
+from bamboo.codemap.core.texts import (
+    may_fit as may_fit,  # the pre-test, for readers (3.15.79)
+)
 from bamboo.codemap.core.texts import may_overlap as may_overlap
 from bamboo.codemap.core.texts import sole_holes as sole_holes
 

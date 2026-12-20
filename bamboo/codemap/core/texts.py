@@ -343,25 +343,67 @@ def _ends(sequence: list[tuple[str, Union[E.Literal, E.Hole]]]) -> tuple[str, st
     return (first.text if isinstance(first, E.Literal) else "", last.text if isinstance(last, E.Literal) else "")
 
 
+def _placed(texts: list[str], line: str, anchored: tuple[bool, bool], greedy: bool = False) -> Optional[list[int]]:
+    """Where *texts* stand in *line* in order, each a literal of a pattern whose holes are any text, *anchored* saying
+    whether the pattern begins / ends with the first / last of them (a fullmatch then holds it at 0 / at the end):
+    lazy, each at its leftmost place -- ``str.find`` from the previous one's end; greedy, each at its rightmost --
+    ``str.rfind`` before the next one's start, from the end backwards.  None where no fullmatch places them.  Placing
+    a literal earlier leaves at least as much room for the rest, so the leftmost feasible place of each is its
+    leftmost place once the rest fits, re's order for ``.*?``; greedy is the mirror (sole_holes' lattice)."""
+    if not texts:
+        return []
+    if anchored[0] and not line.startswith(texts[0]):
+        return None
+    if anchored[1] and not line.endswith(texts[-1]):
+        return None
+    if anchored[0] and anchored[1] and len(texts) == 1:
+        # one literal at both ends (a variant with no hole): the line must be that literal, not start and end with
+        # two of its occurrences (the auditor's R1289)
+        return [0] if line == texts[0] else None
+    places = [0] * len(texts)
+    if not greedy:
+        at = 0
+        for i, text in enumerate(texts):
+            found = line.find(text, at)
+            if found < 0:
+                return None
+            places[i] = found
+            at = found + len(text)
+        if anchored[1]:
+            places[-1] = len(line) - len(texts[-1])  # at or after the leftmost place found: the rest still fits
+        return places
+    until = len(line)
+    for i in range(len(texts) - 1, -1, -1):
+        found = line.rfind(texts[i], 0, until)
+        if found < 0:
+            return None
+        places[i] = found
+        until = found
+    if anchored[0]:
+        if places[0] != 0 and (len(texts) == 1 or len(texts[0]) <= places[1]):
+            places[0] = 0
+        if places[0] != 0:
+            return None
+    return places
+
+
 def _possible(texts: list[str], line: str, ends: tuple[str, str]) -> bool:
-    """Whether *line* may fullmatch a pattern whose literals are *texts*, in order, starting and ending with *ends*:
-    each text found from the previous one's end, and the anchored ends (R1262 3, the auditor's R1267).  A fullmatch
-    places its literals in that order at increasing places, and the leftmost search from each previous end finds each
-    no later, so this is False only where no fullmatch exists: a reader asks the regex only where it is True, with
-    every answer the same (a line lacking a carried suffix's literal no longer backtracks through the line, R1249)."""
+    """Whether *line* may fullmatch a pattern whose literals are *texts*, in order, starting and ending with *ends*
+    (R1262 3, the auditor's R1267): the lazy chain of :func:`_placed` places every one (R1274 1: one walk for the
+    pre-test and the placements).  A fullmatch places its literals in that order at increasing places, and the
+    leftmost search from each previous end finds each no later, so this is False only where no fullmatch exists: a
+    reader asks the regex only where it is True, with every answer the same (a line lacking a carried suffix's
+    literal no longer backtracks through the line, R1249)."""
     if not (line.startswith(ends[0]) and line.endswith(ends[1])):
         return False
-    at = 0
-    for text in texts:
-        found = line.find(text, at)
-        if found < 0:
-            return False
-        at = found + len(text)
-    return True
+    return _placed(texts, line, (False, False)) is not None
 
 
-def _may_fit(template: E.Template, line: str) -> bool:
-    """:func:`_possible` on *template*'s :func:`literals` -- the walk template_regex writes them by."""
+def may_fit(template: E.Template, line: str) -> bool:
+    """Whether *line* may fullmatch *template*'s regex: :func:`_possible` on its :func:`literals` (the walk
+    template_regex writes them by) -- False only where template_regex cannot fullmatch the line, at the cost of one
+    search per literal; True says nothing more (match decides).  Published for readers (the querier's 3.15.79: a
+    removed print that cannot have printed the record rests on no premise)."""
     return _possible(literals(template), line, _ends(_sequence(template)))
 
 
@@ -459,7 +501,7 @@ def match(template: E.Template, line: str, owner: object) -> Optional[dict[HoleK
     numbered apart, each from 0.  A hole with *after* gives its value without the after-text, and "" where the line
     has none (no mark): a reader strips nothing (R483 2).  Where two splits print the line the first one is read:
     :func:`sole_holes` says which captures are the line's only split, the ones a reader may tie or group on."""
-    found = _compiled(template_regex(template)).fullmatch(line) if _may_fit(template, line) else None
+    found = _compiled(template_regex(template)).fullmatch(line) if may_fit(template, line) else None
     if found is None:
         return None
     keys = list(hole_keys(template, owner).values())
@@ -480,41 +522,84 @@ def sole_holes(template: E.Template, line: str, owner: object) -> frozenset[Hole
     is read in each of its two ways, absent and present (its after-text then a literal): it is sole only where every
     way that matches places it alike -- absent in all, or at one span in all -- and so is every other hole.  A hole
     not shown sole may still be (an integer hole the relaxation widens, a way that matches only in the relaxation)."""
-    if not _may_fit(template, line) or _compiled(template_regex(template)).fullmatch(line) is None:
+    if not may_fit(template, line) or _compiled(template_regex(template)).fullmatch(line) is None:
         return frozenset()
     sequence = _sequence(template)
-    ends = _ends(sequence)
     optional = [i for i, (_, part) in enumerate(sequence) if isinstance(part, E.Hole) and part.after is not None]
     placed: dict[int, set] = {}
     for present in itertools.product((False, True), repeat=len(optional)):
         shown = dict(zip(optional, present, strict=True))
-        holes: list[int] = []
-        lazy, greedy = [], []
-        texts: list[str] = []  # the variant's literals as the patterns write them, its after-texts in place
-        for i, (_, part) in enumerate(sequence):
-            if isinstance(part, E.Literal):
-                lazy.append(re.escape(part.text))
-                greedy.append(re.escape(part.text))
-                texts += [part.text] if part.text else []
-            elif shown.get(i, True):
-                holes.append(i)
-                after = re.escape(part.after) if part.after is not None else ""
-                lazy.append("(.*?)" + after)
-                greedy.append("(.*)" + after)
-                texts += [part.after] if part.after else []
-        least = _compiled("".join(lazy)).fullmatch(line) if _possible(texts, line, ends) else None
+        tokens = _variant(sequence, shown)
+        least = _hole_spans(tokens, line, greedy=False)
         if least is None:
             continue
-        greatest = _compiled("".join(greedy)).fullmatch(line)
-        assert greatest is not None  # one pattern, two orders of trying
+        greatest = _hole_spans(tokens, line, greedy=True)
+        assert greatest is not None  # one placing, two orders: a lazy placing has a greedy one
         for i in optional:
             if not shown[i]:
                 placed.setdefault(i, set()).add("absent")
-        for group, i in enumerate(holes, start=1):
-            low, high = least.span(group), greatest.span(group)
+        for i, low in least.items():
+            high = greatest[i]
             placed.setdefault(i, set()).add(low if low == high else ("loose", low, high))
     keys = hole_keys(template, owner)
     return frozenset(keys[i] for i, ways in placed.items() if len(ways) == 1 and not _loose(next(iter(ways))))
+
+
+def _variant(sequence: list[tuple[str, Union[E.Literal, E.Hole]]], shown: dict[int, bool]) -> list[tuple[str, object]]:
+    """One way of reading *sequence* with its optional holes shown or not: ("lit", text) for each non-empty literal
+    and each shown hole's after-text, ("hole", i) for each shown hole, in line order -- the parts sole_holes' lazy and
+    greedy readings place, every hole read as any text (an integer hole too: the relaxation its docstring states).
+    Texts with no hole between them are one literal (a shown hole's after-text and the literal after it, two literals
+    side by side): they stand together, so they are placed together."""
+    tokens: list[tuple[str, object]] = []
+
+    def literal(text: str) -> None:
+        if tokens and tokens[-1][0] == "lit":
+            tokens[-1] = ("lit", str(tokens[-1][1]) + text)
+        else:
+            tokens.append(("lit", text))
+
+    for i, (_, part) in enumerate(sequence):
+        if isinstance(part, E.Literal):
+            if part.text:
+                literal(part.text)
+        elif shown.get(i, True):
+            tokens.append(("hole", i))
+            if part.after:
+                literal(part.after)
+    return tokens
+
+
+def _hole_spans(tokens: list[tuple[str, object]], line: str, greedy: bool) -> Optional[dict[int, tuple[int, int]]]:
+    """Each hole's span in *line* when *tokens* fullmatch it with every hole any text, lazily (each hole as short as
+    the rest allows, left to right) or greedily (as long); None where they do not.  The literals stand where
+    :func:`_placed` puts them; a hole spans the gap between its neighbours (0 / the end at the ends).  Holes side by
+    side share one gap: lazily the first ones are empty at its start and the last takes it, greedily the first takes
+    it and the rest are empty at its end -- what re does for ``(.*?)(.*?)`` and ``(.*)(.*)`` (R1273 1)."""
+    texts = [str(value) for kind, value in tokens if kind == "lit"]
+    anchored = (bool(tokens) and tokens[0][0] == "lit", bool(tokens) and tokens[-1][0] == "lit")
+    places = _placed(texts, line, anchored, greedy)
+    if places is None:
+        return None
+    spans: dict[int, tuple[int, int]] = {}
+    run: list[int] = []  # the holes since the last literal
+    start, literal = 0, 0
+    for kind, value in [*tokens, ("end", None)]:
+        if kind == "hole":
+            run.append(value)  # type: ignore[arg-type]
+            continue
+        end = places[literal] if kind == "lit" else len(line)
+        for k, i in enumerate(run):
+            last = k == len(run) - 1
+            if greedy:
+                spans[i] = (start, end) if k == 0 else (end, end)
+            else:
+                spans[i] = (start, end) if last else (start, start)
+        run = []
+        if kind == "lit":
+            start = places[literal] + len(str(value))
+            literal += 1
+    return spans
 
 
 def _loose(way: object) -> bool:
@@ -535,9 +620,9 @@ def may_overlap(first: E.Template, second: E.Template) -> Optional[bool]:
     if plain_one and plain_two:
         return text_one == text_two
     if plain_one:
-        return _may_fit(second, text_one) and _compiled(template_regex(second)).fullmatch(text_one) is not None
+        return may_fit(second, text_one) and _compiled(template_regex(second)).fullmatch(text_one) is not None
     if plain_two:
-        return _may_fit(first, text_two) and _compiled(template_regex(first)).fullmatch(text_two) is not None
+        return may_fit(first, text_two) and _compiled(template_regex(first)).fullmatch(text_two) is not None
     head_one, head_two = _end(one, head=True), _end(two, head=True)
     size = min(len(head_one), len(head_two))
     if head_one[:size] != head_two[:size]:
