@@ -747,6 +747,9 @@ def test_callers_seen_blocks_outside_corpus() -> None:
     unknown = P.line_unplaced(rec, [], lambda log: _answer(premises=seen))  # no boundary handed: unknown, not empty
     assert unknown is not None and unknown.code["reason"] == P.CALLERS_BOUNDARY
     assert unknown.blocked == ("callers-seen", None)
+    # census_boundary_of answers None where the stamp lacks the census (R1352 1): unknown, never ()
+    missing = P.line_unplaced(rec, [], lambda log: _answer(premises=seen), lambda key: None)
+    assert missing is not None and missing.blocked == ("callers-seen", None)
     plain = P.line_unplaced(rec, [], lambda log: _answer())
     assert plain is not None and plain.code["reason"] == P.OUTSIDE_CORPUS and plain.blocked is None
 
@@ -788,10 +791,10 @@ def test_outside_corpus_rests_on_the_removal_premises_too() -> None:
     assert unchanged.code["reason"] == P.OUTSIDE_CORPUS and unchanged.premises == HELD
 
 
-def test_callers_seen_is_the_maps_premise_key() -> None:
-    from bamboo.codemap.core import census
+def test_callers_seen_is_the_maps_published_premise_key() -> None:
+    from bamboo.codemap.core import view as CV
 
-    assert P.CALLERS_SEEN == census.CALLERS_SEEN
+    assert P.CALLERS_SEEN is CV.CENSUS_CALLERS_SEEN and P.CALLERS_SEEN == "callers-seen"
 
 
 def test_unread_writers_are_named_by_form_and_count_and_by_their_why_classes() -> None:
