@@ -96,7 +96,7 @@ class LogFilesLike(Protocol):
 
 
 class NamesLike(Protocol):
-    """panda/loggers.py:339 Names(names: frozenset[str], premises: tuple[str, ...]), as the map's line_names (R1164;
+    """panda/loggers.py:348 Names(names: frozenset[str], premises: tuple[str, ...]), as the map's line_names (R1164;
     the names a line carries) answers it, or None (names not known)."""
 
     @property
@@ -118,9 +118,12 @@ class Candidate:
 
 def candidates(rec: Record, prints: Iterable[PrintSiteLike],
                files_of: Callable[[Any], LogFilesLike | None],
-               line_names_of: Callable[[PrintKeyLike], NamesLike | None]) -> tuple[Candidate, ...]:
+               line_names_of: Callable[[PrintKeyLike], NamesLike | None], *,
+               removed: list[tuple[str, str | None]] | None = None) -> tuple[Candidate, ...]:
     """The record's candidate prints, each with the cuts it keeps (B.6 (i-a)).  ``line_names_of(key)`` gives the
-    names a line of the print's Logger carries -- the same kind of name as a Cut's logger."""
+    names a line of the print's Logger carries -- the same kind of name as a Cut's logger.  Where a print or some of
+    its cuts are dropped by the filtering files or by the names, the premises that drop rests on go into *removed*
+    (R1266 1: a removal's premise must reach the answers resting on the placements left)."""
     out: list[Candidate] = []
     for p in prints:
         widen: list[str] = []
@@ -132,6 +135,8 @@ def candidates(rec: Record, prints: Iterable[PrintSiteLike],
             hows = {f.how for f in answer.files}
             if answer.files and hows <= FILTERING:
                 if rec.log not in {f.file for f in answer.files}:
+                    if removed is not None:
+                        removed.extend(answer.premises)
                     continue
                 premises += [(k, v) for k, v in answer.premises]
             else:
@@ -146,7 +151,10 @@ def candidates(rec: Record, prints: Iterable[PrintSiteLike],
             if names is None:
                 widen.append("names: not known")
             else:
-                cuts = tuple(c for c in cuts if c[0] in names.names)
+                kept = tuple(c for c in cuts if c[0] in names.names)
+                if len(kept) < len(cuts) and removed is not None:
+                    removed.extend((k, None) for k in names.premises)
+                cuts = kept
                 if not cuts:
                     continue
                 premises += [(k, None) for k in names.premises]
@@ -156,6 +164,84 @@ def candidates(rec: Record, prints: Iterable[PrintSiteLike],
                 continue
         out.append(Candidate(p, cuts, tuple(widen), tuple(dict.fromkeys(premises))))
     return tuple(out)
+
+
+class PrintIndex:
+    """DRIVER's pre-filter for candidates() (R1272 1): the prints candidates() could keep for a record -- by its log
+    file, its cuts' names and levels, each with "any" where the filter does not apply -- in the dump's order; and the
+    premises of what the filter left out, as candidates() would have put into *removed* had it been handed every
+    print.  Built once per fragment from the same files_of / line_names_of candidates() reads; each bucket's premises
+    are read once.  A file bucket: the files answers' premises of the prints whose filtering files exclude the
+    record's log.  A name bucket, per (log, cut name): the names' premises of the prints that pass the file filter,
+    have a Logger key and names, and whose names exclude that cut name (a whole drop or a partial narrowing alike)."""
+
+    def __init__(self, prints: Sequence[PrintSiteLike], files_of: Callable[[Any], LogFilesLike | None],
+                 line_names_of: Callable[[PrintKeyLike], NamesLike | None]) -> None:
+        self._order = {id(p): i for i, p in enumerate(prints)}
+        self._index: dict[tuple[Any, Any, Any], list[PrintSiteLike]] = {}
+        self._by_file: dict[str, list[PrintSiteLike]] = {}
+        self._anywhere: list[PrintSiteLike] = []
+        #: (files it keeps or None for any, the files answer's premises) per print with an answer that filters
+        self._files: list[tuple[PrintSiteLike, frozenset[str] | None, tuple[tuple[str, str | None], ...]]] = []
+        #: (names, their premises) per print with a Logger key and names known
+        self._names: list[tuple[PrintSiteLike, frozenset[str], tuple[str, ...]]] = []
+        self._file_bucket: dict[str, tuple[tuple[str, str | None], ...]] = {}
+        self._name_bucket: dict[tuple[str, str], tuple[tuple[str, str | None], ...]] = {}
+        self._passes: dict[str, set[int]] = {}  # per log: the prints its file filter keeps (by id)
+        for p in prints:
+            answer = files_of(p.key.site)
+            filtering = answer is not None and bool(answer.files) and {f.how for f in answer.files} <= FILTERING
+            kept = frozenset(f.file for f in answer.files) if answer is not None and filtering else None
+            self._files.append((p, kept, tuple(answer.premises) if answer is not None and filtering else ()))
+            logger = p.key.logger
+            names = None if isinstance(logger, int) or logger is None else line_names_of(p.key)
+            if names is not None:
+                self._names.append((p, frozenset(names.names), tuple(names.premises)))
+            level = None if p.level == UNKNOWN_LEVEL else p.level
+            for file in (sorted(kept) if kept is not None else [None]):
+                for name in (sorted(names.names) if names is not None and names.names else [None]):
+                    self._index.setdefault((file, name, level), []).append(p)
+            if kept is None:
+                self._anywhere.append(p)
+            else:
+                for file in kept:
+                    self._by_file.setdefault(file, []).append(p)
+
+    def pool(self, rec: Record) -> list[PrintSiteLike]:
+        """Every print candidates() could keep for *rec*, in the dump's order (candidates() keeps its input's)."""
+        if not rec.cuts:  # no cut: no name or level filter applies
+            got = self._by_file.get(rec.log, []) + self._anywhere
+            return sorted(got, key=lambda p: self._order[id(p)])
+        seen: set[int] = set()
+        out: list[PrintSiteLike] = []
+        for name, level, _ in rec.cuts:
+            for file in (rec.log, None):
+                for n in (name, None):
+                    for lv in (level, None):
+                        for p in self._index.get((file, n, lv), ()):
+                            if id(p) not in seen:
+                                seen.add(id(p))
+                                out.append(p)
+        return sorted(out, key=lambda p: self._order[id(p)])
+
+    def removed(self, rec: Record) -> list[tuple[str, str | None]]:
+        """The premises of what the filter left out for *rec*: its file bucket, then each cut name's bucket."""
+        if rec.log not in self._file_bucket:
+            self._file_bucket[rec.log] = tuple(dict.fromkeys(
+                pair for _, kept, premises in self._files if kept is not None and rec.log not in kept
+                for pair in premises))
+        out = list(self._file_bucket[rec.log])
+        if rec.log not in self._passes:
+            self._passes[rec.log] = {id(p) for p, kept, _ in self._files if kept is None or rec.log in kept}
+        passes = self._passes[rec.log]
+        for name in dict.fromkeys(c[0] for c in rec.cuts or ()):
+            key = (rec.log, name)
+            if key not in self._name_bucket:
+                self._name_bucket[key] = tuple(dict.fromkeys(
+                    (k, None) for p, names, premises in self._names
+                    if id(p) in passes and name not in names for k in premises))
+            out += self._name_bucket[key]
+        return list(dict.fromkeys(out))
 
 
 # P-b1: each candidate matched against the record's text (B.6 (i-a): match on each candidate; the prefix and the
@@ -247,17 +333,26 @@ class Placed:
     #: that text (P-d: runs and ties read only these; empty where no sole function was handed in)
     template: Any = None
     sole: frozenset[Any] = frozenset()
+    #: the keys the placement rests on (R1268 2): its candidate's premises (the print's own, its followed files', a
+    #: names narrowing's) and, where P-b2 asked the handed Logger's line names, theirs; each once, in that order.
+    #: Their verdicts stay with the Candidate (and *removed*), for the step's evidence.
+    premises: tuple[str, ...] = ()
 
 
 def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: FillFn,
              carried: Sequence[Sequence[Any]] | None, *,
              handed_of: Callable[[PrintSiteLike, int], HandedLoggersLike | None] | None = None,
-             logger_of: Callable[[Any], Any] | None = None, sole: SoleFn | None = None) -> tuple[Placed, ...]:
+             logger_of: Callable[[Any], Any] | None = None, sole: SoleFn | None = None,
+             names_of_logger: Callable[[Any], NamesLike | None] | None = None,
+             removed: list[tuple[str, str | None]] | None = None) -> tuple[Placed, ...]:
     """Every print a record's text matches, every cut and every template choice kept (none preferred).  A print
     whose logger is the parameter i is filled per caller (P-b2): ``handed_of(print, i)`` is the map's
     handed_loggers_of for the print's def and i, ``logger_of(key)`` the dump's Logger record for a handed SiteKey
     (a LoggerTexts: prefix, suffixes()), which filled takes as it is.  ``sole`` is the map's sole_holes, read on the
-    text that matched (P-d)."""
+    text that matched (P-d).  ``names_of_logger(key)`` is the map's line_names_of_logger: a per-caller fill whose
+    handed Logger's line names are known is matched only on the cuts carrying one of them, the placement naming
+    their premises; None, a record with no cut, or a fill with no Logger narrows nothing (B.6 (i-a), 3.15.74).  A
+    fill not tried on a cut for its names puts their premises into *removed*, once per fill (R1266 1)."""
     out: list[Placed] = []
     for c in cands:
         logger = c.print.key.logger
@@ -268,9 +363,25 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
             fills = [(c.print.template, how, None, None)]
         firsts: list[tuple[tuple[str, str | None, str] | None, str]] = (
             [(cut, cut[2]) for cut in c.cuts] if c.cuts else [(None, rec.head)])
+        # P-b2: each handed Logger's line names, asked once per Logger key (None: not narrowed)
+        named: dict[int, NamesLike | None] = {}
+        if names_of_logger is not None and c.cuts:
+            asked: dict[Any, NamesLike | None] = {}
+            for i, (_, _, _, handed) in enumerate(fills):
+                if handed is not None:
+                    if handed not in asked:
+                        asked[handed] = names_of_logger(handed)
+                    named[i] = asked[handed]
+        skipped: set[int] = set()
         for cut, first in firsts:
             whole, before = _texts(first, rec.continuation)
             for i, (template, how, caller, handed) in enumerate(fills):
+                names = named.get(i)
+                if names is not None and cut is not None and cut[0] not in names.names:
+                    if removed is not None and i not in skipped:
+                        skipped.add(i)
+                        removed.extend((k, None) for k in names.premises)
+                    continue
                 text = whole
                 captures = match(template, whole, c.print.key)
                 if captures is None and before is not None:
@@ -278,7 +389,9 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
                     captures = match(template, before, c.print.key)
                 if captures is not None:
                     signed = sole(template, text, c.print.key) if sole is not None else frozenset()
-                    out.append(Placed(c.print, cut, captures, i, how, caller, handed, template, frozenset(signed)))
+                    own = [k for k, _ in c.premises] + (list(names.premises) if names is not None else [])
+                    out.append(Placed(c.print, cut, captures, i, how, caller, handed, template, frozenset(signed),
+                                      tuple(dict.fromkeys(own))))
     return tuple(out)
 
 
@@ -379,6 +492,8 @@ class Run:
     alone: str | None
     rules: tuple[str, ...]
     passes: str | None
+    #: the premises of the narrowings that removed a placement of any of its lines' records (R1266 1), each once
+    premises: tuple[str, ...] = ()
 
 
 def _mark_holes(template: Any) -> list[int]:
@@ -424,8 +539,11 @@ def _order(item: tuple[Record, tuple[Placed, ...]]) -> tuple[bool, Any, int]:
     return rec.time is None, rec.time if rec.time is not None else 0, rec.offset
 
 
-def runs(placed: Iterable[tuple[Record, Sequence[Placed]]]) -> tuple[Run, ...]:
-    """The runs of the placed records (each record with every placement placings gave it)."""
+def runs(placed: Iterable[tuple[Record, Sequence[Placed]]], *,
+         narrowed: Mapping[Record, Sequence[str]] | None = None) -> tuple[Run, ...]:
+    """The runs of the placed records (each record with every placement placings gave it).  *narrowed* gives per
+    record the keys of the narrowings that removed a placement of it; a run carries, per line in order, its
+    placements' own premises and those keys, each once (R1266 1, R1268 2)."""
     groups: dict[tuple[str, str, Any, tuple[tuple[int, str], ...]], list[tuple[Record, tuple[Placed, ...]]]] = {}
     alone: list[tuple[str, Record, tuple[Placed, ...]]] = []
     for rec, pls in placed:
@@ -439,6 +557,11 @@ def runs(placed: Iterable[tuple[Record, Sequence[Placed]]]) -> tuple[Run, ...]:
         else:
             alone.append((DISAGREE if marks else "; ".join(whys) or NO_MARK, rec, kept))
 
+    def rests(lines: Sequence[tuple[Record, tuple[Placed, ...]]]) -> tuple[str, ...]:
+        # per line: its placements' own premises, then the keys of the narrowings that removed one (R1268 2)
+        return tuple(dict.fromkeys(k for rec, pls in lines
+                                   for k in [*(x for pl in pls for x in pl.premises), *(narrowed or {}).get(rec, ())]))
+
     def span(lines: Sequence[tuple[Record, tuple[Placed, ...]]]) -> tuple[Any, Any] | None:
         times = [rec.time for rec, _ in lines if rec.time is not None]
         return (min(times), max(times)) if times else None
@@ -446,10 +569,11 @@ def runs(placed: Iterable[tuple[Record, Sequence[Placed]]]) -> tuple[Run, ...]:
     out: list[Run] = []
     for (machine, file, logger, mark), lines in groups.items():
         ordered = tuple(sorted(lines, key=_order))
-        out.append(Run(machine, file, logger, mark, ordered, span(ordered), None, (F39,), ONE_OR_MORE))
+        out.append(Run(machine, file, logger, mark, ordered, span(ordered), None, (F39,), ONE_OR_MORE,
+                       rests(ordered)))
     for why, rec, kept in alone:
         line = ((rec, kept),)
-        out.append(Run(rec.machine, rec.file, None, (), line, span(line), why, (), None))
+        out.append(Run(rec.machine, rec.file, None, (), line, span(line), why, (), None, rests(line)))
     return tuple(sorted(out, key=lambda r: (r.machine, r.file, _order(r.lines[0]))))
 
 
@@ -509,11 +633,14 @@ def _printed(value: Any) -> str | None:
 
 
 def tie(rec: Record, placements: Sequence[Placed], identity: Sequence[Any], laid: Any,
-        holds: HoldsFn | None) -> Tie:
+        holds: HoldsFn | None, *, narrowed: Sequence[str] = ()) -> Tie:
     """Whether *rec* ties to the row whose identity columns are *identity* (ColumnKeys) with values in *laid* (R0's
-    KeyValues: ``value(column)`` a Laid or None)."""
+    KeyValues: ``value(column)`` a Laid or None).  *narrowed*: the keys of the narrowings that removed a placement of
+    *rec* (R1266 1).  The answer rests on every placement it reads and on every removal, so Tie.premises is the
+    holds' premises, then each placement's own (Placed.premises), then *narrowed*, each once (R1268 2)."""
     def no(why: str) -> Tie:
-        return Tie(rec, False, why, ())
+        return Tie(rec, False, why, (),
+                   tuple(dict.fromkeys([*(k for pl in placements for k in pl.premises), *narrowed])))
 
     if not placements:
         return no(NOT_PLACED)
@@ -546,6 +673,8 @@ def tie(rec: Record, placements: Sequence[Placed], identity: Sequence[Any], laid
         if len(covered) != len(texts):
             return no(NOT_COVERED)
         held_by.append(covered)
+    own = [key for pl in placements for key in pl.premises]
+    premises += [key for key in dict.fromkeys([*own, *narrowed]) if key not in premises]
     return Tie(rec, True, None, tuple(held_by), tuple(premises))
 
 
@@ -559,6 +688,7 @@ def join_tied(found: Sequence[Run], ties: Mapping[Record, Tie]) -> tuple[Run, ..
     whose every line ties (by *ties*, keyed by record); otherwise the line stays alone, its run saying why."""
     tied_runs = [r for r in found if r.alone is None and all(rec in ties and ties[rec].tied for rec, _ in r.lines)]
     joins: dict[int, list[tuple[Record, tuple[Placed, ...]]]] = {}
+    joined_premises: dict[int, list[str]] = {}
     kept: list[Run] = []
     for r in found:
         if any(r is home for home in tied_runs):
@@ -576,15 +706,19 @@ def join_tied(found: Sequence[Run], ties: Mapping[Record, Tie]) -> tuple[Run, ..
                      if (home.machine, home.file, home.logger) == (r.machine, r.file, logger)]
             if len(homes) == 1:
                 joins.setdefault(homes[0], []).append(line)
+                joined_premises.setdefault(homes[0], []).extend(r.premises)  # the alone run's: its line's (R1268 1)
                 continue
             why = JOIN_SEVERAL if homes else JOIN_NO_HOME
-        kept.append(Run(r.machine, r.file, r.logger, r.mark, r.lines, r.span, f"{r.alone}; {why}", r.rules, r.passes))
+        kept.append(Run(r.machine, r.file, r.logger, r.mark, r.lines, r.span, f"{r.alone}; {why}", r.rules, r.passes,
+                        r.premises))
     for i, home in enumerate(tied_runs):
         lines = tuple(sorted((*home.lines, *joins.get(i, [])), key=_order))
         times = [rec.time for rec, _ in lines if rec.time is not None]
         span = (min(times), max(times)) if times else None
         rules = home.rules + ((KEY_TIE,) if i in joins else ())
-        kept.append(Run(home.machine, home.file, home.logger, home.mark, lines, span, None, rules, home.passes))
+        premises = tuple(dict.fromkeys([*home.premises, *joined_premises.get(i, [])]))
+        kept.append(Run(home.machine, home.file, home.logger, home.mark, lines, span, None, rules, home.passes,
+                        premises))
     return tuple(sorted(kept, key=lambda r: (r.machine, r.file, _order(r.lines[0]))))
 
 
