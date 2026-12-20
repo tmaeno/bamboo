@@ -328,13 +328,80 @@ def test_stand_in_prints_of_gives_each_print_row_s_call_and_write_holders_the_wr
         """
     )
     stand_in = StandIn(
-        view, prints=[("pkg/m.py", 1, [2, 4])], branch_lines=[("pkg/m.py", 5)], table_writers=["pkg/m.py::h"]
+        view, prints=[("pkg/m.py", 1, [2, 4])], arm_holders=["pkg/m.py::f"], table_writers=["pkg/m.py::h"]
     )
     sites = stand_in.prints_of(_def("f"))
     assert [(site.span.line, site.span.col, site.kind) for site in sites] == [(2, 4, "call"), (4, 12, "call")]
     assert [view.statement_of(site.span).line for site in sites] == [2, 4]
     assert stand_in.write_holders() == {_def("f"), _def("h")}
     assert stand_in.prints_of(_def("k")) == []
+
+
+_ARM_HOLDERS_SOURCE = """\
+def caller(job):
+    write_status(job)
+
+def write_status(job):
+    job.cur.execute("UPDATE jobs SET status=:s", {})
+
+def branchy(job):
+    if job.ok:
+        job.status = 1
+
+def calls_only(job):
+    write_status(job)
+"""
+
+
+def _arm_holders_fragment(keys_schema: str):  # type: ignore[no-untyped-def]
+    """A fragment of _ARM_HOLDERS_SOURCE: write_status holds an arm (FunctionArms), calls_only only a call into it,
+    and branchy only an old junction branch line -- no arm under the home."""
+    from bamboo.codemap.core.models import (
+        ArmEntry,
+        Branch,
+        CallEntry,
+        FunctionArms,
+        JunctionNode,
+        MapFragment,
+    )
+
+    fragment = MapFragment(map_id="m", derived_from="v", keys_schema=keys_schema)
+    fragment.junctions = [
+        JunctionNode(name="m:branchy", map_id="m", derived_from="v", subject="Job.status", owner="pkg/m.py::branchy",
+                     branches=[Branch(outcome="1", line=9)])  # fmt: skip
+    ]
+    fragment.function_arms = [
+        FunctionArms(owner="pkg/m.py::write_status", arms=[ArmEntry(line=5, keys=["jobs.status"])]),
+        FunctionArms(owner="pkg/m.py::calls_only", calls=[CallEntry(line=12, callees=["pkg/m.py::write_status"],
+                                                                    keys=["jobs.status"])]),  # fmt: skip
+    ]
+    return fragment
+
+
+def test_write_holders_are_the_build_s_arm_holders_not_junction_lines():
+    """v0.45.18 (R1297): write_holders reads the build's FunctionArms -- a callee holding only a home arm, no branch
+    line, is a holder (caller's callee write_status); a function with only an old branch line (branchy) or only a call
+    into an arm (calls_only) is none.  One rule with exitkeeps' callees (R1256 1)."""
+    from bamboo.codemap.core import models
+    from bamboo.codemap.panda.standin import ARM_HOLDERS_KEYS, StandIn
+
+    view, _ = _view(_ARM_HOLDERS_SOURCE)
+    stand_in = StandIn.of_fragment(view, _arm_holders_fragment(models.KEYS_SCHEMA))
+    assert stand_in.write_holders() == {_def("write_status")}
+    assert models.KEYS_SCHEMA in ARM_HOLDERS_KEYS  # a KEYS move decides whether its dumps carry the arm holders
+
+
+def test_write_holders_refuse_a_fragment_of_another_keys_schema():
+    """An older (or unstamped) dump carries no FunctionArms in v0.45.18's meaning: write_holders raises, never
+    answering from junction branch lines or with an empty set (R1297 2); prints_of still answers."""
+    from bamboo.codemap.panda.standin import StandIn
+
+    view, _ = _view(_ARM_HOLDERS_SOURCE)
+    for keys_schema in ("0.45.15", ""):
+        stand_in = StandIn.of_fragment(view, _arm_holders_fragment(keys_schema))
+        with pytest.raises(ViewError, match="arm holders are not known"):
+            stand_in.write_holders()
+        assert stand_in.prints_of(_def("caller")) == []
 
 
 def test_a_loop_region_s_to_must_be_in_its_body_not_its_else():
@@ -361,7 +428,7 @@ def test_stand_in_prints_of_takes_the_expression_call_on_a_shared_line_and_says_
             if c: log.debug("b")
         """
     )
-    stand_in = StandIn(view, prints=[("pkg/m.py", 1, [2, 3])], branch_lines=[], table_writers=[])
+    stand_in = StandIn(view, prints=[("pkg/m.py", 1, [2, 3])], arm_holders=[], table_writers=[])
     sites = stand_in.prints_of(_def("f"))
     assert [(site.span.line, site.span.col) for site in sites] == [(2, 13), (3, 10)]
     assert [view.statement_of(site.span).col for site in sites] == [13, 10]

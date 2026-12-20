@@ -25,6 +25,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import exitkeeps, flow, mustprints
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.arms_fixtures import writes_at_junctions
 from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pandajedi"
@@ -114,6 +115,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
         for owner, marker in (("runImpl", "A3"), ("write", "A4"))
     ]
     fragment = MapFragment(map_id="m", derived_from="v", junctions=junctions, function_prints=prints)
+    writes_at_junctions(fragment)
     exitkeeps.attach(fragment, modules, record)
     return fragment
 
@@ -177,6 +179,7 @@ def test_without_the_reach_record_no_call_is_said(built: MapFragment) -> None:
     """The calls are read off the reach record; a build without one says none, and the rest is the same."""
     module = SourceModule(package=PACKAGE, rel_path=FILE, tree=ast.parse(TEXT), source=TEXT, blob_sha="0")
     fragment = built.model_copy(update={"exit_keeps": [], "print_loops": []})
+    writes_at_junctions(fragment)
     exitkeeps.attach(fragment, [module])
     one = _exit(fragment, "X8")
     assert one.calls == [] and all(turn.calls == [] for turn in one.turns)

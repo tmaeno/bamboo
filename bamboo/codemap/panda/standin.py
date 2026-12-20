@@ -4,12 +4,13 @@ not built yet, and goes when that record lands, behind the same call:
 
 - :meth:`StandIn.prints_of` -- the print sites of a def, from today's ``function_prints`` rows.  Replaced by
   ``PrintSite`` (spec 11.1).
-- :meth:`StandIn.write_holders` -- the functions holding a write: a junction branch's line (a writer arm) or a
-  table's INSERT / UPDATE / DELETE (``EntityNode.created_by`` / ``updated_by`` / ``deleted_by``).  Replaced by
-  ``Write`` (11.1) and ``writers_of`` (11.3).
+- :meth:`StandIn.write_holders` -- the functions holding a write: an arm (v0.45.18: a function the build's
+  ``FunctionArms`` gives an arm, where it writes a row -- :mod:`bamboo.codemap.panda.arms`; before, a junction
+  branch's line) or a table's INSERT / UPDATE / DELETE (``EntityNode.created_by`` / ``updated_by`` /
+  ``deleted_by``).  Replaced by ``Write`` (11.1) and ``writers_of`` (11.3).
 
 "A callee reaching one" is the reader's to compose (``closure`` meets :meth:`StandIn.write_holders`), as exitkeeps'
-``_reaching`` does over today's callers.
+``_reaching`` does over the same arms (one rule for exitkeeps' callees and a reader's: R1256 1, R1297).
 """
 
 from __future__ import annotations
@@ -19,33 +20,39 @@ from typing import Iterable, Optional
 
 from bamboo.codemap.core.calls import def_name
 from bamboo.codemap.core.corpus import DefIndex
-from bamboo.codemap.core.flowview import FlowView
+from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import DefKey, SiteKey, Span
 
 _STATEMENTS = (ast.stmt,)
+
+#: The keys-schema versions whose dumps carry ``MapFragment.function_arms`` in v0.45.18's meaning: the only fragments
+#: :meth:`StandIn.of_fragment` gives arm holders for (R1297 2).  A KEYS move adds its version here on purpose (a test
+#: holds models.KEYS_SCHEMA in it).
+ARM_HOLDERS_KEYS = ("0.45.18",)
 
 
 class StandIn:
     """The two stand-ins over one reader's :class:`FlowView` and today's records.
 
     *prints*: ``(file, the def's first line, [the print statements' lines])`` per function, as a
-    ``FunctionPrintsNode`` gives them (``owner``'s file, ``anchor.line_start``, ``statements[].line``).  *branch_lines*:
-    ``(file, line)`` of each junction branch's write (``Branch.line`` and ``other_lines``).  *table_writers*: the
-    ``file::name`` owners ``EntityNode.created_by`` / ``updated_by`` / ``deleted_by`` name, the name as
+    ``FunctionPrintsNode`` gives them (``owner``'s file, ``anchor.line_start``, ``statements[].line``).  *arm_holders*:
+    the ``file::name`` owners of the functions holding an arm (``FunctionArms.owner`` with an arm), or None where
+    they are not known -- :meth:`write_holders` then refuses.  *table_writers*: the ``file::name`` owners
+    ``EntityNode.created_by`` / ``updated_by`` / ``deleted_by`` name.  Both name as
     :func:`bamboo.codemap.core.calls.def_name` spells it (the bare name where the module defines one function of it)."""
 
     def __init__(
         self,
         view: FlowView,
         prints: Iterable[tuple[str, int, Iterable[int]]],
-        branch_lines: Iterable[tuple[str, int]],
+        arm_holders: Optional[Iterable[str]],
         table_writers: Iterable[str],
     ) -> None:
         self.view = view
         self._prints: dict[tuple[str, int], list[int]] = {}
         for file, line, lines in prints:
             self._prints.setdefault((file, line), []).extend(lines)
-        self._branch_lines = list(branch_lines)
+        self._arm_holders = None if arm_holders is None else list(arm_holders)
         self._table_writers = list(table_writers)
         self._holders: Optional[set[DefKey]] = None
         #: The (file, line) of print rows whose line holds more than one statement with a call: the stand-in took the
@@ -54,25 +61,27 @@ class StandIn:
 
     @classmethod
     def of_fragment(cls, view: FlowView, fragment) -> "StandIn":
-        """The stand-ins over a loaded dump fragment (today's ``MapFragment``)."""
+        """The stand-ins over a loaded dump fragment (today's ``MapFragment``).  The arm holders are the build's
+        answer, never recomputed here: the owners of ``function_arms`` entries with an arm -- only on a fragment whose
+        ``keys_schema`` is one of :data:`ARM_HOLDERS_KEYS`; on any other (an older dump, an unstamped one) they are
+        not known, and :meth:`write_holders` refuses rather than answer from junction branch lines or with nothing
+        (R1297 2)."""
         prints = [
             (node.owner.partition("::")[0], node.anchor.line_start, [one.line for one in node.statements])
             for node in fragment.function_prints
             if node.anchor is not None
         ]
-        lines = [
-            (junction.owner.partition("::")[0], line)
-            for junction in fragment.junctions
-            for branch in junction.branches
-            for line in [branch.line, *branch.other_lines]
-            if line is not None
-        ]
+        holders = (
+            [one.owner for one in fragment.function_arms if one.arms]
+            if getattr(fragment, "keys_schema", "") in ARM_HOLDERS_KEYS
+            else None
+        )
         writers = [
             owner
             for entity in fragment.entities
             for owner in (*entity.created_by, *entity.updated_by, *entity.deleted_by)
         ]
-        return cls(view, prints, lines, writers)
+        return cls(view, prints, holders, writers)
 
     @property
     def index(self) -> DefIndex:
@@ -105,14 +114,17 @@ class StandIn:
         return found
 
     def write_holders(self) -> set[DefKey]:
-        """The functions holding a writer arm (a junction branch's line) or a table's write (the entity owners)."""
+        """The functions holding an arm (the build's FunctionArms, v0.45.18) or a table's write (the entity owners).
+        Raises :class:`ViewError` where the arm holders are not known (:meth:`of_fragment` on a fragment of another
+        keys schema): an empty set would read as "no callee writes"."""
+        if self._arm_holders is None:
+            raise ViewError(
+                "write_holders: the arm holders are not known -- a fragment whose keys_schema is not one of "
+                f"{ARM_HOLDERS_KEYS} carries no FunctionArms in their meaning (R1297 2)"
+            )
         if self._holders is None:
             found: set[DefKey] = set()
-            for file, line in self._branch_lines:
-                scope = self.index.def_at(file, line)
-                if isinstance(scope, DefKey):
-                    found.add(scope)
-            named = set(self._table_writers)
+            named = set(self._arm_holders) | set(self._table_writers)
             for key, record in self.index.records.items():
                 if record.kind == "function" and f"{key.module.path}::{def_name(self.view.node_of(key))}" in named:
                     found.add(key)

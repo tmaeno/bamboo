@@ -556,6 +556,14 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "records beside the nodes, not nodes: the arms and prints each exit of a function keeps a run from -- see "
         "ExitKeeps; a dump's section compare reads them"
     ),
+    "function_arms": (
+        "records beside the nodes, not nodes: each function's arms and calls into arms with the keys they write "
+        "(v0.45.18) -- see FunctionArms; a dump's section compare reads them"
+    ),
+    "exit_keeps_stops": (
+        "records beside the nodes, not nodes: the functions whose arms are not known (v0.45.18) -- see ExitKeepsStop; "
+        "a dump's section compare reads them"
+    ),
     "write_prints": (
         "records beside the nodes, not nodes: where a write statement's text and bind map print, and the column each "
         "bind writes -- see WritePrint; a dump's section compare reads them"

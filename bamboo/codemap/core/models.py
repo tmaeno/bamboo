@@ -5496,7 +5496,13 @@ DUMP_FORMAT_PUTS = 2
 #: 0.45.15: line_names -- the table-facts census gains the premise pandalogger-logger-names (PremiseKey too);
 #: read by panda.loggers.line_names / line_names_of_logger, no other record (design_linenames d2; R1164 -
 #: R1166, R1180).
-KEYS_SCHEMA = "0.45.15"
+#: 0.45.18: exitkeeps' arms under the home (M2a step 7 batch 1, items 84 + 85; design_switch1 d3, R1251 - R1288):
+#: ExitKeeps.arms keeps its form but means the lines where the function writes a row (each Write that may move a
+#: row, at runs_at or its site: writers_of's answer and the row-writing SQL Writes, a delete included), and calls
+#: into arms reach those; two new lists, function_arms (FunctionArms: each arm's and each call's keys) and
+#: exit_keeps_stops (ExitKeepsStop: arm-target-unknown, arm-record-unread).  Readers: the querier's exit_keeps /
+#: _keeps_said / _kept_by_exit / _keeping_ways and the increment's reader (3.15.78).
+KEYS_SCHEMA = "0.45.18"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -6737,7 +6743,8 @@ class TurnKeeps(BaseModel):
     and every loop around it gone round once, every loop inside it as often as it may, and only the statements of its
     body or ``else`` counted -- what a reader of a pass that is one turn of the loop needs.  ``TaskCommandoThread.runImpl``'s
     ``break`` at 211 leaves the inner ``for iLoop``: over its own turn it keeps a run from no arm, over a turn of the
-    ``for`` at 123 around it from the arms another turn of the inner loop reaches (181, 197)."""
+    ``for`` at 123 around it from the arms another turn of the inner loop reaches (seven stores on ``tmpTaskSpec``,
+    155 - 197, pin s at v0.45.18; the junction arms 181 and 197 before)."""
 
     loop: int = Field(description="The line of the loop's header.")
     arms: list[int] = Field(default_factory=list, description="As :attr:`ExitKeeps.arms`, over the turn.")
@@ -6792,22 +6799,23 @@ class EnclosingTest(BaseModel):
 
 
 class ExitKeeps(BaseModel):
-    """What one exit of a function keeps a run from (:mod:`bamboo.codemap.panda.exitkeeps`): the junction arms, the
-    prints and the calls into arms a run leaving there can no longer reach and could have reached had it gone on past
-    it (:func:`bamboo.codemap.panda.flow.kept_from`) -- a ``return`` or a raise over the call's pass, a ``continue`` or
-    a ``break`` over one turn of its loop; and the same over one turn of each loop holding it (*turns*).
+    """What one exit of a function keeps a run from (:mod:`bamboo.codemap.panda.exitkeeps`): the arms (v0.45.18: where
+    the function writes a row, :mod:`bamboo.codemap.panda.arms`), the prints and the calls into arms a run leaving
+    there can no longer reach and could have reached had it gone on past it
+    (:func:`bamboo.codemap.panda.flow.kept_from`) -- a ``return`` or a raise over the call's pass, a ``continue`` or a
+    ``break`` over one turn of its loop; and the same over one turn of each loop holding it (*turns*).
 
-    A reader of a pass that ran none of a junction's arms asks why: an exit it may have left by keeps it from them,
-    or none does and a test on the way made the pass go another way.  ``setScoutJobData_JEDI``'s ``continue`` at 1185
-    keeps a run from the arm at 1187 (the turn's bind of a column), and no exit keeps it from the task's status
-    arms under the test at 1226; ``getTasksToBeFinished_JEDI``'s raise at 1666, caught by the ``except`` around the
-    loop that returns, keeps it from the count print at 1717.  A pass that is one turn of a loop -- its entry row's
-    print in the loop's body (:class:`PrintLoops`) -- reads the turn of that loop: an exit with no turn of it is not
-    in the loop's body, no way the pass can leave by (``TaskCommandoThread.runImpl``'s ``return`` at 121, before the
-    ``for`` at 123).
+    A reader of a pass that ran none of the function's arms asks why: an exit it may have left by keeps it from them,
+    or none does and a test on the way made the pass go another way.  ``getTasksToBeFinished_JEDI``'s ``continue`` at
+    1667 keeps a run, over its turn of the ``for`` at 1654, from the arms at 1677 and 1693 (two executes; pin s at
+    v0.45.18 -- the example before it was a junction arm of an older pin); its raise at 1666, caught by the
+    ``except`` around the loop that returns, keeps it from the count print at 1717.  A pass that is one turn of a
+    loop -- its entry row's print in the loop's body (:class:`PrintLoops`) -- reads the turn of that loop: an exit
+    with no turn of it is not in the loop's body, no way the pass can leave by (``TaskCommandoThread.runImpl``'s
+    ``return`` at 121, before the ``for`` at 123).
 
-    One per ``return``, ``raise``, ``continue`` and ``break`` of the function's own body, for every function holding a
-    junction's arm or a print -- an exit keeping a run from nothing too, every list empty: an exit not listed is one
+    One per ``return``, ``raise``, ``continue`` and ``break`` of the function's own body, for every function holding an
+    arm or a print -- an exit keeping a run from nothing too, every list empty: an exit not listed is one
     not read.  The flow is path-insensitive on both sides: a list may leave out what the exit does keep a run from (a
     way after the exit only an impossible run takes reaches it), and may hold what no run going on past the exit
     could reach (only an impossible way does: the break at 211 over the ``for`` at 123 reaches 197 by a third turn of
@@ -6820,8 +6828,9 @@ class ExitKeeps(BaseModel):
     )
     arms: list[int] = Field(
         default_factory=list,
-        description="The lines of the junction branches (:attr:`Branch.line`, :attr:`Branch.other_lines`) it keeps a "
-        "run from.",
+        description="The lines where the function writes a row (v0.45.18: each Write that may move a row, at its "
+        "runs_at or its site -- :mod:`bamboo.codemap.panda.arms`; before, the junction branches' lines) it keeps a run "
+        "from; :attr:`FunctionArms.arms` gives each line's keys.",
     )
     prints: list[int] = Field(
         default_factory=list,
@@ -6830,7 +6839,7 @@ class ExitKeeps(BaseModel):
     calls: list[int] = Field(
         default_factory=list,
         description=(
-            "The lines of the function's calls it keeps a run from whose callee holds a junction's arm or reaches one "
+            "The lines of the function's calls it keeps a run from whose callee holds an arm or reaches one "
             "through the reach record: each line of a :class:`core.view.Edge` of the function's row whose *to* does -- "
             "``AtlasProdTaskBrokerThread.runImpl``'s 633, ``setCloudToTasks_JEDI`` through ``JediTaskBuffer``.  "
             "Empty where the build has no reach record."
@@ -6929,8 +6938,54 @@ class ExitKeeps(BaseModel):
     )
     may_skip_prints: list[int] = Field(default_factory=list, description="As *may_skip_arms*, the print statements.")
     may_skip_calls: list[int] = Field(
-        default_factory=list, description="As *may_skip_arms*, the calls into arms or a table's write."
+        default_factory=list, description="As *may_skip_arms*, the calls into arms (as *calls* reads them)."
     )
+
+
+#: The closed list of :attr:`ExitKeepsStop.reason` (v0.45.18).
+EXIT_KEEPS_STOP_REASONS = ("arm-target-unknown", "arm-record-unread")
+
+
+class ArmEntry(BaseModel):
+    """One arm of a function (v0.45.18): a line where it writes a row, and the keys written there -- ``table.column``
+    for an SQL Write (``table.open`` for an open column list, the table alone for a delete), ``Class.attribute`` for
+    a store, the class as writers_of was asked of it."""
+
+    line: int = Field(description="The line, in the owner's module (as :attr:`ExitKeeps.arms` holds it).")
+    keys: list[str] = Field(default_factory=list, description="The keys written at the line, sorted.")
+
+
+class CallEntry(BaseModel):
+    """One call of a function into arms (v0.45.18): its line, the callees the reach record gives there (in
+    :attr:`ExitKeeps.owner`'s spelling), and the keys of every arm it reaches -- the union through the same walk
+    exitkeeps' calls into arms follow."""
+
+    line: int = Field(description="The call's line, in the owner's module (as :attr:`ExitKeeps.calls` holds it).")
+    callees: list[str] = Field(default_factory=list, description="The callees at the line, ``module::function``.")
+    keys: list[str] = Field(default_factory=list, description="The keys of the arms the call reaches, sorted.")
+
+
+class FunctionArms(BaseModel):
+    """The arms and the calls into arms of one function :attr:`MapFragment.exit_keeps` reads (v0.45.18; M2a step 7
+    batch 1, design_switch1 d3): what a reader joins an exit's kept arms and calls with, by subject, within the one
+    owner -- never rebuilt from writers' lines."""
+
+    owner: str = Field(description="``module::function``, as :attr:`ExitKeeps.owner`.")
+    arms: list[ArmEntry] = Field(default_factory=list, description="The arms, by line.")
+    calls: list[CallEntry] = Field(default_factory=list, description="The calls into arms, by line.")
+
+
+class ExitKeepsStop(BaseModel):
+    """A function whose arms are not known (v0.45.18): a reader claims no keep and no "did not move" for it.
+    *reason* is one of :data:`EXIT_KEEPS_STOP_REASONS`: ``arm-target-unknown`` -- a junction branch's statement,
+    with no Write's arm there and storing no value into an attribute or an item, holds a call whose landing is open
+    and names no target (its CallSite record; a call with none counts as open) -- a call closed with no target (outside
+    the corpus, by CallSite's assumption outside_calls_back_only_handed) is not; ``arm-record-unread`` -- a Write
+    record of the function the key reader refuses."""
+
+    owner: str = Field(description="``module::function``, as :attr:`ExitKeeps.owner`.")
+    reason: str = Field(description="One of :data:`EXIT_KEEPS_STOP_REASONS`.")
+    lines: list[int] = Field(default_factory=list, description="The lines it rests on, in the owner's module.")
 
 
 class PrintLoops(BaseModel):
@@ -7889,6 +7944,20 @@ class MapFragment(BaseModel):
         description=(
             "What each exit of a function holding arms or prints keeps a run from (:class:`ExitKeeps`), in the order "
             "of the files and lines."
+        ),
+    )
+    function_arms: list[FunctionArms] = Field(
+        default_factory=list,
+        description=(
+            "Each function :attr:`exit_keeps` reads with an arm or a call into one: its arms and calls into arms with "
+            "the keys they write (:class:`FunctionArms`, v0.45.18), in the order of the files and lines."
+        ),
+    )
+    exit_keeps_stops: list[ExitKeepsStop] = Field(
+        default_factory=list,
+        description=(
+            "The functions whose arms are not known (:class:`ExitKeepsStop`, v0.45.18), in the order of the files and "
+            "lines."
         ),
     )
     write_prints: list[WritePrint] = Field(

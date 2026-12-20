@@ -29,6 +29,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.panda import changes, exitkeeps
 from bamboo.codemap.panda.recognizers import sqlwrite
+from tests.arms_fixtures import writes_at_junctions
 from tests.codemap_roots import fixture_roots
 
 PACKAGE = "pandajedi"
@@ -238,6 +239,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> MapFragment:
         guard_froms=guards,
         writes=deletes,
     )
+    writes_at_junctions(fragment)
     exitkeeps.attach(fragment, modules, record)
     return fragment
 

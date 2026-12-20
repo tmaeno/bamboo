@@ -35,23 +35,26 @@ import ast
 import builtins
 import collections
 import logging
-from typing import NamedTuple, Optional, Sequence
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel
 
 from bamboo.codemap.core import callfacts, pathcond, reach, view
 from bamboo.codemap.core.astwalk import walk
-from bamboo.codemap.core.calls import def_name, own_nodes
+from bamboo.codemap.core.calls import def_name, def_named, own_nodes
 from bamboo.codemap.core.models import (
     TURN_ENDS_LOOP,
     TURN_ENDS_TURN,
+    ArmEntry,
+    CallEntry,
     ChangePoint,
     EnclosingTest,
     ExitKeeps,
+    ExitKeepsStop,
     FallOff,
+    FunctionArms,
     FunctionPrintsNode,
     HeldChange,
-    JunctionNode,
     LoopTarget,
     MapFragment,
     PointTurn,
@@ -63,6 +66,7 @@ from bamboo.codemap.core.models import (
     TurnRun,
 )
 from bamboo.codemap.core.reaching import catches_all, reaching
+from bamboo.codemap.panda import arms as arms_mod
 from bamboo.codemap.panda import flow, mapentries, mustprints, sql
 from bamboo.codemap.panda.writes import ROW_WRITES
 
@@ -102,9 +106,11 @@ def attach(
     *calls*, the corpus's, resolves the classes a caught raise's handler tests (:func:`_class_arms`), none without
     it.  Returns how many exits keep a run from an arm."""
     trees = {module.rel_path: module.tree for module in modules}
-    functions = _functions(fragment.junctions, fragment.function_prints, trees)
+    home = arms_mod.home_arms(fragment, trees, _mro_of(calls))
+    functions = _functions(home, fragment.function_prints, trees)
+    _check_owners(functions)
     if record is not None:
-        _calls(functions, fragment.junctions, record, _writers(fragment, record))
+        _calls(functions, home, record, _writers(fragment, record))
     found: list[ExitKeeps] = []
     loops: list[PrintLoops] = []
     ends: list[FallOff] = []
@@ -122,7 +128,20 @@ def attach(
     if record is not None:
         _handled_by(functions, found, ends, record, calls)
     fragment.change_points = _change_points(fragment, functions, trees)
+    fragment.function_arms = _function_arms(functions, home, record, trees)
+    fragment.exit_keeps_stops = _stops(fragment, home, trees, record)
     return sum(1 for one in found if one.arms)
+
+
+def _mro_of(calls: object) -> Callable[[Any], Optional[list[Any]]]:
+    """writers_of's class order from the corpus's typed view: a DefKey's MRO as a list, None where not read."""
+    typed = getattr(calls, "typed", None)
+
+    def mro(cls: Any) -> Optional[list[Any]]:
+        got = typed.mro(cls) if typed is not None else None
+        return list(got) if isinstance(got, tuple) else None
+
+    return mro
 
 
 def attach_turn_runs(fragment: MapFragment, modules: Sequence[SourceModule], calls, reader=None) -> int:
@@ -718,17 +737,14 @@ _COMPOUND = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.As
 
 
 def _functions(
-    junctions: Sequence[JunctionNode], function_prints: Sequence[FunctionPrintsNode], trees: dict[str, ast.AST]
+    home: arms_mod.HomeArms, function_prints: Sequence[FunctionPrintsNode], trees: dict[str, ast.AST]
 ) -> dict[int, _Function]:
+    """The functions read: each holding an arm -- a statement where it writes a row (:mod:`panda.arms`, v0.45.18; the
+    junction branches before) -- or a print."""
     functions: dict[int, _Function] = {}
-    for junction in junctions:
-        for branch in junction.branches:
-            sites = mustprints._sites(junction, branch, trees)
-            if isinstance(sites, str):
-                continue
-            for site in sites:
-                held = functions.setdefault(id(site.func), _Function(site.func, site.owner.partition("::")[0]))
-                held.arms.setdefault(id(site.statement), (site.statement, set()))[1].add(site.line)
+    for arm in home.arms.values():
+        held = functions.setdefault(id(arm.func), _Function(arm.func, arm.path))
+        held.arms.setdefault(id(arm.statement), (arm.statement, set()))[1].update(arm.lines)
     for node in function_prints:
         file = node.owner.partition("::")[0]
         tree = trees.get(file)
@@ -748,20 +764,18 @@ def _functions(
 
 
 def _calls(
-    functions: dict[int, _Function], junctions: Sequence[JunctionNode], record: reach.ReachGraph, writers: set[str]
+    functions: dict[int, _Function], home: arms_mod.HomeArms, record: reach.ReachGraph, writers: set[str]
 ) -> None:
     """Each function's calls into arms: the lines of its row's edges whose callee holds an arm or reaches one; and,
     for the callees on the way to a point (:attr:`_Function.callees`), those whose callee holds or reaches an arm or a
     table's write (*writers*, the record's owners) -- ``deleteJobOutputReport``'s ``DELETE`` releases a lock row and
     writes no column."""
     holding = set()
-    for junction in junctions:
-        file = junction.owner.partition("::")[0]
-        for branch in junction.branches:
-            for line in [branch.line, *branch.other_lines]:
-                owner = record.function_at(file, line) if line is not None else None
-                if owner is not None:
-                    holding.add(owner)
+    for arm in home.arms.values():
+        for line in arm.lines:
+            owner = record.function_at(arm.path, line)
+            if owner is not None:
+                holding.add(owner)
     callers: dict[str, set[str]] = {}
     for caller_row in record.rows.values():
         for call in view.edges_of(caller_row):
@@ -782,6 +796,170 @@ def _calls(
                     if call.to in reaching_arms:
                         held.calls.setdefault(id(statement), (statement, set()))[1].add(line)
                     held.callees.setdefault(call.to, {}).setdefault(id(statement), (statement, set()))[1].add(line)
+
+
+def _check_owners(functions: dict[int, _Function]) -> None:
+    """Raise where two functions read share an owner spelling: a reader joining ExitKeeps, FunctionArms and
+    ExitKeepsStop by owner would read one function's exits against the other's arms (fail-open; R1306 2).
+    core.calls.def_name gives the bare name only where the module defines one function of it, else its id, so this
+    holds by construction -- 0 on both pins' modules (s 4,166 functions, j 4,100) -- and the guard keeps it so."""
+    spelled = collections.Counter(_owner(held) for held in functions.values())
+    shared = sorted(owner for owner, count in spelled.items() if count > 1)
+    if shared:
+        raise ValueError(f"exitkeeps: functions read share an owner spelling, a reader would merge them: {shared[:5]}")
+
+
+def _owner_spelled(owner: str, trees: dict[str, ast.AST]) -> str:
+    """A reach record owner in :attr:`ExitKeeps.owner`'s spelling (``file::`` and core.calls.def_name)."""
+    path, _, name = owner.partition("::")
+    tree = trees.get(path)
+    func = def_named(tree, name) if tree is not None else None
+    return f"{path}::{def_name(func)}" if func is not None else owner
+
+
+def _function_arms(
+    functions: dict[int, _Function], home: arms_mod.HomeArms, record: Optional[reach.ReachGraph], trees: dict[str, ast.AST]
+) -> list[FunctionArms]:
+    """Each function read with an arm or a call into one: its arms' lines and keys, and its calls into arms with
+    their callees and the keys of every arm each reaches -- the union through the reach record's edges, the walk
+    :func:`_calls` follows (design_switch1 d3, R1285 1 / R1286)."""
+    by_func: dict[int, dict[int, set[str]]] = {}
+    for arm in home.arms.values():
+        lines = by_func.setdefault(id(arm.func), {})
+        for line, keys in arm.keys.items():
+            lines.setdefault(line, set()).update(keys)
+    reached: dict[str, set[str]] = {}
+    if record is not None:
+        own: dict[str, set[str]] = {}
+        for arm in home.arms.values():
+            for line, keys in arm.keys.items():
+                owner = record.function_at(arm.path, line)
+                if owner is not None:
+                    own.setdefault(owner, set()).update(keys)
+        reached = {owner: set(keys) for owner, keys in own.items()}
+        edges = {row.owner: [call.to for call in view.edges_of(row)] for row in record.rows.values()}
+        changed = True
+        while changed:
+            changed = False
+            for owner, callees in edges.items():
+                have = reached.get(owner, set())
+                grown = have.union(*(reached.get(callee, set()) for callee in callees))
+                if len(grown) > len(have):
+                    reached[owner] = grown
+                    changed = True
+    found: list[FunctionArms] = []
+    for held in sorted(functions.values(), key=lambda one: (one.file, getattr(one.func, "lineno", 0))):
+        arms = [ArmEntry(line=line, keys=sorted(keys)) for line, keys in sorted(by_func.get(id(held.func), {}).items())]
+        calls: list[CallEntry] = []
+        if record is not None and held.calls:
+            owner = record.function_at(held.file, getattr(held.func, "lineno", 0))
+            row = record.rows.get(owner) if owner is not None else None
+            at: dict[int, set[str]] = {}
+            for call in view.edges_of(row) if row is not None else ():
+                for line in call.lines or [call.line]:
+                    at.setdefault(line, set()).add(call.to)
+            for line in sorted({line for _statement, lines in held.calls.values() for line in lines}):
+                at_line = at.get(line, set())
+                reached_keys: set[str] = set().union(*(reached.get(callee, set()) for callee in at_line))
+                calls.append(CallEntry(line=line, callees=sorted(_owner_spelled(one, trees) for one in at_line),
+                                       keys=sorted(reached_keys)))  # fmt: skip
+        if arms or calls:
+            found.append(FunctionArms(owner=_owner(held), arms=arms, calls=calls))
+    return found
+
+
+def _stops(
+    fragment: MapFragment, home: arms_mod.HomeArms, trees: dict[str, ast.AST], record: Optional[reach.ReachGraph]
+) -> list[ExitKeepsStop]:
+    """The functions whose arms are not known: ``arm-target-unknown`` where a junction branch's statement, with no
+    Write's arm standing there and storing no value into an attribute or an item (:func:`_stores_a_value`: there the
+    old arm was the store), holds a call (:func:`_own_calls`) whose landing is open and names no target
+    (:func:`_call_landings`; a call with no CallSite record counts as open) -- the old recognizer's write through a
+    call the map cannot follow, in any form (a bare call, an assignment to a name, a test or a return: R1309 1); a
+    lost arm gets a stop, never a drop (R1251 3, R1271 1).  A call that names a target is followed through the reach
+    record's edges; one closed with none lands on no corpus code -- outside the corpus by CallSite's assumption
+    outside_calls_back_only_handed (spec 2.2), a builtin, a name no corpus class defines.  ``arm-record-unread``
+    where a Write record of the function is refused by the key reader (R1285 2)."""
+    stopped: dict[tuple[str, str], set[int]] = {}
+    if record is not None:
+        landings = _call_landings(fragment)
+        for junction in fragment.junctions:
+            for branch in junction.branches:
+                sites = mustprints._sites(junction, branch, trees)
+                if isinstance(sites, str):
+                    continue
+                for site in sites:
+                    statement = site.statement
+                    if id(statement) in home.arms:
+                        continue
+                    if _stores_a_value(statement):
+                        continue
+                    path = site.owner.partition("::")[0]
+                    if any(landings.get((path, call.lineno, call.col_offset), _OPEN) == _OPEN
+                           for call in _own_calls(statement)):  # fmt: skip
+                        stopped.setdefault((f"{path}::{def_name(site.func)}", "arm-target-unknown"), set()).add(site.line)
+    for owner, lines in home.unread.items():
+        stopped.setdefault((owner, "arm-record-unread"), set()).update(lines)
+    return [ExitKeepsStop(owner=owner, reason=reason, lines=sorted(lines))
+            for (owner, reason), lines in sorted(stopped.items())]  # fmt: skip
+
+
+#: A call's landing by its CallSite record (:func:`_call_landings`).
+_TARGETED, _CLOSED, _OPEN = "targeted", "closed", "open"
+
+
+def _call_landings(fragment: MapFragment) -> dict[tuple[str, int, int], str]:
+    """Each call's landing by its CallSite record (``kind`` call), keyed ``(file, line, col)``: targeted where an
+    outcome names a target, closed where every outcome is closed and names none (outside the corpus, a builtin, a
+    name no corpus class defines -- ``var_maps.append({...})``), open otherwise.  Where records of one call disagree,
+    open wins, then targeted."""
+    found: dict[tuple[str, int, int], str] = {}
+    for row in fragment.call_sites:
+        if row["site"].get("kind") != "call":
+            continue
+        span = row["site"].get("span", row["site"])
+        key = (span["module"]["path"], span["line"], span["col"])
+        outcomes = row.get("outcomes") or []
+        if any(one.get("targets") for one in outcomes):
+            landing = _TARGETED
+        elif outcomes and all(one.get("closed") and not one.get("open") for one in outcomes):
+            landing = _CLOSED
+        else:
+            landing = _OPEN
+        held = found.get(key)
+        if held is None or landing == _OPEN or (landing == _TARGETED and held == _CLOSED):
+            found[key] = landing
+    return found
+
+
+def _stores_a_value(statement: ast.stmt) -> bool:
+    """Whether *statement* stores a value into an attribute or an item (``varMap[":GETJOB"] = len(...)``,
+    ``spec.status = f()``): the old recognizer's branch there was that store -- a Write the home counts (an arm) or
+    one it does not (no row) -- not a write through a call in its value.  An assignment to names only stores nothing
+    a row holds, so a call in it may be the write (``ret = spec.setOnHold()``)."""
+    if isinstance(statement, ast.Assign):
+        targets: list[ast.expr] = list(statement.targets)
+    elif isinstance(statement, (ast.AugAssign, ast.AnnAssign)):
+        targets = [statement.target]
+    else:
+        return False
+    return any(isinstance(node, (ast.Attribute, ast.Subscript)) for target in targets for node in ast.walk(target))
+
+
+def _own_calls(statement: ast.stmt) -> list[ast.Call]:
+    """The calls *statement* itself makes: its own expressions -- an assignment's value, an ``if``'s test, a
+    ``return``'s value --, not a child statement's (a compound statement's body holds its own) and not a nested
+    function, class or lambda's (each runs elsewhere)."""
+    found: list[ast.Call] = []
+    stack: list[ast.AST] = [statement]
+    while stack:
+        for child in ast.iter_child_nodes(stack.pop()):
+            if isinstance(child, (ast.stmt, ast.Lambda)):
+                continue
+            if isinstance(child, ast.Call):
+                found.append(child)
+            stack.append(child)
+    return found
 
 
 def _reaching(holding: set[str], callers: dict[str, set[str]]) -> set[str]:

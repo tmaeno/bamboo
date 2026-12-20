@@ -1589,6 +1589,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             len(fragment.loop_targets),
             len(fragment.change_points),
         )
+        logger.info("PandaCodeMapPlugin: %d function(s) with arms or calls into arms; %d stopped: %s (v0.45.18)",
+                    len(fragment.function_arms), len(fragment.exit_keeps_stops),
+                    sorted((one.reason, one.owner) for one in fragment.exit_keeps_stops))  # fmt: skip
         lap("exits")
         if self._calls is not None:
             # Where each function's runs start, what each call of a history writer

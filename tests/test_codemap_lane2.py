@@ -10,6 +10,7 @@ from bamboo.codemap.core import view
 from bamboo.codemap.core.pathcond import attach_parents
 from bamboo.codemap.panda import attribution, flow, heldfrom, keycolumns, sql
 from bamboo.codemap.panda.recognizers import loopcut, progress, sqlwrite
+from tests.arms_fixtures import writes_at_junctions
 from tests.codemap_roots import fixture_roots
 from tests.test_codemap import _SPECS, MAP_ID, VERSION, _keyed_corpus, _module
 
@@ -1318,6 +1319,7 @@ def _flagged_exits(tmp_path, text=None, markers=("F2", "F4")):
         for found in trace.function_prints(fixture_roots({package: tmp_path / package}), [file])
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    writes_at_junctions(fragment)
     exitkeeps.attach(fragment, modules, None)
     lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(text.splitlines(), 1) if "  # " in held}
     return {marker: next(one for one in fragment.exit_keeps if one.exit.endswith(f"@{lines[marker]}")) for marker in markers}, lines
@@ -1398,6 +1400,7 @@ def _handled_exit(tmp_path):
         for found in trace.function_prints(fixture_roots({package: tmp_path / package}), [file])
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    writes_at_junctions(fragment)
     exitkeeps.attach(fragment, modules, record)
     lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(_HANDLED.splitlines(), 1) if "  # " in held}
     (keep,) = [one for one in fragment.exit_keeps if one.exit == f"raise@{lines['R1']}"]
@@ -1468,6 +1471,7 @@ def test_an_exception_no_handler_catches_says_the_turn_s_certain_prints_and_what
         for found in trace.function_prints(fixture_roots({package: tmp_path / package}), [file])
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    writes_at_junctions(fragment)
     exitkeeps.attach(fragment, modules, None)
     lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(_UNCAUGHT.splitlines(), 1) if "  # " in held}
 
@@ -3408,6 +3412,7 @@ def test_an_uncaught_exception_may_skip_what_any_raising_call_reaches_a_later_tr
         for found in trace.function_prints(fixture_roots({package: tmp_path / package}), [file])
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    writes_at_junctions(fragment)
     exitkeeps.attach(fragment, modules, None)
     lines = {held.rsplit("# ", 1)[1]: n for n, held in enumerate(_JOB_REPORT.splitlines(), 1) if "  # " in held}
     report = lines["P0"] - 1
@@ -5105,6 +5110,7 @@ def _aa2_keeps(tmp_path, files):
         for found in trace.function_prints(fixture_roots(roots), list(files))
     ]
     fragment = MapFragment(map_id="m", derived_from="v", function_prints=prints)
+    writes_at_junctions(fragment)
     exitkeeps.attach(fragment, modules, record, calls=calls)
     return fragment.exit_keeps
 
