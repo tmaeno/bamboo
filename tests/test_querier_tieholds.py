@@ -19,6 +19,7 @@ from bamboo.codemap.core.view import (
     FlowView,
     NotAClass,
     ReadChange,
+    ViewError,
 )
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier import logrecords as L
@@ -233,6 +234,28 @@ def test_depth_1_says_why_not() -> None:
     classes = Classes({"tid": NotAClass("not-on-list"), "task": _answer()})
     assert _holds(classes, View({"c1": (Arg(span), E.Name("task"))}), Origin(TO_PARAM), one).explain(
         xa, xa_hole, COLUMN) == T.Held(1, HELD)
+
+
+def test_depth_1_names_only_the_views_own_refusal_of_a_callers_arguments() -> None:
+    """R1239: arguments_at's ViewError is a named no; any other error is a fault and raises, never a reason."""
+    import pytest
+
+    placed, hole = _placed(E.Name("tid"))
+    one = Callers((Caller(Site("c1")),))
+    good = Classes({"task": _answer()})
+
+    class Refuses(View):
+        def arguments_at(self, site: Any, def_: Any, via: str = "instance", *, launched: bool = False) -> dict:
+            raise ViewError("no call there")
+
+    class Breaks(View):
+        def arguments_at(self, site: Any, def_: Any, via: str = "instance", *, launched: bool = False) -> dict:
+            raise KeyError("a fault")
+
+    assert _holds(good, Refuses(), Origin(TO_PARAM), one).explain(placed, hole, COLUMN) == T.NotHeld(
+        1, T.ARGUMENTS_UNREAD, "ViewError")
+    with pytest.raises(KeyError):
+        _holds(good, Breaks(), Origin(TO_PARAM), one).explain(placed, hole, COLUMN)
 
 
 def test_tie_reads_the_premises_holds_gives() -> None:
