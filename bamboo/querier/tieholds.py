@@ -30,14 +30,19 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
 from bamboo.codemap.core import expr as E
-from bamboo.codemap.core.view import ClassAnswer, NotAClass
+from bamboo.codemap.core.view import (
+    CLASS_HOOK,
+    CLASS_NONE_AS_NULL,
+    ClassAnswer,
+    NotAClass,
+    ViewError,
+)
 from bamboo.querier.laidrows import TableRecordLike, identity_column
 from bamboo.querier.origin import END_PARAMETER
 from bamboo.querier.place import Placed
 
-#: core.classes' ReadChange kind and form P-d2 ties through (spelled until the map publishes them; the wiring test
-#: runs the real read_changes on a hooked class, so a rename fails there)
-HOOK, NONE_AS_NULL = "hook", "none-as-NULL"
+#: core.classes' ReadChange kind and form P-d2 ties through (the map's names, published through core.view, R1239)
+HOOK, NONE_AS_NULL = CLASS_HOOK, CLASS_NONE_AS_NULL
 #: arguments_at's how for an argument the call writes
 FILLED = "filled"
 
@@ -194,7 +199,7 @@ class TieHolds:
         for caller in callers.calls:
             try:
                 args = self.view.arguments_at(caller.site.site, def_, caller.via, launched=caller.launched)
-            except Exception as error:  # the view's own refusal (ViewError): a named no, never a guess
+            except ViewError as error:  # the view's own refusal: a named no, never a guess (any other error raises)
                 return NotHeld(1, ARGUMENTS_UNREAD, type(error).__name__)
             arg = args.get(parameter)
             if arg is None or arg.how != FILLED or arg.expr is None:
