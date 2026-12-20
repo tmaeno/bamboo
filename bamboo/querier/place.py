@@ -793,7 +793,9 @@ def frames_of(rec: Record, index: FramesLike) -> RecordFrames:
 # P-e: PLACE's stops (B.16; 3.15.75, R1219, R1221).  Each is the output contract's Code {part, form, reason}; the
 # reason is a closed key and the evidence a step names beside it (writers, classes, premises) is data, for ANSWER to
 # render.  line-unplaced: a record no candidate placed, its key from the map's unread_writers_of answer for the
-# record's log -- outside-corpus only where the answer has no writers, every premise holds and none is callers-seen;
+# record's log and the record's removal premises (what PLACE's narrowings that ruled read prints out rest on;
+# 3.15.84, R1353, R1354) -- outside-corpus only where the answer has no writers, every premise of both holds and none
+# is callers-seen;
 # no writers resting on an assumed or a broken premise is assumed-premise / broken-premise, naming it (fail-closed);
 # no writers resting on callers-seen (holds) is callers-boundary, naming callers-seen and its census boundary
 # (3.15.83, R1349-R1351: outside-corpus never stands on callers-seen); writers -> unread-writers; no answer ->
@@ -846,13 +848,14 @@ class Unplaced:
     """A line-unplaced stop and its evidence: the unread writers by form and count, the writers counted for every file
     by their why classes with counts (a writer counted under each class it names), the premises with verdicts, and
     for callers-boundary the premise that blocks outside-corpus with its census boundary keys (None where no
-    boundary was handed: unknown, not empty)."""
+    boundary was handed: unknown, not empty).  *premises* is the union of the answer's and the record's removal
+    premises, each once in order; a removal key with no verdict (None) counts as not holds."""
 
     record: Record
     code: Mapping[str, str]
     writers: tuple[tuple[str, int], ...]
     classes: tuple[tuple[str, int], ...]
-    premises: tuple[tuple[str, str], ...]
+    premises: tuple[tuple[str, str | None], ...]
     blocked: tuple[str, tuple[str, ...] | None] | None = None
 
 
@@ -861,16 +864,20 @@ def _code(part: str, form: str, reason: str | None) -> dict[str, str]:
 
 
 def line_unplaced(rec: Record, placed: Sequence[Placed], unread_of: Callable[[str], UnreadLike | None],
-                  boundary_of: Callable[[str], Sequence[str]] | None = None) -> Unplaced | None:
+                  boundary_of: Callable[[str], Sequence[str]] | None = None,
+                  removed: Sequence[tuple[str, str | None]] = ()) -> Unplaced | None:
     """The line-unplaced stop for *rec* where no placement placed it (None where one did); *unread_of(log)* is the
     map's unread_writers_of for the record's log name; *boundary_of(key)* the boundary keys of the census a premise
-    rests on (the stamp's, as DRIVER reads it), for callers-boundary's evidence."""
+    rests on (the stamp's, as DRIVER reads it), for callers-boundary's evidence; *removed* the record's removal
+    premises (PLACE's removed list for the record, PrintIndex.removed(rec), verdicts resolved by DRIVER where it can):
+    outside-corpus rests on both sides, the answer and the narrowings that ruled the read prints out (3.15.84)."""
     if placed:
         return None
     answer = unread_of(rec.log)
     if answer is None:
         return Unplaced(rec, _code(PLACE, LINE_UNPLACED, NO_MAP_ANSWER), (), (), ())
-    premises = tuple((str(k), str(v)) for k, v in answer.premises)
+    answered: tuple[tuple[str, str | None], ...] = tuple((str(k), str(v)) for k, v in answer.premises)
+    premises = tuple(dict.fromkeys(answered + tuple((str(k), None if v is None else str(v)) for k, v in removed)))
     writers: dict[str, int] = {}
     classes: dict[str, int] = {}
     for entry in answer.writers:
