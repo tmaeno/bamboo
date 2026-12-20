@@ -34,6 +34,7 @@ from bamboo.codemap.core import expr as core_expr
 from bamboo.codemap.core.view import (
     CENSUS_ASSUMED,
     CENSUS_BROKEN,
+    CENSUS_CALLERS_SEEN,
     CENSUS_HOLDS,
     FRAME_OTHER_VERSION,
     FRAME_UNREAD_IN_PACKAGE,
@@ -813,9 +814,8 @@ OUTSIDE_CORPUS, UNREAD_WRITERS, NO_MAP_ANSWER, ASSUMED_PREMISE, BROKEN_PREMISE =
 #: no corpus writer, but the answer stands on callers-seen, whose census boundary holds calls from outside code back
 #: into corpus objects it was handed, made or found by name: outside-corpus is not written (3.15.83, R1349 (C))
 CALLERS_BOUNDARY = "callers-boundary"
-#: spec 1.1's PremiseKey a walk that read a definition's callers stands on (core.census.CALLERS_SEEN, not a public
-#: module; a test pins the equality)
-CALLERS_SEEN = "callers-seen"
+#: spec 1.1's PremiseKey a walk that read a definition's callers stands on, as core.view publishes it (design d5)
+CALLERS_SEEN = CENSUS_CALLERS_SEEN
 #: core.census VERDICTS, as core.view publishes them (spec v0.45.17; R1224, R1225)
 HOLDS, ASSUMED, BROKEN = CENSUS_HOLDS, CENSUS_ASSUMED, CENSUS_BROKEN
 #: core.frames' reason a needed frame of a corpus package with no module answers (core.view, spec v0.45.17)
@@ -864,11 +864,12 @@ def _code(part: str, form: str, reason: str | None) -> dict[str, str]:
 
 
 def line_unplaced(rec: Record, placed: Sequence[Placed], unread_of: Callable[[str], UnreadLike | None],
-                  boundary_of: Callable[[str], Sequence[str]] | None = None,
+                  boundary_of: Callable[[str], Sequence[str] | None] | None = None,
                   removed: Sequence[tuple[str, str | None]] = ()) -> Unplaced | None:
     """The line-unplaced stop for *rec* where no placement placed it (None where one did); *unread_of(log)* is the
     map's unread_writers_of for the record's log name; *boundary_of(key)* the boundary keys of the census a premise
-    rests on (the stamp's, as DRIVER reads it), for callers-boundary's evidence; *removed* the record's removal
+    rests on (core.view's census_boundary_of over the stamp, as DRIVER reads it; None where the stamp lacks the
+    census), for callers-boundary's evidence; *removed* the record's removal
     premises (PLACE's removed list for the record, PrintIndex.removed(rec), verdicts resolved by DRIVER where it can):
     outside-corpus rests on both sides, the answer and the narrowings that ruled the read prints out (3.15.84)."""
     if placed:
@@ -894,7 +895,8 @@ def line_unplaced(rec: Record, placed: Sequence[Placed], unread_of: Callable[[st
         key = ASSUMED_PREMISE
     elif any(k == CALLERS_SEEN for k, _ in premises):
         key = CALLERS_BOUNDARY
-        blocked = (CALLERS_SEEN, tuple(boundary_of(CALLERS_SEEN)) if boundary_of is not None else None)
+        bounds = boundary_of(CALLERS_SEEN) if boundary_of is not None else None
+        blocked = (CALLERS_SEEN, tuple(bounds) if bounds is not None else None)
     else:
         key = OUTSIDE_CORPUS
     return Unplaced(rec, _code(PLACE, LINE_UNPLACED, key), tuple(writers.items()), tuple(classes.items()), premises,
