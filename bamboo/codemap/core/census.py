@@ -134,7 +134,8 @@ BOUNDARY_TEXTS: dict[str, str] = {
                       "class made at run time (type(name, bases, namespace)); a call under another spelling the "
                       "resolver does not place (a classmethod's cls(...))",
     "exec-eval": "code run by exec or eval",
-    "outside-the-pin": "code outside the pin's files",
+    "outside-the-pin": "code outside the pin's files, including its calls back into corpus objects it was handed, made "
+                       "or found by name",
     "test-modules": "test modules, which the corpus leaves out",
     "untyped-receivers": "a receiver mypy does not name as a logger, a Path, a TarFile or a ZipFile class, read by "
                          "the unambiguous names alone (a Logger's writing names; a Path's rename / replace / open and "
@@ -267,6 +268,20 @@ def census_of(fragment: Any, name: str) -> Optional[CensusStamp]:
         raise ValueError(f"census {name!r} is none of {NAMES}")
     held = censuses_of(fragment)
     return None if held is None else held.get(name)
+
+
+def boundary_of(fragment: Any, key: str) -> Optional[tuple[str, ...]]:
+    """The boundary keys of the census premise *key* rests on, as the fragment's stamp records them
+    (:data:`BOUNDARY_TEXTS` renders each); None where that census is not recorded -- never ``()``, which would read as
+    "no boundary" (R1352 1).  For the querier's DRIVER, beside :func:`premise_of`; callers-seen's holds
+    ``outside-the-pin``, whose text names outside code's calls back into corpus objects (design d5, the harness's
+    condition 3)."""
+    if key not in PREMISE_KEYS:
+        raise ValueError(f"premise {key!r} is none of {PREMISE_KEYS}")
+    if key not in RESTS_ON:
+        return None
+    census = census_of(fragment, RESTS_ON[key])
+    return None if census is None else census.boundary
 
 
 def premise_of(fragment: Any, key: str) -> Optional[str]:

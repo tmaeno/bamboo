@@ -224,6 +224,7 @@ class Types:
         bound_callees: Optional[dict[Span, Callees]] = None,
         metaclasses: frozenset[str] = frozenset(),
         structural: frozenset[DefKey] = frozenset(),
+        overridden: Optional[dict[DefKey, tuple[str, ...]]] = None,
     ) -> None:
         self._receivers = receivers
         #: The outside classes a receiver named that are metaclasses (``type`` among their bases): an instance of one
@@ -236,6 +237,7 @@ class Types:
         self._callees = callees
         self._values = values or {}
         self._overrides = overrides or {}
+        self._overridden = overridden or {}
         #: The modules the corpus imports that mypy found nowhere -- neither given (the corpus) nor in the standard
         #: library: a value of one is ``Unknown("missing-import")``.
         self.missing_modules = missing_modules
@@ -319,6 +321,12 @@ class Types:
         defines too (``emit`` of a ``logging.Handler`` subclass): what that class's own code may run in their place.
         ``object``'s names are not counted (every class has them), nor ``__init__`` and ``__new__`` (a class call's)."""
         return self._overrides.get(cls, ())
+
+    def overridden(self, method: DefKey) -> tuple[str, ...]:
+        """The classes outside the corpus whose method of the same name the corpus method *method* overrides, in some
+        corpus class's order (:meth:`overrides`), by mypy's full names, sorted: ``("logging.Handler",)`` for a
+        handler's ``emit``.  Empty where it overrides none."""
+        return self._overridden.get(method, ())
 
 
 def module_id(module: Module) -> str:
@@ -689,7 +697,12 @@ class _Reader:
             ):
                 wrapped[span] = ref
         mros = {key: self._intern(self._mro(info)) for info, key in self.class_keys.items()}
-        overrides = {key: found for info, key in self.class_keys.items() if (found := self._overrides(info))}
+        overriding = {key: found for info, key in self.class_keys.items() if (found := self._overrides(info))}
+        overrides = {key: tuple(method for method, _owner in found) for key, found in overriding.items()}
+        owners: dict[DefKey, set[str]] = {}
+        for found in overriding.values():
+            for method, owner in found:
+                owners.setdefault(method, set()).add(owner)
         unreachable = {module: tuple(held) for module, held in self.unreachable.items()}
         return Types(
             receivers,
@@ -707,6 +720,7 @@ class _Reader:
             self.bound_callees,
             frozenset(self.metaclasses),
             frozenset(key for info, key in self.class_keys.items() if _structural(info)),
+            overridden={method: tuple(sorted(held)) for method, held in owners.items()},
         )
 
     def _declared_attribute(self, on: MemberExpr) -> Optional[Var]:
@@ -862,8 +876,10 @@ class _Reader:
             return node.info.module_name in self.modules
         return node.fullname.rpartition(".")[0] in self.modules
 
-    def _overrides(self, info: TypeInfo) -> tuple[DefKey, ...]:
-        found: list[DefKey] = []
+    def _overrides(self, info: TypeInfo) -> tuple[tuple[DefKey, str], ...]:
+        """``(the corpus method, the first outside class after it in *info*'s order defining its name)`` for each
+        method an object of *info* runs that overrides an outside class's (:meth:`Types.overrides`)."""
+        found: list[tuple[DefKey, str]] = []
         seen: set[str] = set()
         for position, base in enumerate(info.mro):
             for name, symbol in base.names.items():
@@ -874,10 +890,11 @@ class _Reader:
                     continue
                 later = info.mro[position + 1 :]
                 outside = [one for one in later if one not in self.class_keys and one.fullname != "builtins.object"]
-                if any(name in one.names for one in outside):
+                owner = next((one for one in outside if name in one.names), None)
+                if owner is not None:
                     ref = self._def_ref(symbol.node)
-                    if isinstance(ref, DefKey) and ref not in found:
-                        found.append(ref)
+                    if isinstance(ref, DefKey) and all(ref != one for one, _owner in found):
+                        found.append((ref, owner.fullname))
         return tuple(found)
 
     def _mro(self, info: TypeInfo) -> Mro:

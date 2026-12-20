@@ -26,6 +26,7 @@ from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Seque
 
 from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.callerswatch import watch_of
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, evaluate
 from bamboo.codemap.core.flowview import FlowView, ViewError, _own_nodes
@@ -151,10 +152,14 @@ class WrapsWalk:
         walk, each as its place in :attr:`Reached.handed` (a print's logger handed in by its callers, PrintSite's
         ``{parameter: i}``, which a reader fills per caller)."""
         self._stop = stop
+        watch = watch_of(self.sites)
         try:
-            return self._value(value, 0, frozenset())
+            with watch.frame() as read:
+                reached = self._value(value, 0, frozenset())
         finally:
             self._stop = None
+        watch.check_walk(read, reached.through_callers, f"a logger walk from {value.module.path}:{value.line}")
+        return reached
 
     # --- one expression ---
 
@@ -561,6 +566,7 @@ class LoggerBuilder:
         self.suffix_hits, self.profile_on = tuple(suffix_hits), profile_on
         self._through_global: set[SiteKey] = set()  # the Logger sites whose wraps were read through a module global
         self._through_callers: set[SiteKey] = set()  # ... and through a definition's callers
+        self._callers_read: dict[SiteKey, list[int]] = {}  # the callers reads each Logger's walks made (design d5)
         self._bodies: dict[DefKey, object] = {}
         self._own_suffix: dict[SiteKey, tuple[frozenset, Optional[str]]] = {}
         self.carried: Optional[tuple[tuple, ...]] = ()
@@ -734,15 +740,20 @@ class LoggerBuilder:
     def _wraps(self, handed: Optional[E.Expr], site: SiteKey) -> tuple[tuple[SiteKey, ...], Optional[str]]:
         if handed is None or handed.span is None:  # type: ignore[union-attr]
             return (), OUTSIDE
-        reached = self.walk.of(handed.span)  # type: ignore[union-attr]
-        self._note_through(site, reached)
+        with watch_of(self.sites).record() as read:
+            reached = self.walk.of(handed.span)  # type: ignore[union-attr]
+        self._note_through(site, reached, read)
         return tuple(reached.makers), kept_reason(reached.reasons)
 
-    def _note_through(self, site: SiteKey, reached: Reached) -> None:
+    def _note_through(self, site: SiteKey, reached: Reached, read: Sequence[int] = ()) -> None:
+        """Note what the walk for the Logger at *site* read: a module global, a definition's callers (*read*: the
+        callers reads its frame saw, checked against the record's premises when it is made, design d5)."""
         if reached.through_global:
             self._through_global.add(site)
         if reached.through_callers:
             self._through_callers.add(site)
+        if read:
+            self._callers_read.setdefault(site, []).extend(read)
 
     def _wrapper_mark(self, site: SiteKey, given: Optional[E.Expr]) -> tuple:
         """LogWrapper's: nothing for none or "", the time and the blank for None, else the mark and the blank."""
@@ -792,8 +803,9 @@ class LoggerBuilder:
         if target is None or body is None:
             unread = (through, ("prefix", "maker body not read"), ("wraps", OUTSIDE))
             return L.Logger(site, "create_tagged_logger", None, None, (), unread), None
-        reached = self.walk.of(body.logger)
-        self._note_through(site, reached)
+        with watch_of(self.sites).record() as read:
+            reached = self.walk.of(body.logger)
+        self._note_through(site, reached, read)
         wraps, why = tuple(reached.makers), kept_reason(reached.reasons)
         unread = (through, *((("wraps", why),) if why else ()))
         comment = self._text(self._argument(call, 0, "comment"))
@@ -912,6 +924,8 @@ class LoggerBuilder:
         suffix, why = self._suffix_field(key, found)
         unread = (*logger.unread, *((("suffix", why),) if why else ()))
         premises = census.record_premises(key in self._through_global, key in self._through_callers)
+        watch_of(self.sites).check_record(self._callers_read.get(key, ()), premises,
+                                          f"the Logger at {key.span.module.path}:{key.span.line}")  # fmt: skip
         return L.Logger(logger.key, logger.kind, logger.name, prefix, logger.wraps, unread, suffix, premises)
 
     def _wrapped(self, logger: L.Logger, found: dict[SiteKey, L.Logger], own: dict[SiteKey, tuple],

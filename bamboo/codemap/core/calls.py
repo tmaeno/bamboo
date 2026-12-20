@@ -5340,8 +5340,23 @@ class Types:
     def outside_bases(self, file: str, cls: ast.ClassDef) -> Optional[frozenset[tuple[str, str]]]:
         """``(module, name)`` of each base outside the corpus in *cls*'s order (:meth:`built_outside`'s), read through
         the imports (:meth:`imported_name`); ``None`` where one cannot be read so -- ``class MySMTP(smtplib.SMTP)``
-        is ``("smtplib", "SMTP")``."""
+        is ``("smtplib", "SMTP")`` -- a builtin base among them (``dict``, ``Exception``), and where there is none
+        (:meth:`outside_bases_read` tells these apart)."""
+        found, unread = self._outside_bases(file, cls, builtins_read=False)
+        return None if unread else frozenset(found) or None
+
+    def outside_bases_read(self, file: str, cls: ast.ClassDef) -> tuple[frozenset[tuple[str, str]], bool]:
+        """``(the outside bases read, whether a base in *cls*'s order could not be read)``: :meth:`outside_bases` with
+        "a base not read" apart from "no outside base" (the outside-call lock's part U, design d5).  A builtin base no
+        binding of its module shadows reads as ``("builtins", name)``; ``object``, ``Generic``, ``Protocol`` and a
+        corpus class are no outside base; any other base read through no import (a name bound to a value, a subscript
+        of a call, an attribute of a value) is not read."""
+        found, unread = self._outside_bases(file, cls, builtins_read=True)
+        return frozenset(found), unread
+
+    def _outside_bases(self, file: str, cls: ast.ClassDef, builtins_read: bool) -> tuple[set[tuple[str, str]], bool]:
         found: set[tuple[str, str]] = set()
+        unread = False
         for where, holder in self.mro(file, cls):
             for base in holder.bases:
                 head = pathcond.unsubscripted(base)
@@ -5349,10 +5364,36 @@ class Types:
                 if named in ("object", "Generic", "Protocol") or self.class_named(where, head) is not None:
                     continue
                 library = self.imported_name(where, head) if isinstance(head, (ast.Name, ast.Attribute)) else None
+                if library is None and builtins_read and isinstance(head, ast.Name) and self._builtin_class(where, named):
+                    library = ("builtins", named)
                 if library is None:
-                    return None
+                    if not builtins_read:
+                        return found, True
+                    unread = True
+                    continue
                 found.add(library)
-        return frozenset(found) or None
+        return found, unread
+
+    def _builtin_class(self, file: str, name: str) -> bool:
+        """Whether *name* in *file* is a builtin class: one :mod:`builtins` binds to a class that no statement at the
+        module's top binds again (an import, a def or class, an assignment's target)."""
+        if not isinstance(getattr(builtins, name, None), type):
+            return False
+        tree = self.tree(file)
+        if tree is None:
+            return False
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+                return False
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                (alias.asname or alias.name.split(".")[0]) == name for alias in node.names
+            ):
+                return False
+            targets = node.targets if isinstance(node, ast.Assign) else \
+                [node.target] if isinstance(node, (ast.AnnAssign, ast.AugAssign)) else []  # fmt: skip
+            if any(isinstance(one, ast.Name) and one.id == name for one in targets):
+                return False
+        return True
 
     def library_classes(self, file: str, func: ast.AST, expression: ast.expr) -> Optional[frozenset[tuple[str, str]]]:
         """``(module, name)`` of each class outside the corpus *expression*'s object can be, where every one it can be

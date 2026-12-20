@@ -40,6 +40,7 @@ from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import prints as P
 from bamboo.codemap.core import types_mypy as TM
+from bamboo.codemap.core.callerswatch import watch_of
 from bamboo.codemap.core.callsites import CallSite
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import FlowView, ViewError
@@ -471,16 +472,27 @@ class UnreadBuilder:
         span = getattr(x, "span", None)
         if span is None:
             return [_Tie(None)] if untied else []
-        return self._ties(self._walked(span, stop=own), untied=untied)
+        with watch_of(self.sites).record() as read:
+            reached = self._walked(span, stop=own)
+        return self._checked(self._ties(reached, untied=untied), read, span)
+
+    def _checked(self, ties: list[_Tie], read: list[int], span: Span) -> list[_Tie]:
+        """*ties*, each checked against the callers reads its walk made (*read*; design d5's guard)."""
+        watch = watch_of(self.sites)
+        for tie in ties:
+            watch.check_record(read, tie.premises, f"an unread writer's tie at {span.module.path}:{span.line}")
+        return ties
 
     def _tied_value(self, span: Optional[Span]) -> list[_Tie]:
         """The makers a receiver's value may come from, the walk followed through the callers (no stop): a
         reference counts only where a Logger is reached (``unknown`` where that walk also stopped on a reason)."""
         if span is None:
             return []
-        reached = self._walked(span)
-        return self._ties(Reached(makers=reached.makers, reasons=reached.reasons, through_global=reached.through_global,
+        with watch_of(self.sites).record() as read:
+            reached = self._walked(span)
+        ties = self._ties(Reached(makers=reached.makers, reasons=reached.reasons, through_global=reached.through_global,
                                   through_callers=reached.through_callers), untied=False)  # fmt: skip
+        return self._checked(ties, read, span)
 
 
 def build(flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Sequence[L.Logger],

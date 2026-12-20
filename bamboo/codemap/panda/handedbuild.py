@@ -16,6 +16,7 @@ from typing import Mapping, Sequence
 
 from bamboo.codemap.core import census
 from bamboo.codemap.core import prints as P
+from bamboo.codemap.core.callerswatch import watch_of
 from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import DefKey
 from bamboo.codemap.core.view import Sites
@@ -37,7 +38,11 @@ def build(flow: FlowView, sites: Sites, walk: WrapsWalk, prints: Sequence[P.Prin
 def _record(flow: FlowView, sites: Sites, walk: WrapsWalk, def_: DefKey, param: int,
             unheld: Mapping[DefKey, Sequence[str]]) -> P.HandedLoggers:  # fmt: skip
     name = flow.params_of(def_)[param].name
-    said = sites.callers_of(def_)
+    watch = watch_of(sites)
+    with watch.record() as own:
+        said = sites.callers_of(def_)
+    # the record is the definition's callers list: it reads no other's, and its reader names callers-seen (design d5)
+    watch.check_own(own, def_, f"the handed record of {def_.module.path}::{def_.qualname}")
     walk.read_callers.add(def_)  # the record reads the definition's callers itself
     entries: list[P.HandedCaller] = []
     for caller in said.calls:
@@ -51,8 +56,10 @@ def _record(flow: FlowView, sites: Sites, walk: WrapsWalk, def_: DefKey, param: 
         if arg is None or arg.expr is None:
             entries.append(P.HandedCaller(site, None, (NO_ARGUMENT,)))
             continue
-        reached = walk.of(arg.expr)
+        with watch.record() as read:
+            reached = walk.of(arg.expr)
         premises = census.record_premises(reached.through_global, reached.through_callers)
+        watch.check_record(read, premises, f"a handed entry at {site.span.module.path}:{site.span.line}")
         if reached.reasons:
             reasons = tuple(one for one in P.HANDED_REASONS if one in reached.reasons)
             entries.append(P.HandedCaller(site, None, reasons, premises))

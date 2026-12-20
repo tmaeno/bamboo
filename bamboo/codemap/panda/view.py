@@ -14,7 +14,7 @@ PointStandIns over 7.2's Expr and 7.6's Point and gone at 7.6a2's commit 5, and 
 v0.45.13 / M2 step 6: a log file's line form (:func:`line_form_of`; core.view publishes ``cuts``) and moving_off with
 the parts B.5 calls (:func:`values_of`, :func:`chain_truth`, :func:`columns_of`), published here for readers; and
 PLACE's views (R1162): log_files_of, unread_writers_of, logger_names, Logger, PrintSite, filled, match, may_overlap,
-may_fit (the pre-test, 3.15.79),
+may_fit (the pre-test, 3.15.79), CENSUS_CALLERS_SEEN / census_boundary_of / CENSUS_BOUNDARY_TEXTS (design d5),
 and the classes whose methods it calls (DefIndex.stmt_at / def_at, FlowView.returns_of).
 """
 
@@ -24,7 +24,9 @@ from bamboo.codemap.core.corpus import (
     DefIndex as DefIndex,  # stmt_at / def_at are its methods
 )
 from bamboo.codemap.core.view import CENSUS_ASSUMED as CENSUS_ASSUMED
+from bamboo.codemap.core.view import CENSUS_BOUNDARY_TEXTS as CENSUS_BOUNDARY_TEXTS
 from bamboo.codemap.core.view import CENSUS_BROKEN as CENSUS_BROKEN
+from bamboo.codemap.core.view import CENSUS_CALLERS_SEEN as CENSUS_CALLERS_SEEN
 from bamboo.codemap.core.view import CENSUS_HOLDS as CENSUS_HOLDS
 from bamboo.codemap.core.view import CENSUS_VERDICTS as CENSUS_VERDICTS
 from bamboo.codemap.core.view import (
@@ -70,6 +72,7 @@ from bamboo.codemap.core.view import PrintSite as PrintSite
 from bamboo.codemap.core.view import ReadChange as ReadChange
 from bamboo.codemap.core.view import ViewError as ViewError
 from bamboo.codemap.core.view import carried_from_json as carried_from_json
+from bamboo.codemap.core.view import census_boundary_of as census_boundary_of
 from bamboo.codemap.core.view import cuts as cuts
 from bamboo.codemap.core.view import filled as filled
 from bamboo.codemap.core.view import match as match

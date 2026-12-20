@@ -33,6 +33,7 @@ from typing import Iterator, Mapping, Optional, Sequence, Union
 from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import prints as P
+from bamboo.codemap.core.callerswatch import watch_of
 from bamboo.codemap.core.flowview import SCOPE_NOT_READ, FlowView, ViewError
 from bamboo.codemap.core.keys import Binding, DefKey, SiteKey, Span
 from bamboo.codemap.core.view import Sites
@@ -182,11 +183,16 @@ class PrintBuilder:
         if receiver is None or receiver.span is None:  # type: ignore[union-attr]
             return [None], ()
         own = scope if isinstance(scope, DefKey) else None
-        reached = self.walk.of(receiver.span, stop=own)  # type: ignore[union-attr]
+        watch = watch_of(self.walk.sites)
+        with watch.record() as read:
+            reached = self.walk.of(receiver.span, stop=own)  # type: ignore[union-attr]
         found: list[Logger] = [*reached.makers, *reached.handed]
         if reached.reasons or not found:
             found.append(None)
-        return found, census.record_premises(reached.through_global, reached.through_callers)
+        premises = census.record_premises(reached.through_global, reached.through_callers)
+        span = receiver.span  # type: ignore[union-attr]
+        watch.check_record(read, premises, f"the PrintSite's logger at {span.module.path}:{span.line}")
+        return found, premises
 
     # --- the message (D6) ---
 

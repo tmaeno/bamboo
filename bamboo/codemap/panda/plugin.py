@@ -27,6 +27,8 @@ from typing import Any, Optional, cast
 from bamboo.codemap.core import bounds as core_bounds
 from bamboo.codemap.core import (
     byname,
+    callbacks,
+    callerswatch,
     callfacts,
     callsites,
     pathcond,
@@ -757,6 +759,14 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             merged = {key: list(stops) for key, stops in unnamed.items()}
             for key, stop in by_name.stops.items():
                 merged.setdefault(key, []).append(stop)
+            # the outside-call lock (design d5, R1353): what code outside the corpus may call with no call site held
+            started = time.perf_counter()
+            lock_stops, lock_counts = callbacks.stops(self._calls)
+            for key, held in lock_stops.items():
+                into = merged.setdefault(key, [])
+                into.extend(one for one in held if one not in into)
+            logger.info("PandaCodeMapPlugin: the outside-call lock's stops on %d definition(s) (%.1f s): %s",
+                        len(lock_stops), time.perf_counter() - started, lock_counts)  # fmt: skip
             sites_view = view.of(fragment).sites
             # the dated MCP premise (s7 ask 1; design hand-ins d2): no stop drops at build time, so no record rests on
             # it -- the build records mcp-dated's status (its pins checked) and a dump's reader applies its rule where
@@ -913,6 +923,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         [(m.path, line, form) for m, line, form in profile_turns])  # fmt: skip
             logger_builder = loggerbuild.LoggerBuilder(flow_view, view.of(fragment).sites, wraps_walk, elsewhere,
                                                        suffix_hits, bool(profile_turns))  # fmt: skip
+            # the outside-call lock's build guard (design d5, the harness's condition 1): every callers read in the
+            # tie / print / handed / unread builds shows as callers-seen in the record built on it, else no build
+            callers_watch = callerswatch.CallersWatch(view.of(fragment).sites).install()
+            started = time.perf_counter()
             made_loggers = logger_builder.build()
             # a build that read no pandacommon holds no Logger resting on its code unchecked (R578 (a))
             censusbuild.refuse_unchecked_kinds(self._table_hits, made_loggers)
@@ -949,6 +963,12 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: %d unread writer(s); %s; tie walks %s", len(made_unread),
                         unreadbuild.counts(made_unread), dict(sorted(ties.items())))  # fmt: skip
             walked = wraps_walk.read_callers
+            callers_watch.check_attributed(range(len(callers_watch.reads)), "the tie / print / handed / unread builds")
+            callers_watch.check_census(walked, "the tie / print / handed / unread builds")
+            callers_watch.uninstall()
+            logger.info("PandaCodeMapPlugin: the callers guard over the tie / print / handed / unread builds (%.1f s): "
+                        "%d callers read(s) of %d definition(s), every one named", time.perf_counter() - started,
+                        len(callers_watch.reads), len(set(callers_watch.reads)))  # fmt: skip
             logger.info("PandaCodeMapPlugin: unheld references (%s) over %d walked definition(s): %s", unheld_figures,
                         len(walked), unheld.counts(unheld_hits, walked))  # fmt: skip
             # The stamp's censuses (spec 1.5 / 11.1, M1 step 4a): the five this stage ran, with the verdicts of the
