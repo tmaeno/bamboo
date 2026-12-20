@@ -142,7 +142,7 @@ def path(tmp_path_factory) -> Path:
         ]
         if lines:
             prints.append((FILE, record.span.line, lines))
-    stand_in = StandIn(flow, prints, branch_lines=[], table_writers=[])
+    stand_in = StandIn(flow, prints, arm_holders=[], table_writers=[])
     return Path(flow, stand_in, sites)
 
 
