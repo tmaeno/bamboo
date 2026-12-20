@@ -735,6 +735,42 @@ def test_line_unplaced_takes_its_key_from_the_unread_writers_answer() -> None:
                                                     "reason": "outside-corpus"} and outside.premises == HELD
 
 
+def test_callers_seen_blocks_outside_corpus() -> None:
+    """3.15.83 (R1349 (C), the harness's condition 2): an answer resting on callers-seen never gives outside-corpus;
+    its reason is callers-boundary, naming callers-seen and the census boundary keys handed for it."""
+    rec = _at(1)
+    seen = HELD + (("callers-seen", "holds"),)
+    got = P.line_unplaced(rec, [], lambda log: _answer(premises=seen),
+                          lambda key: ("outside-the-pin", "test-modules") if key == "callers-seen" else ())
+    assert got is not None and got.code == {"part": "PLACE", "form": "line-unplaced", "reason": "callers-boundary"}
+    assert got.premises == seen and got.blocked == ("callers-seen", ("outside-the-pin", "test-modules"))
+    unknown = P.line_unplaced(rec, [], lambda log: _answer(premises=seen))  # no boundary handed: unknown, not empty
+    assert unknown is not None and unknown.code["reason"] == P.CALLERS_BOUNDARY
+    assert unknown.blocked == ("callers-seen", None)
+    plain = P.line_unplaced(rec, [], lambda log: _answer())
+    assert plain is not None and plain.code["reason"] == P.OUTSIDE_CORPUS and plain.blocked is None
+
+
+def test_broken_and_assumed_premises_come_before_callers_boundary_and_writers_before_all() -> None:
+    rec = _at(1)
+    reasons = {
+        "broken": P.line_unplaced(rec, [], lambda log: _answer(premises=HELD + (("callers-seen", "broken"),))),
+        "assumed": P.line_unplaced(rec, [], lambda log: _answer(
+            premises=(("callers-seen", "holds"), ("module-name", "assumed")))),
+        "writers": P.line_unplaced(rec, [], lambda log: _answer(
+            UnreadEntry("logger.info", (), ("s1",), 1), premises=HELD + (("callers-seen", "holds"),))),
+    }
+    assert {k: (v.code["reason"] if v else None) for k, v in reasons.items()} == {
+        "broken": P.BROKEN_PREMISE, "assumed": P.ASSUMED_PREMISE, "writers": P.UNREAD_WRITERS}
+    assert all(v is not None and v.blocked is None for v in reasons.values())
+
+
+def test_callers_seen_is_the_maps_premise_key() -> None:
+    from bamboo.codemap.core import census
+
+    assert P.CALLERS_SEEN == census.CALLERS_SEEN
+
+
 def test_unread_writers_are_named_by_form_and_count_and_by_their_why_classes() -> None:
     got = P.line_unplaced(_at(1), [], lambda log: _answer(
         UnreadEntry("logger.info", (), ("s1", "s2"), 2),
