@@ -765,6 +765,29 @@ def test_broken_and_assumed_premises_come_before_callers_boundary_and_writers_be
     assert all(v is not None and v.blocked is None for v in reasons.values())
 
 
+def test_outside_corpus_rests_on_the_removal_premises_too() -> None:
+    """3.15.84 (R1353, R1354): outside-corpus rests on the answer and on the narrowings that ruled read prints out;
+    P-e reads the record's removal premises with the answer's, over the union, and names the union."""
+    rec = _at(1)
+
+    def stop(removed: tuple[tuple[str, str | None], ...]) -> P.Unplaced:
+        got = P.line_unplaced(rec, [], lambda log: _answer(), removed=removed)
+        assert got is not None
+        return got
+
+    assumed = stop((("handlers-read", "assumed"),))
+    assert assumed.code["reason"] == P.ASSUMED_PREMISE and ("handlers-read", "assumed") in assumed.premises
+    callers = stop((("callers-seen", "holds"),))  # the answer's premises all hold: the case (C) needs
+    assert callers.code["reason"] == P.CALLERS_BOUNDARY and callers.blocked == ("callers-seen", None)
+    holds = stop((("module-name", "holds"), ("pandalogger-logger-names", "holds")))
+    assert holds.code["reason"] == P.OUTSIDE_CORPUS
+    assert holds.premises == HELD + (("pandalogger-logger-names", "holds"),)  # the union, each once, in order
+    assert stop((("pandalogger-logger-names", None),)).code["reason"] == P.ASSUMED_PREMISE  # no verdict: not holds
+    assert stop((("handlers-read", "broken"),)).code["reason"] == P.BROKEN_PREMISE
+    unchanged = stop(())
+    assert unchanged.code["reason"] == P.OUTSIDE_CORPUS and unchanged.premises == HELD
+
+
 def test_callers_seen_is_the_maps_premise_key() -> None:
     from bamboo.codemap.core import census
 
