@@ -85,7 +85,8 @@ import ast
 import itertools
 import re
 import string
-from typing import Callable, NamedTuple, Optional, cast
+from contextlib import contextmanager
+from typing import Callable, Iterator, NamedTuple, Optional, cast
 
 from bamboo.codemap.core import callfacts
 from bamboo.codemap.core.astwalk import derived, walk
@@ -1477,6 +1478,95 @@ def _deferred(
     return call
 
 
+class QueuedCall(ast.Call):
+    """The call a statement handed to a queue writer is read as run by (:attr:`Execution.queued`; M2b step 8,
+    panda.sqlqueue): ``execute(T, B)`` for a call of the writer, at the call's place, its parent the statement holding
+    the call; *topic* the call's topic argument, *place* the call itself.  Not in the tree: no walk of the function
+    meets it."""
+
+    topic: Optional[ast.expr] = None
+    place: Optional[ast.Call] = None
+
+
+#: The queue writers of the corpus being read, by the name their calls spell: (its parameters, ``self`` first for a
+#: method; the text, binds and topic parameters' names; whether it is a method).  Set for one build by
+#: :func:`queue_writers` (panda.sqlqueue.find); empty, no call is read as queued.
+_QUEUE_WRITERS: dict[str, tuple[tuple[str, ...], str, str, str, bool]] = {}
+
+
+@contextmanager
+def queue_writers(found: dict[str, tuple[tuple[str, ...], str, str, str, bool]]) -> Iterator[None]:
+    """Read every call of *found*'s writers as a queued run (:func:`queued_calls`) while the block runs."""
+    held = dict(_QUEUE_WRITERS)
+    _QUEUE_WRITERS.clear()
+    _QUEUE_WRITERS.update(found)
+    try:
+        yield
+    finally:
+        _QUEUE_WRITERS.clear()
+        _QUEUE_WRITERS.update(held)
+
+
+def _argument(call: ast.Call, params: tuple[str, ...], method: bool, name: str) -> Optional[ast.expr]:
+    """The argument *call* gives the parameter *name*: by keyword, or by position (a method's ``self`` taken by the
+    receiver); None where it gives none (a default, or spread arguments it does not read)."""
+    for keyword in call.keywords:
+        if keyword.arg == name:
+            return keyword.value
+    positional = list(params[1:] if method else params)
+    if name not in positional or any(isinstance(one, ast.Starred) for one in call.args):
+        return None
+    at = positional.index(name)
+    return call.args[at] if at < len(call.args) else None
+
+
+def queued_calls(func: ast.AST) -> list[tuple[QueuedCall, str]]:
+    """Each call *func* makes of a queue writer (:func:`queue_writers`), as the :class:`QueuedCall` it is read as run
+    by, and its topic argument as written.  A call giving no text or binds argument is no queued run here; the queue
+    census opens it (panda.sqlqueue).  Kept on *func*, so every reading meets the same nodes."""
+    held = getattr(func, "_queued_calls", None)
+    if held is not None:
+        return list(held)
+    found: list[tuple[QueuedCall, str]] = []
+    if _QUEUE_WRITERS:
+        statements = statement_map(func)
+        nodes = sorted(_own_nodes(func), key=lambda one: (getattr(one, "lineno", 0), getattr(one, "col_offset", 0)))
+        for node in nodes:
+            if not isinstance(node, ast.Call) or isinstance(node, (DeferredCall, QueuedCall)):
+                continue
+            spelled = node.func.attr if isinstance(node.func, ast.Attribute) else (
+                node.func.id if isinstance(node.func, ast.Name) else None)  # fmt: skip
+            writer = _QUEUE_WRITERS.get(spelled or "")
+            if writer is None:
+                continue
+            params, text_name, binds_name, topic_name, method = writer
+            method = method and isinstance(node.func, ast.Attribute)
+            text = _argument(node, params, method, text_name)
+            binds = _argument(node, params, method, binds_name)
+            if text is None or binds is None:
+                continue
+            call = QueuedCall(
+                func=ast.Attribute(value=ast.Name(id="<queued>", ctx=ast.Load()), attr="execute", ctx=ast.Load()),
+                args=[text, binds],
+                keywords=[],
+            )
+            ast.copy_location(call, node)
+            call.end_lineno = getattr(node, "end_lineno", call.lineno)
+            call.end_col_offset = getattr(node, "end_col_offset", call.col_offset)
+            call.func.lineno = call.func.end_lineno = call.lineno  # type: ignore[attr-defined]
+            call.func.col_offset = call.func.end_col_offset = call.col_offset  # type: ignore[attr-defined]
+            call.parent = statements.get(id(node), node)  # type: ignore[attr-defined]
+            call.topic = _argument(node, params, method, topic_name)
+            call.place = node
+            found.append((call, ast.unparse(call.topic) if call.topic is not None else ""))
+    if _QUEUE_WRITERS:  # an empty registry keeps nothing: a reading before the build sets it reads again after
+        try:
+            func._queued_calls = found  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    return list(found)
+
+
 def _texts(call: ast.Call) -> tuple[ast.expr, ...]:
     """The statements *call* runs as written: a runner call's first argument, a :class:`DeferredCall`'s *texts*."""
     return call.texts if isinstance(call, DeferredCall) else (call.args[0],)
@@ -1495,8 +1585,9 @@ def runner_calls(func: ast.AST) -> list[ast.Call]:
 
 def statement_calls(func: ast.AST) -> list[ast.Call]:
     """The calls a reading records statement texts at: the runner calls of *func*, and the calls its statements
-    stored to run later are read as run by (:func:`deferred_calls`)."""
-    return [*runner_calls(func), *(call for call, _spelled in deferred_calls(func))]
+    stored to run later are read as run by (:func:`deferred_calls`, :func:`queued_calls`)."""
+    return [*runner_calls(func), *(call for call, _spelled in deferred_calls(func)),
+            *(call for call, _spelled in queued_calls(func))]
 
 
 #: How a piece of statement text reads, and a log line does not: a verb in capitals anywhere; a statement that
@@ -2211,7 +2302,7 @@ class Ref:
             "joined_all": 0,
             "work": 0,
         }
-        self._deferred: list = []
+        self._stored: list = []
         if mode == "return":
             returns = [n for n in _own_nodes(func) if isinstance(n, ast.Return)]
             self.runners: list = []
@@ -2237,10 +2328,11 @@ class Ref:
                 for call in statement_calls(func)
                 if line is None or call.lineno == line
             ]
-            # A stored statement's call is in no tree: the reading meets its text, a node of the storing statement.
-            self._deferred = [call for call in self.runners if isinstance(call, DeferredCall)]
+            # A stored or queued statement's call is in no tree: the reading meets its text, a node of the storing
+            # statement (a QueuedCall's text is the enqueue call's own argument).
+            self._stored = [call for call in self.runners if isinstance(call, (DeferredCall, QueuedCall))]
             self._targets = {id(call) for call in self.runners} | {
-                id(text) for call in self._deferred for text in call.texts
+                id(text) for call in self._stored for text in _texts(call)
             }
             self._last_target = max((call.lineno for call in self.runners), default=0)
             seeds = [text for call in self.runners for text in _texts(call)]
@@ -3144,9 +3236,9 @@ class Ref:
             and here.args
         ]
         runs = [(call, call.args[0]) for call in calls]
-        if self._deferred:
+        if self._stored:
             met = {id(here) for here in _expression_nodes(node)}
-            runs += [(call, text) for call in self._deferred for text in call.texts if id(text) in met]
+            runs += [(call, text) for call in self._stored for text in _texts(call) if id(text) in met]
         for call, text in runs:
             line = call.lineno
             if self.line is not None and line != self.line:

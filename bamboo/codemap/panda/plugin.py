@@ -126,6 +126,8 @@ from bamboo.codemap.panda import (
     settle,
     spreads,
     sql,
+    sqleval,
+    sqlqueue,
     sqlruns,
     sqlwrites,
     standin_sql,
@@ -444,7 +446,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # The objects' records, by owner, once :meth:`_run` makes them: what the values a write takes are read on.
         self._records: dict[str, ReachNode] = {}
         owner_of = reach._Names(self._calls.types).of if self._calls is not None else (lambda func: None)
+        # the SQL queue's writers, by shape (M2b step 8, panda.sqlqueue): read before any statement is, so every
+        # reading takes a call of one as a queued run
+        self._queue_found = sqlqueue.find(self._modules)
         with (
+            sqleval.queue_writers(sqlqueue.registry(self._queue_found[0])),
             sql.across_calls(self._calls),
             sqltext.with_schema(self._schema, self._keys, self._dated),
             across_records(self._records, owner_of),
@@ -821,6 +827,30 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         len(self._bulk.segments), dict(sorted(self._bulk.listed.items())), self._bulk.uses,
                         self._bulk.pins, self._bulk.handed,
                         self._bulk.stops)  # fmt: skip
+            # the SQL queue tie (M2b step 8, panda.sqlqueue; design_c2 d1): each enqueue call's statements run at its
+            # topic's runner (Statement.queued, runs_queued, and below Write.runs_at); then every run with no
+            # statement, or read in part, is tied, reviewed, or the build stops (R1471 2, R1474)
+            self._queue = sqlqueue.census(getattr(self, "_queue_found", ([], [], {}, [])), run_list, index,
+                                          view.of(fragment).sites.callers_of, corpus_span_of)  # fmt: skip
+            statements = sqlqueue.with_queued(statements, self._queue)
+            queue_runs = sqlqueue.with_runs_queued(statement_runs, self._queue)
+            # a save of what a function queues names the runner's execute (RowSave.run_by; design_c2 d2)
+            queue_rows = sqlqueue.with_stored_run_by(fragment.reach_graph, self._queue)
+            # logged before the refusal, so a refused build says what the tie found
+            logger.info("PandaCodeMapPlugin: SQL queue: %d writer(s), %d runner(s), topics %s; %d enqueue call(s) "
+                        "tied to %d run(s), opened: %s; %d reach row(s) name the run: %s; other texts naming "
+                        "SQL_QUEUE: %s", len(self._queue.writers), len(self._queue.runners), dict(self._queue.topics),
+                        len(self._queue.queued), queue_runs, self._queue.opened, queue_rows,
+                        {owner: sorted(held) for owner, held in sorted(self._queue.stored_by.items())},
+                        self._queue_found[3] if hasattr(self, "_queue_found") else [])  # fmt: skip
+            # a writer call the reading did not take would write unseen: the build stops (R1491 1)
+            sqlqueue.refuse_unread_writer_calls(self._queue)
+            reviewed = sqlqueue.refuse_unread_runs(statement_runs, run_list, index, corpus_span_of)
+            # a fetch in the region of a put or a queued call would be read as the stored statement's rows (R1488 1)
+            later_functions = sqlqueue.refuse_fetch_in_later_regions(run_list)
+            logger.info("PandaCodeMapPlugin: SQL queue: reviewed runs with no statement or read in part: %s; "
+                        "functions with a run stored to run later read for a fetch in its region: %d", reviewed,
+                        later_functions)  # fmt: skip
             fragment.statements.extend(statement_json(one) for one in statements)
             fragment.statement_runs.extend(sqlruns.run_json(one) for one in statement_runs)
             logger.info("PandaCodeMapPlugin: %d statement(s) over %d runner call(s); %s", len(statements),
@@ -845,6 +875,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             ).writes()  # fmt: skip
             # a deferred put's Writes run at the bulk run; a put the census opens gets a tableless open Write (R767)
             sql_list = bulktie.with_runs_at(sql_list, self._bulk)
+            # a queued statement's Writes run at its topic's runner; an opened enqueue call gets a tableless open Write
+            sql_list = sqlqueue.with_runs_at(sql_list, self._queue)
             logger.info("PandaCodeMapPlugin: %d SQL write(s); %s", len(sql_list), store_writes.counts(sql_list))
             # a Write whose table is not read opens every class's columns (writes.on_tables): fail-closed, and loud,
             # so a new hole no parameter's default fills is seen (R772 4)

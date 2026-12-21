@@ -1125,6 +1125,24 @@ class Execution(NamedTuple):
     call a :class:`sqleval.DeferredCall` standing where the store is: what it writes, and the row it names, are a run's.
     """
 
+    queued: str = ""
+    """The topic argument as written where the call is a statement handed to a queue writer (M2b step 8,
+    panda.sqlqueue), read as a run at the call (:class:`sqleval.QueuedCall`); empty for any other run."""
+
+    @property
+    def stored_at(self) -> str:
+        """Where the statement is stored to run later, as spelled: a put's mapping and key (:attr:`deferred`), or
+        the queue and the topic as written for a call of a queue writer (``SQL_QUEUE[<topic>]``, :attr:`queued`);
+        empty for a run here.  KeyFrom.deferred and so RowSave.deferred carry it (design_c2 d2)."""
+        return self.deferred or (f"SQL_QUEUE[{self.queued}]" if self.queued else "")
+
+    @property
+    def later(self) -> bool:
+        """Whether the statement is stored to run later, not run here: a put (:attr:`deferred`) or a call of a queue
+        writer (:attr:`queued`).  One rule for both (design_c2 d2): such a run takes no lock and runs in no
+        transaction where it is stored, and its writes are a stored statement's."""
+        return bool(self.stored_at)
+
     @property
     def run_at(self) -> tuple[ast.Call, ...]:
         """The calls to read this run's binds at -- :attr:`calls`, or its own."""
@@ -2966,8 +2984,14 @@ def tails(
 
 def tail_of(func: ast.FunctionDef | ast.AsyncFunctionDef, line: int) -> Optional[tuple[int, int]]:
     """The tail (:func:`tails`) of the run whose call is at *line*, read once for each function; None where it has
-    none."""
-    return derived(func, "_sql_tails", lambda: tails(func, executions(func))).get(line)
+    none.  Laid over the runs that run here: a statement stored to run later (:attr:`Execution.later`) gives no rows
+    where it is stored, so it neither gets a tail nor ends the region a tail runs to (design_c2 d2) --
+    ``propagateResultToJEDI``'s queued lock at 4254 (s) does not cut the tail of the ``SELECT`` at 4234."""
+
+    def laid() -> dict[int, tuple[int, int]]:
+        return tails(func, [run for run in executions(func) if not run.later])
+
+    return derived(func, "_sql_tails", laid).get(line)
 
 def _bind_stores(func: ast.AST) -> list[tuple[int, str]]:
     """``(line, name)`` for each store into an item of a name in *func* 's own body, ``var_map[":x"] = ...``."""
@@ -4411,11 +4435,13 @@ def _executions_read(
     names = runners()
     stored = sqleval.deferred_calls(func)
     deferred = {id(call): spelled for call, spelled in stored}
-    candidates = [*_own_walk(func), *(call for call, _spelled in stored)]
+    enqueued = sqleval.queued_calls(func)
+    queued = {id(call): spelled for call, spelled in enqueued}
+    candidates = [*_own_walk(func), *(call for call, _spelled in stored), *(call for call, _spelled in enqueued)]
     for node in candidates:
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
-        if node.func.attr not in names and id(node) not in deferred:
+        if node.func.attr not in names and id(node) not in deferred and id(node) not in queued:
             continue
         forwarded = node.func.attr not in _CURSOR
         if _AT_CALL and ruled_out(node):
@@ -4478,6 +4504,7 @@ def _executions_read(
                     holes=run.holes,
                     unread_columns=_column_stops(read_as, line, unresolved),
                     deferred=deferred.get(id(node), ""),
+                    queued=queued.get(id(node), ""),
                 )
             )
     # A stop is on the statement, so a table no column of which one build reads
@@ -4509,11 +4536,13 @@ def _executions_read(
     together: dict[tuple, dict[ast.Call, None]] = {}
     for execution in found:
         together.setdefault(
-            (execution.variable, execution.sql, execution.varmap, execution.window, execution.deferred), {}
+            (execution.variable, execution.sql, execution.varmap, execution.window, execution.deferred,
+             execution.queued), {}
         )[execution.call] = None
     return (
         [
-            run._replace(calls=tuple(together[(run.variable, run.sql, run.varmap, run.window, run.deferred)]))
+            run._replace(calls=tuple(together[(run.variable, run.sql, run.varmap, run.window, run.deferred,
+                                               run.queued)]))
             for run in found
         ],
         skips,

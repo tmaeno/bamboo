@@ -26,7 +26,9 @@ the value to the row.  A reader of rewrites reads each as a replacement, so the 
 ``extracted_sqls["job"] = {"sql": sql1 + comment, "vars": [...]}`` at 3202 -- is a save at the put
 (:attr:`RowSave.deferred`), and names the runner calls that run it (:attr:`RowSave.run_by`):
 ``bulk_insert_new_jobs``' ``executemany`` at 3732, read off the storing function's reach row
-(:attr:`~bamboo.codemap.core.models.ReachNode.stored_run_by`).
+(:attr:`~bamboo.codemap.core.models.ReachNode.stored_run_by`).  A statement handed to a queue writer is stored the same
+way (design_c2 d2): ``propagateResultToJEDI``'s UPDATEs queued under ``SQL_QUEUE_TOPIC_async_dataset_update`` save at
+the enqueue call as ``SQL_QUEUE[SQL_QUEUE_TOPIC_async_dataset_update]``, run by ``async_update_datasets``' execute.
 
 **Read, not stored.**  Both records are in the dump already; joining them at build time would store each hop's writes
 once per arm.  Which of several saves a run takes (``Setupper.update_jobs`` by the job's status) is not read: the
@@ -76,7 +78,8 @@ class RowSave:
     #: ``insertNewJob``'s write under ``if no_late_bulk_exec:`` on ``bulk_insert_new_jobs``' way.
     ruled_out: bool = False
     #: Where the write's function stores the statement to run later, the mapping and key as spelled
-    #: (:attr:`KeyFrom.deferred`): ``extracted_sqls['job']``; empty for a statement run at *statement*.
+    #: (:attr:`KeyFrom.deferred`): ``extracted_sqls['job']``, or a queue and its topic as written
+    #: (``SQL_QUEUE[SQL_QUEUE_TOPIC_async_dataset_update]``); empty for a statement run at *statement*.
     deferred: str = ""
     #: A stored statement's: the runner calls whose statement reaches *owner*'s put (:attr:`ReachNode.stored_run_by`
     #: of *owner*'s row) -- ``.../job_complex_module.py::JobComplexModule.bulk_insert_new_jobs:3732``.  Empty, the

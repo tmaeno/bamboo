@@ -455,6 +455,13 @@ def distinct_stops(stops: list[ReadingStop]) -> list[ReadingStop]:
     return list(merged.values())
 
 
+def _run_key(run: sql.Execution) -> tuple:
+    """A run as a function's readers count it once: two runs equal in this are one run read twice.  A stored and a
+    queued run stay apart from an equal run in place (design_c2 d2): ``propagateResultToJEDI`` hands the queue the
+    text and map its other branch runs at once."""
+    return (run.variable, run.sql, run.varmap, run.window, run.deferred, run.queued)
+
+
 def statement_stops(
     func: ast.FunctionDef | ast.AsyncFunctionDef, rel_path: str
 ) -> list[ReadingStop]:
@@ -469,10 +476,10 @@ def statement_stops(
     """
     owner = f"{rel_path}::{def_name(func)}"
     found: list[ReadingStop] = []
-    seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]], str]] = set()
+    seen: set[tuple] = set()
     skipped: list[sql.Skip] = []
     for run in sql.executions(func, skipped):
-        key = (run.variable, run.sql, run.varmap, run.window, run.deferred)
+        key = _run_key(run)
         if key in seen:
             continue
         seen.add(key)
@@ -538,7 +545,7 @@ def _key_froms(
                 keyed=mapping,
                 unread=KEY_NO_MAP,
                 each_element=bind.endswith(sqltext.IN_LIST_SUFFIX),
-                deferred=run.deferred,
+                deferred=run.stored_at,
             )
             record._binds = (func, rel_path, [])
             key_froms.append(record)
@@ -594,13 +601,18 @@ def _read_runs(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[sql.Executi
     Kept on *func* per reading context, as :func:`sql.executions` keeps its runs: the readers hold what they read by
     the run (:func:`_text_run`, ``bound_sites``), and a new run at every ask read it all again -- the read side took
     twice its time on pin m.
+
+    A statement stored to run later (:attr:`sql.Execution.later`) reads nothing where it is stored, so it is no read
+    site there, and its call bounds no read run's region (design_c2 d2): ``propagateResultToJEDI`` queues its lock,
+    a ``SELECT ... FOR UPDATE``, at 4254 (s) for ``async_update_datasets`` to run, and the ``SELECT`` at 4236 keeps
+    its region past it.
     """
     key = sql.reading_context()
     held = getattr(func, "_sqlwrite_read_runs", None)
     if held is None:
         held = func._sqlwrite_read_runs = {}  # type: ignore[union-attr]
     if key not in held:
-        held[key] = [run._replace(calls=(run.call,)) for run in sql.executions(func)]
+        held[key] = [run._replace(calls=(run.call,)) for run in sql.executions(func) if not run.later]
     return list(held[key])
 
 
@@ -912,7 +924,7 @@ def _insert_from(
             table=table,
             term=term,
             object=obj,
-            deferred=run.deferred,
+            deferred=run.stored_at,
         )
         record._binds = (func, rel_path, [])
         record._insert = insert
@@ -1521,12 +1533,12 @@ def extract(
             # A method that runs one statement from two places yields the same
             # run twice.  Counting both would inflate the coverage denominator
             # with duplicates and make the slice look worse than it reads.
-            seen: set[tuple[str, str, Optional[str], Optional[tuple[int, int]], str]] = set()
+            seen: set[tuple] = set()
             owner = f"{module.rel_path}::{def_name(func)}"
             skipped: list[sql.Skip] = []
             writing: Optional[_Writing] = None
             for run in sql.executions(func, skipped):
-                key = (run.variable, run.sql, run.varmap, run.window, run.deferred)
+                key = _run_key(run)
                 if key in seen:
                     continue
                 seen.add(key)

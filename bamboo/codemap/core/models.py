@@ -5507,7 +5507,13 @@ DUMP_FORMAT_PUTS = 2
 #: instance-stores-seen); a record whose walk binds a <self> attribute step to its stores names the premise (step
 #: 2), and a step the census stops names one of four reasons (loggers.UNREAD["wraps"], prints.HANDED_REASONS; step
 #: 4).  Readers: the querier's census and premise reads (DRIVER), StandIn by ARM_HOLDERS_KEYS.
-KEYS_SCHEMA = "0.45.21"
+#: 0.45.22: the SQL queue tie (M2b step 8, design_c2 d1, R1469 - R1474; panda.sqlqueue): a Statement handed to a
+#: queue writer carries ``queued`` (its topic, "?" where the census opens the call) and its SQL Writes sit at the
+#: enqueue call with ``runs_at`` the topic's runner's execute; that run names the topic (``runs_queued``).  Readers:
+#: writers_of, exitkeeps' arms (at runs_at), the querier's B.5 time rule keyed on runs_at (3.15.89).  design_c2 d2:
+#: KeyFrom.deferred widens to a queue's place (``SQL_QUEUE[<topic as written>]``) and the enqueuing function's
+#: ReachNode.stored_run_by names the runner's execute; transactions and objects take a queued run as stored.
+KEYS_SCHEMA = "0.45.22"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -5917,7 +5923,10 @@ class KeyFrom(BaseModel):
         description=(
             "Where the statement is stored with its binds to be run later, the mapping and key as spelled "
             "(``extracted_sqls['job']``; :attr:`bamboo.codemap.panda.sql.Execution.deferred`): it runs where the "
-            "caller handed the mapping runs what it holds, not at *statement*; empty for a statement run there."
+            "caller handed the mapping runs what it holds, not at *statement*; or, for a statement handed to a queue "
+            "writer, the queue and the topic as written (``SQL_QUEUE[<topic>]``; "
+            ":attr:`bamboo.codemap.panda.sql.Execution.stored_at`): it runs at the topic's runner (panda.sqlqueue); "
+            "empty for a statement run there."
         ),
     )
     table: str = Field(
@@ -12542,7 +12551,8 @@ class ReachNode(BaseNode):
         description=(
             "The runner calls that run what this function stores to run later, as ``<owner>:<line>`` of their rows' "
             "*runs_stored*: where the statement such a call runs reaches this function's put "
-            "(:data:`bamboo.codemap.panda.objects.RUNS_DEFERRED`).  ``insertNewJob``'s and "
+            "(:data:`bamboo.codemap.panda.objects.RUNS_DEFERRED`), or the queue runner's execute a call of this "
+            "function hands a statement to (panda.sqlqueue's tie).  ``insertNewJob``'s and "
             "``record_job_status_change``'s (handed ``extracted_sqls`` by ``insertNewJob``) name "
             "``.../job_complex_module.py::JobComplexModule.bulk_insert_new_jobs:3732``.  Empty elsewhere."
         ),

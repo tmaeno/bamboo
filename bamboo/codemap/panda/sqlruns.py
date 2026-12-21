@@ -66,6 +66,9 @@ class StatementRun:
         #: v0.45.11 (M2 step 5): the keys of the deferred puts this run runs, in its key list's order (panda.bulktie);
         #: empty for a run of its own text only.
         self.runs_deferred: tuple[str, ...] = ()
+        #: M2b step 8 (panda.sqlqueue): the topics of the queues this run runs, where it is a queue's runner;
+        #: empty otherwise.
+        self.runs_queued: tuple[str, ...] = ()
 
 
 def _arms(view: FlowView, via: Iterable[StmtKey]) -> list[ArmKey]:
@@ -741,7 +744,8 @@ def run_json(run: StatementRun, table: Optional[Any] = None) -> dict[str, Any]:
     they are every text the call runs (``source``: ``literal``; ``rendered``, every text; ``rendered covering``,
     the cover past set-bound; ``rendered incomplete``, any other answer short of every text, no cover -- before
     7.6b's switch (1) ``stand-in`` / ``stand-in covering``, the texts stand-in's); and, where the run runs deferred
-    puts, their keys (``runs_deferred``, v0.45.11, panda.bulktie), written only there."""
+    puts, their keys (``runs_deferred``, v0.45.11, panda.bulktie), written only there; where it is a queue's
+    runner, the topics it runs (``runs_queued``, M2b step 8, panda.sqlqueue), written only there."""
     from bamboo.codemap.core import keys as core_keys
 
     return {
@@ -753,6 +757,7 @@ def run_json(run: StatementRun, table: Optional[Any] = None) -> dict[str, Any]:
         "complete": run.complete,
         "source": run.source,
         **({"runs_deferred": list(run.runs_deferred)} if run.runs_deferred else {}),
+        **({"runs_queued": list(run.runs_queued)} if run.runs_queued else {}),
     }
 
 
@@ -770,4 +775,5 @@ def run_from_json(value: Any, table: Optional[Any] = None) -> StatementRun:
         via[key] = tuple(core_keys.from_json(step, "StmtKey", table) for step in one["via"])  # type: ignore[misc]
     run = StatementRun(site, keys, via, bool(value["complete"]), str(value["source"]))
     run.runs_deferred = tuple(str(one) for one in value.get("runs_deferred") or ())
+    run.runs_queued = tuple(str(one) for one in value.get("runs_queued") or ())
     return run

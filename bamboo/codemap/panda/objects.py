@@ -667,12 +667,12 @@ class _Reader:
         over one query's tasks and again in a loop over another's, and the
         write named both loops' tasks as the row of each.
 
-        A statement the function stores to run later (:attr:`sql.Execution.deferred`) is a run at the
-        put, or at each append, its writes read there with the maps it stores.  Equal writes are one, at both
-        lines, as one run's calls' are: insertNewJob's ``execute(sql1 + comment, varMap)`` at 3200 and its store
-        of the same text and map at 3202, on the two sides of ``if no_late_bulk_exec:``, make one write of the
-        job at [3200, 3202] -- a dedup of equal writes, not a pairing of the two; a stored write equal to none
-        is a write of its own.
+        A statement the function stores to run later (:attr:`sql.Execution.later`: a put, or a call of a queue
+        writer) is a run at the put, or at each append, or at the call, its writes read there with the maps it
+        stores.  Equal writes are one, at both lines, as one run's calls' are: insertNewJob's
+        ``execute(sql1 + comment, varMap)`` at 3200 and its store of the same text and map at 3202, on the two sides
+        of ``if no_late_bulk_exec:``, make one write of the job at [3200, 3202] -- a dedup of equal writes, not a
+        pairing of the two; a stored write equal to none is a write of its own.
         """
         names = _local_names(func)
         versions = _Versions(func, names)
@@ -693,7 +693,7 @@ class _Reader:
                         alike[same].lines = sorted({*alike[same].lines, *one.lines})
                     else:
                         alike[same] = one
-            (stored if run.deferred else found).extend(alike.values())
+            (stored if run.later else found).extend(alike.values())
         # One statement read in several variants of its text says the same write more than once.
         unique: dict[str, DbWrite] = {}
         for one in found:

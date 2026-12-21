@@ -215,6 +215,9 @@ class Statement:
     unresolved: tuple[str, ...]
     #: v0.45.11: where the statement is stored to run later (a deferred run's put); None for one run where it is.
     deferred: Optional[Deferred] = None
+    #: M2b step 8 (panda.sqlqueue): the topic of the queue the statement is handed to, to run later at the topic's
+    #: runner (``Write.runs_at``); "?" where the queue census opens the call; None for any other statement.
+    queued: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.op not in OPS:
@@ -521,8 +524,9 @@ def read_statement(
 
 _RECORDS = (TextSpan, Piece, UsedTable, Pair, Value, Rows, Cond, Limit, SetItem, Item, BindUse, Deferred, Statement)
 #: Fields added after a form was fixed: written only where they differ from their default, read as the default where
-#: absent, so no record without them moves (SetItem.may, spec v0.45.3; Statement.deferred, v0.45.11).
-_ADDITIVE = {(SetItem, "may"), (Statement, "deferred")}
+#: absent, so no record without them moves (SetItem.may, spec v0.45.3; Statement.deferred, v0.45.11;
+#: Statement.queued, M2b step 8).
+_ADDITIVE = {(SetItem, "may"), (Statement, "deferred"), (Statement, "queued")}
 _CORE_KEYS = {Span: "Span", AttributeKey: "AttributeKey"}
 _SQL_KEYS = {TableKey: "TableKey", ColumnKey: "ColumnKey", StatementKey: "StatementKey"}
 
