@@ -1,0 +1,376 @@
+"""The attribute stop (design x13_cx/p228/M2/step7/design_attrstop.d2.md, agreed R1375): the census of stores by a
+computed name (:mod:`bamboo.codemap.core.instancestores`) and the logger walk's attribute step stopping on it
+(panda.loggerbuild.WrapsWalk._attribute), on planted classes read by mypy."""
+
+from __future__ import annotations
+
+import ast
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import instancestores as I
+from bamboo.codemap.core import view
+from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.corpus import span_of
+from bamboo.codemap.core.declared import Declared
+from bamboo.codemap.core.keys import DefKey, Module, SiteKey
+from bamboo.codemap.panda import loggerbuild as LB
+from tests.codemap_roots import FIXTURE, fixture_roots
+
+PACKAGE = "pkg"
+M = Module(FIXTURE, f"{PACKAGE}/m.py")
+Planted = tuple[I.InstanceStores, view.FlowView, LB.WrapsWalk]
+
+_HEAD = """\
+from typing import Any
+
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_logger = PandaLogger().getLogger("Main")
+
+STATUS = {"SC_A": 1, "SC_B": 2}
+
+
+def install_sc(cls: Any) -> None:
+    for sc, val in STATUS.items():
+        setattr(cls, sc, val)
+
+
+class Code:
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+
+CODES = {"SC_C": Code(3), "SC_D": Code(4)}
+
+
+def install_codes(cls: type[Any]) -> None:  # installSC's form
+    for name, code in CODES.items():
+        setattr(cls, name, code)
+"""
+
+_CLASSES = """\
+
+
+class Control:
+    def __init__(self, logger):
+        self.logger = logger
+
+    def tagged(self):
+        return LogWrapper(self.logger, "control")
+
+
+class Looped:
+    def __init__(self, logger, **params):
+        self.logger = logger
+        for key, value in params.items():
+            setattr(self, key, value)
+
+    def tagged(self):
+        return LogWrapper(self.logger, "looped")
+
+
+class Nulled:
+    def __init__(self, logger, **params):
+        self.logger = None
+        for key, value in params.items():
+            setattr(self, key, value)
+
+    def tagged(self):
+        return LogWrapper(self.logger, "nulled")
+
+
+class Frozen:
+    def __init__(self, logger):
+        self.logger = logger
+
+    def __setattr__(self, name, value):
+        raise TypeError(name)
+
+    def tagged(self):
+        return LogWrapper(self.logger, "frozen")
+
+
+class Cached:
+    def __init__(self, logger, attrs):
+        self.logger = logger
+        for attr in attrs:
+            object.__setattr__(self, attr, None)
+
+    def tagged(self):
+        return LogWrapper(self.logger, "cached")
+
+
+class Aliased:
+    def __init__(self, logger, key, value):
+        self.logger = logger
+        obj = self
+        setattr(obj, key, value)
+
+    def tagged(self):
+        return LogWrapper(self.logger, "aliased")
+
+
+class Lazy:
+    def __init__(self, logger):
+        self.logger = logger
+
+    def __getattr__(self, name):
+        return None
+
+    def tagged(self):
+        return LogWrapper(self.logger, "lazy")
+
+
+class Mixin:
+    def fill(self, key, value):
+        setattr(self, key, value)
+
+
+class Base:
+    def __init__(self, logger):
+        self.logger = logger
+
+    def tagged(self):
+        return LogWrapper(self.logger, "base")
+
+
+class Sub(Base, Mixin):
+    pass
+
+
+class Item:
+    def __init__(self, logger):
+        self.logger = logger
+
+
+class SubItem(Item):
+    def tagged(self):
+        return LogWrapper(self.logger, "subitem")
+
+
+def fill_item(item: Item, key: str, value: Any) -> None:
+    setattr(item, key, value)
+
+
+class Root:
+    def __init__(self, logger):
+        self.logger = logger
+
+    def tagged(self):
+        return LogWrapper(self.logger, "root")
+
+
+class Leaf(Root):
+    pass
+
+
+def fill_leaf(leaf: Leaf, key: str, value: Any) -> None:
+    setattr(leaf, key, value)
+
+
+class Klass:
+    def __init__(self, logger):
+        self.logger = logger
+
+    def tagged(self):
+        return LogWrapper(self.logger, "klass")
+
+
+def install(cls: type[Klass], name: str, value: Any) -> None:
+    setattr(cls, name, value)
+
+
+class Coded:
+    def __init__(self):
+        self.SC_A = _logger
+
+    def tagged(self):
+        return LogWrapper(self.SC_A, "coded")
+
+
+def make():
+    Control(_logger)
+    Looped(_logger)
+    Nulled(_logger)
+    Frozen(_logger)
+    Cached(_logger, [])
+    Aliased(_logger, "k", 1)
+    Lazy(_logger)
+    Sub(_logger)
+    SubItem(_logger)
+    Root(_logger)
+    Leaf(_logger)
+    Klass(_logger)
+    Coded()
+"""
+
+
+def _calls(root: Path, source: str) -> calls_mod.Calls:
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(textwrap.dedent(source))
+    return calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+
+
+def _census(calls: calls_mod.Calls) -> I.InstanceStores:
+    index = calls.index
+    return I.census(
+        index.trees.items(),
+        lambda node: held.key if (held := index.record_of(node)) is not None else None,
+        [key for key, one in index.records.items() if one.kind == "class"],
+        calls.typed.mro,
+        I.receivers_of(calls.typed),
+        I.constant_of(Declared(calls)),
+    )
+
+
+def _walk(calls: calls_mod.Calls, instances: I.InstanceStores) -> tuple[view.FlowView, LB.WrapsWalk]:
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
+    flow = view.FlowView(calls.index)
+    related = LB.related_of(calls.typed, calls.index)
+    return flow, LB.WrapsWalk(flow, sites, related, instances=instances)
+
+
+def _reached(flow: view.FlowView, walk: LB.WrapsWalk, mark: str) -> LB.Reached:
+    for node in ast.walk(flow.index.trees[M]):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "LogWrapper" and len(node.args) == 2:
+            if isinstance(node.args[1], ast.Constant) and node.args[1].value == mark:
+                return walk.of(span_of(M, node.args[0]))
+    raise AssertionError(mark)
+
+
+def _maker(flow: view.FlowView) -> SiteKey:
+    for node in ast.walk(flow.index.trees[M]):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "getLogger":
+            return SiteKey(span_of(M, node), "call")
+    raise AssertionError("getLogger")
+
+
+def _class(name: str) -> DefKey:
+    return DefKey(M, name, 0)
+
+
+def _line(source: str, text: str) -> int:
+    """The line of *source* holding *text*, which it holds once."""
+    found = [number for number, line in enumerate(source.splitlines(), 1) if text in line]
+    assert len(found) == 1, text
+    return found[0]
+
+
+@pytest.fixture(scope="module")
+def planted(tmp_path_factory: pytest.TempPathFactory) -> Planted:
+    calls = _calls(tmp_path_factory.mktemp("stores") / PACKAGE, _HEAD + _CLASSES)
+    instances = _census(calls)
+    flow, walk = _walk(calls, instances)
+    return instances, flow, walk
+
+
+# --- the census ---
+
+
+def test_the_census_marks_each_form_s_class_and_a_constant_display_s_names(planted: Planted) -> None:
+    instances, _flow, _walk = planted
+    marked = {key.qualname for key in instances.classes}
+    # <self> (a setattr, object.__setattr__, an alias), a defined __setattr__, a mixin's own self, typed receivers
+    # (a base, a subclass, a class object): each its class; Control, Base, Root and Coded are no store's
+    assert marked == {"Looped", "Nulled", "Frozen", "Cached", "Aliased", "Lazy", "Mixin", "Item", "Leaf", "Klass"}
+    # the installers' receivers are Any: their names are the displays' keys -- a display of literals (Known), and
+    # one of objects, whose keys alone are read (installSC's form) -- and nothing marks every name
+    assert set(instances.names) == {"SC_A", "SC_B", "SC_C", "SC_D"} and not instances.every_name
+    assert instances.counts["receiver untyped"] == 2 and not instances.unordered
+    lazy = _line(_HEAD + _CLASSES, "def __getattr__")
+    assert instances.classes[_class("Lazy")] == [f"{M.path}:{lazy} defined __getattr__"]
+    frozen = _line(_HEAD + _CLASSES, "def __setattr__")
+    assert instances.classes[_class("Frozen")] == [f"{M.path}:{frozen} defined __setattr__"]
+
+
+# --- the walk ---
+
+
+def test_a_step_a_computed_name_store_may_reach_stops_and_the_control_keeps_its_tie(planted: Planted) -> None:
+    _instances, flow, walk = planted
+    control = _reached(flow, walk, "control")
+    assert control.makers == [_maker(flow)]
+    for mark in ("looped", "frozen", "cached", "aliased", "lazy", "base", "subitem", "root", "klass", "coded"):
+        found = _reached(flow, walk, mark)
+        assert (found.makers, found.handed, found.reasons) == ([], [], [LB.OUTSIDE]), mark
+    assert walk.instance_stops[(_class("Base"), "logger")] == 1  # a mixin of a class below Base
+    assert walk.instance_stops[(_class("Coded"), "SC_A")] == 1  # a marked name, in every family
+
+
+def test_a_none_store_with_a_computed_name_store_stops_too(planted: Planted) -> None:
+    """The rule stops whatever the store holds: ``self.logger = None`` gives the reason, not an empty reach."""
+    _instances, flow, walk = planted
+    found = _reached(flow, walk, "nulled")
+    assert (found.makers, found.reasons) == ([], [LB.OUTSIDE])
+
+
+def test_without_the_census_the_steps_are_read_as_before(tmp_path: Path) -> None:
+    """The planted control of the whole run: the same corpus, no census -- every step binds its store."""
+    calls = _calls(tmp_path / PACKAGE, _HEAD + _CLASSES)
+    flow, walk = _walk(calls, I.NONE)
+    for mark in ("looped", "cached", "aliased", "lazy", "base", "subitem", "root", "klass", "coded"):
+        assert _reached(flow, walk, mark).makers == [_maker(flow)], mark
+    assert not walk.instance_stops
+
+
+# --- the names rule ---
+
+
+@pytest.mark.parametrize(("changed", "loop"), [('STATUS["SC_E"] = 3', "setattr(cls, sc"),
+                                               ("CODES.update({})", "setattr(cls, name")])  # fmt: skip
+def test_a_display_changed_in_place_marks_every_name(tmp_path: Path, changed: str, loop: str) -> None:
+    calls = _calls(tmp_path / PACKAGE, _HEAD + f"\n\ndef grow() -> None:\n    {changed}\n" + _CLASSES)
+    instances = _census(calls)
+    assert instances.every_name == [f"{M.path}:{_line(_HEAD, loop)} builtin"]
+    assert len(instances.names) == 2  # the other display's keys
+    flow, walk = _walk(calls, instances)
+    found = _reached(flow, walk, "control")
+    assert (found.makers, found.reasons) == ([], [LB.OUTSIDE])
+
+
+@pytest.mark.parametrize("annotation", ["object", "Any", "type"])
+def test_a_receiver_typed_object_any_or_type_falls_under_the_names_rule(tmp_path: Path, annotation: str) -> None:
+    source = _HEAD + f"\n\ndef put(x: {annotation}, key: str, value: Any) -> None:\n    setattr(x, key, value)\n"
+    instances = _census(_calls(tmp_path / PACKAGE, source))
+    assert instances.every_name == [f"{M.path}:{_line(source, 'setattr(x')} builtin"] and not instances.classes
+
+
+def test_an_outside_receiver_with_no_corpus_class_below_it_marks_nothing(tmp_path: Path) -> None:
+    source = _HEAD + (
+        "\n\nimport argparse\n\n\ndef put(x: argparse.Namespace, key: str, value: Any) -> None:\n"
+        "    setattr(x, key, value)\n"
+    )
+    instances = _census(_calls(tmp_path / PACKAGE, source))
+    assert not instances.classes and not instances.every_name and instances.counts["receiver outside-typed"] == 1
+
+
+def test_an_outside_receiver_marks_every_corpus_class_below_it(tmp_path: Path) -> None:
+    """R1397 1: a receiver typed to an outside class may be any corpus class whose order holds it -- each is marked;
+    a corpus class not below it is not."""
+    source = _HEAD + (
+        "\n\nimport logging\n\n\nclass Handled(logging.Handler):\n    def emit(self, record: Any) -> None:\n"
+        "        pass\n\n\nclass Further(Handled):\n    pass\n\n\nclass Apart:\n    pass\n\n\n"
+        "def put(x: logging.Handler, key: str, value: Any) -> None:\n    setattr(x, key, value)\n"
+    )
+    instances = _census(_calls(tmp_path / PACKAGE, source))
+    marked = {key.qualname: sites for key, sites in instances.classes.items()}
+    assert set(marked) == {"Handled", "Further"} and not instances.every_name
+    assert all(site.endswith("below logging.Handler") for sites in marked.values() for site in sites)
+    assert instances.counts["receiver outside-typed"] == 1
+
+
+def test_a_class_whose_order_is_not_read_stops_its_steps() -> None:
+    one, other = _class("A"), _class("B")
+    tree = ast.parse("class A:\n    pass\n\n\nclass B:\n    pass\n")
+    keys = {node.name: _class(node.name) for node in tree.body if isinstance(node, ast.ClassDef)}
+    instances = I.census([(M, tree)], lambda node: keys[node.name], [one, other],
+                         lambda key: (key,) if key == other else object(), lambda module, node: None,
+                         lambda module, node: None)  # fmt: skip
+    assert instances.unordered == frozenset({one})
+    assert instances.stops((one,), "logger") and not instances.stops((other,), "logger")

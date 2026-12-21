@@ -9,6 +9,7 @@ import ast
 import json
 import textwrap
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -333,6 +334,48 @@ def test_nested_frames_of_equal_contents_each_close_their_own():
         stub.callers_of(_def("w"))
     assert (held, first, second, later) == ([0, 1, 2], [0], [1], [3]) and watch.attributed == {0, 1, 2, 3}
     watch.uninstall()
+
+
+def test_on_the_four_builds_every_frame_holds_the_reads_made_while_it_was_open(tmp_path, monkeypatch):
+    """The fixed close on the real shape (the auditor's R1387): over the four builds, every frame's held reads are
+    exactly the reads made while it was open, and no record() frame encloses more than one WrapsWalk.of -- the shape
+    on which 8cd4f1f7's close by contents removed the record's list, left the walk's equal one in its place and lost
+    no read.  A builder that puts a second walk in one record fails here, so the shape is read again rather than
+    assumed.  The control is the planted nested case above: a read after a walk's frame closed, which the old close
+    stopped on."""
+    frame, record, of = CallersWatch.frame, CallersWatch.record, LB.WrapsWalk.of
+    closes: list[tuple[list[int], list[int]]] = []
+    walks: list[int] = []
+    records_open: list[list[int]] = []
+
+    @contextmanager
+    def checked(self):  # type: ignore[no-untyped-def]
+        opened = len(self.reads)
+        with frame(self) as held:
+            yield held
+        closes.append((list(held), list(range(opened, len(self.reads)))))
+
+    @contextmanager
+    def counted(self):  # type: ignore[no-untyped-def]
+        records_open.append([0])
+        try:
+            with record(self) as held:
+                yield held
+        finally:
+            walks.append(records_open.pop()[0])
+
+    def walked(self, value, stop=None):  # type: ignore[no-untyped-def]
+        if records_open:
+            records_open[-1][0] += 1
+        return of(self, value, stop)
+
+    monkeypatch.setattr(CallersWatch, "frame", checked)
+    monkeypatch.setattr(CallersWatch, "record", counted)
+    monkeypatch.setattr(LB.WrapsWalk, "of", walked)
+    watch, _sites, _walk, _records = _builds(tmp_path / PACKAGE, _FILES, watched=True)
+    assert watch is not None and watch.reads and closes and walks
+    assert all(held == right for held, right in closes)
+    assert max(walks) == 1 and Counter(walks)[1] > 0
 
 
 # --- the boundary and the names published ---

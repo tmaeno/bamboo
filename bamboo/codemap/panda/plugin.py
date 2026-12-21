@@ -31,6 +31,7 @@ from bamboo.codemap.core import (
     callerswatch,
     callfacts,
     callsites,
+    instancestores,
     pathcond,
     reach,
     reading,
@@ -122,6 +123,7 @@ from bamboo.codemap.panda import (
     rowgates,
     runnable,
     runs,
+    settle,
     spreads,
     sql,
     sqlruns,
@@ -883,8 +885,23 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         [(m.path, line, form) for m, line, form in corpus_loads],
                         [(m.path, line, form) for m, line, form in past_loads], sorted(wsgi))  # fmt: skip
             related = loggerbuild.related_of(self._calls.typed, index)
+            # the stores by a computed name (core.instancestores; design_attrstop d2, R1374 / R1375): an attribute
+            # step whose object one may reach stops, in both walks below
+            instances = instancestores.census(
+                index.trees.items(), lambda node: (held.key if (held := index.record_of(node)) is not None else None),
+                [key for key, one in index.records.items() if one.kind == "class"], self._calls.typed.mro,
+                instancestores.receivers_of(self._calls.typed),
+                instancestores.constant_of(settle.declared_of(self._calls)),
+            )
+            logger.info("PandaCodeMapPlugin: stores by a computed name: %s; classes marked %s; names marked %s; "
+                        "classes whose order is not read %d", dict(sorted(instances.counts.items())),
+                        sorted(f"{key.module.path}:{key.qualname}" for key in instances.classes),
+                        sorted(instances.names), len(instances.unordered))  # fmt: skip
+            if instances.every_name:
+                logger.warning("PandaCodeMapPlugin: a store by a computed name on a receiver of no type read, its name "
+                               "not a constant display's: every attribute step stops: %s", instances.every_name)
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
-                                               unheld=unheld_forms)  # fmt: skip
+                                               unheld=unheld_forms, instances=instances)  # fmt: skip
             # Where each attribute store reaches its row (spec 11.1 Write.persisted_by / persisted_open, v0.45.12; the
             # wiring, R1066 / R1088 / R1089): panda.persisted over the build's views -- the flushes its object reaches
             # after it, followed into callees and callers; a store's own hooks, a construction's __init__, the bulk
@@ -895,7 +912,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # by mypy or by the logger census reaching only logging.getLogger (R1093 1)
             # (a walk of its own: a walk notes the callers it reads, which M1's census stamps, R580)
             consumer_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
-                                                  unheld=unheld_forms)  # fmt: skip
+                                                  unheld=unheld_forms, instances=instances)  # fmt: skip
             logger_consumers = loggerbuild.LoggerConsumers(consumer_walk, flow_view, typed.receiver_classes)
             measure = persisted.Persisted(
                 flow_view, view.of(fragment).sites.calls_from, sql_list,
@@ -962,6 +979,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.unread_writers.extend(core_prints.unread_writer_json(one) for one in made_unread)
             logger.info("PandaCodeMapPlugin: %d unread writer(s); %s; tie walks %s", len(made_unread),
                         unreadbuild.counts(made_unread), dict(sorted(ties.items())))  # fmt: skip
+            stopped = wraps_walk.instance_stops.items()
+            logger.info("PandaCodeMapPlugin: attribute steps stopped by a store by a computed name: %s",
+                        sorted((f"{cls.module.path}:{cls.qualname}.{attr}", count) for (cls, attr), count in stopped))
             walked = wraps_walk.read_callers
             callers_watch.check_attributed(range(len(callers_watch.reads)), "the tie / print / handed / unread builds")
             callers_watch.check_census(walked, "the tie / print / handed / unread builds")

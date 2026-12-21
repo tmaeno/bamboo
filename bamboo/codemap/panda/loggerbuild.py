@@ -30,6 +30,8 @@ from bamboo.codemap.core.callerswatch import watch_of
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, evaluate
 from bamboo.codemap.core.flowview import FlowView, ViewError, _own_nodes
+from bamboo.codemap.core.instancestores import NONE as NO_INSTANCE_STORES
+from bamboo.codemap.core.instancestores import InstanceStores
 from bamboo.codemap.core.keys import (
     Binding,
     ClassBody,
@@ -117,6 +119,7 @@ class WrapsWalk:
         walked_past: Callable[[Module], bool] = lambda module: False,
         stores: Sequence[ModuleStore] = (),
         unheld: Optional[Mapping[DefKey, Sequence[str]]] = None,
+        instances: InstanceStores = NO_INSTANCE_STORES,
     ) -> None:
         """*stores*: :func:`module_stores` over the corpus and the walked-past files -- a module global another
         module stores is read with each such store as one more binding (the auditor's R512 / R513 / R514): a store
@@ -124,8 +127,13 @@ class WrapsWalk:
         every global of that module a stand-in, ``rebound elsewhere``.  A function's ``global`` store is one of them
         (R522 / R524).  The walk reads a global by its bare name in its own module only: a from-import copy of another
         module's global, or a member chain (``M._logger``, ``pkg.M._logger``), is a stand-in (OUTSIDE), with or
-        without a store into it, so never a name set the store would widen (R525; planted)."""
+        without a store into it, so never a name set the store would widen (R525; planted).  *instances*: the census
+        of stores by a computed name (core.instancestores; design_attrstop d2, R1374 / R1375) -- an attribute step
+        whose object it may reach stops, OUTSIDE (set where the walk does not see it), and reads no store."""
         self.flow, self.sites, self.related, self.walked_past = flow, sites, related, walked_past
+        self.instances = instances
+        #: the attribute steps the census stopped, by (the method's class, the attribute) -- the build log's count
+        self.instance_stops: Counter = Counter()
         self._global_stores: dict[tuple[str, str], list[Span]] = {}
         self._rebound: set[str] = set()
         for one in stores:
@@ -379,9 +387,13 @@ class WrapsWalk:
         params = self.flow.params_of(method) if record is not None and record.cls is not None else []
         if record is None or record.cls is None or not params or params[0].name != x.value.id:
             return reached.stop(OUTSIDE)  # a module's or another object's attribute: not read here
+        family = self.related(record.cls)
+        if self.instances.stops(family, x.attr):
+            self.instance_stops[(record.cls, x.attr)] += 1
+            return reached.stop(OUTSIDE)  # a store by a computed name may set it (core.instancestores)
         if depth >= DEPTH:
             return reached.stop(DEPTH_REASON)
-        stores = [one for cls in self.related(record.cls) for one in self._stores(cls, x.attr)]
+        stores = [one for cls in family for one in self._stores(cls, x.attr)]
         if not stores:
             return reached.stop(OUTSIDE)  # set where the walk does not see it (setattr, a dict installed as fields)
         outer = self._receiver

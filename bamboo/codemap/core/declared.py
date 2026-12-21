@@ -193,6 +193,27 @@ class Declared:
             return NOT_KNOWN
         return Known(found, census.token("declared constant", mutable))
 
+    def keys_of(self, key: AttributeKey) -> Optional[tuple[str, ...]]:
+        """The keys of the dict display *key*'s declaration assigns once, where every key is a string literal and the
+        census finds the dict unchanged: no other store by name, and every load that may be this one read-only, the
+        values taken as settled -- a load handing a value on does not change the keys (the attribute stop's names
+        rule, core.instancestores; installSC's statusCodeMap, whose values are objects :meth:`value` does not read).
+        None otherwise."""
+        held = self._holders.get(key)
+        if held is None:
+            return None
+        holder, module = held
+        values = _assignments(holder.body, key.name, module)  # type: ignore[attr-defined]
+        if len(values) != 1 or not isinstance(values[0], ast.Dict) or len(bound_in(holder).get(key.name, ())) != 1:
+            return None
+        spelled = values[0].keys
+        if not all(isinstance(one, ast.Constant) and isinstance(one.value, str) for one in spelled):
+            return None
+        keys = tuple(dict.fromkeys(one.value for one in spelled))  # type: ignore[union-attr]
+        if not self.census().unchanged(key, module, D.Mapping(tuple((one, None) for one in keys))):
+            return None
+        return keys
+
     def census(self) -> _Census:
         if self._census is None:
             self._census = _Census(self)
