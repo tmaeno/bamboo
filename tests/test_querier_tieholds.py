@@ -14,6 +14,7 @@ from typing import Any
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core.view import (
+    CENSUS_ASSUMED,
     ClassAnswer,
     ClassIndex,
     FlowView,
@@ -32,7 +33,10 @@ SITE = K.SiteKey(SPAN, "call")
 TASK_CLASS = K.DefKey(K.Module(K.Corpus("panda", "panda-server"), "pandajedi/jedicore/JediTaskSpec.py"),
                       "JediTaskSpec")
 COLUMN = ColumnKey(TableKey("jedi_tasks"), "jeditaskid")
-HELD = ("annotation-holds", "subclasses-in-corpus")
+A = CENSUS_ASSUMED
+#: class_of's (key, "assumed") pairs (design 3.15.94) and the keys __call__ gives tie()
+HELD_PAIRS = (("annotation-holds", A), ("subclasses-in-corpus", A))
+HELD = tuple(key for key, _ in HELD_PAIRS)
 
 
 @dataclass(frozen=True)
@@ -43,7 +47,7 @@ class Table:
     identity_attrs: tuple[str, ...] = ("JediTaskSpec.jediTaskID",)
 
 
-def _answer(named: K.DefKey = TASK_CLASS, premises: tuple[str, ...] = HELD) -> ClassAnswer:
+def _answer(named: K.DefKey = TASK_CLASS, premises: tuple[tuple[str, str], ...] = HELD_PAIRS) -> ClassAnswer:
     return ClassAnswer(frozenset({named}), named, premises)
 
 
@@ -182,7 +186,7 @@ def _attr(base: str, attr: str = "jediTaskID") -> E.Attribute:
 def test_depth_0_holds_an_annotated_parameters_identity_attribute() -> None:
     placed, hole = _placed(_attr("task"))
     got = _holds(Classes({"task": _answer()})).explain(placed, hole, COLUMN)
-    assert got == T.Held(0, HELD)
+    assert got == T.Held(0, HELD_PAIRS)
     assert _holds(Classes({"task": _answer()}))(placed, hole, COLUMN) == HELD
 
 
@@ -207,9 +211,31 @@ def test_depth_1_holds_where_every_caller_hands_an_identity_attribute() -> None:
     one, two = K.Span(MODULE, 10, 0, 10, 5), K.Span(MODULE, 20, 0, 20, 5)
     view = View({"c1": (Arg(one), _attr("spec")), "c2": (Arg(two), _attr("task"))})
     callers = Callers((Caller(Site("c1")), Caller(Site("c2"))), premises=("mcp-dated",))
-    classes = Classes({"spec": _answer(premises=("self-is-its-class", "subclasses-in-corpus")), "task": _answer()})
-    got = _holds(classes, view, Origin(TO_PARAM), callers).explain(placed, hole, COLUMN)
-    assert got == T.Held(1, ("self-is-its-class", "subclasses-in-corpus", "annotation-holds", "mcp-dated"))
+    classes = Classes({"spec": _answer(premises=(("self-is-its-class", A), ("subclasses-in-corpus", A))),
+                       "task": _answer()})
+    holds = _holds(classes, view, Origin(TO_PARAM), callers)
+    got = holds.explain(placed, hole, COLUMN)
+    # class_of's pairs as given, then the callers' premise_facts key at None (R1536 1), each key once
+    assert got == T.Held(1, (("self-is-its-class", A), ("subclasses-in-corpus", A), ("annotation-holds", A),
+                             ("mcp-dated", None)))
+    # the HoldsFn tie() reads gives the keys only (3.15.94)
+    assert holds(placed, hole, COLUMN) == ("self-is-its-class", "subclasses-in-corpus", "annotation-holds", "mcp-dated")
+
+
+def test_one_key_with_two_verdicts_raises() -> None:
+    """R1536 2: an equal pair again is skipped; the same key with another verdict is never a silent first-wins."""
+    import pytest
+
+    assert T._union((("k", A),), (("k", A), ("j", None))) == (("k", A), ("j", None))
+    with pytest.raises(T.VerdictConflict):
+        T._union((("k", A),), (("k", None),))
+    # planted through the real path: a callers list naming a class_of key at None
+    placed, hole = _placed(E.Name("tid"))
+    span = K.Span(MODULE, 10, 0, 10, 5)
+    callers = Callers((Caller(Site("c1")),), premises=("annotation-holds",))
+    holds = _holds(Classes({"task": _answer()}), View({"c1": (Arg(span), _attr("task"))}), Origin(TO_PARAM), callers)
+    with pytest.raises(T.VerdictConflict):
+        holds.explain(placed, hole, COLUMN)
 
 
 def test_depth_1_says_why_not() -> None:
@@ -233,7 +259,7 @@ def test_depth_1_says_why_not() -> None:
     xa, xa_hole = _placed(_attr("tid"))
     classes = Classes({"tid": NotAClass("not-on-list"), "task": _answer()})
     assert _holds(classes, View({"c1": (Arg(span), E.Name("task"))}), Origin(TO_PARAM), one).explain(
-        xa, xa_hole, COLUMN) == T.Held(1, HELD)
+        xa, xa_hole, COLUMN) == T.Held(1, HELD_PAIRS)
 
 
 def test_depth_1_names_only_the_views_own_refusal_of_a_callers_arguments() -> None:
@@ -303,7 +329,7 @@ def test_depth_0_through_the_real_class_index_and_its_hook(tmp_path: Path) -> No
     placed, hole = _placed(value)
     got = T.TieHolds(classes, view, type("S", (), {})(), Origin(), [Table()], names).explain(placed, hole, COLUMN)
     # the annotation answers JediTaskSpec, and its __getattribute__ is the pinned none-as-NULL body: held at depth 0
-    assert isinstance(got, T.Held) and got.depth == 0 and "annotation-holds" in got.premises
+    assert isinstance(got, T.Held) and got.depth == 0 and ("annotation-holds", A) in got.premises
 
 
 def test_a_key_named_twice_by_one_holds_answer_is_kept_once() -> None:
@@ -380,6 +406,6 @@ def test_depth_1_through_the_real_origin_sites_arguments_and_class_index(tmp_pat
                         frozenset({hole})), hole
 
     one = holds.explain(*hole_at(6), COLUMN)
-    assert isinstance(one, T.Held) and one.depth == 1 and "annotation-holds" in one.premises, one
+    assert isinstance(one, T.Held) and one.depth == 1 and ("annotation-holds", A) in one.premises, one
     two = holds.explain(*hole_at(11), COLUMN)
     assert two == T.NotHeld(1, T.ARGUMENT, "Name"), two  # bad() hands a bare x
