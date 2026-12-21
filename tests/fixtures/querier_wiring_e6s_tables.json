@@ -1,0 +1,303 @@
+{
+ "about": [
+  "Records cut from the map's e6s dump (built from 0106d1dc+e6, keys_schema 0.45.23,",
+  "raw sha256 267246e922b91bed29496559f0ccb4e7d9cda247040377f546f6e69c0f9153da), as written:",
+  "tables jedi_tasks and the job family (jobsactive4, jobsarchived, jobsarchived4, jobsdefined4),",
+  "each column_values cut to [] (identity_unique_answer reads key, identity and family only).",
+  "For design 3.15.91's wiring test through the map's real identity_unique_answer."
+ ],
+ "tables": [
+  {
+   "name": "jedi_tasks",
+   "spellings": [
+    "JEDI_Tasks",
+    "jedi_tasks"
+   ],
+   "schema_names": [
+    "ATLAS_PANDA"
+   ],
+   "key": [
+    "jeditaskid"
+   ],
+   "identity": [
+    "jeditaskid"
+   ],
+   "identity_attrs": [
+    "JediTaskSpec.jediTaskID"
+   ],
+   "partition_kind": "range",
+   "partitioned_by": [
+    "jeditaskid"
+   ],
+   "partitioned_by_attrs": [
+    "JediTaskSpec.jediTaskID"
+   ],
+   "rows_of": "JediTaskSpec",
+   "spec_class": "JediTaskSpec",
+   "inserted": true,
+   "family": [],
+   "creation": [
+    "JediTaskSpec.creationDate"
+   ],
+   "history_of": "",
+   "references": [
+    {
+     "columns": [
+      "workqueue_id"
+     ],
+     "attrs": [
+      "JediTaskSpec.workQueue_ID"
+     ],
+     "table": "jedi_work_queue",
+     "table_columns": [
+      "queue_id"
+     ],
+     "table_attrs": [
+      "WorkQueue.queue_id"
+     ]
+    }
+   ],
+   "column_values": []
+  },
+  {
+   "name": "jobsactive4",
+   "spellings": [
+    "jobsActive4",
+    "jobsactive4"
+   ],
+   "schema_names": [
+    "ATLAS_PANDA"
+   ],
+   "key": [
+    "pandaid"
+   ],
+   "identity": [
+    "pandaid"
+   ],
+   "identity_attrs": [
+    "JobSpec.PandaID"
+   ],
+   "partition_kind": "",
+   "partitioned_by": [],
+   "partitioned_by_attrs": [],
+   "rows_of": "JobSpec",
+   "spec_class": "JobSpec",
+   "inserted": true,
+   "family": [
+    "jobsarchived",
+    "jobsarchived4",
+    "jobsdefined4"
+   ],
+   "creation": [
+    "JobSpec.creationTime"
+   ],
+   "history_of": "",
+   "references": [
+    {
+     "columns": [
+      "jeditaskid"
+     ],
+     "attrs": [
+      "JobSpec.jediTaskID"
+     ],
+     "table": "jedi_tasks",
+     "table_columns": [
+      "jeditaskid"
+     ],
+     "table_attrs": [
+      "JediTaskSpec.jediTaskID"
+     ]
+    },
+    {
+     "columns": [
+      "workqueue_id"
+     ],
+     "attrs": [
+      "JobSpec.workQueue_ID"
+     ],
+     "table": "jedi_work_queue",
+     "table_columns": [
+      "queue_id"
+     ],
+     "table_attrs": [
+      "WorkQueue.queue_id"
+     ]
+    }
+   ],
+   "column_values": []
+  },
+  {
+   "name": "jobsarchived",
+   "spellings": [
+    "jobsArchived",
+    "jobsarchived"
+   ],
+   "schema_names": [
+    "ATLAS_PANDAARCH"
+   ],
+   "key": [],
+   "identity": [],
+   "identity_attrs": [],
+   "partition_kind": "range",
+   "partitioned_by": [
+    "modificationtime"
+   ],
+   "partitioned_by_attrs": [
+    "JobSpec.modificationTime"
+   ],
+   "rows_of": "JobSpec",
+   "spec_class": "JobSpec",
+   "inserted": false,
+   "family": [
+    "jobsactive4",
+    "jobsarchived4",
+    "jobsdefined4"
+   ],
+   "creation": [
+    "JobSpec.creationTime"
+   ],
+   "history_of": "",
+   "references": [],
+   "column_values": []
+  },
+  {
+   "name": "jobsarchived4",
+   "spellings": [
+    "jobsArchived4",
+    "jobsarchived4"
+   ],
+   "schema_names": [
+    "ATLAS_PANDA"
+   ],
+   "key": [
+    "modificationtime",
+    "pandaid"
+   ],
+   "identity": [
+    "pandaid"
+   ],
+   "identity_attrs": [
+    "JobSpec.PandaID"
+   ],
+   "partition_kind": "range",
+   "partitioned_by": [
+    "modificationtime"
+   ],
+   "partitioned_by_attrs": [
+    "JobSpec.modificationTime"
+   ],
+   "rows_of": "JobSpec",
+   "spec_class": "JobSpec",
+   "inserted": true,
+   "family": [
+    "jobsactive4",
+    "jobsarchived",
+    "jobsdefined4"
+   ],
+   "creation": [
+    "JobSpec.creationTime"
+   ],
+   "history_of": "",
+   "references": [
+    {
+     "columns": [
+      "jeditaskid"
+     ],
+     "attrs": [
+      "JobSpec.jediTaskID"
+     ],
+     "table": "jedi_tasks",
+     "table_columns": [
+      "jeditaskid"
+     ],
+     "table_attrs": [
+      "JediTaskSpec.jediTaskID"
+     ]
+    },
+    {
+     "columns": [
+      "workqueue_id"
+     ],
+     "attrs": [
+      "JobSpec.workQueue_ID"
+     ],
+     "table": "jedi_work_queue",
+     "table_columns": [
+      "queue_id"
+     ],
+     "table_attrs": [
+      "WorkQueue.queue_id"
+     ]
+    }
+   ],
+   "column_values": []
+  },
+  {
+   "name": "jobsdefined4",
+   "spellings": [
+    "jobsDefined4",
+    "jobsdefined4"
+   ],
+   "schema_names": [
+    "ATLAS_PANDA"
+   ],
+   "key": [
+    "pandaid"
+   ],
+   "identity": [
+    "pandaid"
+   ],
+   "identity_attrs": [
+    "JobSpec.PandaID"
+   ],
+   "partition_kind": "",
+   "partitioned_by": [],
+   "partitioned_by_attrs": [],
+   "rows_of": "JobSpec",
+   "spec_class": "JobSpec",
+   "inserted": true,
+   "family": [
+    "jobsactive4",
+    "jobsarchived",
+    "jobsarchived4"
+   ],
+   "creation": [
+    "JobSpec.creationTime"
+   ],
+   "history_of": "",
+   "references": [
+    {
+     "columns": [
+      "jeditaskid"
+     ],
+     "attrs": [
+      "JobSpec.jediTaskID"
+     ],
+     "table": "jedi_tasks",
+     "table_columns": [
+      "jeditaskid"
+     ],
+     "table_attrs": [
+      "JediTaskSpec.jediTaskID"
+     ]
+    },
+    {
+     "columns": [
+      "workqueue_id"
+     ],
+     "attrs": [
+      "JobSpec.workQueue_ID"
+     ],
+     "table": "jedi_work_queue",
+     "table_columns": [
+      "queue_id"
+     ],
+     "table_attrs": [
+      "WorkQueue.queue_id"
+     ]
+    }
+   ],
+   "column_values": []
+  }
+ ]
+}

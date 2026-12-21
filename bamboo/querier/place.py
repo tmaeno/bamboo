@@ -28,7 +28,7 @@ tie), P-c (traceback frames) and P-e (the stops).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Protocol, Sequence
 
 from bamboo.codemap.core import expr as core_expr
 from bamboo.codemap.core.view import (
@@ -341,6 +341,36 @@ class HandedLoggersLike(Protocol):
     def premises(self) -> Sequence[str]: ...
 
 
+#: A premise key with the verdict its producer gave: None where the source named the key bare (design 3.15.97).
+PremisePair = tuple[str, Optional[str]]
+
+
+class VerdictConflict(ValueError):
+    """One non-census premise key given two different verdicts by the sources a claim rests on (R1536 2, 3.15.97):
+    never a silent pick, since an "assumed" winning over None would let a claim stand that withholds."""
+
+
+def union_verdicts(*groups: Iterable[PremisePair]) -> tuple[PremisePair, ...]:
+    """The non-census keys of *groups* with their verdicts, each key once in order of first appearance (within a group
+    too).  An equal pair again is skipped; another verdict for the same key raises :class:`VerdictConflict`, None
+    included: a key a source names bare counts as None, never as no opinion (R1543 2).  A census key (core.view's
+    CENSUS_PREMISE_KEYS, the imported set, never a literal list: R1523, R1544 1) is left out: DRIVER judges it by
+    census_premise_of and never reads a producer's verdict for it (3.15.92), so two sources' copies of it are no
+    conflict.  A premise_facts key stays under the rule: this cannot know the declared facts list, and a raise there
+    fails closed (R1544 2)."""
+    out: dict[str, Optional[str]] = {}
+    for group in groups:
+        for key, verdict in group:
+            key = str(key)
+            if key in CENSUS_PREMISE_KEYS:
+                continue
+            if key not in out:
+                out[key] = verdict
+            elif out[key] != verdict:
+                raise VerdictConflict(f"premise {key!r} given as {out[key]!r} and as {verdict!r}")
+    return tuple(out.items())
+
+
 @dataclass(frozen=True)
 class Placed:
     """A record placed at a print: the cut it matched (None: the record's head, no cut), the captures by HoleKey,
@@ -365,6 +395,10 @@ class Placed:
     #: names, theirs; each once, in that order.
     #: Their verdicts stay with the Candidate (and *removed*), for the step's evidence.
     premises: tuple[str, ...] = ()
+    #: the non-census keys of *premises* with the verdict their source gave (design 3.15.97): the candidate's pairs as
+    #: given, a P-b2 binding's and a names narrowing's keys bare, at None; each once, in *premises*' order
+    #: (union_verdicts).  A tie unions them into Tie.verdicts, so DRIVER reads a placement's "assumed" off the claim.
+    verdicts: tuple[PremisePair, ...] = ()
 
 
 def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: FillFn,
@@ -428,8 +462,10 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
                     signed = sole(template, text, c.print.key) if sole is not None else frozenset()
                     own = [k for k, _ in c.premises] + list(bound) + (list(names.premises) if names is not None
                                                                       else [])
+                    bare = [*bound, *(names.premises if names is not None else ())]
                     out.append(Placed(c.print, cut, captures, i, how, caller, handed, template, frozenset(signed),
-                                      tuple(dict.fromkeys(own))))
+                                      tuple(dict.fromkeys(own)),
+                                      union_verdicts(c.premises, ((str(k), None) for k in bare))))
     return tuple(out)
 
 
@@ -657,23 +693,28 @@ JOIN_SEVERAL = "tied, not joined: more than one all-tied run of its Logger on it
 
 class HoldsFn(Protocol):
     """Condition (1): where every way of *hole*'s value in *placed* ends at *column*, with no stop, the premises that
-    rests on (a tuple, possibly empty); None where it does not (R1233 1).  DRIVER builds it from ORIGIN and the map's
-    class answer (tieholds.TieHolds); positional only, so any function of three arguments serves."""
+    rests on as (key, verdict) pairs (a tuple, possibly empty; design 3.15.96); None where it does not (R1233 1).
+    DRIVER builds it from ORIGIN and the map's class answer (tieholds.TieHolds); positional only, so any function of
+    three arguments serves."""
 
-    def __call__(self, placed: Placed, hole: Any, column: Any, /) -> tuple[str, ...] | None: ...
+    def __call__(self, placed: Placed, hole: Any, column: Any, /) -> tuple[PremisePair, ...] | None: ...
 
 
 @dataclass(frozen=True)
 class Tie:
     """A placed record against the asked row: ``tied`` only where every placement holds every identity column;
     ``holes`` per placement the hole holding each column (empty where not tied); ``why`` where not tied;
-    ``premises`` the keys the holes' condition (1) rests on, each once in order (R1233 1)."""
+    ``premises`` the keys the answer rests on, each once in order (R1233 1, R1268 2); ``verdicts`` the producers'
+    verdicts for its non-census keys, the non-None ones in ``premises``' order (design 3.15.96 / 3.15.97).  DRIVER
+    judges a census key by census_premise_of and a premise_facts key by the facts, and any other key by
+    ``verdicts``, else None (3.15.92)."""
 
     record: Record
     tied: bool
     why: str | None
     holes: tuple[Mapping[Any, Any], ...]
     premises: tuple[str, ...] = ()
+    verdicts: tuple[tuple[str, str], ...] = ()
 
 
 def _printed(value: Any) -> str | None:
@@ -684,14 +725,23 @@ def _printed(value: Any) -> str | None:
 
 
 def tie(rec: Record, placements: Sequence[Placed], identity: Sequence[Any], laid: Any,
-        holds: HoldsFn | None, *, narrowed: Sequence[str] = ()) -> Tie:
+        holds: HoldsFn | None, *, narrowed: Sequence[PremisePair] = (),
+        key_premises: Sequence[PremisePair]) -> Tie:
     """Whether *rec* ties to the row whose identity columns are *identity* (ColumnKeys) with values in *laid* (R0's
-    KeyValues: ``value(column)`` a Laid or None).  *narrowed*: the keys of the narrowings that removed a placement of
-    *rec* (R1266 1).  The answer rests on every placement it reads and on every removal, so Tie.premises is the
-    holds' premises, then each placement's own (Placed.premises), then *narrowed*, each once (R1268 2)."""
+    KeyValues: ``value(column)`` a Laid or None).  *narrowed*: the (key, verdict) pairs of the narrowings that removed
+    a placement of *rec* (R1266 1; PrintIndex.removed as it is).  *key_premises*: the (key, verdict) pairs the tie on
+    the identity rests on, which DRIVER hands as the union of the map's identity_unique_answer over the row's family
+    tables (design 3.15.91, 3.15.96); keyword-only with no default, so a DRIVER that forgets it fails with a TypeError
+    instead of writing a tie without them.  The answer rests on every placement it reads and on every removal, so
+    Tie.premises is the holds' premises, then each placement's own (Placed.premises), then *narrowed*, then
+    *key_premises*, each once (R1268 2); a refused tie names the placements' and the narrowings' only, since no
+    refusal rests on the identity being unique.  Tie.verdicts unions the same sources' pairs (union_verdicts: census
+    keys out, a differing verdict raises) and keeps the non-None ones."""
     def no(why: str) -> Tie:
+        pairs = union_verdicts(*(pl.verdicts for pl in placements), narrowed)
         return Tie(rec, False, why, (),
-                   tuple(dict.fromkeys([*(k for pl in placements for k in pl.premises), *narrowed])))
+                   tuple(dict.fromkeys([*(k for pl in placements for k in pl.premises), *(k for k, _ in narrowed)])),
+                   tuple((k, v) for k, v in pairs if v is not None))
 
     if not placements:
         return no(NOT_PLACED)
@@ -710,6 +760,7 @@ def tie(rec: Record, placements: Sequence[Placed], identity: Sequence[Any], laid
         return no(NO_HOLDS)
     held_by: list[Mapping[Any, Any]] = []
     premises: list[str] = []
+    held_pairs: list[PremisePair] = []
     for pl in placements:
         covered: dict[Any, Any] = {}
         for column, text in texts.items():
@@ -719,14 +770,17 @@ def tie(rec: Record, placements: Sequence[Placed], identity: Sequence[Any], laid
                 held = holds(pl, hole, column)
                 if held is not None:
                     covered[column] = hole
-                    premises += [key for key in dict.fromkeys(held) if key not in premises]
+                    held_pairs += held
+                    premises += [key for key in dict.fromkeys(k for k, _ in held) if key not in premises]
                     break
         if len(covered) != len(texts):
             return no(NOT_COVERED)
         held_by.append(covered)
     own = [key for pl in placements for key in pl.premises]
-    premises += [key for key in dict.fromkeys([*own, *narrowed]) if key not in premises]
-    return Tie(rec, True, None, tuple(held_by), tuple(premises))
+    rest = [*own, *(k for k, _ in narrowed), *(k for k, _ in key_premises)]
+    premises += [key for key in dict.fromkeys(rest) if key not in premises]
+    pairs = union_verdicts(held_pairs, *(pl.verdicts for pl in placements), narrowed, key_premises)
+    return Tie(rec, True, None, tuple(held_by), tuple(premises), tuple((k, v) for k, v in pairs if v is not None))
 
 
 def _logger_of(pl: Placed) -> Any:

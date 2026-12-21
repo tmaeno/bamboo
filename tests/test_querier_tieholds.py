@@ -34,7 +34,7 @@ TASK_CLASS = K.DefKey(K.Module(K.Corpus("panda", "panda-server"), "pandajedi/jed
                       "JediTaskSpec")
 COLUMN = ColumnKey(TableKey("jedi_tasks"), "jeditaskid")
 A = CENSUS_ASSUMED
-#: class_of's (key, "assumed") pairs (design 3.15.94) and the keys __call__ gives tie()
+#: class_of's (key, "assumed") pairs (design 3.15.94), as __call__ gives them to tie() (3.15.96), and their keys
 HELD_PAIRS = (("annotation-holds", A), ("subclasses-in-corpus", A))
 HELD = tuple(key for key, _ in HELD_PAIRS)
 
@@ -187,7 +187,7 @@ def test_depth_0_holds_an_annotated_parameters_identity_attribute() -> None:
     placed, hole = _placed(_attr("task"))
     got = _holds(Classes({"task": _answer()})).explain(placed, hole, COLUMN)
     assert got == T.Held(0, HELD_PAIRS)
-    assert _holds(Classes({"task": _answer()}))(placed, hole, COLUMN) == HELD
+    assert _holds(Classes({"task": _answer()}))(placed, hole, COLUMN) == HELD_PAIRS
 
 
 def test_depth_0_says_why_not() -> None:
@@ -218,8 +218,8 @@ def test_depth_1_holds_where_every_caller_hands_an_identity_attribute() -> None:
     # class_of's pairs as given, then the callers' premise_facts key at None (R1536 1), each key once
     assert got == T.Held(1, (("self-is-its-class", A), ("subclasses-in-corpus", A), ("annotation-holds", A),
                              ("mcp-dated", None)))
-    # the HoldsFn tie() reads gives the keys only (3.15.94)
-    assert holds(placed, hole, COLUMN) == ("self-is-its-class", "subclasses-in-corpus", "annotation-holds", "mcp-dated")
+    # the HoldsFn tie() reads gives the same pairs (3.15.96)
+    assert holds(placed, hole, COLUMN) == got.premises
 
 
 def test_one_key_with_two_verdicts_raises() -> None:
@@ -291,8 +291,10 @@ def test_tie_reads_the_premises_holds_gives() -> None:
     from bamboo.querier import laidrows as R
 
     laid = R.KeyValues({COLUMN: R.Laid(7, R.RowsToken(1, "rows.json", "/x"))})
-    got = P.tie(rec, [placed], [COLUMN], laid, _holds(Classes({"task": _answer()})))
+    got = P.tie(rec, [placed], [COLUMN], laid, _holds(Classes({"task": _answer()})), key_premises=())
     assert got.tied and got.premises == HELD
+    # class_of's verdicts reach the tie (3.15.96): neither key is a census key, both stand as "assumed"
+    assert got.verdicts == HELD_PAIRS
 
 
 PIN = {
@@ -327,9 +329,31 @@ def test_depth_0_through_the_real_class_index_and_its_hook(tmp_path: Path) -> No
         if rec.kind == "class":
             names[rec.name] += 1
     placed, hole = _placed(value)
-    got = T.TieHolds(classes, view, type("S", (), {})(), Origin(), [Table()], names).explain(placed, hole, COLUMN)
+    holds = T.TieHolds(classes, view, type("S", (), {})(), Origin(), [Table()], names)
+    got = holds.explain(placed, hole, COLUMN)
     # the annotation answers JediTaskSpec, and its __getattribute__ is the pinned none-as-NULL body: held at depth 0
     assert isinstance(got, T.Held) and got.depth == 0 and ("annotation-holds", A) in got.premises
+    # 3.15.96: the tie through the real class_of and the map's real identity_unique_answer on the e6s jedi_tasks
+    # TableRecord carries every key's producer verdict, so DRIVER's pairs (3.15.92) stand under 0.10.8 on assumed keys
+    # alone; under 0.10.6 they withhold
+    import json
+
+    from bamboo.codemap.core.models import TableRecord
+    from bamboo.codemap.panda.view import identity_unique_answer
+    from bamboo.querier import laidrows as R
+    from bamboo.querier import positive as POS
+
+    fixture = json.loads((Path(__file__).parent / "fixtures" / "querier_wiring_e6s_tables.json").read_text())
+    (tasks,) = [TableRecord.model_validate(t) for t in fixture["tables"] if t["name"] == "jedi_tasks"]
+    line = L.Record(L.Token("q0", 1, "records-r1.jsonl", 1), "m1", "f", "f", 0, "h", (), False, "formed",
+                    datetime.datetime(2026, 12, 1), (), (), None)
+    laid = R.KeyValues({COLUMN: R.Laid(7, R.RowsToken(1, "rows.json", "/x"))})
+    tie = P.tie(line, [placed], [COLUMN], laid, holds, key_premises=identity_unique_answer(tasks)[1])
+    assert tie.tied and tie.premises[-1] == "schema-is-stamped-ddl"
+    assert tie.verdicts == tuple((key, A) for key in tie.premises)
+    pairs = tuple(tie.verdicts)
+    assert POS.stand(pairs, None, {}, "0.10.8") == POS.Standing(True, tie.premises, (), ())
+    assert not POS.stand(pairs, None, {}, "0.10.6").stands
 
 
 def test_a_key_named_twice_by_one_holds_answer_is_kept_once() -> None:
@@ -339,8 +363,9 @@ def test_a_key_named_twice_by_one_holds_answer_is_kept_once() -> None:
     from bamboo.querier import laidrows as R
 
     laid = R.KeyValues({COLUMN: R.Laid(7, R.RowsToken(1, "rows.json", "/x"))})
-    got = P.tie(rec, [placed], [COLUMN], laid, lambda pl, h, column: ("a", "b", "a"))
-    assert got.premises == ("a", "b")
+    got = P.tie(rec, [placed], [COLUMN], laid, lambda pl, h, column: (("a", None), ("b", A), ("a", None)),
+                key_premises=())
+    assert got.premises == ("a", "b") and got.verdicts == (("b", A),)
 
 
 DEPTH1 = '''\

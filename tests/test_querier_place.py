@@ -370,7 +370,8 @@ def test_a_fill_the_names_emptied_puts_their_premise_on_the_tie_and_the_run():
     assert [(pl.handed, pl.premises) for pl in placed] == [("w2", ("callers-seen",))]
     keys = tuple(dict.fromkeys(k for k, _ in removed))
     assert keys == ("callers-seen", "pandalogger-logger-names")
-    held = P.tie(rec, placed, [TASK], _laid(jeditaskid=7), lambda pl, hole, column: ("held-b",), narrowed=keys)
+    held = P.tie(rec, placed, [TASK], _laid(jeditaskid=7), lambda pl, hole, column: (("held-b", None),),
+                 narrowed=tuple(dict.fromkeys(removed)), key_premises=())
     assert held.tied and held.premises == ("held-b", "callers-seen", "pandalogger-logger-names")
     (run,) = P.runs([(rec, placed)], narrowed={rec: keys})
     assert run.premises == keys
@@ -380,7 +381,8 @@ def test_a_fill_the_names_emptied_puts_their_premise_on_the_tie_and_the_run():
     P.placings(rec, [_cut("panda.log.X", "<jediTaskID=7> done")], _match, _fill_prefix, None,
                handed_of=lambda p, i: TWO, logger_of=MADE.get, names_of_logger=NAMES.get, removed=kept)
     assert kept == [("callers-seen", None)]
-    assert P.tie(rec, placed, [TASK], _laid(jeditaskid=7), lambda pl, hole, column: ("held-b",)).premises == (
+    assert P.tie(rec, placed, [TASK], _laid(jeditaskid=7), lambda pl, hole, column: (("held-b", None),),
+                 key_premises=()).premises == (
         "held-b", "callers-seen")
     assert P.runs([(rec, placed)])[0].premises == ("callers-seen",)
 
@@ -397,9 +399,11 @@ def test_a_candidate_dropped_by_names_or_by_files_puts_their_premises_in_removed
                        removed=removed)
     assert [c.print.key.site for c in got] == ["s1"]
     assert removed == [("pandalogger-logger-names", None), ("stream-process", "assumed")]
-    keys = tuple(dict.fromkeys(k for k, _ in removed))
-    tied = P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place, narrowed=keys)
+    tied = P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place,
+                 narrowed=tuple(dict.fromkeys(removed)), key_premises=())
     assert tied.premises == ("held-0", "held-1", "pandalogger-logger-names", "stream-process")
+    # 3.15.97: the narrowing's "assumed" reaches Tie.verdicts; the census key and the bare holds keys do not
+    assert tied.verdicts == (("stream-process", "assumed"),)
     none: list[tuple[str, Optional[str]]] = []
     P.candidates(_record(), [_p("s1")], m.files_of, m.line_names_of, removed=none)
     assert none == []
@@ -411,8 +415,112 @@ def test_a_tie_names_the_premises_its_one_placement_rests_on():
     cand = P.Candidate(base.print, base.cuts, (), (("module-stores-seen", None),))
     (pl,) = P.placings(_record(), [cand], _match, _fill, None, sole=_sole_all)
     assert pl.premises == ("module-stores-seen",)
-    got = P.tie(_record(), [pl], [TASK], _laid(jeditaskid=7), lambda pl, hole, column: ("held",))
+    got = P.tie(_record(), [pl], [TASK], _laid(jeditaskid=7), lambda pl, hole, column: (("held", None),),
+                key_premises=())
     assert got.tied and got.premises == ("held", "module-stores-seen")
+
+
+# Designs 3.15.91, 3.15.96 and 3.15.97: key_premises, Tie.verdicts and the conflict rule.
+
+from bamboo.codemap.core import view as CV  # noqa: E402
+from bamboo.querier import positive as POS  # noqa: E402
+
+AS = CV.CENSUS_ASSUMED
+IDENTITY_PAIRS = (("schema-is-stamped-ddl", AS), ("identity-names-one-object", AS))
+
+
+def _driver_pairs(tie: P.Tie) -> tuple[tuple[str, Optional[str]], ...]:
+    """positive.stand's pairs as DRIVER builds them (3.15.92), for a tie resting on no census and no premise_facts
+    key (DRIVER is not built): each key's verdict from Tie.verdicts, else None."""
+    assert not set(tie.premises) & set(CV.CENSUS_PREMISE_KEYS)
+    verdicts = dict(tie.verdicts)
+    return tuple((key, verdicts.get(key)) for key in tie.premises)
+
+
+def _marked(*premises: tuple[str, Optional[str]], files: Optional[LogFiles] = None) -> P.Placed:
+    """The one placement of a <jediTaskID=7> line, its candidate resting on *premises* and, with *files*, on that
+    files answer as candidates() reads it."""
+    cuts = (("panda.log.X", "INFO", "<jediTaskID=7> done"),)
+    rec, base = _record(cuts), _cand(cuts=cuts)
+    if files is not None:
+        m = Map({"s1": files})
+        (base,) = P.candidates(rec, [base.print], m.files_of, m.line_names_of)
+    cand = P.Candidate(base.print, base.cuts, base.widenings, (*base.premises, *premises))
+    (pl,) = P.placings(rec, [cand], _match, _fill, None, sole=_sole_all)
+    return pl
+
+
+def test_a_tie_carries_key_premises_after_the_others_each_once_and_a_refused_tie_none():
+    """3.15.91 / 3.15.96: key_premises' keys come after the holds', the placement's and the narrowings', each once;
+    every producer verdict reaches Tie.verdicts in Tie.premises' order; a refused tie names neither key_premises'
+    keys nor their verdicts."""
+    pl = _marked(("module-stores-seen", None))
+
+    def holds(pl: Any, hole: Any, column: Any) -> tuple[tuple[str, Optional[str]], ...]:
+        return (("annotation-holds", AS),)
+
+    got = P.tie(_record(), [pl], [TASK], _laid(jeditaskid=7), holds, narrowed=(("stream-process", AS),),
+                key_premises=(*IDENTITY_PAIRS, ("annotation-holds", AS)))
+    assert got.tied and got.premises == ("annotation-holds", "module-stores-seen", "stream-process",
+                                         "schema-is-stamped-ddl", "identity-names-one-object")
+    assert got.verdicts == (("annotation-holds", AS), ("stream-process", AS), *IDENTITY_PAIRS)
+    refused = P.tie(_record(), [pl], [TASK], _laid(jeditaskid=8), holds, narrowed=(("stream-process", AS),),
+                    key_premises=IDENTITY_PAIRS)
+    assert (refused.tied, refused.why) == (False, P.NOT_COVERED)
+    assert refused.premises == ("module-stores-seen", "stream-process")
+    assert refused.verdicts == (("stream-process", AS),)
+
+
+def test_a_tie_on_a_followed_files_placement_carries_its_verdict_and_stands_under_0_10_8():
+    """3.15.97 1: the followed-files answer's handlers-read "assumed" rides the placement (Placed.verdicts) into
+    Tie.verdicts, so DRIVER's pairs (3.15.92) stand under 0.10.8 as closed-by-assumption; under 0.10.6 the identity
+    keys are not listed and withhold."""
+    pl = _marked(files=FOLLOWED)
+    assert pl.premises == ("handlers-read",) and pl.verdicts == (("handlers-read", AS),)
+    got = P.tie(_record(), [pl], [TASK], _laid(jeditaskid=7), lambda pl, hole, column: (("annotation-holds", AS),),
+                key_premises=IDENTITY_PAIRS[:1])
+    assert got.verdicts == (("annotation-holds", AS), ("handlers-read", AS), ("schema-is-stamped-ddl", AS))
+    pairs = _driver_pairs(got)
+    assert POS.stand(pairs, None, {}, "0.10.8") == POS.Standing(
+        True, ("annotation-holds", "handlers-read", "schema-is-stamped-ddl"), (), ())
+    assert POS.stand(pairs, None, {}, "0.10.6").withheld == (
+        ("annotation-holds", POS.UNLISTED_ASSUMED), ("schema-is-stamped-ddl", POS.UNLISTED_ASSUMED))
+
+
+def test_a_non_census_key_bare_in_one_source_and_assumed_in_another_raises():
+    """3.15.97 2: a key a source names bare counts as None, never as no opinion; premise_facts keys (mcp-dated) stay
+    under the rule -- only census keys are exempt (R1544 2)."""
+    import pytest
+
+    pl = _marked(("annotation-holds", None))
+    with pytest.raises(P.VerdictConflict):
+        P.tie(_record(), [pl], [TASK], _laid(jeditaskid=7), lambda pl, hole, column: (("annotation-holds", AS),),
+              key_premises=())
+    with pytest.raises(P.VerdictConflict):
+        P.tie(_record(), [_marked(("mcp-dated", None))], [TASK], _laid(jeditaskid=7), _no_premises,
+              narrowed=(("mcp-dated", AS),), key_premises=())
+    with pytest.raises(P.VerdictConflict):  # a refused tie unions its sources by the same rule
+        P.tie(_record(), [pl], [TASK], _laid(jeditaskid=8), _no_premises, narrowed=(("annotation-holds", AS),),
+              key_premises=())
+    assert P.union_verdicts((("k", AS),), (("k", AS), ("j", None))) == (("k", AS), ("j", None))
+
+
+def _no_premises(pl: Any, hole: Any, column: Any) -> tuple[tuple[str, Optional[str]], ...]:
+    return ()
+
+
+def test_no_census_key_conflicts_or_reaches_the_verdicts():
+    """3.15.97 2 (R1544 1): a census key's producer verdict is never read (DRIVER takes census_premise_of), so every
+    key of the imported CENSUS_PREMISE_KEYS -- "holds" in one source, bare in another -- neither raises nor reaches
+    Tie.verdicts, and stays in Tie.premises."""
+    assert len(CV.CENSUS_PREMISE_KEYS) >= 14
+    for key in sorted(CV.CENSUS_PREMISE_KEYS):
+        assert P.union_verdicts(((key, CV.CENSUS_HOLDS),), ((key, None),), ((key, CV.CENSUS_BROKEN),)) == ()
+        pl = _marked((key, CV.CENSUS_HOLDS))
+        assert pl.premises == (key,) and pl.verdicts == ()
+        got = P.tie(_record(), [pl], [TASK], _laid(jeditaskid=7), lambda pl, hole, column, key=key: ((key, None),),
+                    narrowed=((key, AS),), key_premises=())
+        assert got.tied and got.premises == (key,) and got.verdicts == ()
 
 
 # P-d1: runs.  Placed records are made directly; a template's prefix holds core.expr's real Literal / Hole (runs
@@ -539,44 +647,47 @@ def _two(tid: str = "7", did: str = "3", sole: bool = True) -> P.Placed:
                     frozenset(holes) if sole else frozenset())
 
 
-def _holds_by_place(pl: Any, hole: Any, column: Any) -> tuple[str, ...] | None:
-    # held: the premises it rests on (here one per column); not held: None (R1233 1)
-    return (f"held-{hole.index}",) if (hole.index, column) in {(0, TASK), (1, DATASET)} else None
+def _holds_by_place(pl: Any, hole: Any, column: Any) -> tuple[tuple[str, Optional[str]], ...] | None:
+    # held: the (key, verdict) pairs it rests on (here one per column, bare); not held: None (R1233 1, 3.15.96)
+    return ((f"held-{hole.index}", None),) if (hole.index, column) in {(0, TASK), (1, DATASET)} else None
 
 
 def test_a_line_ties_only_where_every_identity_column_is_held_by_a_sole_hole_meeting_both_conditions():
-    both = P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place)
+    both = P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place, key_premises=())
     assert both.tied and both.why is None and [sorted(h, key=str) for h in both.holes] == [[DATASET, TASK]]
     assert both.premises == ("held-0", "held-1")  # each column's condition (1) premises, once, in order
     # a hole holding the task id only: part of the identity ties no row (R1193 3)
-    part = P.tie(_at(1), [_placed(tid="7")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place)
+    part = P.tie(_at(1), [_placed(tid="7")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place,
+                 key_premises=())
     assert (part.tied, part.why) == (False, P.NOT_COVERED)
-    assert P.tie(_at(1), [_two(did="4")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place).why \
-        == P.NOT_COVERED
+    assert P.tie(_at(1), [_two(did="4")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3), _holds_by_place,
+                 key_premises=()).why == P.NOT_COVERED
     assert P.tie(_at(1), [_two(sole=False)], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3),
-                 _holds_by_place).why == P.NOT_COVERED
+                 _holds_by_place, key_premises=()).why == P.NOT_COVERED
     # condition (1) says no: the equal capture ties nothing
     assert P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7, datasetid=3),
-                 lambda pl, hole, column: None).why == P.NOT_COVERED
+                 lambda pl, hole, column: None, key_premises=()).why == P.NOT_COVERED
 
 
 def test_every_placement_must_tie_and_each_missing_input_says_why():
     laid = _laid(jeditaskid=7, datasetid=3)
-    assert P.tie(_at(1), [_two(), _two(did="9")], [TASK, DATASET], laid, _holds_by_place).why == P.NOT_COVERED
-    assert P.tie(_at(1), [_two()], [TASK, DATASET], laid, None).why == P.NO_HOLDS
-    assert P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7), _holds_by_place).why == P.NOT_LAID
-    assert P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7.0, datasetid=3), _holds_by_place).why \
-        == P.UNPRINTABLE
-    assert P.tie(_at(1), [_two()], [], laid, _holds_by_place).why == P.NO_IDENTITY
-    assert P.tie(_at(1), [], [TASK, DATASET], laid, _holds_by_place).why == P.NOT_PLACED
+    assert P.tie(_at(1), [_two(), _two(did="9")], [TASK, DATASET], laid, _holds_by_place,
+                 key_premises=()).why == P.NOT_COVERED
+    assert P.tie(_at(1), [_two()], [TASK, DATASET], laid, None, key_premises=()).why == P.NO_HOLDS
+    assert P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7), _holds_by_place,
+                 key_premises=()).why == P.NOT_LAID
+    assert P.tie(_at(1), [_two()], [TASK, DATASET], _laid(jeditaskid=7.0, datasetid=3), _holds_by_place,
+                 key_premises=()).why == P.UNPRINTABLE
+    assert P.tie(_at(1), [_two()], [], laid, _holds_by_place, key_premises=()).why == P.NO_IDENTITY
+    assert P.tie(_at(1), [], [TASK, DATASET], laid, _holds_by_place, key_premises=()).why == P.NOT_PLACED
     # a print shows an int's text: "07" is not 7
-    assert P.tie(_at(1), [_two(tid="07")], [TASK, DATASET], laid, _holds_by_place).why == P.NOT_COVERED
+    assert P.tie(_at(1), [_two(tid="07")], [TASK, DATASET], laid, _holds_by_place, key_premises=()).why == P.NOT_COVERED
 
 
 ONE = ColumnKey(TableKey("jedi_tasks"), "jeditaskid")
 
 
-def _all(pl: Any, hole: Any, column: Any) -> tuple[str, ...] | None:
+def _all(pl: Any, hole: Any, column: Any) -> tuple[tuple[str, Optional[str]], ...] | None:
     return ()
 
 
@@ -590,7 +701,7 @@ def _unsigned(logger: Union[str, None], capture: str, site: str = "s2") -> P.Pla
 
 def _tie_all(placed: Any) -> dict[Any, P.Tie]:
     laid = R.KeyValues({ONE: R.Laid(7, R.RowsToken(1, "rows.json", "/x"))})
-    return {rec: P.tie(rec, pls, [ONE], laid, _all) for rec, pls in placed}
+    return {rec: P.tie(rec, pls, [ONE], laid, _all, key_premises=()) for rec, pls in placed}
 
 
 def test_a_tied_line_with_no_mark_joins_the_one_tied_run_of_its_own_logger_on_its_machine_and_file():
@@ -647,7 +758,7 @@ def test_a_tied_line_with_two_homes_of_its_logger_stays_alone():
 
 
 def test_one_hole_never_holds_two_identity_columns_of_a_placement():
-    got = P.tie(_at(1), [_placed(tid="7")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=7), _all)
+    got = P.tie(_at(1), [_placed(tid="7")], [TASK, DATASET], _laid(jeditaskid=7, datasetid=7), _all, key_premises=())
     assert (got.tied, got.why) == (False, P.NOT_COVERED)
 
 

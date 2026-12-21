@@ -111,11 +111,12 @@ def test_a_step_id_moves_with_its_about_and_not_with_other_fields():
 
 
 def test_another_revision_is_refused():
-    """v0.10.6 (R1412): this module writes and reads "0.10.6"; a "0.9" result (the form of v0.9 .. v0.10.5) is read
-    by that form's reader, so it is refused here."""
-    assert C.CONTRACT == "0.10.6"
-    C.check_contract({"version": 5, "contract": "0.10.6"})
-    for bad in ({"version": 4, "contract": "0.10.6"}, {"version": 5, "contract": "0.9"},
+    """v0.10.8 (R1541; v0.10.6 R1412): this module writes and reads "0.10.8"; a "0.10.6" result lists other keys
+    (3.15.91) and a "0.9" one (the form of v0.9 .. v0.10.5) is read by that form's reader, so both are refused."""
+    assert C.CONTRACT == "0.10.8"
+    C.check_contract({"version": 5, "contract": "0.10.8"})
+    for bad in ({"version": 4, "contract": "0.10.8"}, {"version": 5, "contract": "0.10.6"},
+                {"version": 5, "contract": "0.9"},
                 {"version": 5, "contract": "0.8"}, {"version": 5}):
         with pytest.raises(C.ContractMismatch):
             C.check_contract(bad)
