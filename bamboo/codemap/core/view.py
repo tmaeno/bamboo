@@ -112,7 +112,8 @@ FRAME_UNREAD_IN_PACKAGE = _frames.UNREAD_IN_PACKAGE
 CENSUS_HOLDS, CENSUS_BROKEN, CENSUS_ASSUMED, CENSUS_VERDICTS = (_census.HOLDS, _census.BROKEN, _census.ASSUMED,
                                                                _census.VERDICTS)  # fmt: skip
 #: The premise a walk that read a definition's callers names, its census's boundary keys and their texts (design d5;
-#: the querier's P-e callers-boundary and DRIVER): census_boundary_of is None where the stamp lacks the census.
+#: the querier's P-e census-boundary, contract v0.10.5, and DRIVER): census_boundary_of is None where the stamp
+#: lacks the census.
 CENSUS_CALLERS_SEEN, CENSUS_BOUNDARY_TEXTS = _census.CALLERS_SEEN, _census.BOUNDARY_TEXTS
 census_boundary_of = _census.boundary_of
 #: class_of's read-change kinds and forms and its NotAClass reasons (the querier's TieHolds, R1235 2), prefixed alike.

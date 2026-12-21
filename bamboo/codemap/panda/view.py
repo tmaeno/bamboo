@@ -15,7 +15,8 @@ v0.45.13 / M2 step 6: a log file's line form (:func:`line_form_of`; core.view pu
 the parts B.5 calls (:func:`values_of`, :func:`chain_truth`, :func:`columns_of`), published here for readers; and
 PLACE's views (R1162): log_files_of, unread_writers_of, logger_names, Logger, PrintSite, filled, match, may_overlap,
 may_fit (the pre-test, 3.15.79), CENSUS_CALLERS_SEEN / census_boundary_of / CENSUS_BOUNDARY_TEXTS (design d5),
-and the classes whose methods it calls (DefIndex.stmt_at / def_at, FlowView.returns_of).
+logger_premises (v0.45.20, the querier's 3.15.87), and the classes whose methods it calls (DefIndex.stmt_at / def_at,
+FlowView.returns_of).
 """
 
 from bamboo.codemap.core import calls as _calls
@@ -97,6 +98,7 @@ from bamboo.codemap.panda.loggers import line_names as line_names  # v0.45.15
 from bamboo.codemap.panda.loggers import line_names_of_logger as line_names_of_logger
 from bamboo.codemap.panda.loggers import logger_from_json as logger_from_json
 from bamboo.codemap.panda.loggers import logger_names as logger_names
+from bamboo.codemap.panda.loggers import logger_premises as logger_premises  # v0.45.20
 from bamboo.codemap.panda.movers import Condition as Condition
 from bamboo.codemap.panda.movers import Mover as Mover
 from bamboo.codemap.panda.movers import Movers as Movers

@@ -25,6 +25,7 @@ calling function's name) + (" <token>" or " :")``; create_tagged_logger a LogWra
 from __future__ import annotations
 
 import re
+from collections import deque
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, NamedTuple, Optional, Union
 
@@ -394,6 +395,38 @@ def line_names(print_key: core_prints.PrintKey, loggers: Mapping[SiteKey, Logger
     sits at a LogWrapper.sendMsg call today (its PrintSite is a later item, R1179)."""
     logger = print_key.logger
     return line_names_of_logger(logger, loggers, depth) if isinstance(logger, SiteKey) else None
+
+
+def logger_premises(key: SiteKey, loggers: Mapping[SiteKey, Logger],
+                    depth: int = NAMES_DEPTH) -> Optional[tuple[str, ...]]:  # fmt: skip
+    """The record premises (core.census keys) of every Logger record the chain from *key* reads, from the dump's
+    records alone (spec 11.3 v0.45.20; the querier's 3.15.87, the auditor's R1377 / R1379) -- what a print's binding
+    rests on beside its PrintSite's own, a parameter print's per caller: the record at *key*; where its lines carry
+    the names of what it wraps (``unread["name"]`` "through wraps") and its ``wraps`` is complete (no reason for it),
+    each Logger it wraps, through wrappers of wrappers, each record once, to *depth* wrappers -- the chain
+    logfiles' log_files_of reads, and :func:`logger_names` where its names are complete (it also stops at a wrapper
+    whose maker may fall back to a default logger, R1394).  Breadth first, so a record two paths reach is read by the
+    shorter, with the most depth left.  A stand-in ``wraps``, a record naming its logger itself or null for another
+    reason, a key with no record past the first, a record read already (a cycle) or the depth ends its branch with
+    what was read.  None where *key* has no record; else each key once: those census.PREMISE_KEYS lists, in its
+    order, then any other a record holds, in the order read -- none today, a Logger record refuses one, but the order
+    never drops a key (R1385 2: a silent drop is fail-open on the binding); ``()`` where no record names one."""
+    if key not in loggers:
+        return None
+    found: dict[str, None] = {}  # every key, in the order read
+    read: set[SiteKey] = set()
+    pending = deque([(key, depth)])
+    while pending:
+        one, left = pending.popleft()
+        logger = loggers.get(one)
+        if logger is None or one in read:
+            continue
+        read.add(one)
+        found.update(dict.fromkeys(logger.premises))
+        if logger.why("name") == "through wraps" and logger.why("wraps") is None and left > 0:
+            pending.extend((wrapped, left - 1) for wrapped in logger.wraps)
+    listed = tuple(one for one in census.PREMISE_KEYS if one in found)
+    return (*listed, *(one for one in found if one not in listed))
 
 
 def _names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int, reading: frozenset,
