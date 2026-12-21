@@ -313,6 +313,28 @@ def test_a_second_watch_and_the_off_watch():
     assert watch_of(stub) is OFF
 
 
+def test_nested_frames_of_equal_contents_each_close_their_own():
+    """A record built on two walks: each walk's frame opens as empty as the record's around it, so a frame closes by
+    identity, not by contents -- the record's frame stays open for the second walk and the read after it."""
+
+    class Stub:
+        def callers_of(self, key):  # type: ignore[no-untyped-def]
+            return key
+
+    stub = Stub()
+    watch = CallersWatch(stub).install()
+    with watch.record() as held:
+        with watch.frame() as first:
+            stub.callers_of(_def("x"))
+        with watch.frame() as second:
+            stub.callers_of(_def("y"))
+        stub.callers_of(_def("z"))
+    with watch.record() as later:
+        stub.callers_of(_def("w"))
+    assert (held, first, second, later) == ([0, 1, 2], [0], [1], [3]) and watch.attributed == {0, 1, 2, 3}
+    watch.uninstall()
+
+
 # --- the boundary and the names published ---
 
 

@@ -78,7 +78,8 @@ class CallersWatch:
         try:
             yield held
         finally:
-            self._frames.remove(held)
+            # by identity: a walk's frame opens as empty as the record's around it, and lists compare by contents
+            self._frames[:] = [one for one in self._frames if one is not held]
 
     @contextmanager
     def record(self) -> Iterator[list[int]]:
