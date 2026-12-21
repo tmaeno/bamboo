@@ -1085,3 +1085,13 @@ def test_census_bounds_asks_only_listed_keys_and_lets_a_listed_keys_error_throug
         pass
     else:
         raise AssertionError("a listed key's error was swallowed")
+
+
+def test_a_mark_prefix_only_print_ties_only_through_its_sole_prefix_hole():
+    """R1576: a print whose only identity hole is the Logger's mark (13 of 3.15.101's 32) ties as any hole does: only
+    where that prefix hole is sole.  A prefix hole not signed sole (several marks, a mark "" possible) ties nothing,
+    and RAN-a reads the refusal as unknown, never as this row's run."""
+    sole = P.tie(_at(1), [_placed(tid="7")], [TASK], _laid(jeditaskid=7), _all, key_premises=())
+    assert sole.tied and list(sole.holes[0].values())[0].in_prefix
+    not_sole = P.tie(_at(1), [_placed(tid="7", sole=False)], [TASK], _laid(jeditaskid=7), _all, key_premises=())
+    assert (not_sole.tied, not_sole.why) == (False, P.NOT_COVERED)
