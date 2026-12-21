@@ -14,6 +14,7 @@ from bamboo.codemap.core import prints as P
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.instancestores import NONE as NO_INSTANCES
 from bamboo.codemap.core.models import StreamRedirect
 from bamboo.codemap.panda import censusbuild as CB
 from bamboo.codemap.panda import logfiles as LF
@@ -104,7 +105,8 @@ def fragment(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     loggers = LB.LoggerBuilder(flow, sites, walk).build()
     prints = PB.build(flow, sites, walk, loggers)
     writers = UB.build(flow, sites, walk, loggers)
-    stamps = CB.stamps((), (), True, (), (), (), (), writers, [], [], nonlocal_stores=(), level_names=())
+    stamps = CB.stamps((), (), True, (), (), (), (), writers, [], [], nonlocal_stores=(), level_names=(),
+                       instances=NO_INSTANCES)
     return SimpleNamespace(
         loggers=[L.logger_json(one) for one in loggers], print_sites=[P.print_site_json(one) for one in prints],
         handed_loggers=[], unread_writers=[P.unread_writer_json(one) for one in writers],

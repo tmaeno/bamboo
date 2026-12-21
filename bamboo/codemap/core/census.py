@@ -48,8 +48,12 @@ NESTED_NONLOCAL_STORES = "nested-nonlocal-stores"
 #: v0.45.13 (the line form, R1117 6): a level name the standard library does not give -- an addLevelName call, a
 #: ``.log(`` call whose level is not one of logging's constants.
 LEVEL_NAMES = "level-names"
+#: v0.45.21 (design_iss d4; R1418 - R1422): the stores into an instance a logger walk's attribute step does not read --
+#: by a computed name, through the class's own attribute code, or where the walk does not read -- whose hits stop the
+#: steps they may reach (core.instancestores, the attribute stop).
+INSTANCE_STORES = "instance-stores"
 NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS,
-         UNHELD_REFERENCES, NESTED_NONLOCAL_STORES, LEVEL_NAMES)  # fmt: skip
+         UNHELD_REFERENCES, NESTED_NONLOCAL_STORES, LEVEL_NAMES, INSTANCE_STORES)  # fmt: skip
 
 #: Which files a census reads.
 OVER_CORPUS_AND_PAST = "corpus and walked past"
@@ -58,7 +62,8 @@ OVER_PAST = "walked past"
 OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_AND_PAST,
         CHOSEN_NAME_LOADS: OVER_CORPUS_AND_PAST, MODULE_STORES: OVER_CORPUS_AND_PAST,
         UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST, UNHELD_REFERENCES: OVER_CORPUS_AND_PAST,
-        NESTED_NONLOCAL_STORES: OVER_CORPUS_AND_PAST, LEVEL_NAMES: OVER_CORPUS_AND_PAST}  # fmt: skip
+        NESTED_NONLOCAL_STORES: OVER_CORPUS_AND_PAST, LEVEL_NAMES: OVER_CORPUS_AND_PAST,
+        INSTANCE_STORES: OVER_CORPUS}  # fmt: skip
 
 #: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
 #: panda.loggers takes its key and its text from here (core cannot import panda; R543).
@@ -67,6 +72,7 @@ SUFFIX_MAKERS_READ = "suffix-makers-read"
 MODULE_NAME = "module-name"
 MODULE_STORES_SEEN = "module-stores-seen"
 CALLERS_SEEN = "callers-seen"
+INSTANCE_STORES_SEEN = "instance-stores-seen"
 PANDALOGGER_FILE_RULE = "pandalogger-file-rule"
 #: v0.45.13 (spec v0.44 N6 built; design_lineform d3, R1117 / R1118): the line form of PandaLogger's files, a table fact
 #: read from PandaLogger.py; and the level names its level hole reads, resting on the level-names census.
@@ -92,6 +98,9 @@ PREMISE_TEXTS: dict[str, str] = {
     CALLERS_SEEN: "every call into a definition a walk read through its callers is one the CallSite records list, or "
                   "the list's stops name what may be missing: a definition whose name is loaded where no record holds "
                   "it is stopped (a record read through a definition's callers; R572 (d), R580)",
+    INSTANCE_STORES_SEEN: "every store that may set an attribute a walk binds through is one the walk reads (a plain "
+                          "<self>.<attr> = v of the step's family) or one the instance-stores census counts, whose "
+                          "step then stops (a record read through an attribute step; design_iss d4)",
     PANDALOGGER_FILE_RULE: "pandacommon's PandaLogger.getLogger(name) writes <logdir>/panda-<name>.log (read from "
                            "PandaLogger.py; holds while the pin's file is that one)",
     PANDALOGGER_LINE_FORM: (
@@ -117,6 +126,7 @@ PREMISE_KEYS = tuple(PREMISE_TEXTS)
 #: The census each premise rests on.
 RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFFIX_MAKERS,
             MODULE_NAME: CHOSEN_NAME_LOADS, MODULE_STORES_SEEN: MODULE_STORES, CALLERS_SEEN: UNHELD_REFERENCES,
+            INSTANCE_STORES_SEEN: INSTANCE_STORES,
             STANDARD_LEVEL_NAMES: LEVEL_NAMES,
             **{key: TABLE_FACTS for key in PREMISE_TEXTS
                if key in (PANDALOGGER_FILE_RULE, PANDALOGGER_LINE_FORM, PANDALOGGER_LOGGER_NAMES)
@@ -135,7 +145,13 @@ BOUNDARY_TEXTS: dict[str, str] = {
                       "resolver does not place (a classmethod's cls(...))",
     "exec-eval": "code run by exec or eval",
     "outside-the-pin": "code outside the pin's files, including its calls back into corpus objects it was handed, made "
-                       "or found by name",
+                       "or found by name, and the methods a corpus class inherits from a class outside the pin",
+    "walked-past-stores": "a store into an instance in a file the corpus walks past (pandacommon's plugin_factory.py "
+                          "setattr per configured key on the message-processor plugins it builds; two modules' "
+                          "__dict__ stores), and a store by a method a corpus class inherits from a class in such a "
+                          "file: the instance-stores census reads the corpus only",
+    "computed-store-functions": "a store function reached by a computed name -- getattr on builtins or on a module "
+                                "with a name that is not constant -- which the census cannot tie to a store",
     "test-modules": "test modules, which the corpus leaves out",
     "untyped-receivers": "a receiver mypy does not name as a logger, a Path, a TarFile or a ZipFile class, read by "
                          "the unambiguous names alone (a Logger's writing names; a Path's rename / replace / open and "
@@ -165,6 +181,7 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     UNHELD_REFERENCES: ("computed-names", "exec-eval", *_EVERY),
     NESTED_NONLOCAL_STORES: ("computed-names", "exec-eval", *_EVERY),
     LEVEL_NAMES: ("computed-names", "exec-eval", "bound-log-aliases", *_EVERY),
+    INSTANCE_STORES: ("walked-past-stores", "computed-store-functions", "exec-eval", *_EVERY),
 }
 
 

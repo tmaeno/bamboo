@@ -225,6 +225,7 @@ class Types:
         metaclasses: frozenset[str] = frozenset(),
         structural: frozenset[DefKey] = frozenset(),
         overridden: Optional[dict[DefKey, tuple[str, ...]]] = None,
+        makers: Optional[dict[DefKey, str]] = None,
     ) -> None:
         self._receivers = receivers
         #: The outside classes a receiver named that are metaclasses (``type`` among their bases): an instance of one
@@ -238,6 +239,7 @@ class Types:
         self._values = values or {}
         self._overrides = overrides or {}
         self._overridden = overridden or {}
+        self._makers = makers or {}
         #: The modules the corpus imports that mypy found nowhere -- neither given (the corpus) nor in the standard
         #: library: a value of one is ``Unknown("missing-import")``.
         self.missing_modules = missing_modules
@@ -299,6 +301,12 @@ class Types:
     def _unchecked(self, span: Span) -> Unknown:
         """Why mypy has no answer at *span*: code it finds unreachable, or an expression it gave no type."""
         return UNREACHABLE if self.unreachable(span) else NOT_CHECKED
+
+    def metaclass_of(self, cls: DefKey) -> Optional[str]:
+        """What makes the corpus class *cls* beyond ``type``, as mypy computes it: its metaclass (declared or
+        inherited) where that is not ``builtins.type``, ``typing.NamedTuple`` for a named tuple; None otherwise (the
+        instance-stores census, R1421 2: such a class may run attribute code its body does not spell)."""
+        return getattr(self, "_makers", {}).get(cls)  # a Types kept from before the field reads none
 
     def mro(self, cls: DefKey) -> Mro:
         """The method resolution order of the corpus class *cls*, itself first."""
@@ -721,6 +729,7 @@ class _Reader:
             frozenset(self.metaclasses),
             frozenset(key for info, key in self.class_keys.items() if _structural(info)),
             overridden={method: tuple(sorted(held)) for method, held in owners.items()},
+            makers={key: maker for info, key in self.class_keys.items() if (maker := _maker(info)) is not None},
         )
 
     def _declared_attribute(self, on: MemberExpr) -> Optional[Var]:
@@ -1032,6 +1041,14 @@ def _all(parts: list[Callees]) -> Callees:
             return part
         found.extend(one for one in part if one not in found)
     return tuple(found)
+
+
+def _maker(info: TypeInfo) -> Optional[str]:
+    """What makes the class at *info* beyond ``type``: a named tuple, or its metaclass where not ``builtins.type``."""
+    if info.is_named_tuple:
+        return "typing.NamedTuple"
+    meta = info.metaclass_type
+    return None if meta is None or meta.type.fullname == "builtins.type" else meta.type.fullname
 
 
 def _structural(info: TypeInfo) -> bool:

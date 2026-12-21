@@ -5502,7 +5502,12 @@ DUMP_FORMAT_PUTS = 2
 #: into arms reach those; two new lists, function_arms (FunctionArms: each arm's and each call's keys) and
 #: exit_keeps_stops (ExitKeepsStop: arm-target-unknown, arm-record-unread).  Readers: the querier's exit_keeps /
 #: _keeps_said / _kept_by_exit / _keeping_ways and the increment's reader (3.15.78).
-KEYS_SCHEMA = "0.45.18"
+#: 0.45.21: the instance-stores census (design_iss d4, R1418 - R1434; committed in its steps 1, 2 and 4): the stamp's
+#: censuses gain instance-stores (every hit with its marks, the boundary keys, the verdict for the premise
+#: instance-stores-seen); a record whose walk binds a <self> attribute step to its stores names the premise (step
+#: 2), and a step the census stops names one of four reasons (loggers.UNREAD["wraps"], prints.HANDED_REASONS; step
+#: 4).  Readers: the querier's census and premise reads (DRIVER), StandIn by ARM_HOLDERS_KEYS.
+KEYS_SCHEMA = "0.45.21"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

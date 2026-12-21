@@ -885,16 +885,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         [(m.path, line, form) for m, line, form in corpus_loads],
                         [(m.path, line, form) for m, line, form in past_loads], sorted(wsgi))  # fmt: skip
             related = loggerbuild.related_of(self._calls.typed, index)
-            # the stores by a computed name (core.instancestores; design_attrstop d2, R1374 / R1375): an attribute
+            # the stores a walk does not read (core.instancestores; design_attrstop d2, design_iss d4): an attribute
             # step whose object one may reach stops, in both walks below
             instances = instancestores.census(
                 index.trees.items(), lambda node: (held.key if (held := index.record_of(node)) is not None else None),
                 [key for key, one in index.records.items() if one.kind == "class"], self._calls.typed.mro,
                 instancestores.receivers_of(self._calls.typed),
                 instancestores.constant_of(settle.declared_of(self._calls)),
+                self._calls.typed.metaclass_of,
             )
-            logger.info("PandaCodeMapPlugin: stores by a computed name: %s; classes marked %s; names marked %s; "
-                        "classes whose order is not read %d", dict(sorted(instances.counts.items())),
+            logger.info("PandaCodeMapPlugin: the instance-stores census by form %s; classes marked %s; "
+                        "names marked %s; classes whose order is not read %d", dict(sorted(instances.counts.items())),
                         sorted(f"{key.module.path}:{key.qualname}" for key in instances.classes),
                         sorted(instances.names), len(instances.unordered))  # fmt: skip
             if instances.every_name:
@@ -980,7 +981,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: %d unread writer(s); %s; tie walks %s", len(made_unread),
                         unreadbuild.counts(made_unread), dict(sorted(ties.items())))  # fmt: skip
             stopped = wraps_walk.instance_stops.items()
-            logger.info("PandaCodeMapPlugin: attribute steps stopped by a store by a computed name: %s",
+            logger.info("PandaCodeMapPlugin: attribute steps stopped by the instance-stores census: %s",
                         sorted((f"{cls.module.path}:{cls.qualname}.{attr}", count) for (cls, attr), count in stopped))
             walked = wraps_walk.read_callers
             callers_watch.check_attributed(range(len(callers_watch.reads)), "the tie / print / handed / unread builds")
@@ -997,7 +998,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.censuses = [core_census.census_json(one) for one in censusbuild.stamps(
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
                 module_stores, made_unread, self._table_hits, unheld_hits, nonlocal_stores=nonlocal_stores,
-                level_names=censusbuild.level_name_hits(read_trees))]  # fmt: skip
+                level_names=censusbuild.level_name_hits(read_trees), instances=instances)]  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

@@ -92,7 +92,7 @@ def test_the_depth_cuts_where_logger_names_cuts():
 def test_a_logger_record_refuses_a_key_the_census_does_not_list():
     """No record holds one today: made in the build or read from a dump, a Logger refuses a premise
     census.PREMISE_KEYS does not list."""
-    unlisted = "instance-stores-seen"  # not listed yet; it becomes a key only with its census
+    unlisted = "a-key-no-census-holds"  # no census lists it
     assert unlisted not in C.PREMISE_KEYS
     with pytest.raises(ValueError, match="census premise keys"):
         _maker(1, (unlisted,))

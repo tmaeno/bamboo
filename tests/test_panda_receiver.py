@@ -21,6 +21,7 @@ from bamboo.codemap.core import prints as P
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.instancestores import NONE as NO_INSTANCES
 from bamboo.codemap.core.keys import DefKey
 from bamboo.codemap.panda import censusbuild as CB
 from bamboo.codemap.panda import handedbuild as HB
@@ -101,7 +102,7 @@ def _answer(tmp_path: Path, source: str, text: str = '"atlas run"', lifted: bool
     prints = PB.build(flow, sites, walk, loggers)
     handed = HB.build(flow, sites, walk, prints, forms)
     stamps = CB.stamps((), (), True, (), (), (), (), (), [], [one for one in hits if one.def_ in walk.read_callers],
-                       nonlocal_stores=(), level_names=())  # fmt: skip
+                       nonlocal_stores=(), level_names=(), instances=NO_INSTANCES)  # fmt: skip
     reader = LF.LogFilesReader(SimpleNamespace(
         loggers=[L.logger_json(one) for one in loggers], print_sites=[P.print_site_json(one) for one in prints],
         handed_loggers=[P.handed_json(one) for one in handed], censuses=[C.census_json(one) for one in stamps],

@@ -374,3 +374,171 @@ def test_a_class_whose_order_is_not_read_stops_its_steps() -> None:
                          lambda module, node: None)  # fmt: skip
     assert instances.unordered == frozenset({one})
     assert instances.stops((one,), "logger") and not instances.stops((other,), "logger")
+
+
+# --- the instance-stores census's further forms (design_iss d4; R1418 - R1422) ---
+
+_FORMS = _HEAD + '''
+
+import json
+from dataclasses import dataclass
+from functools import partial, total_ordering
+
+
+class Other:
+    pass
+
+
+class Literal:
+    def __init__(self, logger: Any, sink: "Literal", loose: Any) -> None:
+        self.logger = logger
+        setattr(self, "a", logger)
+        self.b, self.c = logger, logger
+        for self.d in [logger]:
+            pass
+        with open("x") as self.e:
+            pass
+        self.f += "x"
+        del self.g
+        delattr(self, "h")
+        me = self
+        me.i = logger
+        sink.j = logger
+        loose.k = logger
+        json.dumps(self.__dict__)
+        vars(self).get("x")
+
+
+class Whole:
+    def reset(self) -> None:
+        self.__dict__ = {}
+
+    def morph(self) -> None:
+        self.__class__ = Other
+
+
+class Body:
+    level = None
+    noted: Any
+
+    @property
+    def shown(self) -> int:
+        return 1
+
+
+@dataclass
+class Made:
+    x: int = 0
+
+
+@total_ordering
+class Ordered:
+    def __lt__(self, other: Any) -> bool:
+        return True
+
+
+class AsValue:
+    def store(self) -> None:
+        put = setattr
+        put(self, "x", 1)
+
+    def bound(self) -> None:
+        keep = self.__setattr__
+        keep("y", 1)
+
+    def through(self, other: Any) -> None:
+        partial(object.__setattr__, other)("z", 1)
+
+    def aliased(self) -> dict:
+        return self.__dict__
+'''
+
+
+def _forms(tmp_path: Path, metaclass=lambda key: None) -> I.InstanceStores:  # type: ignore[no-untyped-def]
+    calls = _calls(tmp_path / PACKAGE, _FORMS)
+    index = calls.index
+    return I.census(
+        index.trees.items(), lambda node: held.key if (held := index.record_of(node)) is not None else None,
+        [key for key, one in index.records.items() if one.kind == "class"], calls.typed.mro,
+        I.receivers_of(calls.typed), I.constant_of(Declared(calls)), metaclass)  # fmt: skip
+
+
+def _pair_forms(instances: I.InstanceStores, qualname: str) -> dict[str, list[str]]:
+    return {attr: [site.split(" ", 1)[1] for site in sites]
+            for (cls, attr), sites in instances.pairs.items() if cls.qualname == qualname}  # fmt: skip
+
+
+def test_stores_the_walk_does_not_read_mark_their_pair(tmp_path: Path) -> None:
+    """R1418 2 / R1420 1: a literal setattr / delattr, a tuple / for / with / augmented / del target and an alias of
+    <self> mark (class, attr); a plain <self> store is the walk's and marks nothing; another typed receiver marks its
+    class's pair, an untyped one the name."""
+    instances = _forms(tmp_path)
+    literal = _pair_forms(instances, "Literal")
+    assert literal["a"] == ["literal builtin"] and literal["h"] == ["literal builtin"]
+    assert literal["b"] == literal["c"] == ["tuple target"] and literal["d"] == ["for target"]
+    assert literal["e"] == ["with target"] and literal["f"] == ["augmented"] and literal["g"] == ["del"]
+    assert literal["i"] == ["alias of <self>"] and literal["j"] == ["another receiver: plain"]
+    assert "logger" not in literal  # the plain store
+    assert "k" in instances.names  # loose: Any -- the names rule
+    assert (_class("Literal"), "a") in instances.pairs and (_class("Literal"), "logger") not in instances.pairs
+    alone = I.InstanceStores(pairs={(_class("Literal"), "a"): ["planted"]})  # the pair alone, no other mark
+    assert alone.stops([_class("Literal")], "a") and not alone.stops([_class("Literal")], "logger")
+
+
+def test_whole_object_stores_mark_the_class_and_the_class_moved_to(tmp_path: Path) -> None:
+    """R1421 1 / R1422: `__dict__ =` marks the receiver's class; `__class__ = Other` marks it and Other."""
+    instances = _forms(tmp_path)
+    marked = {cls.qualname: [site.split(" ", 1)[1] for site in sites] for cls, sites in instances.classes.items()}
+    assert "__dict__ replaced" in marked["Whole"] and "__class__ store" in marked["Whole"]
+    assert marked["Other"] == ["__class__ store (moved to)"]
+
+
+def test_class_bodies_mark_their_bindings_and_keep_annotations_apart(tmp_path: Path) -> None:
+    """R1420 1 (i) / (ii), R1421 2: a class-body value and a property mark their pairs (a descriptor named so); an
+    annotation-only line marks nothing and is listed; @dataclass marks the class, @total_ordering does not."""
+    instances = _forms(tmp_path)
+    body = _pair_forms(instances, "Body")
+    assert body["level"] == ["class-body binding"] and body["shown"] == ["descriptor"] and "noted" not in body
+    assert any(name == "noted" for _path, _line, name in instances.annotations)
+    marked = {cls.qualname: sites for cls, sites in instances.classes.items()}
+    assert any("class decorator dataclass" in site for site in marked["Made"]) and "Ordered" not in marked
+
+
+def test_a_metaclass_off_the_read_list_marks_its_class(tmp_path: Path) -> None:
+    def meta(key: DefKey) -> str | None:
+        return {"Body": "pkg.Meta", "Other": "abc.ABCMeta"}.get(key.qualname)
+
+    marked = {cls.qualname: sites for cls, sites in _forms(tmp_path, meta).classes.items()}
+    assert any("metaclass pkg.Meta" in site for site in marked["Body"]) and "Other" not in {
+        cls for cls, sites in marked.items() if any("metaclass" in site for site in sites)}
+
+
+def test_store_functions_and_a_dict_taken_as_values(tmp_path: Path) -> None:
+    """R1421 3 / R1420 3: setattr or object.__setattr__ as a value marks every name, a bound <self>.__setattr__ its
+    class; a __dict__ on the read-only list marks nothing, one handed on marks its class."""
+    instances = _forms(tmp_path)
+    every = [site.split(" ", 1)[1] for site in instances.every_name]
+    assert every.count("store function as a value") == 2  # put = setattr; partial(object.__setattr__, ...)
+    as_value = [site.split(" ", 1)[1] for site in instances.classes[_class("AsValue")]]
+    assert "store function as a value" in as_value and "__dict__ as a value" in as_value
+    assert not any("__dict__ as a value" in site for site in instances.classes.get(_class("Literal"), []))
+
+
+def test_the_census_stamp_and_its_premise(tmp_path: Path) -> None:
+    """R1418 4: the census in the stamp, its premise in PREMISE_KEYS, held where it ran; every hit's form in its
+    closed forms; census_premise_of / census_boundary_of answer it on a stamp holding it."""
+    from bamboo.codemap.core import census as C
+    from bamboo.codemap.core.models import MapFragment
+    from bamboo.codemap.panda import censusbuild
+
+    instances = _forms(tmp_path)
+    assert C.INSTANCE_STORES_SEEN in C.PREMISE_KEYS and C.RESTS_ON[C.INSTANCE_STORES_SEEN] == C.INSTANCE_STORES
+    stamps = censusbuild.stamps((), (), True, (), (), (), (), (), None, (), nonlocal_stores=(), level_names=(),
+                                instances=instances)  # fmt: skip
+    stamp = next(one for one in stamps if one.name == C.INSTANCE_STORES)
+    assert stamp.count == len(instances.hits) > 0 and {hit["form"] for hit in instances.hits} <= set(I.FORMS)
+    fragment = MapFragment(map_id="panda", derived_from="source-root:/pin",
+                           censuses=[C.census_json(one) for one in stamps])  # fmt: skip
+    assert view.census_premise_of(fragment, C.INSTANCE_STORES_SEEN) == C.HOLDS
+    assert view.census_boundary_of(fragment, C.INSTANCE_STORES_SEEN) == C.BOUNDARIES[C.INSTANCE_STORES]
+    assert all(one in C.BOUNDARY_TEXTS for one in C.BOUNDARIES[C.INSTANCE_STORES])

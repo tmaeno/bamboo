@@ -16,6 +16,8 @@ from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import prints as P
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core.declared import NONLOCAL_STORE_FORMS
+from bamboo.codemap.core.instancestores import FORMS as INSTANCE_STORE_FORMS
+from bamboo.codemap.core.instancestores import InstanceStores
 from bamboo.codemap.core.keys import Corpus, Module
 from bamboo.codemap.core.rebound import MODULE_STORE_FORMS, ModuleStore
 from bamboo.codemap.panda import loggers as L
@@ -201,7 +203,8 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
            corpus_loads: Sequence[Hit], past_loads: Sequence[Hit], wsgi: Collection[str],
            module_stores: Sequence[ModuleStore], writers: Sequence[P.UnreadWriter],
            table_hits: Optional[Sequence[Hit]], unheld: Sequence[U.Unheld], *,
-           nonlocal_stores: Sequence[Hit], level_names: Sequence[Hit]) -> list[C.CensusStamp]:  # fmt: skip
+           nonlocal_stores: Sequence[Hit], level_names: Sequence[Hit],
+           instances: InstanceStores) -> list[C.CensusStamp]:  # fmt: skip
     """The censuses of one build, in :data:`core.census.NAMES`' order.
 
     - memory-profile-turns (P: memory-profiling-off, broken by any hit);
@@ -225,7 +228,10 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
       the build refuses any (:func:`refuse_nested_nonlocal_stores`), so a dump's count is 0.  *nonlocal_stores* is
       required: a caller that does not run the census says so by no default;
     - level-names (v0.45.13, :func:`level_name_hits`): standard-level-names, broken by any hit -- the line form's
-      level hole is then open (logfiles.line_form_of); *level_names* is required alike."""
+      level hole is then open (logfiles.line_form_of); *level_names* is required alike;
+    - instance-stores (design_iss d4, core.instancestores): every hit with its marks, and the record premise
+      instance-stores-seen: holds where the census ran -- a hit already stops every attribute step it may reach (the
+      attribute stop), and what the census cannot see is its boundary; *instances* is required alike."""
     loads = [*corpus_loads, *past_loads]
     stores = tuple({"module": one.module.path, "line": one.line, "form": one.form, "target": one.target,
                     "name": one.name, "value_read": one.value is not None} for one in module_stores)  # fmt: skip
@@ -260,4 +266,7 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
     made.append(C.CensusStamp(C.LEVEL_NAMES, C.OVER[C.LEVEL_NAMES], LEVEL_NAME_FORMS, C.BOUNDARIES[C.LEVEL_NAMES],
                               len(level_names), _hits(level_names),
                               premises=(_verdict(C.STANDARD_LEVEL_NAMES, bool(level_names)),)))  # fmt: skip
+    made.append(C.CensusStamp(C.INSTANCE_STORES, C.OVER[C.INSTANCE_STORES], INSTANCE_STORE_FORMS,
+                              C.BOUNDARIES[C.INSTANCE_STORES], len(instances.hits), tuple(instances.hits),
+                              premises=(C.Verdict(C.INSTANCE_STORES_SEEN, C.HOLDS),)))  # fmt: skip
     return made

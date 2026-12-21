@@ -13,6 +13,7 @@ import logging
 from bamboo.codemap.core import census as C
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import texts as T
+from bamboo.codemap.core.instancestores import NONE as NO_INSTANCES
 from bamboo.codemap.core.keys import Module, SiteKey, Span
 from bamboo.codemap.core.models import MapFragment
 from bamboo.codemap.panda import censusbuild as CB
@@ -157,7 +158,8 @@ def test_the_level_names_census_counts_added_and_unnamed_levels_only():
 def _fragment(table_hits=(), level_names=(), censuses=True):  # type: ignore[no-untyped-def]
     if not censuses:
         return MapFragment(map_id="panda", derived_from="source-root:/pin")
-    stamps = CB.stamps((), (), True, (), (), (), (), (), table_hits, (), nonlocal_stores=(), level_names=level_names)
+    stamps = CB.stamps((), (), True, (), (), (), (), (), table_hits, (), nonlocal_stores=(), level_names=level_names,
+                       instances=NO_INSTANCES)
     assert [one.name for one in stamps] == list(C.NAMES)
     return MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[C.census_json(one) for one in stamps])
 

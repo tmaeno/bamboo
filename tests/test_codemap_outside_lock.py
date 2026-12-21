@@ -384,7 +384,7 @@ def test_on_the_four_builds_every_frame_holds_the_reads_made_while_it_was_open(t
 def test_outside_the_pin_names_outside_code_s_calls_back_under_the_same_key():
     assert C.BOUNDARY_TEXTS["outside-the-pin"] == (
         "code outside the pin's files, including its calls back into corpus objects it was handed, made or found by "
-        "name"
+        "name, and the methods a corpus class inherits from a class outside the pin"  # design_iss d4 (R1421 4)
     )
     assert "outside-the-pin" in C.BOUNDARIES[C.UNHELD_REFERENCES]
 

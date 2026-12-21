@@ -634,11 +634,13 @@ def test_a_caller_entry_out_of_form_is_refused(bad: dict) -> None:  # type: igno
 
 
 def test_the_stamp_holds_the_hits_on_walked_definitions_with_callers_seen(built):  # type: ignore[no-untyped-def]
+    from bamboo.codemap.core.instancestores import NONE as NO_INSTANCES
     from bamboo.codemap.panda import censusbuild as CB
 
     hits, walk = built[0], built[4]
     walked = [one for one in hits if one.def_ in walk.read_callers]
-    stamps = CB.stamps((), (), True, (), (), (), (), (), [], walked, nonlocal_stores=(), level_names=())
+    stamps = CB.stamps((), (), True, (), (), (), (), (), [], walked, nonlocal_stores=(), level_names=(),
+                       instances=NO_INSTANCES)
     fragment = MapFragment(map_id="panda", derived_from="source-root:/pin",
                            censuses=[C.census_json(one) for one in stamps])  # fmt: skip
     census = C.census_of(fragment, C.UNHELD_REFERENCES)
@@ -886,10 +888,12 @@ def test_callers_of_stops_on_a_census_hit(built):  # type: ignore[no-untyped-def
 
 
 def test_the_stamp_s_forms_read_back(built):  # type: ignore[no-untyped-def]
+    from bamboo.codemap.core.instancestores import NONE as NO_INSTANCES
     from bamboo.codemap.panda import censusbuild as CB
 
     hits = built[0]
-    stamps = CB.stamps((), (), True, (), (), (), (), (), [], hits, nonlocal_stores=(), level_names=())
+    stamps = CB.stamps((), (), True, (), (), (), (), (), [], hits, nonlocal_stores=(), level_names=(),
+                       instances=NO_INSTANCES)
     fragment = MapFragment(map_id="panda", derived_from="source-root:/pin",
                            censuses=[C.census_json(one) for one in stamps])  # fmt: skip
     assert U.forms_of(fragment) == U.by_def(hits)
