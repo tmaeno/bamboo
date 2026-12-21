@@ -570,6 +570,71 @@ def finish(ids):
 }
 
 
+_MERGE_ONLY = """\
+from pkg.tb import TaskBuffer
+
+taskBufferIF = TaskBuffer()
+
+
+def merge(job):
+    job.jobStatus = "merging"
+    taskBufferIF.updateJobs([job], False)
+"""
+_PEEK_PARTLY = """\
+from pkg.tb import TaskBuffer
+
+taskBufferIF = TaskBuffer()
+
+
+def partly(ids, flag):
+    job = taskBufferIF.peekJobs(ids, fromDefined=False)[0]
+    if flag:
+        job.jobStatus = "merging"
+    taskBufferIF.updateJobs([job], False)
+"""
+
+
+def _by_own_text(excluder: Excluder, trees: dict[str, ast.Module], table: str, value: str) -> bool:
+    """Whether the update-job fixture's *table* text never runs with jobStatus *value*, by its own text's routes."""
+    update = _function(trees["proxy"], "updateJob")
+    call = next(node for node in ast.walk(update)
+                if isinstance(node, ast.Call) and ast.unparse(node) == "self.cur.execute(sql1 + comment, varMap)")
+    sites: list[ast.stmt] = [node for node in ast.walk(update) if isinstance(node, ast.Assign)
+                             and isinstance(node.value, ast.JoinedStr) and f"ATLAS_PANDA.{table} SET" in ast.unparse(node.value)]  # fmt: skip
+    assert len(sites) == 1
+    status = ast.parse("job.jobStatus", mode="eval").body
+    return excluder.by_own_text("pkg/proxy.py", update, call, sites, [status], value, only_changed=True)
+
+
+def test_without_changed_values_a_peeked_job_s_route_is_read_the_general_way(tmp_path):
+    """Item 260 d2 (a), R1372: the build hands the Excluder no changed values -- heldfrom's changed_values, whose []
+    for a peeked job excluded every value (``value not in put``), is gone.  The peeked job's route then falls through
+    to the general reading at the call, which reads no status for it: on jobsActive4 "defined" is no longer ruled out
+    (the stub's True for it above was that [] answer).  "failed" still is -- TaskBuffer sends a failed job to
+    archiveJob, not updateJob, a route constant the general reading keeps -- and "merging" was open already.  The
+    jobsDefined4 text, reached only by the setup route's True with "defined" assigned on every way, is unchanged."""
+    from bamboo.codemap.panda import heldfrom
+
+    assert not hasattr(heldfrom._Reader, "changed_values")
+    excluder, trees = _excluder(tmp_path, **dict(_UPDATE_JOB))
+    assert excluder.changed_values is None
+    assert [_by_own_text(excluder, trees, "jobsActive4", one) for one in ("defined", "failed", "merging")] == [
+        False, True, False]
+    assert _by_own_text(excluder, trees, "jobsDefined4", "merging") is True
+
+
+def test_without_changed_values_a_store_on_every_way_still_excludes_and_a_partial_one_does_not(tmp_path):
+    """R1372 3: with no changed values, a constant stored on every way to the call still rules other values out (the
+    general reading, untouched by item 260); one stored on only some ways after a peek rules nothing out."""
+    every, trees = _excluder(tmp_path / "every", **{**_UPDATE_JOB, "callers": _MERGE_ONLY})
+    assert every.changed_values is None
+    assert _by_own_text(every, trees, "jobsActive4", "defined") is True  # "merging" on every way rules it out
+    assert _by_own_text(every, trees, "jobsActive4", "merging") is False
+    partly, trees = _excluder(tmp_path / "partly", **{**_UPDATE_JOB, "callers": _PEEK_PARTLY})
+    assert _by_own_text(partly, trees, "jobsActive4", "defined") is False  # the peeked way's status is not read
+    assert _by_own_text(partly, trees, "jobsActive4", "merging") is False
+
+
 def test_a_text_whose_table_a_route_s_argument_picks_is_read_on_the_routes_that_run_it(tmp_path):
     """BJ-2 (AS-2c): updateJob 539 runs its jobsActive4 text only where ``inJobsDefined`` is False -- the routes
     through TaskBuffer.updateJobs that hand False: a job just peeked (its status unchanged, so the only-changed

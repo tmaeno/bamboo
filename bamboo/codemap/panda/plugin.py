@@ -1447,7 +1447,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         )
         # And what each column of a table's rows is written with, by the writes read above: which statuses its rows
         # can be in, and which they never are (a write's value ruled out on its way, up through its callers).
-        excluder = Excluder(self._calls, values.changed_values if values is not None else None) if self._calls is not None else None
+        # no changed values (item 260 d2 (a), R1372): an only-changed route falls through to the general reading at
+        # the call; heldfrom's changed_values, whose [] excluded every value for an object it read as untouched, is gone
+        excluder = Excluder(self._calls) if self._calls is not None else None
         tables.attach_column_values(fragment.tables, fragment.set_froms, attributor, excluder)
         for site, outer in sorted((excluder.open_routes if excluder is not None else {}).items()):
             logger.info("PandaCodeMapPlugin: a table's own text at %s, routes left open: %s", site, ", ".join(sorted(outer)))
