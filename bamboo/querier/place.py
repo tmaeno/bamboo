@@ -36,6 +36,7 @@ from bamboo.codemap.core.view import (
     CENSUS_BROKEN,
     CENSUS_CALLERS_SEEN,
     CENSUS_HOLDS,
+    CENSUS_PREMISE_KEYS,
     FRAME_OTHER_VERSION,
     FRAME_UNREAD_IN_PACKAGE,
     FrameNotPlaced,
@@ -958,13 +959,13 @@ def _bound(boundary_of: Callable[[str], Sequence[str] | None] | None, key: str) 
 
 def census_bounds(boundary_of: Callable[[str], Sequence[str] | None]) -> Callable[[str], tuple[str, ...] | None]:
     """DRIVER's boundary_of for line_unplaced (3.15.88, R1386 1): core.view's census_boundary_of (over the stamp)
-    raises on a key outside the census premise list -- such a key has no census, so its boundary is None (unknown),
-    never an error and never ()."""
+    is asked only for a key core.view's CENSUS_PREMISE_KEYS lists; any other key has no census, so its boundary is
+    None (unknown), never ().  A listed key is asked as it is, so a malformed stamp census raises rather than reading
+    as unknown (the auditor's R1408 note, R1413 B)."""
     def of(key: str) -> tuple[str, ...] | None:
-        try:
-            got = boundary_of(key)
-        except ValueError:
+        if key not in CENSUS_PREMISE_KEYS:
             return None
+        got = boundary_of(key)
         return tuple(got) if got else None
     return of
 

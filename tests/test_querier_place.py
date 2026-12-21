@@ -951,3 +951,26 @@ def test_p_b2_a_list_not_complete_names_no_callers_seen_and_none_fills_name_what
     (pl,) = P.placings(_record(), [_param()], _match, _fill_prefix, None,
                        handed_of=lambda p, i: HandedLoggers((HandedCaller("c2", ("w2",)),)), logger_of=MADE.get)
     assert pl.premises == ("own-key", "callers-seen")
+
+
+def test_census_bounds_asks_only_listed_keys_and_lets_a_listed_keys_error_through() -> None:
+    """R1408 note / R1413 B: census_bounds asks census_boundary_of only for a key core.view's CENSUS_PREMISE_KEYS
+    lists; an unlisted key is None without a call, and a listed key's error (a malformed stamp census) is not
+    swallowed into an unknown."""
+    asked: list[str] = []
+
+    def boundary_of(key: str) -> tuple[str, ...]:
+        asked.append(key)
+        if key == "callers-seen":
+            raise ValueError("a malformed census")
+        return ("outside-the-pin",)
+
+    of = P.census_bounds(boundary_of)
+    assert of("no-such-premise") is None and asked == []
+    assert of("module-stores-seen") == ("outside-the-pin",)
+    try:
+        of("callers-seen")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a listed key's error was swallowed")

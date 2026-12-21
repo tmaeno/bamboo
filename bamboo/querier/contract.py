@@ -18,14 +18,18 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from bamboo.codemap.core import expr as core_expr
 from bamboo.codemap.core import keys as core_keys
 from bamboo.codemap.sql import keys as sql_keys
 
-#: The contract revision this module writes and reads (``result.json``'s ``contract``).
-CONTRACT = "0.9"
+#: The contract revision this module writes and reads (``result.json``'s ``contract``): the revision that last moved
+#: result.json's form or a reading rule (R1417) -- v0.10.6, whose form adds Step.premises' stated-fact item (T3 (a)).
+#: A text-only revision does not move it.  A "0.9" result is v0.9's form and reading, read by that revision's reader,
+#: not this one; v0.10.1 .. v0.10.5 take no value, since no rebuilt result was written under them (R1412; v0.10.7's
+#: line 62: the reader picks the schema and rules by this value).
+CONTRACT = "0.10.6"
 #: ``result.json``'s ``version``.
 VERSION = 5
 #: The case's own question's id (the contract's section 1); a hop's is :func:`question_id`.
@@ -34,6 +38,11 @@ CASE_QUESTION = "q0"
 
 class ContractMismatch(ValueError):
     """A ``result.json`` written under another contract revision: it is not displayed (the contract's section 5)."""
+
+
+class StatedFactMismatch(ValueError):
+    """A stated-fact item that breaks v0.10.6's consistency rule (T3 (a); the querier's and the harness's form
+    7d908200, rule 3): a contract error, not a reading."""
 
 
 # --- the canonical form and the ids (the contract's sections 1, 2 and 4) --------------------------------------------
@@ -83,6 +92,37 @@ def check_contract(result: Mapping[str, Any]) -> None:
             f"result.json version {result.get('version')!r}, contract {result.get('contract')!r}; "
             f"this module reads version {VERSION}, contract {CONTRACT}"
         )
+
+
+def check_stated_facts(result: Mapping[str, Any], facts: Optional[Mapping[str, Any]], listed: Collection[str],
+                       held: Collection[str]) -> None:
+    """Raise :class:`StatedFactMismatch` unless every stated-fact item in *result*'s steps names a key the declared
+    version lists (*listed*) and whose status is held (*held*), and carries exactly the stamp's entry for it --
+    source, as_of and answers (*facts*: key -> an entry with those three, answers as (name, sha256) pairs; None where
+    the dump holds no premise_facts).  So every item for a key is the same item (T3 (a), rule 3).  Its form is
+    checked too, where the schema allows more: source and covers paired (T: null; A: {from, to}) and asks empty
+    (R1429 1)."""
+    for step in result.get("steps", ()):
+        for item in step.get("premises", ()):
+            if item.get("kind") != "stated-fact":
+                continue
+            key = item["key"]["fact"]
+            entry = None if facts is None else facts.get(key)
+            if entry is None:
+                raise StatedFactMismatch(f"stated fact {key!r}: the stamp holds no premise_facts entry for it")
+            if key not in listed:
+                raise StatedFactMismatch(f"stated fact {key!r}: not listed by the declared contract version")
+            if key not in held:
+                raise StatedFactMismatch(f"stated fact {key!r}: its status is not held")
+            covers = item.get("covers")
+            if (item.get("source") == "T") != (covers is None) or (
+                    covers is not None and (not isinstance(covers, Mapping) or set(covers) != {"from", "to"})):
+                raise StatedFactMismatch(f"stated fact {key!r}: source and covers do not pair (T: null; A: a window)")
+            if item.get("asks"):
+                raise StatedFactMismatch(f"stated fact {key!r}: asks not empty")
+            want = (entry.source, entry.as_of, [{"name": name, "sha256": sha} for name, sha in entry.answers])
+            if (item.get("source"), item.get("as_of"), item.get("answers")) != want:
+                raise StatedFactMismatch(f"stated fact {key!r}: source, as_of or answers differ from the stamp's entry")
 
 
 # --- display (the contract's section 5) -----------------------------------------------------------------------------
