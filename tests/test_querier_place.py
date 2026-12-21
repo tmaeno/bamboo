@@ -10,8 +10,6 @@ import datetime
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional, Union
 
-import pytest
-
 from bamboo.querier import logrecords as L
 from bamboo.querier import place as P
 
@@ -729,38 +727,42 @@ def test_line_unplaced_takes_its_key_from_the_unread_writers_answer() -> None:
     assert P.line_unplaced(rec, [_placed()], lambda log: None) is None  # placed: no stop
     keys = {
         "none": P.line_unplaced(rec, [], lambda log: None),
-        "outside": P.line_unplaced(rec, [], lambda log: _answer()),
+        "held": P.line_unplaced(rec, [], lambda log: _answer()),
         "assumed": P.line_unplaced(rec, [], lambda log: _answer(premises=HELD + (("module-name", "assumed"),))),
         "broken": P.line_unplaced(rec, [], lambda log: _answer(premises=(("a", "assumed"), ("b", "broken")))),
     }
     assert {k: (v.code["reason"] if v else None) for k, v in keys.items()} == {
-        "none": P.NO_MAP_ANSWER, "outside": P.OUTSIDE_CORPUS, "assumed": P.ASSUMED_PREMISE,
+        "none": P.NO_MAP_ANSWER, "held": P.CENSUS_BOUNDARY, "assumed": P.ASSUMED_PREMISE,
         "broken": P.BROKEN_PREMISE}
-    outside = keys["outside"]
-    assert outside is not None and outside.code == {"part": "PLACE", "form": "line-unplaced",
-                                                    "reason": "outside-corpus"} and outside.premises == HELD
+    held = keys["held"]
+    assert held is not None and held.code == {"part": "PLACE", "form": "line-unplaced",
+                                              "reason": "census-boundary"} and held.premises == HELD
 
 
-def test_callers_seen_blocks_outside_corpus() -> None:
-    """3.15.83 (R1349 (C), the harness's condition 2): an answer resting on callers-seen never gives outside-corpus;
-    its reason is callers-boundary, naming callers-seen and the census boundary keys handed for it."""
+def test_census_boundary_names_every_premise_of_the_union_with_its_census_boundary() -> None:
+    """3.15.88 (contract v0.10.5 draft 5 S14 / S15): no writers and every premise holding gives census-boundary, never
+    outside-corpus or callers-boundary; each premise of the union is named with its census's boundary keys, None
+    where no boundary is handed or the census is not recorded -- unknown, never ()."""
     rec = _at(1)
-    seen = HELD + (("callers-seen", "holds"),)
-    got = P.line_unplaced(rec, [], lambda log: _answer(premises=seen),
-                          lambda key: ("outside-the-pin", "test-modules") if key == "callers-seen" else ())
-    assert got is not None and got.code == {"part": "PLACE", "form": "line-unplaced", "reason": "callers-boundary"}
-    assert got.premises == seen and got.blocked == ("callers-seen", ("outside-the-pin", "test-modules"))
+    seen = HELD + (("callers-seen", "holds"), ("module-stores-seen", "holds"))
+    bounds = {"callers-seen": ("outside-the-pin", "test-modules"), "module-name": ("exec-eval",),
+              "module-stores-seen": ("outside-the-pin",), "memory-profiling-off": ()}
+    got = P.line_unplaced(rec, [], lambda log: _answer(premises=seen), bounds.get)
+    assert got is not None and got.code == {"part": "PLACE", "form": "line-unplaced", "reason": "census-boundary"}
+    assert got.premises == seen
+    assert got.bounds == (("memory-profiling-off", None), ("module-name", ("exec-eval",)),
+                          ("callers-seen", ("outside-the-pin", "test-modules")),
+                          ("module-stores-seen", ("outside-the-pin",)))
     unknown = P.line_unplaced(rec, [], lambda log: _answer(premises=seen))  # no boundary handed: unknown, not empty
-    assert unknown is not None and unknown.code["reason"] == P.CALLERS_BOUNDARY
-    assert unknown.blocked == ("callers-seen", None)
-    # census_boundary_of answers None where the stamp lacks the census (R1352 1): unknown, never ()
-    missing = P.line_unplaced(rec, [], lambda log: _answer(premises=seen), lambda key: None)
-    assert missing is not None and missing.blocked == ("callers-seen", None)
-    plain = P.line_unplaced(rec, [], lambda log: _answer())
-    assert plain is not None and plain.code["reason"] == P.OUTSIDE_CORPUS and plain.blocked is None
+    assert unknown is not None and unknown.code["reason"] == P.CENSUS_BOUNDARY
+    assert unknown.bounds == tuple((k, None) for k, _ in seen)
+    # a removal key the union holds is named too, each once
+    removal = P.line_unplaced(rec, [], lambda log: _answer(), bounds.get, removed=(("callers-seen", "holds"),))
+    assert removal is not None and [k for k, _ in removal.bounds] == ["memory-profiling-off", "module-name",
+                                                                      "callers-seen"]
 
 
-def test_broken_and_assumed_premises_come_before_callers_boundary_and_writers_before_all() -> None:
+def test_broken_and_assumed_premises_come_before_census_boundary_and_writers_before_all() -> None:
     rec = _at(1)
     reasons = {
         "broken": P.line_unplaced(rec, [], lambda log: _answer(premises=HELD + (("callers-seen", "broken"),))),
@@ -771,15 +773,12 @@ def test_broken_and_assumed_premises_come_before_callers_boundary_and_writers_be
     }
     assert {k: (v.code["reason"] if v else None) for k, v in reasons.items()} == {
         "broken": P.BROKEN_PREMISE, "assumed": P.ASSUMED_PREMISE, "writers": P.UNREAD_WRITERS}
-    assert all(v is not None and v.blocked is None for v in reasons.values())
+    assert all(v is not None and v.bounds == () for v in reasons.values())
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="3.15.88 (R1378, R1380 3): P-e writes census-boundary, never outside-corpus or "
-                          "callers-boundary; 3.15.88's commit drops this marker")
 def test_p_e_writes_census_boundary_never_outside_corpus_or_callers_boundary() -> None:
-    """The lock that 3.15.88 lands before DRIVER writes a result.json (the harness's R1380 3): an all-holds union and
-    one naming callers-seen both give census-boundary; outside-corpus and callers-boundary are never written."""
+    """The lock 3.15.87 set for 3.15.88 (the harness's R1380 3), now passing: an all-holds union and one naming
+    callers-seen both give census-boundary; outside-corpus and callers-boundary are never written."""
     rec = _at(1)
     seen = HELD + (("callers-seen", "holds"),)
     held = P.line_unplaced(rec, [], lambda log: _answer(), lambda key: ("outside-the-pin",))
@@ -788,21 +787,9 @@ def test_p_e_writes_census_boundary_never_outside_corpus_or_callers_boundary() -
     assert callers is not None and callers.code["reason"] == "census-boundary"
 
 
-def test_no_module_but_place_calls_line_unplaced_before_3_15_88() -> None:
-    """The order lock (the harness's R1380 3): DRIVER writes P-e's stop through line_unplaced, so until 3.15.88 makes
-    P-e write census-boundary, no module of bamboo but place.py may name line_unplaced.  A DRIVER landing first fails
-    here; 3.15.88's commit removes this test with the xfail marker above."""
-    from pathlib import Path
-
-    root = Path(P.__file__).resolve().parents[1]
-    named = sorted(str(f.relative_to(root)) for f in root.rglob("*.py")
-                   if f.name != "place.py" and "line_unplaced" in f.read_text(encoding="utf-8"))
-    assert named == []
-
-
-def test_outside_corpus_rests_on_the_removal_premises_too() -> None:
-    """3.15.84 (R1353, R1354): outside-corpus rests on the answer and on the narrowings that ruled read prints out;
-    P-e reads the record's removal premises with the answer's, over the union, and names the union."""
+def test_the_stop_rests_on_the_removal_premises_too() -> None:
+    """3.15.84 (R1353, R1354), under 3.15.88: the stop rests on the answer and on the narrowings that ruled read prints
+    out; P-e reads the record's removal premises with the answer's, over the union, and names the union."""
     rec = _at(1)
 
     def stop(removed: tuple[tuple[str, str | None], ...]) -> P.Unplaced:
@@ -812,15 +799,15 @@ def test_outside_corpus_rests_on_the_removal_premises_too() -> None:
 
     assumed = stop((("handlers-read", "assumed"),))
     assert assumed.code["reason"] == P.ASSUMED_PREMISE and ("handlers-read", "assumed") in assumed.premises
-    callers = stop((("callers-seen", "holds"),))  # the answer's premises all hold: the case (C) needs
-    assert callers.code["reason"] == P.CALLERS_BOUNDARY and callers.blocked == ("callers-seen", None)
+    callers = stop((("callers-seen", "holds"),))  # the answer's premises all hold
+    assert callers.code["reason"] == P.CENSUS_BOUNDARY and ("callers-seen", None) in callers.bounds
     holds = stop((("module-name", "holds"), ("pandalogger-logger-names", "holds")))
-    assert holds.code["reason"] == P.OUTSIDE_CORPUS
+    assert holds.code["reason"] == P.CENSUS_BOUNDARY
     assert holds.premises == HELD + (("pandalogger-logger-names", "holds"),)  # the union, each once, in order
     assert stop((("pandalogger-logger-names", None),)).code["reason"] == P.ASSUMED_PREMISE  # no verdict: not holds
     assert stop((("handlers-read", "broken"),)).code["reason"] == P.BROKEN_PREMISE
     unchanged = stop(())
-    assert unchanged.code["reason"] == P.OUTSIDE_CORPUS and unchanged.premises == HELD
+    assert unchanged.code["reason"] == P.CENSUS_BOUNDARY and unchanged.premises == HELD
 
 
 def test_callers_seen_is_the_maps_published_premise_key() -> None:

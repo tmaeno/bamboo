@@ -844,12 +844,12 @@ def frames_of(rec: Record, index: FramesLike) -> RecordFrames:
 # reason is a closed key and the evidence a step names beside it (writers, classes, premises) is data, for ANSWER to
 # render.  line-unplaced: a record no candidate placed, its key from the map's unread_writers_of answer for the
 # record's log and the record's removal premises (what PLACE's narrowings that ruled read prints out rest on;
-# 3.15.84, R1353, R1354) -- outside-corpus only where the answer has no writers, every premise of both holds and none
-# is callers-seen;
-# no writers resting on an assumed or a broken premise is assumed-premise / broken-premise, naming it (fail-closed);
-# no writers resting on callers-seen (holds) is callers-boundary, naming callers-seen and its census boundary
-# (3.15.83, R1349-R1351: outside-corpus never stands on callers-seen); writers -> unread-writers; no answer ->
-# no-map-answer.  write-not-tied: a writer's placed print that P-d2 does not tie,
+# 3.15.84, R1353, R1354), in contract v0.10.5's order (draft 5, S14; 3.15.88, R1378): no answer -> no-map-answer;
+# writers -> unread-writers; a broken premise -> broken-premise; a premise not holding, a missing verdict included
+# -> assumed-premise (fail-closed); else census-boundary, naming every premise of the union with its census's
+# boundary keys (S15).  None is the end of an explanation: outside-corpus, an absence claim over every corpus print's
+# binding at once, is not written (every answer names module-stores-seen, whose boundary holds outside-the-pin).
+# write-not-tied: a writer's placed print that P-d2 does not tie,
 # reason the tie's why.  run-ambiguous: more than one run of one Logger with one mark.  A needed frame:
 # unread-in-package -> PLACE/frame-outside-corpus, a record of another version -> RECORDS/other-version, each with
 # the answer's detail;
@@ -858,11 +858,11 @@ def frames_of(rec: Record, index: FramesLike) -> RecordFrames:
 PLACE = "PLACE"
 LINE_UNPLACED, RUN_AMBIGUOUS, WRITE_NOT_TIED, FRAME_OUTSIDE = (
     "line-unplaced", "run-ambiguous", "write-not-tied", "frame-outside-corpus")
-OUTSIDE_CORPUS, UNREAD_WRITERS, NO_MAP_ANSWER, ASSUMED_PREMISE, BROKEN_PREMISE = (
-    "outside-corpus", "unread-writers", "no-map-answer", "assumed-premise", "broken-premise")
-#: no corpus writer, but the answer stands on callers-seen, whose census boundary holds calls from outside code back
-#: into corpus objects it was handed, made or found by name: outside-corpus is not written (3.15.83, R1349 (C))
-CALLERS_BOUNDARY = "callers-boundary"
+UNREAD_WRITERS, NO_MAP_ANSWER, ASSUMED_PREMISE, BROKEN_PREMISE = (
+    "unread-writers", "no-map-answer", "assumed-premise", "broken-premise")
+#: no corpus writer and every premise holds: the union stands within its censuses' boundaries, which the stop names
+#: (contract v0.10.5 draft 5 S14 / S15; 3.15.88).  It replaces outside-corpus and callers-boundary, never written.
+CENSUS_BOUNDARY = "census-boundary"
 #: spec 1.1's PremiseKey a walk that read a definition's callers stands on, as core.view publishes it (design d5)
 CALLERS_SEEN = CENSUS_CALLERS_SEEN
 #: core.census VERDICTS, as core.view publishes them (spec v0.45.17; R1224, R1225)
@@ -896,16 +896,17 @@ class UnreadLike(Protocol):
 class Unplaced:
     """A line-unplaced stop and its evidence: the unread writers by form and count, the writers counted for every file
     by their why classes with counts (a writer counted under each class it names), the premises with verdicts, and
-    for callers-boundary the premise that blocks outside-corpus with its census boundary keys (None where no
-    boundary was handed: unknown, not empty).  *premises* is the union of the answer's and the record's removal
-    premises, each once in order; a removal key with no verdict (None) counts as not holds."""
+    for census-boundary each premise of the union with its census's boundary keys (*bounds*; None where no boundary
+    was handed or the key has no census: unknown, never ()), their texts rendered at read time
+    (CENSUS_BOUNDARY_TEXTS).  *premises* is the union of the answer's and the record's removal premises, each once
+    in order; a removal key with no verdict (None) counts as not holds."""
 
     record: Record
     code: Mapping[str, str]
     writers: tuple[tuple[str, int], ...]
     classes: tuple[tuple[str, int], ...]
     premises: tuple[tuple[str, str | None], ...]
-    blocked: tuple[str, tuple[str, ...] | None] | None = None
+    bounds: tuple[tuple[str, tuple[str, ...] | None], ...] = ()
 
 
 def _code(part: str, form: str, reason: str | None) -> dict[str, str]:
@@ -917,10 +918,10 @@ def line_unplaced(rec: Record, placed: Sequence[Placed], unread_of: Callable[[st
                   removed: Sequence[tuple[str, str | None]] = ()) -> Unplaced | None:
     """The line-unplaced stop for *rec* where no placement placed it (None where one did); *unread_of(log)* is the
     map's unread_writers_of for the record's log name; *boundary_of(key)* the boundary keys of the census a premise
-    rests on (core.view's census_boundary_of over the stamp, as DRIVER reads it; None where the stamp lacks the
-    census), for callers-boundary's evidence; *removed* the record's removal
-    premises (PLACE's removed list for the record, PrintIndex.removed(rec), verdicts resolved by DRIVER where it can):
-    outside-corpus rests on both sides, the answer and the narrowings that ruled the read prints out (3.15.84)."""
+    rests on (core.view's census_boundary_of over the stamp through :func:`census_bounds`, as DRIVER reads it; None
+    where the stamp lacks the census or the key has none), for census-boundary's evidence; *removed* the record's
+    removal premises (PLACE's removed list for the record, PrintIndex.removed(rec), verdicts resolved by DRIVER where
+    it can): the stop rests on both sides, the answer and the narrowings that ruled the read prints out (3.15.84)."""
     if placed:
         return None
     answer = unread_of(rec.log)
@@ -935,21 +936,37 @@ def line_unplaced(rec: Record, placed: Sequence[Placed], unread_of: Callable[[st
         for why in entry.why:
             classes[why] = classes.get(why, 0) + entry.count
     verdicts = {v for _, v in premises}
-    blocked: tuple[str, tuple[str, ...] | None] | None = None
+    bounds: tuple[tuple[str, tuple[str, ...] | None], ...] = ()
     if writers:
         key = UNREAD_WRITERS
     elif BROKEN in verdicts:
         key = BROKEN_PREMISE
     elif verdicts - {HOLDS}:
         key = ASSUMED_PREMISE
-    elif any(k == CALLERS_SEEN for k, _ in premises):
-        key = CALLERS_BOUNDARY
-        bounds = boundary_of(CALLERS_SEEN) if boundary_of is not None else None
-        blocked = (CALLERS_SEEN, tuple(bounds) if bounds is not None else None)
     else:
-        key = OUTSIDE_CORPUS
+        key = CENSUS_BOUNDARY
+        bounds = tuple((k, _bound(boundary_of, k)) for k in dict.fromkeys(k for k, _ in premises))
     return Unplaced(rec, _code(PLACE, LINE_UNPLACED, key), tuple(writers.items()), tuple(classes.items()), premises,
-                    blocked)
+                    bounds)
+
+
+def _bound(boundary_of: Callable[[str], Sequence[str] | None] | None, key: str) -> tuple[str, ...] | None:
+    """*key*'s census boundary keys, or None (not handed, no census, not recorded) -- never ()."""
+    got = boundary_of(key) if boundary_of is not None else None
+    return tuple(got) if got else None
+
+
+def census_bounds(boundary_of: Callable[[str], Sequence[str] | None]) -> Callable[[str], tuple[str, ...] | None]:
+    """DRIVER's boundary_of for line_unplaced (3.15.88, R1386 1): core.view's census_boundary_of (over the stamp)
+    raises on a key outside the census premise list -- such a key has no census, so its boundary is None (unknown),
+    never an error and never ()."""
+    def of(key: str) -> tuple[str, ...] | None:
+        try:
+            got = boundary_of(key)
+        except ValueError:
+            return None
+        return tuple(got) if got else None
+    return of
 
 
 def write_not_tied(found: Tie) -> dict[str, str] | None:
