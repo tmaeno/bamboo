@@ -117,18 +117,39 @@ class Candidate:
     premises: tuple[tuple[str, str | None], ...]
 
 
+#: the map's read-time view of what a Logger key's chain rests on (3.15.87): the premises of every Logger record the
+#: chain from the key reads, the record itself first, then through wraps; None where the dump holds no record for it
+LoggerPremisesFn = Callable[[Any], "Sequence[str] | None"]
+
+
+def _binding(p: PrintSiteLike, logger_premises: LoggerPremisesFn | None) -> list[str]:
+    """The keys a print's tie to its Logger rests on (3.15.87): the PrintSite's own premises (its receiver walk), then
+    the premises of the Logger records its chain reads where its logger is a Logger key.  A parameter print's binding
+    to a caller's Logger comes per fill (_per_caller); an unknown logger has none beyond the print's own."""
+    keys = [str(k) for k in p.premises]
+    logger = p.key.logger
+    if logger_premises is not None and not isinstance(logger, int) and logger is not None and logger != UNKNOWN_LOGGER:
+        keys += [str(k) for k in logger_premises(logger) or ()]
+    return list(dict.fromkeys(keys))
+
+
 def candidates(rec: Record, prints: Iterable[PrintSiteLike],
                files_of: Callable[[Any], LogFilesLike | None],
                line_names_of: Callable[[PrintKeyLike], NamesLike | None], *,
-               removed: list[tuple[str, str | None]] | None = None) -> tuple[Candidate, ...]:
+               removed: list[tuple[str, str | None]] | None = None,
+               logger_premises: LoggerPremisesFn | None = None) -> tuple[Candidate, ...]:
     """The record's candidate prints, each with the cuts it keeps (B.6 (i-a)).  ``line_names_of(key)`` gives the
     names a line of the print's Logger carries -- the same kind of name as a Cut's logger.  Where a print or some of
     its cuts are dropped by the filtering files or by the names, the premises that drop rests on go into *removed*
-    (R1266 1: a removal's premise must reach the answers resting on the placements left)."""
+    (R1266 1: a removal's premise must reach the answers resting on the placements left).  Both sides name the
+    print's binding (3.15.87, :func:`_binding` with the map's ``logger_premises``): a candidate's premises start
+    with it, and a names removal names it beside the names' keys; a files removal names the files answer's premises,
+    which already hold it (log_files_of unions the PrintSite's and the chain's)."""
     out: list[Candidate] = []
     for p in prints:
         widen: list[str] = []
-        premises: list[tuple[str, str | None]] = [(k, None) for k in p.premises]
+        bound = _binding(p, logger_premises)
+        premises: list[tuple[str, str | None]] = [(k, None) for k in bound]
         answer = files_of(p.key.site)
         if answer is None:
             widen.append("files: not known")
@@ -154,7 +175,7 @@ def candidates(rec: Record, prints: Iterable[PrintSiteLike],
             else:
                 kept = tuple(c for c in cuts if c[0] in names.names)
                 if len(kept) < len(cuts) and removed is not None:
-                    removed.extend((k, None) for k in names.premises)
+                    removed.extend((k, None) for k in dict.fromkeys([*bound, *names.premises]))
                 cuts = kept
                 if not cuts:
                     continue
@@ -173,18 +194,20 @@ class PrintIndex:
     premises of what the filter left out, as candidates() would have put into *removed* had it been handed every
     print.  Built once per fragment from the same files_of / line_names_of candidates() reads; each bucket's premises
     are read once.  A file bucket: the files answers' premises of the prints whose filtering files exclude the
-    record's log.  A name bucket, per (log, cut name): the names' premises of the prints that pass the file filter,
-    have a Logger key and names, and whose names exclude that cut name (a whole drop or a partial narrowing alike)."""
+    record's log.  A name bucket, per (log, cut name): the binding (3.15.87) and the names' premises of the prints
+    that pass the file filter, have a Logger key and names, and whose names exclude that cut name (a whole drop or a
+    partial narrowing alike)."""
 
     def __init__(self, prints: Sequence[PrintSiteLike], files_of: Callable[[Any], LogFilesLike | None],
-                 line_names_of: Callable[[PrintKeyLike], NamesLike | None]) -> None:
+                 line_names_of: Callable[[PrintKeyLike], NamesLike | None],
+                 logger_premises: LoggerPremisesFn | None = None) -> None:
         self._order = {id(p): i for i, p in enumerate(prints)}
         self._index: dict[tuple[Any, Any, Any], list[PrintSiteLike]] = {}
         self._by_file: dict[str, list[PrintSiteLike]] = {}
         self._anywhere: list[PrintSiteLike] = []
         #: (files it keeps or None for any, the files answer's premises) per print with an answer that filters
         self._files: list[tuple[PrintSiteLike, frozenset[str] | None, tuple[tuple[str, str | None], ...]]] = []
-        #: (names, their premises) per print with a Logger key and names known
+        #: (names, the print's binding and the names' premises) per print with a Logger key and names known
         self._names: list[tuple[PrintSiteLike, frozenset[str], tuple[str, ...]]] = []
         self._file_bucket: dict[str, tuple[tuple[str, str | None], ...]] = {}
         self._name_bucket: dict[tuple[str, str], tuple[tuple[str, str | None], ...]] = {}
@@ -197,7 +220,8 @@ class PrintIndex:
             logger = p.key.logger
             names = None if isinstance(logger, int) or logger is None else line_names_of(p.key)
             if names is not None:
-                self._names.append((p, frozenset(names.names), tuple(names.premises)))
+                self._names.append((p, frozenset(names.names),
+                                    tuple(dict.fromkeys([*_binding(p, logger_premises), *names.premises]))))
             level = None if p.level == UNKNOWN_LEVEL else p.level
             for file in (sorted(kept) if kept is not None else [None]):
                 for name in (sorted(names.names) if names is not None and names.names else [None]):
@@ -334,8 +358,10 @@ class Placed:
     #: that text (P-d: runs and ties read only these; empty where no sole function was handed in)
     template: Any = None
     sole: frozenset[Any] = frozenset()
-    #: the keys the placement rests on (R1268 2): its candidate's premises (the print's own, its followed files', a
-    #: names narrowing's) and, where P-b2 asked the handed Logger's line names, theirs; each once, in that order.
+    #: the keys the placement rests on (R1268 2): its candidate's premises (the print's binding -- its own and its
+    #: Logger chain's, 3.15.87 --, its followed files', a names narrowing's), a P-b2 fill's binding (the handed
+    #: chain's, the caller's, the list's, callers-seen where complete) and, where P-b2 asked the handed Logger's line
+    #: names, theirs; each once, in that order.
     #: Their verdicts stay with the Candidate (and *removed*), for the step's evidence.
     premises: tuple[str, ...] = ()
 
@@ -345,7 +371,8 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
              handed_of: Callable[[PrintSiteLike, int], HandedLoggersLike | None] | None = None,
              logger_of: Callable[[Any], Any] | None = None, sole: SoleFn | None = None,
              names_of_logger: Callable[[Any], NamesLike | None] | None = None,
-             removed: list[tuple[str, str | None]] | None = None) -> tuple[Placed, ...]:
+             removed: list[tuple[str, str | None]] | None = None,
+             logger_premises: LoggerPremisesFn | None = None) -> tuple[Placed, ...]:
     """Every print a record's text matches, every cut and every template choice kept (none preferred).  A print
     whose logger is the parameter i is filled per caller (P-b2): ``handed_of(print, i)`` is the map's
     handed_loggers_of for the print's def and i, ``logger_of(key)`` the dump's Logger record for a handed SiteKey
@@ -353,22 +380,29 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
     text that matched (P-d).  ``names_of_logger(key)`` is the map's line_names_of_logger: a per-caller fill whose
     handed Logger's line names are known is matched only on the cuts carrying one of them, the placement naming
     their premises; None, a record with no cut, or a fill with no Logger narrows nothing (B.6 (i-a), 3.15.74).  A
-    fill not tried on a cut for its names puts their premises into *removed*, once per fill (R1266 1)."""
+    fill not tried on a cut for its names puts their premises into *removed*, once per fill (R1266 1).  A fill
+    drawn from the handed list names its binding (3.15.87): the handed Logger's chain (``logger_premises``), the
+    caller's premises, the list's and callers-seen where the list is complete -- in the placement's premises after
+    the candidate's, and, with the print's own premises, in *removed* where its names drop it.  And wherever a
+    parameter print is a candidate, *removed* names what its fills' being every one rests on (the list's premises,
+    callers-seen where complete; R1383 B): a fill never tried rests on it as much as one dropped."""
     out: list[Placed] = []
     for c in cands:
         logger = c.print.key.logger
         if isinstance(logger, int):
-            fills = _per_caller(c.print, logger, fill, carried, handed_of, logger_of)
+            fills, every = _per_caller(c.print, logger, fill, carried, handed_of, logger_of, logger_premises)
+            if removed is not None:
+                removed.extend((k, None) for k in every)
         else:
             how = "as built" if logger is not None and logger != UNKNOWN_LOGGER else "as built: logger not known"
-            fills = [(c.print.template, how, None, None)]
+            fills = [(c.print.template, how, None, None, ())]
         firsts: list[tuple[tuple[str, str | None, str] | None, str]] = (
             [(cut, cut[2]) for cut in c.cuts] if c.cuts else [(None, rec.head)])
         # P-b2: each handed Logger's line names, asked once per Logger key (None: not narrowed)
         named: dict[int, NamesLike | None] = {}
         if names_of_logger is not None and c.cuts:
             asked: dict[Any, NamesLike | None] = {}
-            for i, (_, _, _, handed) in enumerate(fills):
+            for i, (_, _, _, handed, _) in enumerate(fills):
                 if handed is not None:
                     if handed not in asked:
                         asked[handed] = names_of_logger(handed)
@@ -376,12 +410,13 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
         skipped: set[int] = set()
         for cut, first in firsts:
             whole, before = _texts(first, rec.continuation)
-            for i, (template, how, caller, handed) in enumerate(fills):
+            for i, (template, how, caller, handed, bound) in enumerate(fills):
                 names = named.get(i)
                 if names is not None and cut is not None and cut[0] not in names.names:
                     if removed is not None and i not in skipped:
                         skipped.add(i)
-                        removed.extend((k, None) for k in names.premises)
+                        removed.extend((k, None) for k in dict.fromkeys(
+                            [*map(str, c.print.premises), *bound, *names.premises]))
                     continue
                 text = whole
                 captures = match(template, whole, c.print.key)
@@ -390,7 +425,8 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
                     captures = match(template, before, c.print.key)
                 if captures is not None:
                     signed = sole(template, text, c.print.key) if sole is not None else frozenset()
-                    own = [k for k, _ in c.premises] + (list(names.premises) if names is not None else [])
+                    own = [k for k, _ in c.premises] + list(bound) + (list(names.premises) if names is not None
+                                                                      else [])
                     out.append(Placed(c.print, cut, captures, i, how, caller, handed, template, frozenset(signed),
                                       tuple(dict.fromkeys(own))))
     return tuple(out)
@@ -398,31 +434,44 @@ def placings(rec: Record, cands: Iterable[Candidate], match: MatchFn, fill: Fill
 
 def _per_caller(p: PrintSiteLike, param: int, fill: FillFn, carried: Sequence[Sequence[Any]] | None,
                 handed_of: Callable[[PrintSiteLike, int], HandedLoggersLike | None] | None,
-                logger_of: Callable[[Any], Any] | None) -> list[tuple[Any, str, Any, Any]]:
+                logger_of: Callable[[Any], Any] | None,
+                logger_premises: LoggerPremisesFn | None = None
+                ) -> tuple[list[tuple[Any, str, Any, Any, tuple[str, ...]]], tuple[str, ...]]:
     """The parameter print's templates, one fill per Logger each caller hands (B.6 (i-a), 3.15.33): a caller whose
-    loggers are not known, a list not complete, or no record at all gives one fill with no logger, each named."""
-    def none_fill(why: str) -> list[tuple[Any, str, Any, Any]]:
-        return [(t, why, None, None) for t in fill(p.template, None, carried)]
+    loggers are not known, a list not complete, or no record at all gives one fill with no logger, each named.  Each
+    fill carries its binding (3.15.87): a fill drawn from the list -- a caller's, with a Logger or the none fill of a
+    caller whose loggers are not known -- the handed Logger's chain (``logger_premises``, where it has one), the
+    caller's premises, the list's (HandedLoggers.premises) and callers-seen where the list is complete; the fills
+    with no list behind them (no record; the none fill of a list not complete) none.  Also what the fills' being
+    every one rests on (3.15.87, R1383 B): the list's premises and callers-seen where it is complete -- a fill never
+    tried rests on it as much as one dropped; () where no list stands behind them."""
+    def none_fill(why: str, bound: tuple[str, ...] = ()) -> list[tuple[Any, str, Any, Any, tuple[str, ...]]]:
+        return [(t, why, None, None, bound) for t in fill(p.template, None, carried)]
     handed = handed_of(p, param) if handed_of is not None else None
     if handed is None:
-        return none_fill("parameter: no handed record, one fill with no logger")
+        return none_fill("parameter: no handed record, one fill with no logger"), ()
     # the keys the list rests on where a held premise's rule dropped its last stops (HandedLoggers.premises): every
     # per-caller placement rests on them too (R1174)
     listed = " (list complete through " + ", ".join(handed.premises) + ")" if handed.premises else ""
-    out: list[tuple[Any, str, Any, Any]] = []
+    rests = [*map(str, handed.premises), *([CALLERS_SEEN] if handed.complete else [])]
+    out: list[tuple[Any, str, Any, Any, tuple[str, ...]]] = []
     for caller in handed.callers:
+        own = [str(k) for k in caller.premises]
         if caller.loggers is None:
-            out += none_fill("parameter: caller's loggers not known (" + ", ".join(caller.reasons) + ")" + listed)
+            out += none_fill("parameter: caller's loggers not known (" + ", ".join(caller.reasons) + ")" + listed,
+                             tuple(dict.fromkeys([*own, *rests])))
             continue
         for key in caller.loggers:
             made = logger_of(key) if logger_of is not None else None
             why = "parameter: caller" + ("" if made is not None else ", its Logger not held")
             if caller.premises:
                 why += " (premises " + ", ".join(caller.premises) + ")"
-            out += [(t, why + listed, caller.caller_site, key) for t in fill(p.template, made, carried)]
+            chain = [str(k) for k in (logger_premises(key) or ())] if logger_premises is not None else []
+            bound = tuple(dict.fromkeys([*chain, *own, *rests]))
+            out += [(t, why + listed, caller.caller_site, key, bound) for t in fill(p.template, made, carried)]
     if not handed.complete:
         out += none_fill("parameter: callers not complete (" + ", ".join(handed.stops) + ")")
-    return out
+    return out, tuple(dict.fromkeys(rests))
 
 
 def _texts(first: str, continuation: Sequence[str]) -> tuple[str, str | None]:
