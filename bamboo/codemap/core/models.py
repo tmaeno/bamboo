@@ -5513,7 +5513,12 @@ DUMP_FORMAT_PUTS = 2
 #: writers_of, exitkeeps' arms (at runs_at), the querier's B.5 time rule keyed on runs_at (3.15.89).  design_c2 d2:
 #: KeyFrom.deferred widens to a queue's place (``SQL_QUEUE[<topic as written>]``) and the enqueuing function's
 #: ReachNode.stored_run_by names the runner's execute; transactions and objects take a queued run as stored.
-KEYS_SCHEMA = "0.45.22"
+#: 0.45.23: the fill record (M2b step 9, design_e6 d3, R1500 / R1508 - R1513; panda.fillrecords): MapFragment.fills,
+#: one per spec object filled from a fetched row -- site, object, class, pick (one / at with index / each / open), read
+#: (the read site's SiteKey or null), attributes (all / the tuple's AttributeKeys / open), store (raw / open), premises
+#: (instance-stores-seen for "all", subclasses-in-corpus for "raw" by a declared class).  Readers: the querier's B.4
+#: F44 (the row a printed attribute is dated from), which copies the premises.
+KEYS_SCHEMA = "0.45.23"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7801,6 +7806,11 @@ class MapFragment(BaseModel):
     #: The premises writers_of rests on, each with its census's state and hits (spec v0.45.2; M2 step 2b), as JSON
     #: (bamboo.codemap.panda.premises.premise_json).
     write_premises: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The fills (E6, spec 11.1; M2b step 9, design_e6 d3): each spec object filled from a fetched row -- the pack call
+    #: or the tuple assignment, the read site its row comes from, the pick, the attributes' pairing with the select,
+    #: whether the value is stored unchanged, and the premises those rest on; as JSON
+    #: (bamboo.codemap.panda.fillrecords.fill_json).
+    fills: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The Logger records (spec 11.1 Logger, v0.44.4; M1 step 2c): one per call of a logger maker, as JSON; read
     #: through bamboo.codemap.panda.loggers (logger_from_json, logger_names).
     loggers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)

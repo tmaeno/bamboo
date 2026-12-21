@@ -28,7 +28,7 @@ _STATEMENTS = (ast.stmt,)
 #: The keys-schema versions whose dumps carry ``MapFragment.function_arms`` in v0.45.18's meaning: the only fragments
 #: :meth:`StandIn.of_fragment` gives arm holders for (R1297 2).  A KEYS move adds its version here on purpose (a test
 #: holds models.KEYS_SCHEMA in it).
-ARM_HOLDERS_KEYS = ("0.45.18", "0.45.21", "0.45.22")
+ARM_HOLDERS_KEYS = ("0.45.18", "0.45.21", "0.45.22", "0.45.23")
 
 
 class StandIn:

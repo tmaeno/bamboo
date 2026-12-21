@@ -96,6 +96,7 @@ from bamboo.codemap.panda import (
     fieldsgiven,
     fieldstate,
     filechannels,
+    fillrecords,
     flow,
     handedbuild,
     handedguards,
@@ -855,6 +856,12 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.statement_runs.extend(sqlruns.run_json(one) for one in statement_runs)
             logger.info("PandaCodeMapPlugin: %d statement(s) over %d runner call(s); %s", len(statements),
                         len(statement_runs), statement_counts)  # fmt: skip
+            # the fills' read sites and rendered texts, as the statements leave them (the fills are built after the
+            # instance-stores census below)
+            read_at = {(one.anchor.file, one.anchor.line_start) for one in fragment.read_sites}
+            fill_texts: dict[tuple[str, int], list[str]] = {}
+            for one in statements:
+                fill_texts.setdefault((one.key.site.span.module.path, one.key.site.span.line), []).append(one.text)
             # Every attribute store's Write (spec 11.1 Write, v0.45; M2 step 2): the shared store reader
             # (panda.stores), one per class the stored-on object may be (the method's own, a class named, mypy's), a
             # computed name placed by where it sits (R737: setattr-impl / birth / pickle-load / fill; R740: listed; else
@@ -933,6 +940,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             if instances.every_name:
                 logger.warning("PandaCodeMapPlugin: a store by a computed name on a receiver of no type read, its name "
                                "not a constant display's: every attribute step stops: %s", instances.every_name)
+            # the fills (E6, M2b step 9, design_e6 d3; R1500 / R1508 - R1513): each spec object filled from a fetched
+            # row, with the read site it comes from, how the row is picked, whether its attributes pair with the
+            # select's columns (no instance store shadowing the attribute list, by the census above) and whether the
+            # value is stored unchanged, with the premises those rest on
+            built_fills, fill_counts = fillrecords.build(self._modules, self._calls, index, corpus_span_of, read_at,
+                                                         fill_texts, instances)  # fmt: skip
+            fragment.fills.extend(fillrecords.fill_json(one) for one in built_fills)
+            logger.info("PandaCodeMapPlugin: %d fill(s); picks %s, attributes %s, stores %s, classes by %s; read null "
+                        "at %s", fill_counts.fills, dict(sorted(fill_counts.picks.items())),
+                        dict(sorted(fill_counts.attributes.items())), dict(sorted(fill_counts.stores.items())),
+                        dict(sorted(fill_counts.classes.items())), fill_counts.read_null)  # fmt: skip
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
                                                unheld=unheld_forms, instances=instances)  # fmt: skip
             # Where each attribute store reaches its row (spec 11.1 Write.persisted_by / persisted_open, v0.45.12; the
