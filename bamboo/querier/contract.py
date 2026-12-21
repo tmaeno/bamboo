@@ -25,11 +25,12 @@ from bamboo.codemap.core import keys as core_keys
 from bamboo.codemap.sql import keys as sql_keys
 
 #: The contract revision this module writes and reads (``result.json``'s ``contract``): the revision that last moved
-#: result.json's form or a reading rule (R1417) -- v0.10.6, whose form adds Step.premises' stated-fact item (T3 (a)).
-#: A text-only revision does not move it.  A "0.9" result is v0.9's form and reading, read by that revision's reader,
-#: not this one; v0.10.1 .. v0.10.5 take no value, since no rebuilt result was written under them (R1412; v0.10.7's
-#: line 62: the reader picks the schema and rules by this value).
-CONTRACT = "0.10.6"
+#: result.json's form or a reading rule (R1417) -- v0.10.8, whose T3 lists five more assumed keys (a reading rule:
+#: which ENDs stand); v0.10.6 added Step.premises' stated-fact item (T3 (a)).  A text-only revision does not move it.
+#: A "0.9" or "0.10.6" result is that revision's form and reading, read by that revision's reader and its frozen
+#: schema, not this one; v0.10.1 .. v0.10.5 take no value, since no rebuilt result was written under them (R1412;
+#: v0.10.8's contract line: the reader picks the schema and rules by this value).
+CONTRACT = "0.10.8"
 #: ``result.json``'s ``version``.
 VERSION = 5
 #: The case's own question's id (the contract's section 1); a hop's is :func:`question_id`.
