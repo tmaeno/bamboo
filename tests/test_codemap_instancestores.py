@@ -654,3 +654,72 @@ def test_a_stopped_step_names_the_first_cause_in_the_reasons_order() -> None:
     from bamboo.codemap.panda import loggers as L
     assert L.UNREAD["wraps"][-4:] == I.REASONS and P.HANDED_REASONS[-5:-1] == I.REASONS
     assert set(I.FORM_REASONS) <= set(I.FORMS)
+
+
+# --- step 4b: a __dict__ handed to a call reads only under a resolved reader (R1440 1, R1441) ---
+
+_READERS = {
+    "reads.py": '''
+import json
+
+
+class Reads:
+    def dump(self) -> str:
+        return json.dumps(self.__dict__) + str(len(self.__dict__)) + repr(vars(self))
+''',
+    "fromjson.py": '''
+from json import dumps
+
+
+class FromJson:
+    def dump(self) -> str:
+        return dumps(self.__dict__)
+''',
+    "owndumps.py": '''
+def dumps(value: object) -> str:
+    return ""
+
+
+class OwnDumps:
+    def dump(self) -> str:
+        return dumps(self.__dict__)
+''',
+    "localname.py": '''
+class LocalName:
+    def dump(self, str: object) -> object:
+        return str(self.__dict__)
+''',
+    "star.py": '''
+from os.path import *
+
+
+class Star:
+    def size(self) -> int:
+        return len(self.__dict__)
+''',
+    "alias.py": '''
+import json as j
+
+
+class Alias:
+    def dump(self) -> str:
+        return j.dumps(self.__dict__)
+''',
+}
+
+
+def test_a_dict_handed_to_a_call_reads_only_under_a_resolved_reader(tmp_path: Path) -> None:
+    """R1441: json.dumps under a plain import, and len / str / repr by a bare name the module binds nowhere, read a
+    handed __dict__ (no mark); a from-import, a corpus def of the name, a parameter of the name, a star import and an
+    import alias each mark the class (fail-closed)."""
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    for name, source in _READERS.items():
+        (root / name).write_text(textwrap.dedent(source))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    instances = _census(calls)
+    marked = {cls.qualname: sites for cls, sites in instances.classes.items()}
+    assert "Reads" not in marked
+    for qualname in ("FromJson", "OwnDumps", "LocalName", "Star", "Alias"):
+        assert [site.split(" ", 1)[1] for site in marked[qualname]] == ["__dict__ as a value"], qualname

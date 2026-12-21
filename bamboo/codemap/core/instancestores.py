@@ -71,11 +71,16 @@ STORE_DUNDERS = ("__setattr__", "__delattr__")
 READ_DUNDERS = ("__getattribute__", "__getattr__")
 #: The methods of a ``__dict__`` that change it.
 _DICT_CHANGES = frozenset({"update", "setdefault", "pop", "popitem", "clear", "__setitem__", "__delitem__"})
-#: A ``__dict__`` / ``vars(x)`` used as a value on this list only reads it (R1420 3): its methods that read, and the
-#: functions it may be handed to that read it.
+#: A ``__dict__`` / ``vars(x)`` used as a value on this list only reads it (R1420 3): its methods that read.
 _DICT_READS = frozenset({"get", "items", "keys", "values", "copy"})
-_DICT_READERS = frozenset({"dumps", "copy", "deepcopy", "repr", "str", "dict", "len", "list", "tuple", "sorted",
-                           "set", "frozenset"})  # fmt: skip
+#: ... and the calls it may be handed to that only read it, by a resolved name (R1440 1, R1441): a builtin by its
+#: bare name where the module binds that name nowhere (no def, class, import, assignment, parameter or other
+#: binding in any scope) and holds no ``from M import *``; or ``json.dumps`` / ``copy.copy`` / ``copy.deepcopy``
+#: spelled dotted where the module binds the head only by ``import json`` / ``import copy``.  Any other spelling
+#: marks (fail-closed): an import alias (``import json as j``) is not read, nor ``from json import dumps``, nor a
+#: corpus function of the name.
+_BUILTIN_READERS = frozenset({"repr", "str", "dict", "len", "list", "tuple", "sorted", "set", "frozenset"})
+_MODULE_READERS = frozenset({"json.dumps", "copy.copy", "copy.deepcopy"})
 #: The methods that make a class-body value a descriptor, and the decorators and callables that make one (R1420 1).
 _DESCRIPTOR_METHODS = frozenset({"__get__", "__set__", "__delete__"})
 _DESCRIPTOR_MAKERS = frozenset({"property", "cached_property", "abstractproperty"})
@@ -211,6 +216,9 @@ class _Census:
         #: each node's parent, and the nodes in call position (a store function used as a value is neither)
         self.parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         self.called = {id(one.func) for one in ast.walk(tree) if isinstance(one, ast.Call)}
+        #: the names the module binds anywhere, how many of those bindings are a plain ``import x``, and whether it
+        #: holds a ``from M import *`` (the readers rule, R1441)
+        self.bindings, self.plain_imports, self.star = _bindings(tree)
 
     def visit(self, node: ast.AST, scope: _Scope) -> None:
         for child in ast.iter_child_nodes(node):
@@ -415,7 +423,7 @@ class _Census:
             if parent.attr in _DICT_READS or parent.attr in _DICT_CHANGES:
                 return  # a read, or a change the call rule counts
         elif isinstance(parent, ast.Call) and node in parent.args:
-            if _dotted(parent.func).rsplit(".", 1)[-1] in _DICT_READERS:
+            if self._reader(parent.func):
                 return
         elif isinstance(parent, ast.Compare) and node in parent.comparators:
             if all(isinstance(op, (ast.In, ast.NotIn)) for op in parent.ops):
@@ -427,6 +435,18 @@ class _Census:
             return  # a target: the target rule counts it
         line = getattr(node, "lineno", 0)
         self._whole(receiver, line, "__dict__ as a value", scope)
+
+    def _reader(self, func: ast.expr) -> bool:
+        """Whether a call to *func* only reads a ``__dict__`` handed to it: :data:`_BUILTIN_READERS` by a bare name the
+        module binds nowhere, :data:`_MODULE_READERS` under a head bound only by a plain import; never where the module
+        holds a star import (R1441)."""
+        if self.star:
+            return False
+        name = _dotted(func)
+        if name in _BUILTIN_READERS:
+            return self.bindings[name] == 0
+        head = name.split(".", 1)[0]
+        return name in _MODULE_READERS and self.bindings[head] == self.plain_imports[head] > 0
 
     # --- marking ---
 
@@ -557,6 +577,40 @@ def _dotted(node: ast.expr) -> str:
     if not isinstance(node, ast.Name):
         return ""
     return ".".join([node.id, *reversed(parts)])
+
+
+def _bindings(tree: ast.AST) -> tuple[Counter[str], Counter[str], bool]:
+    """Every binding of a name anywhere in *tree*, by name; those that are a plain ``import x`` (no alias, its head);
+    and whether *tree* holds a ``from M import *``."""
+    bound: Counter[str] = Counter()
+    plain: Counter[str] = Counter()
+    star = False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound[node.name] += 1
+        elif isinstance(node, ast.Import):
+            for one in node.names:
+                head = one.asname or one.name.split(".", 1)[0]
+                bound[head] += 1
+                plain[head] += one.asname is None
+        elif isinstance(node, ast.ImportFrom):
+            for one in node.names:
+                star = star or one.name == "*"
+                bound[one.asname or one.name] += 1
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound[node.id] += 1
+        elif isinstance(node, ast.arg):
+            bound[node.arg] += 1
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound[node.name] += 1
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            bound[node.name] += 1
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound[node.rest] += 1
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for name in node.names:
+                bound[name] += 1  # declared here, so bound somewhere it may not be read
+    return bound, plain, star
 
 
 def _constant_name(name: Optional[ast.expr]) -> bool:

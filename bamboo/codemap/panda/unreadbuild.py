@@ -225,7 +225,8 @@ class UnreadBuilder:
         if reached.makers or reached.handed:
             self.ties["tied"] += 1
             for name, held in (("with a reason", bool(reached.reasons)), ("through a global", reached.through_global),
-                               ("through callers", reached.through_callers)):  # fmt: skip
+                               ("through callers", reached.through_callers),
+                               ("through an attribute", reached.through_attribute)):  # fmt: skip
                 if held:
                     self.ties[name] += 1
         return reached
