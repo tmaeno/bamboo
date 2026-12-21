@@ -19,10 +19,10 @@ on as (key, verdict) pairs (design 3.15.94): the class answers' (annotation-hold
 subclasses-in-corpus) as class_of gives them, verdict "assumed"; and at depth 1 the callers list's held premises at
 verdict None.  Those are premise_facts keys (mcp-dated; a lift's bound premises), which the stated-fact path judges, so
 no producer verdict is read for them (R1536 1).  Each key comes once, in order of first appearance; the same key with
-two verdicts raises :class:`VerdictConflict`, never a silent first-wins (R1536 2).  ORIGIN's ways carry no premise of
-their own.  Depth 2 and more is not followed: a caller handing p by its own parameter is a named no.
-:meth:`TieHolds.explain` says why a hole is not held, for the measure, and its Held keeps the pairs for DRIVER;
-``__call__`` is the HoldsFn place.tie() reads, and gives the keys only (Tie.premises stays keys until 3.15.91).
+two verdicts raises :class:`VerdictConflict` (place.py's), never a silent first-wins (R1536 2).  ORIGIN's ways carry
+no premise of their own.  Depth 2 and more is not followed: a caller handing p by its own parameter is a named no.
+:meth:`TieHolds.explain` says why a hole is not held, for the measure; ``__call__`` is the HoldsFn place.tie() reads,
+and gives Held's pairs as they are, which tie() unions into Tie.verdicts (design 3.15.96).
 
 The map's views are handed in (DRIVER builds them on the case's pin): a ClassIndex, a FlowView (statement_of,
 arguments_at, expr_of), the dump's Sites (callers_of), the querier's Origin (sources_of_name) and the TableRecords.
@@ -43,7 +43,7 @@ from bamboo.codemap.core.view import (
 )
 from bamboo.querier.laidrows import TableRecordLike, identity_column
 from bamboo.querier.origin import END_PARAMETER
-from bamboo.querier.place import Placed
+from bamboo.querier.place import Placed, PremisePair, VerdictConflict
 
 #: core.classes' ReadChange kind and form P-d2 ties through (the map's names, published through core.view, R1239)
 HOOK, NONE_AS_NULL = CLASS_HOOK, CLASS_NONE_AS_NULL
@@ -65,12 +65,7 @@ ARGUMENTS_UNREAD = "a caller's arguments could not be read"
 
 
 #: A premise key with its verdict: "assumed" from class_of, None for a premise_facts key (judged by the facts).
-Pair = tuple[str, Optional[str]]
-
-
-class VerdictConflict(ValueError):
-    """One premise key handed with two verdicts (R1536 2): a first-wins would let "assumed" stand where None
-    withholds."""
+Pair = PremisePair
 
 
 @dataclass(frozen=True)
@@ -155,9 +150,9 @@ class TieHolds:
         #: corpus class name -> how many classes carry it (the index's DefRecords of kind class, by name)
         self.class_names = class_names
 
-    def __call__(self, placed: Placed, hole: Any, column: Any, /) -> tuple[str, ...] | None:
+    def __call__(self, placed: Placed, hole: Any, column: Any, /) -> tuple[Pair, ...] | None:
         got = self.explain(placed, hole, column)
-        return tuple(key for key, _ in got.premises) if isinstance(got, Held) else None
+        return got.premises if isinstance(got, Held) else None
 
     def explain(self, placed: Placed, hole: Any, column: Any) -> Held | NotHeld:
         table = self.tables.get(str(column.table.name).lower())

@@ -1,5 +1,5 @@
-"""DRIVER's positive list (designs 3.15.81 and 3.15.85; contract v0.10.6 T3): the listed keys per contract version
-and the rule that lets a claim stand, names what it rests on, or withholds it."""
+"""DRIVER's positive list (designs 3.15.81, 3.15.85 and 3.15.91; contract v0.10.8 T3): the listed keys per contract
+version and the rule that lets a claim stand, names what it rests on, or withholds it."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def test_the_declared_version_has_an_entry_and_an_unknown_version_is_refused() -
     together."""
     from bamboo.querier import contract as CT
 
-    assert POS.DECLARED is CT.CONTRACT == "0.10.6" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.6"]
+    assert POS.DECLARED is CT.CONTRACT == "0.10.8" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.8"]
     with pytest.raises(POS.UnknownVersion):
         POS.listed("0.10.4")
 
@@ -46,6 +46,22 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
         frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed"}), frozenset({"mcp-dated"}))
     assert POS.LISTED["0.10.5"].facts == frozenset() and POS.LISTED["0.10.3"].assumed == frozenset(
         {"handlers-read", "stream-process"})
+    # v0.10.8 (R1541): five more assumed keys, the identity pair and class_of's three; the frame keys stay out
+    assert POS.LISTED["0.10.8"] == POS.Listed(
+        frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed", "schema-is-stamped-ddl",
+                   "identity-names-one-object", "annotation-holds", "self-is-its-class", "subclasses-in-corpus"}),
+        frozenset({"mcp-dated"}))
+    assert not POS.LISTED["0.10.8"].assumed & {"cpython311-frame-form", "frame-code-on-disk"}
+
+
+def test_0_10_8_lets_a_claim_on_the_identity_keys_stand_and_0_10_6_withholds_it() -> None:
+    """3.15.91: a tie resting on identity_unique_answer's two assumed keys stands under 0.10.8 as
+    closed-by-assumption; under 0.10.6 the same keys are assumed keys not listed."""
+    pairs = (("schema-is-stamped-ddl", CV.CENSUS_ASSUMED), ("identity-names-one-object", CV.CENSUS_ASSUMED))
+    assert _stand(*pairs, version="0.10.8") == POS.Standing(
+        True, ("schema-is-stamped-ddl", "identity-names-one-object"), (), ())
+    assert _stand(*pairs, version="0.10.6").withheld == (
+        ("schema-is-stamped-ddl", POS.UNLISTED_ASSUMED), ("identity-names-one-object", POS.UNLISTED_ASSUMED))
 
 
 def test_holds_stands_and_names_nothing() -> None:

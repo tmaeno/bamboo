@@ -224,15 +224,47 @@ def test_a_real_marked_line_ties_to_its_task_row_through_r0_and_the_real_sole_ho
     for head in heads:
         rec = _formed(head)
         pls = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None, sole=PV.sole_holes)
+    # the map's real identity_unique_answer on the jedi_tasks TableRecord: (a) alone (3.15.91)
+    (table,) = [t for t in tables if t.name == "jedi_tasks"]
+    _, key_premises = PV.identity_unique_answer(table)
+    for head in heads:
+        rec = _formed(head)
+        pls = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None, sole=PV.sole_holes)
         # condition (1) stands in as "the mark's one hole holds the column" until the map's class answer (R1193)
         got.append(P.tie(rec, pls, [column], laid,
-                         lambda pl, hole, col: () if hole.in_prefix and col == column else None))
+                         lambda pl, hole, col: () if hole.in_prefix and col == column else None,
+                         key_premises=key_premises))
     assert [(t.tied, t.why) for t in got] == [(True, None), (False, P.NOT_COVERED)]
     assert got[0].holes == ({column: PV.HoleKey(printed.key, True, 0)},)
+    assert got[0].premises == ("schema-is-stamped-ddl",) and got[0].verdicts == (("schema-is-stamped-ddl", AS),)
+    assert got[1].premises == () and got[1].verdicts == ()  # a refused tie carries no key_premises
     # with no sources rule handed in, nothing ties (fail-closed)
     rec = _formed(heads[0])
     pls = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None, sole=PV.sole_holes)
-    assert P.tie(rec, pls, [column], laid, None).why == P.NO_HOLDS
+    assert P.tie(rec, pls, [column], laid, None, key_premises=key_premises).why == P.NO_HOLDS
+
+
+AS = CV.CENSUS_ASSUMED
+E6S = json.loads((Path(__file__).parent / "fixtures" / "querier_wiring_e6s_tables.json").read_text())
+SCHEMA, ONE_OBJECT = ("schema-is-stamped-ddl", AS), ("identity-names-one-object", AS)
+
+
+def test_the_real_identity_answer_unions_to_both_keys_over_the_job_family_and_to_one_for_jedi_tasks() -> None:
+    """3.15.91: DRIVER hands tie() the union of identity_unique_answer's pairs over the row's family (the table and
+    TableRecord.family), by place's union_verdicts.  On the e6s TableRecords the job family gives (a) and (b), from
+    any of its tables; jedi_tasks, keyed by its identity with no family, gives (a) alone."""
+    tables = {t.name: t for t in _fragment(tables=E6S["tables"]).tables}
+    jobs = ("jobsactive4", "jobsarchived", "jobsarchived4", "jobsdefined4")
+    for name in jobs:
+        family = (name, *tables[name].family)
+        assert sorted(family) == sorted(jobs)
+        # each key once; the order follows the tables read (the row's own first), so it is compared as a set
+        got = P.union_verdicts(*(PV.identity_unique_answer(tables[n])[1] for n in family))
+        assert len(got) == 2 and set(got) == {SCHEMA, ONE_OBJECT}
+    # jobsarchived, keyless, rests on (b) alone; the union over its family adds (a) from the keyed tables
+    assert PV.identity_unique_answer(tables["jobsarchived"]) == (None, (ONE_OBJECT,))
+    assert PV.identity_unique_answer(tables["jedi_tasks"]) == (True, (SCHEMA,))
+    assert tables["jedi_tasks"].family == []
 
 
 def test_frames_of_reads_a_real_traceback_through_the_real_frame_view(tmp_path: Path) -> None:

@@ -47,6 +47,15 @@ LISTED: Mapping[str, Listed] = {
     # v0.10.6 (fixed 2026-12-21, tmaeno's "both OK" 07:25:30Z): T3 lists mcp-dated as its one premise_facts key
     "0.10.6": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed"}),
                      frozenset({"mcp-dated"})),
+    # v0.10.8 (fixed 2026-12-21, R1541; tmaeno's yes to item 6, 18:58:07Z / 19:16:38Z, and to the view premises,
+    # 19:49:02Z): T3 lists five more assumed keys -- schema-is-stamped-ddl and identity-names-one-object
+    # (identity_unique_answer, keys spec v0.45.24 11.3), annotation-holds, self-is-its-class and subclasses-in-corpus
+    # (class_of, v0.45.17 11.3, pairs from v0.45.24); the frame keys stay out (a stated fact read per case is their
+    # home); the facts list is unchanged
+    "0.10.8": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                "schema-is-stamped-ddl", "identity-names-one-object",
+                                "annotation-holds", "self-is-its-class", "subclasses-in-corpus"}),
+                     frozenset({"mcp-dated"})),
 }
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.
