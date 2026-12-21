@@ -29,7 +29,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, NamedTuple, Optional, Union
 
-from bamboo.codemap.core import census
+from bamboo.codemap.core import census, instancestores
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import prints as core_prints
@@ -183,7 +183,7 @@ UNREAD: dict[str, tuple[str, ...]] = {
     "name": ("through wraps", "no name argument", "loaded under another name", "scope not read"),
     "prefix": ("maker body not read", "keyword mark", "spread arguments"),
     "wraps": ("depth", "caller unresolved", "walked past", "outside", "no caller", "rebound elsewhere",
-              "scope not read"),
+              "scope not read", *instancestores.REASONS),
     "suffix": ("seeMem not constant", "memory profiling may be on", "wraps a stand-in", "not one form"),
 }
 if (*UNREAD["wraps"], "no argument") != core_prints.HANDED_REASONS:

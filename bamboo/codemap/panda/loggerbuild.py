@@ -133,8 +133,9 @@ class WrapsWalk:
         (R522 / R524).  The walk reads a global by its bare name in its own module only: a from-import copy of another
         module's global, or a member chain (``M._logger``, ``pkg.M._logger``), is a stand-in (OUTSIDE), with or
         without a store into it, so never a name set the store would widen (R525; planted).  *instances*: the census
-        of stores by a computed name (core.instancestores; design_attrstop d2, R1374 / R1375) -- an attribute step
-        whose object it may reach stops, OUTSIDE (set where the walk does not see it), and reads no store."""
+        of the stores the walk does not read (core.instancestores; design_attrstop d2, design_iss d4) -- an
+        attribute step whose object one may reach stops with the first cause's reason (InstanceStores.why) and
+        reads no store."""
         self.flow, self.sites, self.related, self.walked_past = flow, sites, related, walked_past
         self.instances = instances
         #: the attribute steps the census stopped, by (the method's class, the attribute) -- the build log's count
@@ -393,9 +394,10 @@ class WrapsWalk:
         if record is None or record.cls is None or not params or params[0].name != x.value.id:
             return reached.stop(OUTSIDE)  # a module's or another object's attribute: not read here
         family = self.related(record.cls)
-        if self.instances.stops(family, x.attr):
+        why = self.instances.why(family, x.attr)
+        if why is not None:  # a store the walk does not read may set it (core.instancestores): the first cause's reason
             self.instance_stops[(record.cls, x.attr)] += 1
-            return reached.stop(OUTSIDE)  # a store by a computed name may set it (core.instancestores)
+            return reached.stop(why)
         if depth >= DEPTH:
             return reached.stop(DEPTH_REASON)
         stores = [one for cls in family for one in self._stores(cls, x.attr)]

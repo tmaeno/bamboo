@@ -296,9 +296,11 @@ def test_a_step_a_computed_name_store_may_reach_stops_and_the_control_keeps_its_
     _instances, flow, walk = planted
     control = _reached(flow, walk, "control")
     assert control.makers == [_maker(flow)]
+    own_code = {"frozen", "lazy"}  # a defined __setattr__ / __getattr__: the class's own attribute code (step 4)
     for mark in ("looped", "frozen", "cached", "aliased", "lazy", "base", "subitem", "root", "klass", "coded"):
         found = _reached(flow, walk, mark)
-        assert (found.makers, found.handed, found.reasons) == ([], [], [LB.OUTSIDE]), mark
+        reason = I.OWN_CODE if mark in own_code else I.COMPUTED_NAME
+        assert (found.makers, found.handed, found.reasons) == ([], [], [reason]), mark
     assert walk.instance_stops[(_class("Base"), "logger")] == 1  # a mixin of a class below Base
     assert walk.instance_stops[(_class("Coded"), "SC_A")] == 1  # a marked name, in every family
 
@@ -307,7 +309,7 @@ def test_a_none_store_with_a_computed_name_store_stops_too(planted: Planted) -> 
     """The rule stops whatever the store holds: ``self.logger = None`` gives the reason, not an empty reach."""
     _instances, flow, walk = planted
     found = _reached(flow, walk, "nulled")
-    assert (found.makers, found.reasons) == ([], [LB.OUTSIDE])
+    assert (found.makers, found.reasons) == ([], [I.COMPUTED_NAME])
 
 
 def test_without_the_census_the_steps_are_read_as_before(tmp_path: Path) -> None:
@@ -331,7 +333,7 @@ def test_a_display_changed_in_place_marks_every_name(tmp_path: Path, changed: st
     assert len(instances.names) == 2  # the other display's keys
     flow, walk = _walk(calls, instances)
     found = _reached(flow, walk, "control")
-    assert (found.makers, found.reasons) == ([], [LB.OUTSIDE])
+    assert (found.makers, found.reasons) == ([], [I.COMPUTED_NAME])
 
 
 @pytest.mark.parametrize("annotation", ["object", "Any", "type"])
@@ -634,3 +636,21 @@ def test_a_handed_caller_and_an_unread_tie_through_self_logger_name_instance_sto
     assert C.INSTANCE_STORES_SEEN not in by_line[direct].premises
     (writer,) = [one for one in unread if (one.site.span if isinstance(one.site, SiteKey) else one.site).line == out]
     assert writer.form == "handed-out" and C.INSTANCE_STORES_SEEN in writer.premises
+
+
+def test_a_stopped_step_names_the_first_cause_in_the_reasons_order() -> None:
+    """design_iss d4 step 4 (R1418 1, R1420 2): one reason per step, the first cause in REASONS' order where several
+    marks fire; a mark made by hand reads as computed; a pair as not read; an unordered class as its order."""
+    one, other = _class("A"), _class("B")
+    stores = I.InstanceStores(
+        classes={one: ["s"]}, pairs={(other, "logger"): ["s"]}, unordered=frozenset({other}),
+        reasons={("class", one): {I.OWN_CODE, I.NOT_READ}, ("pair", other, "logger"): {I.NOT_READ}})  # fmt: skip
+    assert stores.why([one], "x") == I.OWN_CODE and stores.why([other], "logger") == I.NOT_READ
+    assert stores.why([other], "x") == I.ORDER_NOT_READ and stores.why([one, other], "logger") == I.OWN_CODE
+    assert I.InstanceStores(classes={one: ["s"]}).why([one], "x") == I.COMPUTED_NAME
+    assert I.InstanceStores(every_name=["s"]).why([one], "x") == I.COMPUTED_NAME
+    assert I.InstanceStores().why([one], "x") is None
+    from bamboo.codemap.core import prints as P
+    from bamboo.codemap.panda import loggers as L
+    assert L.UNREAD["wraps"][-4:] == I.REASONS and P.HANDED_REASONS[-5:-1] == I.REASONS
+    assert set(I.FORM_REASONS) <= set(I.FORMS)

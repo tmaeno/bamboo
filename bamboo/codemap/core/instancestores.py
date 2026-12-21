@@ -35,8 +35,9 @@ corpus trees, once per build, counts each such store by its form (:data:`FORMS`,
 
 A hit marks classes, (class, attribute) pairs, names, or every name.  :meth:`InstanceStores.stops`: a step stops where
 its family (the classes its object may be, loggerbuild's related) holds a marked class, a class marked with the
-step's attribute, or a class whose order is not read, or where its attribute is a marked name.  An annotation-only
-line of a class body binds nothing and marks nothing.
+step's attribute, or a class whose order is not read, or where its attribute is a marked name;
+:meth:`InstanceStores.why` names its reason, the first cause in :data:`REASONS`' order among the marks that fire.
+An annotation-only line of a class body binds nothing and marks nothing.
 
 The premise instance-stores-seen (core.census) rests on this census.  What the census cannot see is its boundary
 there: the files the corpus walks past (on the pins today a plugin factory's ``setattr(inst, key, value)`` per
@@ -88,6 +89,20 @@ FORMS = ("builtin", "dunder", "forwarder", "__dict__", *(f"defined {one}" for on
          "literal builtin", "literal dunder", "literal forwarder", "literal __dict__", *_TARGET_KINDS,
          "alias of <self>", *(f"another receiver: {one}" for one in ("plain", *_TARGET_KINDS)), "__dict__ replaced",
          "__dict__ deleted", "__class__ store", "store function as a value", "__dict__ as a value")  # fmt: skip
+#: The reasons a stopped step names, by what a reader checks, in the order one is chosen where several marks fire
+#: (design_iss d4 step 4; R1418 1, R1420 2): the first cause in this order, not the only one.
+COMPUTED_NAME = "stored by a computed name"
+OWN_CODE = "run through the class's own attribute code"
+NOT_READ = "stored where the walk does not read"
+ORDER_NOT_READ = "class order not read"
+REASONS = (COMPUTED_NAME, OWN_CODE, NOT_READ, ORDER_NOT_READ)
+#: Each form's reason (every form of :data:`FORMS`).
+FORM_REASONS: dict[str, str] = {
+    **dict.fromkeys(("builtin", "dunder", "forwarder", "__dict__", "__dict__ replaced", "__dict__ deleted",
+                     "store function as a value"), COMPUTED_NAME),
+    **dict.fromkeys(("defined __setattr__", "defined __delattr__", "defined __getattribute__", "defined __getattr__",
+                     "descriptor", "class decorator", "metaclass", "__class__ store"), OWN_CODE),
+}  # fmt: skip
 #: What adds no attribute code, so does not mark its class (R1421 2): a class decorator, a metaclass.
 _READ_DECORATORS = frozenset({"total_ordering", "final"})
 _READ_METACLASSES = frozenset({"abc.ABCMeta", "enum.EnumMeta", "enum.EnumType"})
@@ -111,12 +126,30 @@ class InstanceStores:
     pairs: dict[tuple[DefKey, str], list[str]] = field(default_factory=dict)
     hits: list[dict[str, Any]] = field(default_factory=list)
     annotations: list[tuple[str, int, str]] = field(default_factory=list)
+    #: each mark's reasons -- ("class", cls), ("pair", cls, attr), ("name", name), ("every",) -- by its hits' forms;
+    #: a mark with none recorded (one made by hand) reads as a computed-name store
+    reasons: dict[tuple, set[str]] = field(default_factory=dict)
 
     def stops(self, family: Iterable[DefKey], attr: str) -> bool:
         """Whether an attribute step reading *attr* of an object of one of *family* stops."""
-        if self.every_name or attr in self.names:
-            return True
-        return any(one in self.classes or one in self.unordered or (one, attr) in self.pairs for one in family)
+        return self.why(family, attr) is not None
+
+    def why(self, family: Iterable[DefKey], attr: str) -> Optional[str]:
+        """The reason an attribute step reading *attr* of an object of one of *family* stops -- the first cause in
+        :data:`REASONS`' order among the marks that fire -- or None where it does not stop."""
+        found: set[str] = set()
+        if self.every_name:
+            found |= self.reasons.get(("every",), {COMPUTED_NAME})
+        if attr in self.names:
+            found |= self.reasons.get(("name", attr), {COMPUTED_NAME})
+        for one in family:
+            if one in self.classes:
+                found |= self.reasons.get(("class", one), {COMPUTED_NAME})
+            if (one, attr) in self.pairs:
+                found |= self.reasons.get(("pair", one, attr), {NOT_READ})
+            if one in self.unordered:
+                found.add(ORDER_NOT_READ)
+        return next((one for one in REASONS if one in found), None)
 
 
 #: No census: no step stops on it.
@@ -401,14 +434,19 @@ class _Census:
              pairs: Sequence[tuple[DefKey, str, str]] = (), names: Sequence[str] = (), every: bool = False,
              detail: str = "") -> None:  # fmt: skip
         site = f"{self.module.path}:{line} {form}{f' {detail}' if detail else ''}"
+        reason = FORM_REASONS.get(form, NOT_READ)
         for cls, note in classes:
             self.found.classes.setdefault(cls, []).append(site + note)
+            self.found.reasons.setdefault(("class", cls), set()).add(reason)
         for cls, attr, note in pairs:
             self.found.pairs.setdefault((cls, attr), []).append(site + note)
+            self.found.reasons.setdefault(("pair", cls, attr), set()).add(reason)
         for name in names:
             self.found.names.setdefault(name, []).append(site)
+            self.found.reasons.setdefault(("name", name), set()).add(reason)
         if every:
             self.found.every_name.append(site)
+            self.found.reasons.setdefault(("every",), set()).add(reason)
         self.found.hits.append({"module": self.module.path, "line": line, "form": form, **({"detail": detail} if detail
                                 else {}), "marks": {  # fmt: skip
             "classes": sorted(f"{cls.module.path}:{cls.qualname}" for cls, _note in classes),

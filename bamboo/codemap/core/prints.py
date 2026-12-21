@@ -642,7 +642,8 @@ def print_site_from_json(value: Any) -> PrintSite:
 #: Why a caller entry's loggers are null (closed): the walk's reasons -- panda.loggers.UNREAD["wraps"], checked equal
 #: there (core cannot import panda) -- and ``no argument`` (a spread fills the parameter, or nothing says what does).
 HANDED_REASONS = ("depth", "caller unresolved", "walked past", "outside", "no caller", "rebound elsewhere",
-                  "scope not read", "no argument")  # fmt: skip
+                  "scope not read", "stored by a computed name", "run through the class's own attribute code",
+                  "stored where the walk does not read", "class order not read", "no argument")  # fmt: skip
 #: The walk's own reasons (HANDED_REASONS but a caller's ``no argument``): what an UnreadWriter's stopped tie names.
 WALK_REASONS = tuple(one for one in HANDED_REASONS if one != "no argument")
 
