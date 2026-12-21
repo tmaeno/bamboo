@@ -263,3 +263,38 @@ def test_frames_of_reads_a_real_traceback_through_the_real_frame_view(tmp_path: 
     other = P.frames_of(L.Record(rec.token, rec.machine, rec.file, rec.log, rec.offset, rec.head, moved, False,
                                  rec.kind, rec.time, rec.cuts, rec.premises, rec.reason), index)
     assert other.other_version and not any(fr.placed for blk in other.blocks for fr in blk.frames)
+
+
+def test_a_real_handed_fill_names_its_loggers_chain_through_the_real_logger_premises() -> None:
+    """3.15.87 through the map's real panda.view logger_premises, as DRIVER hands it (v0.45.20): the std15s caller
+    hands the make_logger Logger at jedi_job_generator_msg_processor.py:78, whose record rests on module-stores-seen.
+    A JobGenerator line drops that fill by its names and the removal names the chain's key beside the names'; a line
+    of the module's own name places through it, carrying the chain's key.  With no view, neither names it."""
+    (printed,) = [PV.print_site_from_json(r) for r in REAL15["print_sites"]]
+    frag = _fragment(handed_loggers=REAL15["handed_loggers"], hand_ins=REAL15["hand_ins"])
+    made = {one.key: one for one in (PV.logger_from_json(r) for r in REAL15["loggers"])}
+    assert isinstance(printed.scope, K.DefKey)
+    handed = CV.handed_loggers_of(frag, printed.scope, 0)
+    assert handed is not None
+    (caller,) = handed.callers
+    (key,) = caller.loggers
+    chain = PV.logger_premises(key, made)
+    assert chain == ("module-stores-seen",)
+
+    def place(line: str, view: bool) -> tuple[tuple[P.Placed, ...], list[tuple[str, str | None]]]:
+        rec = _formed(line)
+        removed: list[tuple[str, str | None]] = []
+        got = P.placings(rec, [P.Candidate(printed, rec.cuts, (), ())], PV.match, PV.filled, None,
+                         handed_of=lambda p, i: CV.handed_loggers_of(frag, p.scope, i)
+                         if isinstance(p.scope, K.DefKey) else None, logger_of=made.get,
+                         names_of_logger=lambda k: PV.line_names_of_logger(k, made), removed=removed,
+                         logger_premises=(lambda k: PV.logger_premises(k, made)) if view else None)
+        return got, removed
+
+    _, removed = place(TRIM_LINE, True)  # panda.log.JobGenerator: the fill is dropped by its names
+    assert "module-stores-seen" in {k for k, _ in removed}
+    own, _ = place(OWN_LINE, True)
+    (filled,) = [pl for pl in own if pl.handed == key]
+    assert "module-stores-seen" in filled.premises
+    _, bare = place(TRIM_LINE, False)
+    assert "module-stores-seen" not in {k for k, _ in bare}
