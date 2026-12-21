@@ -298,3 +298,32 @@ def test_a_real_handed_fill_names_its_loggers_chain_through_the_real_logger_prem
     assert "module-stores-seen" in filled.premises
     _, bare = place(TRIM_LINE, False)
     assert "module-stores-seen" not in {k for k, _ in bare}
+
+
+def test_driver_hands_census_boundary_of_through_census_bounds_a_key_with_no_census_is_unknown() -> None:
+    """3.15.88 (R1386 1), DRIVER's side: line_unplaced reads core.view's census_boundary_of through place.census_bounds.
+    The real view raises on a key outside the census premise list; the adapter answers None for it (unknown, never ()
+    and never an error), and a census key gets its stamp's boundary keys -- so census-boundary names each union key."""
+    from bamboo.codemap.panda.logfiles import UnreadWriters
+
+    frag = _fragment()
+
+    def raw(key: str) -> Any:
+        return CV.census_boundary_of(frag, key)
+
+    try:
+        raw("no-such-premise")
+        raised = False
+    except ValueError:
+        raised = True
+    assert raised  # the view refuses a key it has no census for; the adapter must not pass that on
+    of = P.census_bounds(raw)
+    assert of("no-such-premise") is None
+    seen = of(CV.CENSUS_CALLERS_SEEN)
+    assert seen is not None and "outside-the-pin" in seen
+    rec = L.Record(L.Token("q0", 1, "records-r1.jsonl", 1), "m1", "panda-DBProxy.log", "panda-DBProxy.log", 0,
+                   "head", (), False, "formed", None, (), (), None)
+    answer = UnreadWriters("panda-DBProxy.log", (), ((CV.CENSUS_CALLERS_SEEN, "holds"), ("no-such-premise", "holds")))
+    got = P.line_unplaced(rec, [], lambda log: answer, of)
+    assert got is not None and got.code["reason"] == P.CENSUS_BOUNDARY
+    assert got.bounds == ((CV.CENSUS_CALLERS_SEEN, seen), ("no-such-premise", None))
