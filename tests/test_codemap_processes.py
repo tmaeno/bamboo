@@ -1202,3 +1202,81 @@ def test_the_starts_a_process_keeping_the_handler_reaches_are_read_the_same_way(
     jedi = {one.signals[0]: one for one in found if one.handler_text == "catch_sig"}
     assert (jedi["signal.SIGINT"].kept_by, jedi["signal.SIGINT"].replaced_in) == ([child, first, second], [])
     assert (jedi["signal.SIGTERM"].kept_by, jedi["signal.SIGTERM"].replaced_in) == ([first, second], [child])
+
+
+# --- M2a step 7 batch 3 (design_batch3 d3; R1460 - R1462): a field's own stores come from the shared store reader ---
+
+FIELDS = '''\
+class Box:
+    def test(self):
+        if self.state or self.ann or self.count or self.lit or self.pair or self.loop or self.ctx or self.nested:
+            return self.items
+
+    def plain(self, other):
+        self.state = "done"
+        self.ann: str = "a"
+        self.count += 2
+        setattr(self, "lit", 3)
+        self.pair, x = "p", 1
+        for self.loop in [1, 2]:
+            pass
+        with open("f") as self.ctx:
+            pass
+        other.state = "not mine"
+        if self.items:
+            self.items[0] = 1
+            del self.items[0]
+            self.items.append(2)
+
+    def nested(self):
+        def inner():
+            self.nested = 5
+
+        def shadow(self):
+            self.nested = 6
+
+        return inner, shadow
+
+    def computed(self, name):
+        setattr(self, name, 1)
+
+    @staticmethod
+    def static(self):
+        self.state = "static"
+'''
+
+
+def test_a_field_s_own_stores_come_from_the_shared_store_reader_in_every_form(caplog):
+    """design_batch3 d3: every form stores.store_sites knows, on the method's own object (its first parameter, or a
+    nested function's use of it where that function binds it not); the value as written, the store itself for an
+    unpacked part, a for and a with target (R1461); another object's store, a staticmethod's, a nested function's own
+    parameter, are no change; entries / del / changer calls as before; a store by a name not read is logged."""
+    import logging
+
+    rel = f"{PACKAGE}/fields.py"
+    tree = ast.parse(FIELDS)
+    module = SourceModule(package=PACKAGE, rel_path=rel, tree=tree, source=FIELDS, blob_sha=blob_sha(FIELDS))
+    with caplog.at_level(logging.INFO, logger="bamboo.codemap.panda.fieldstate"):
+        found = fieldstate.field_states([module], {f"{rel}::Box.test"})
+    changes = {
+        (one.field, one.key): [(c.owner.split("::")[1], c.line, c.how, c.value) for c in one.changes]
+        for one in found
+    }
+
+    def at(snippet: str) -> int:
+        return _line(FIELDS, snippet)
+
+    assert changes[("state", "")] == [("Box.plain", at('self.state = "done"'), "store", "'done'")]
+    assert changes[("ann", "")] == [("Box.plain", at("self.ann: str"), "store", "'a'")]
+    assert changes[("count", "")] == [("Box.plain", at("self.count += 2"), "store", "2")]  # the right operand, as old
+    assert changes[("lit", "")] == [("Box.plain", at('setattr(self, "lit"'), "store", "3")]
+    assert changes[("pair", "")] == [("Box.plain", at("self.pair, x"), "store", "self.pair, x = ('p', 1)")]
+    assert changes[("loop", "")] == [("Box.plain", at("for self.loop"), "store", "for self.loop in [1, 2]")]
+    assert changes[("ctx", "")] == [("Box.plain", at("as self.ctx"), "store", "with open('f') as self.ctx")]
+    assert changes[("nested", "")] == [("Box.nested.inner", at("self.nested = 5"), "store", "5")]
+    assert changes[("items", "")] == [
+        ("Box.plain", at("self.items[0] = 1"), "store", "1"),
+        ("Box.plain", at("del self.items[0]"), "delete", "del self.items[0]"),
+        ("Box.plain", at("self.items.append(2)"), "call", "self.items.append(2)"),
+    ]
+    assert f"{rel}:{at('setattr(self, name, 1)')}" in caplog.text
