@@ -61,6 +61,10 @@ def _table(tmp_path, rows: list[dict], name: str = "bounds.json") -> B.Table:
     return B.read_table(path)
 
 
+#: One answer a premise rests on: every premise names at least one (contract v0.10.6).
+_ANSWERS = [{"name": "answer.json", "sha256": "3" * 64}]
+
+
 def _facts(tmp_path, premises: list[dict]) -> B.PremiseFacts:
     path = tmp_path / "facts.json"
     path.write_text(json.dumps({"format": 1, "premises": premises}))
@@ -100,8 +104,8 @@ def test_a_table_and_premise_facts_of_another_form_are_refused(tmp_path):
     with pytest.raises(B.BoundsError, match="as_of"):
         _facts(tmp_path, [{"key": "loader", "source": "A", "as_of": ""}])
     with pytest.raises(B.BoundsError, match="twice"):
-        _facts(tmp_path, [{"key": "k", "source": "T", "as_of": "2026-12-18T12:37:00Z"},
-                          {"key": "k", "source": "T", "as_of": "2026-12-18T12:37:00Z"}])
+        _facts(tmp_path, [{"key": "k", "source": "T", "as_of": "2026-12-18T12:37:00Z", "answers": _ANSWERS},
+                          {"key": "k", "source": "T", "as_of": "2026-12-18T12:37:00Z", "answers": _ANSWERS}])
     facts = _facts(tmp_path, [{"key": "loader-jedi", "source": "A", "as_of": "2026-12-18T10:00:00Z",
                                "agrees_with": [{"record": "modConfig 11-20", "as_of": "2026-11-20T00:00:00Z"}],
                                "answers": [{"name": "w3_answer_1.json", "sha256": "2" * 64}],
@@ -137,7 +141,8 @@ def test_copies_bind_by_form_and_a_pickle_load_only_by_its_row_on_data_origin(tm
     bound, unbound = _bind(census, trees, table)
     assert {(one.site.form, one.kind) for one in bound} == {(L.STDLIB_COPY, B.PICKLE_GROUND)}
     assert any(one.site == covered and one.cause == "premise not given: data-origin" for one in unbound)
-    facts = _facts(tmp_path, [{"key": B.DATA_ORIGIN, "source": "T", "as_of": "2026-12-18T12:37:00Z"}])
+    facts = _facts(tmp_path, [{"key": B.DATA_ORIGIN, "source": "T", "as_of": "2026-12-18T12:37:00Z",
+                               "answers": _ANSWERS}])
     bound, unbound = _bind(census, trees, table, facts)
     assert [(one.site, one.premise) for one in bound if one.site.form == L.UNPICKLE] == [(covered, B.DATA_ORIGIN)]
     other = _site(census, L.UNPICKLE, "pickle.loads(open(path", source)
@@ -176,7 +181,7 @@ def test_a_premise_row_takes_its_classes_and_an_unresolved_name_needs_its_check(
     census, trees = _census()
     site = _site(census, L.GETATTR, "return getattr(mod, name)")
     table = _table(tmp_path, [_row(census, trees, site, kind=B.PREMISE, premise="loader-jedi", source="A")])
-    premise = {"key": "loader-jedi", "source": "A", "as_of": "2026-12-18T10:00:00Z",
+    premise = {"key": "loader-jedi", "source": "A", "as_of": "2026-12-18T10:00:00Z", "answers": _ANSWERS,
                "classes": ["pkg.m:Loader", "pkg.gone:Gone"],
                "unresolved": [{"name": "pkg.gone:Gone", "check": "no-section-reader", "section": "taskgen"}]}
     facts = _facts(tmp_path, [premise])
@@ -375,9 +380,10 @@ def test_a_reading_resting_on_a_premise_binds_only_with_it_and_a_premise_row_add
     table = _table(tmp_path, [_row(census, trees, site, premise=B.OUTSIDE_HOLDS)])
     _bound, unbound = _bind(census, trees, table)
     assert any(one.cause == "premise not given: outside-holds" for one in unbound if one.site == site)
-    facts = _facts(tmp_path, [{"key": B.OUTSIDE_HOLDS, "source": "T", "as_of": "2026-12-18T13:00:00Z"},
+    facts = _facts(tmp_path, [{"key": B.OUTSIDE_HOLDS, "source": "T", "as_of": "2026-12-18T13:00:00Z",
+                               "answers": _ANSWERS},
                               {"key": "loader-jedi", "source": "A", "as_of": "2026-12-18T10:00:00Z",
-                               "classes": ["pkg.a:A"]}])  # fmt: skip
+                               "answers": _ANSWERS, "classes": ["pkg.a:A"]}])  # fmt: skip
     bound, _unbound = _bind(census, trees, table, facts)
     assert [one.kind for one in bound if one.site == site] == [B.NONE_CONSTRUCTED]
     premise_row = _row(census, trees, site, kind=B.PREMISE, premise="loader-jedi", classes=["pkg.b:B", "pkg.a:A"])
@@ -557,6 +563,18 @@ def test_mypy_reads_protocols_and_abcmeta_classes_as_structural():
     classes = lift._Classes(index, types)
     assert classes.related(frozenset({DefKey(module, "P")})) is None
     assert classes.related(frozenset({DefKey(module, "X")})) is not None
+
+
+def test_a_premise_with_no_answers_is_refused(tmp_path):
+    """Contract v0.10.6 (R1405): a result's stated-fact item copies the stamp's answers, at least one -- so the build
+    refuses a premise that names none, whether the list is empty or left out; one answer is enough."""
+    for premise in ({"key": "mcp-dated", "source": "T", "as_of": "2026-12-18T12:17:00Z", "answers": []},
+                    {"key": "mcp-dated", "source": "T", "as_of": "2026-12-18T12:17:00Z"}):
+        with pytest.raises(B.BoundsError, match="no answers"):
+            _facts(tmp_path, [premise])
+    facts = _facts(tmp_path, [{"key": "mcp-dated", "source": "T", "as_of": "2026-12-18T12:17:00Z",
+                               "answers": _ANSWERS}])  # fmt: skip
+    assert [name for name, _sha256 in facts.premises["mcp-dated"].answers] == ["answer.json"]
 
 
 def test_a_premises_pins_are_read_and_stamped(tmp_path):

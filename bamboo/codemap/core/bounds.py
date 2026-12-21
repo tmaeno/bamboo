@@ -228,7 +228,8 @@ def read_table(path: Path) -> Table:
 
 def read_premise_facts(path: Path) -> PremiseFacts:
     """The premise-facts input at *path*, checked as :func:`read_table` checks the table: each key once, its source
-    one of A / T, its ``as_of`` given, each answer's and pin's sha256 64 lowercase hex digits.  Its file name and
+    one of A / T, its ``as_of`` given, at least one answer (contract v0.10.6: a result's stated-fact item copies the
+    stamp's answers, at least one), each answer's and pin's sha256 64 lowercase hex digits.  Its file name and
     sha256 are kept for the stamp."""
     raw = Path(path).read_bytes()
     try:
@@ -258,6 +259,8 @@ def read_premise_facts(path: Path) -> PremiseFacts:
                 raise BoundsError(f"premise {i}: key {made.key!r} twice")
             if any(one.name not in made.classes for one in made.unresolved):
                 raise BoundsError(f"premise {i}: an unresolved name is not among its classes")
+            if not made.answers:
+                raise BoundsError(f"premise {i}: no answers -- a stated fact names the words it rests on")
             premises[made.key] = made
     except (KeyError, TypeError, ValueError) as error:
         if isinstance(error, BoundsError):
