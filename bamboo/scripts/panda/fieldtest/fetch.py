@@ -255,6 +255,15 @@ def rows_of(answer: dict | None) -> list[tuple[str, dict]] | None:
     return [(t["table"], r) for t in answer["tables"] for r in t["rows"]]
 
 
+#: why a job the server did not return is left out.  Not "in no table": the server reads
+#: the live tables one statement each (peekJob), so a job moving between them during the
+#: read can be missed, and only then is the archive looked in.
+NOT_FOUND = (
+    "not found: the live tables are read one statement each, so a job moving between"
+    " them during the read can be missed; nor in the archive's last 90 days"
+)
+
+
 def job_of(response: dict | None, key: Any) -> tuple[dict | None, str]:
     """The job's answer (its columns and :data:`FILES`), or None and why there is none."""
     if not response or not response.get("success"):
@@ -262,7 +271,7 @@ def job_of(response: dict | None, key: Any) -> tuple[dict | None, str]:
     # the record's JSON spells the IDs as strings
     found = {str(k): v for k, v in response["jobs"].items()}.get(str(key))
     if found is None:
-        return None, "in no live table, nor in the archive's last 90 days"
+        return None, NOT_FOUND
     if "error" in found:
         return None, f"the database failed reading it: {found['error']}"
     return found, ""

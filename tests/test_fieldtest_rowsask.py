@@ -959,7 +959,9 @@ async def test_another_job_with_no_row_asks_no_history_and_is_left_out_with_its_
     )
     assert "rows_by_key" not in sections
     assert left_out == [
-        "row JobSpec PandaID=1: no JobSpec row for PandaID 1: in no live table, nor in the archive's last 90 days"
+        "row JobSpec PandaID=1: no JobSpec row for PandaID 1: not found: the live tables"
+        " are read one statement each, so a job moving between them during the read can"
+        " be missed; nor in the archive's last 90 days"
     ]
 
 

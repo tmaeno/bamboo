@@ -420,7 +420,12 @@ async def test_a_job_is_asked_by_its_key_then_its_history_from_its_creation():
 
 async def test_a_job_not_found_or_not_read_is_left_out_with_why_and_its_history_asked_whole():
     for job, why in (
-        (None, "in no live table, nor in the archive's last 90 days"),
+        (
+            None,
+            "not found: the live tables are read one statement each, so a job moving"
+            " between them during the read can be missed; nor in the archive's last 90"
+            " days",
+        ),
         ({"error": "ORA-03113"}, "the database failed reading it: ORA-03113"),
     ):
         panda = _job_panda(job)
