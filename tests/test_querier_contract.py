@@ -12,7 +12,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -111,8 +111,12 @@ def test_a_step_id_moves_with_its_about_and_not_with_other_fields():
 
 
 def test_another_revision_is_refused():
-    C.check_contract({"version": 5, "contract": "0.9"})
-    for bad in ({"version": 4, "contract": "0.9"}, {"version": 5, "contract": "0.8"}, {"version": 5}):
+    """v0.10.6 (R1412): this module writes and reads "0.10.6"; a "0.9" result (the form of v0.9 .. v0.10.5) is read
+    by that form's reader, so it is refused here."""
+    assert C.CONTRACT == "0.10.6"
+    C.check_contract({"version": 5, "contract": "0.10.6"})
+    for bad in ({"version": 4, "contract": "0.10.6"}, {"version": 5, "contract": "0.9"},
+                {"version": 5, "contract": "0.8"}, {"version": 5}):
         with pytest.raises(C.ContractMismatch):
             C.check_contract(bad)
     with pytest.raises(C.ContractMismatch):
@@ -235,7 +239,7 @@ def _result() -> dict:
          "about": {"call": _j(SITE), "callee": _j(DEF), "mode": "inline", "run": None}},
     ]  # fmt: skip
     return {
-        "version": 5, "contract": "0.9",
+        "version": 5, "contract": C.CONTRACT,
         "question": {"kind": "late", "subject": "thing", "observed": "ready", "key": "42"},
         "hops": [], "steps": steps, "possibilities": [], "next": [],
         "outcome": {"kind": "end", "step": "b" * 16, "code": {"part": "DRIVER", "form": "final-value"},
@@ -291,3 +295,61 @@ def test_a_form_the_reader_refuses_shows_as_json():
     full = E.to_json(_built("x"))
     del full["bindings"]
     assert C.expr_text(full) is None
+
+
+# v0.10.6 T3 (a), rule 3 (the querier's and the harness's form 7d908200): every stated-fact item carries the stamp's
+# entry for a listed, held key; anything else is a contract error, not a reading.
+
+
+class _Fact(NamedTuple):
+    source: str
+    as_of: str
+    answers: tuple[tuple[str, str], ...]
+
+
+_MCP = _Fact("T", "2026-12-18T12:17:00Z", (("r1.json", "1" * 64), ("r2.json", "2" * 64)))
+
+
+def _with_facts(*items: dict) -> dict:
+    out = _result()
+    out["steps"][0]["premises"] = [dict(one) for one in items]
+    return out
+
+
+def _item(**change: object) -> dict:
+    base = {"kind": "stated-fact", "key": {"fact": "mcp-dated"}, "source": "T", "as_of": "2026-12-18T12:17:00Z",
+            "answers": [{"name": "r1.json", "sha256": "1" * 64}, {"name": "r2.json", "sha256": "2" * 64}],
+            "covers": None, "asks": []}  # fmt: skip
+    return {**base, **change}
+
+
+def test_a_stated_fact_item_must_carry_the_stamps_entry_for_a_listed_held_key():
+    facts, listed, held = {"mcp-dated": _MCP}, {"mcp-dated"}, {"mcp-dated"}
+    C.check_stated_facts(_with_facts(_item(), _item()), facts, listed, held)  # the same item twice: fine
+    C.check_stated_facts(_with_facts({"kind": "closed-by-assumption", "key": {"premise": "handlers-read"},
+                                      "asks": []}), None, set(), set())  # no stated fact: nothing to check
+    bad = {
+        "no entry": (_with_facts(_item()), {}, listed, held),
+        "no premise_facts": (_with_facts(_item()), None, listed, held),
+        "not listed": (_with_facts(_item()), facts, set(), held),
+        "not held": (_with_facts(_item()), facts, listed, set()),
+        "another as_of": (_with_facts(_item(as_of="2026-12-19T00:00:00Z")), facts, listed, held),
+        "another source": (_with_facts(_item(source="A")), facts, listed, held),
+        "fewer answers": (_with_facts(_item(answers=[{"name": "r1.json", "sha256": "1" * 64}])), facts, listed, held),
+        "two items differ": (_with_facts(_item(), _item(as_of="2026-12-19T00:00:00Z")), facts, listed, held),
+        "T with a window": (_with_facts(_item(covers={"from": "2026-12-18T00:00:00Z", "to": "2026-12-19T00:00:00Z"})),
+                            facts, listed, held),
+        "asks not empty": (_with_facts(_item(asks=["a1"])), facts, listed, held),
+    }
+    a_fact = {"a-read": _Fact("A", "2026-12-20T10:00:00Z", (("w3.json", "3" * 64),))}
+    a_item = _item(key={"fact": "a-read"}, source="A", as_of="2026-12-20T10:00:00Z",
+                   answers=[{"name": "w3.json", "sha256": "3" * 64}],
+                   covers={"from": "2026-12-19T08:00:00Z", "to": "2026-12-20T10:00:00Z"})  # fmt: skip
+    C.check_stated_facts(_with_facts(a_item), a_fact, {"a-read"}, {"a-read"})  # A with its window: fine
+    bad["A with no window"] = (_with_facts({**a_item, "covers": None}), a_fact, {"a-read"}, {"a-read"})
+    for name, (result, f, ls, hd) in bad.items():
+        try:
+            C.check_stated_facts(result, f, ls, hd)
+        except C.StatedFactMismatch:
+            continue
+        pytest.fail(f"not refused: {name}")
