@@ -15,10 +15,14 @@ At either depth the answer must name the rows_of class itself, a class name uniq
 (R1233 2; a subclass of it ties nothing, counted); the attribute must be the column by R0's own pairing
 (laidrows.identity_column); and every read change on the attribute must be a none-as-NULL hook (spec v0.45.17: a
 subclass or a non-plain binding of it, or an unread hook, ties nothing).  A held hole returns the premises it rests
-on: the class answers' (annotation-holds, self-is-its-class, subclasses-in-corpus) and at depth 1 the callers list's
-held premises, each once in order.  ORIGIN's ways carry no premise of their own.  Depth 2 and more is not followed:
-a caller handing p by its own parameter is a named no.  :meth:`TieHolds.explain` says why a hole is not held, for the
-measure; ``__call__`` is the HoldsFn place.tie() reads.
+on as (key, verdict) pairs (design 3.15.94): the class answers' (annotation-holds, self-is-its-class,
+subclasses-in-corpus) as class_of gives them, verdict "assumed"; and at depth 1 the callers list's held premises at
+verdict None.  Those are premise_facts keys (mcp-dated; a lift's bound premises), which the stated-fact path judges, so
+no producer verdict is read for them (R1536 1).  Each key comes once, in order of first appearance; the same key with
+two verdicts raises :class:`VerdictConflict`, never a silent first-wins (R1536 2).  ORIGIN's ways carry no premise of
+their own.  Depth 2 and more is not followed: a caller handing p by its own parameter is a named no.
+:meth:`TieHolds.explain` says why a hole is not held, for the measure, and its Held keeps the pairs for DRIVER;
+``__call__`` is the HoldsFn place.tie() reads, and gives the keys only (Tie.premises stays keys until 3.15.91).
 
 The map's views are handed in (DRIVER builds them on the case's pin): a ClassIndex, a FlowView (statement_of,
 arguments_at, expr_of), the dump's Sites (callers_of), the querier's Origin (sources_of_name) and the TableRecords.
@@ -27,7 +31,7 @@ arguments_at, expr_of), the dump's Sites (callers_of), the querier's Origin (sou
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Iterable, Mapping, Optional, Protocol, Sequence
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.view import (
@@ -60,10 +64,19 @@ ARGUMENT = "a caller's argument is not written as the form needs"
 ARGUMENTS_UNREAD = "a caller's arguments could not be read"
 
 
+#: A premise key with its verdict: "assumed" from class_of, None for a premise_facts key (judged by the facts).
+Pair = tuple[str, Optional[str]]
+
+
+class VerdictConflict(ValueError):
+    """One premise key handed with two verdicts (R1536 2): a first-wins would let "assumed" stand where None
+    withholds."""
+
+
 @dataclass(frozen=True)
 class Held:
     depth: int
-    premises: tuple[str, ...]
+    premises: tuple[Pair, ...]
 
 
 @dataclass(frozen=True)
@@ -116,14 +129,17 @@ def _hole_expr(placed: Placed, hole: Any) -> Any:
     return holes[hole.index].value if 0 <= hole.index < len(holes) else None
 
 
-def _union(*groups: Iterable[str]) -> tuple[str, ...]:
-    """Every key of *groups*, each once, in order of first appearance (within a group too)."""
-    out: list[str] = []
+def _union(*groups: Iterable[Pair]) -> tuple[Pair, ...]:
+    """Every (key, verdict) pair of *groups*, each key once, in order of first appearance (within a group too).  An
+    equal pair again is skipped; the same key with another verdict raises :class:`VerdictConflict`."""
+    out: dict[str, Optional[str]] = {}
     for group in groups:
-        for key in group:
+        for key, verdict in group:
             if key not in out:
-                out.append(key)
-    return tuple(out)
+                out[key] = verdict
+            elif out[key] != verdict:
+                raise VerdictConflict(f"premise {key!r} handed as {out[key]!r} and as {verdict!r}")
+    return tuple(out.items())
 
 
 class TieHolds:
@@ -141,7 +157,7 @@ class TieHolds:
 
     def __call__(self, placed: Placed, hole: Any, column: Any, /) -> tuple[str, ...] | None:
         got = self.explain(placed, hole, column)
-        return got.premises if isinstance(got, Held) else None
+        return tuple(key for key, _ in got.premises) if isinstance(got, Held) else None
 
     def explain(self, placed: Placed, hole: Any, column: Any) -> Held | NotHeld:
         table = self.tables.get(str(column.table.name).lower())
@@ -160,7 +176,7 @@ class TieHolds:
         return NotHeld(None, HOLE_FORM, type(value).__name__)
 
     def _check(self, answer: ClassAnswer, attr: str, table: TableRecordLike, column: Any, depth: int,
-               more: Iterable[str]) -> Held | NotHeld:
+               more: Iterable[Pair]) -> Held | NotHeld:
         named = answer.named.qualname
         if named != table.rows_of:
             return NotHeld(depth, ANOTHER_CLASS, named)
@@ -195,7 +211,7 @@ class TieHolds:
             return NotHeld(1, CALLERS_INCOMPLETE, "; ".join(callers.stops))
         if not callers.calls:
             return NotHeld(1, NO_CALLER)
-        premises: list[str] = []
+        premises: list[Pair] = []
         for caller in callers.calls:
             try:
                 args = self.view.arguments_at(caller.site.site, def_, caller.via, launched=caller.launched)
@@ -220,4 +236,5 @@ class TieHolds:
             if isinstance(checked, NotHeld):
                 return checked
             premises += list(checked.premises)
-        return Held(1, _union(premises, callers.premises))
+        # the callers list's held premises are premise_facts keys: verdict None, the stated-fact path judges them
+        return Held(1, _union(premises, ((key, None) for key in callers.premises)))
