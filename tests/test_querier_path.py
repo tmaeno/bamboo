@@ -203,6 +203,26 @@ def false():
 def unread(s):
     while not s.stop:
         via()
+
+
+def attempt(cur):
+    log.info("attempt start")
+    try:
+        cur.execute("UPDATE attempt")
+        log.info("attempt done")
+    except Exception:
+        log.info("attempt failed")
+    finally:
+        log.info("attempt finally")
+    log.info("attempt after")
+
+
+def straight(cur):
+    log.info("straight start")
+    cur.execute("UPDATE straight")
+    log.info("straight done")
+    if cur:
+        log.info("straight maybe")
 """
 
 
@@ -497,3 +517,14 @@ def test_must_show_s_before_is_the_way_s_before(path):
 def test_a_body_that_is_not_a_loop_is_refused(path):
     with pytest.raises(ViewError):
         path.ways_out(_stmt(path, _line('"g start"')))
+
+
+def test_reached_by_holds_the_prints_only_a_completed_target_reaches(path):
+    """3.15.101 / R1574: dominance, and in a try body only the prints in that same body -- a raise from the target
+    reaches the handler, the finally and the code after the try, so those prints do not show it completed."""
+    target = _stmt(path, _line('cur.execute("UPDATE attempt")'))
+    assert [site.span.line for site in path.reached_by(target)] == [_line('"attempt done"')]
+    # no enclosing try: a raise leaves the def, so every dominated print counts; one before the target never does
+    straight = _stmt(path, _line('cur.execute("UPDATE straight")'))
+    assert [site.span.line for site in path.reached_by(straight)] == [_line('"straight done"'),
+                                                                     _line('"straight maybe"')]

@@ -178,6 +178,35 @@ class Path:
         )
         return Shown(self._before(def_, target, region))
 
+    def reached_by(self, target: StmtKey) -> tuple[SiteKey, ...]:
+        """The print sites of *target*'s def that no run prints without *target* completing (design 3.15.101; the
+        auditor's R1574 / R1576): every way from the def's start to the print passes *target* (``must_pass`` the other
+        way round from ``must_show``), and where *target* sits in a try body -- the innermost ``try`` whose body arm
+        holds it -- the print sits in that same body arm, since a raise from *target* leaves the body (a print after
+        the try, in a handler or in ``finally`` may be reached through the raise).  With no enclosing try a raise
+        leaves the def, and every dominated print counts.  "Completed" is not "the row changed": a statement that
+        matched no row completes too.  A context manager that swallows an exception is not read (the flow view's
+        reading of ``with`` is the premise)."""
+        def_ = self._def_of(target)
+        held = self._def(def_)
+        inner = next(
+            (
+                arm.key
+                for arm in reversed(self.view.arms_of(target))
+                if arm.key.part == "body" and held.kind.get(arm.key.stmt) in _TRIES
+            ),
+            None,
+        )
+        found = []
+        for site in self.stand_in.prints_of(def_):
+            stmt = self._statement(site)
+            if stmt == target or not self.view.must_pass([target], to=stmt, region=def_):
+                continue
+            if inner is not None and not any(arm.key == inner for arm in self.view.arms_of(stmt)):
+                continue
+            found.append(site)
+        return tuple(found)
+
     def must_prints(
         self, fed: StmtKey, runners: Optional[Collection[str]] = None
     ) -> tuple[SiteKey, ...]:
