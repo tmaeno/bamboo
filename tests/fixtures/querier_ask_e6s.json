@@ -1,0 +1,2092 @@
+{
+ "about": [
+  "Records cut from the map's e6s dump (built from 0106d1dc+e6, keys_schema 0.45.23,",
+  "raw sha256 267246e922b91bed29496559f0ccb4e7d9cda247040377f546f6e69c0f9153da), as written:",
+  "print_sites the one PrintSite record of the first print site whose files answer is one followed file in the",
+  "harness's log-file table; loggers the 13 Logger records of its module; stream_redirects all 12; deployment the",
+  "stamp with only that file's rows.  LogFilesReader on this cut answers as on the whole dump (checked at the cut).",
+  "For ASK A1's wiring test (design 3.15.99)."
+ ],
+ "print_sites": [
+  {
+   "key": {
+    "site": {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 112,
+      "col": 4,
+      "end_line": 112,
+      "end_col": 29
+     },
+     "kind": "call"
+    },
+    "logger": {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 111,
+      "col": 17,
+      "end_line": 111,
+      "end_col": 87
+     },
+     "kind": "call"
+    },
+    "template": 0
+   },
+   "site": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 112,
+     "col": 4,
+     "end_line": 112,
+     "end_col": 29
+    },
+    "kind": "call"
+   },
+   "scope": {
+    "module": {
+     "corpus": {
+      "system": "panda",
+      "distribution": "panda-server"
+     },
+     "path": "pandaserver/api/v1/job_api.py"
+    },
+    "qualname": "get_status",
+    "ordinal": 0
+   },
+   "level": "DEBUG",
+   "template": {
+    "node": "Template",
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 112,
+     "col": 21,
+     "end_line": 112,
+     "end_col": 28
+    },
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "Start"
+     }
+    ],
+    "prefix": [
+     {
+      "literal": "get_status job_ids="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 111,
+         "col": 59,
+         "end_line": 111,
+         "end_col": 66
+        },
+        "id": "job_ids",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 87,
+           "col": 0,
+           "end_line": 132,
+           "end_col": 45
+          },
+          "name": "job_ids"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 87,
+          "col": 0,
+          "end_line": 132,
+          "end_col": 45
+         },
+         "name": "job_ids"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " timeout="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 111,
+         "col": 77,
+         "end_line": 111,
+         "end_col": 84
+        },
+        "id": "timeout",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 87,
+           "col": 0,
+           "end_line": 132,
+           "end_col": 45
+          },
+          "name": "timeout"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 87,
+          "col": 0,
+          "end_line": 132,
+          "end_col": 45
+         },
+         "name": "timeout"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ]
+   },
+   "logger": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 111,
+     "col": 17,
+     "end_line": 111,
+     "end_col": 87
+    },
+    "kind": "call"
+   }
+  }
+ ],
+ "loggers": [
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 28,
+     "col": 10,
+     "end_line": 28,
+     "end_col": 44
+    },
+    "kind": "call"
+   },
+   "kind": "getLogger",
+   "name": {
+    "node": "Constant",
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 28,
+     "col": 34,
+     "end_line": 28,
+     "end_col": 43
+    },
+    "value": "api_job",
+    "type": "str"
+   },
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [],
+    "prefix": []
+   },
+   "wraps": [],
+   "unread": {}
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 111,
+     "col": 17,
+     "end_line": 111,
+     "end_col": 87
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "get_status job_ids="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 111,
+         "col": 59,
+         "end_line": 111,
+         "end_col": 66
+        },
+        "id": "job_ids",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 87,
+           "col": 0,
+           "end_line": 132,
+           "end_col": 45
+          },
+          "name": "job_ids"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 87,
+          "col": 0,
+          "end_line": 132,
+          "end_col": 45
+         },
+         "name": "job_ids"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " timeout="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 111,
+         "col": 77,
+         "end_line": 111,
+         "end_col": 84
+        },
+        "id": "timeout",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 87,
+           "col": 0,
+           "end_line": 132,
+           "end_col": 45
+          },
+          "name": "timeout"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 87,
+          "col": 0,
+          "end_line": 132,
+          "end_col": 45
+         },
+         "name": "timeout"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 158,
+     "col": 17,
+     "end_line": 158,
+     "end_col": 55
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "get_description "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 210,
+     "col": 17,
+     "end_line": 210,
+     "end_col": 104
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "get_description_including_archive report_errors="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 210,
+         "col": 88,
+         "end_line": 210,
+         "end_col": 101
+        },
+        "id": "report_errors",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 180,
+           "col": 0,
+           "end_line": 231,
+           "end_col": 44
+          },
+          "name": "report_errors"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 180,
+          "col": 0,
+          "end_line": 231,
+          "end_col": 44
+         },
+         "name": "report_errors"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 291,
+     "col": 17,
+     "end_line": 291,
+     "end_col": 109
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "get_status_history n_jobs="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Call",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 291,
+         "col": 66,
+         "end_line": 291,
+         "end_col": 78
+        },
+        "func": {
+         "node": "Name",
+         "span": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 291,
+          "col": 66,
+          "end_line": 291,
+          "end_col": 69
+         },
+         "id": "len",
+         "bindings": [],
+         "ref": null
+        },
+        "args": [
+         {
+          "node": "Name",
+          "span": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 291,
+           "col": 70,
+           "end_line": 291,
+           "end_col": 77
+          },
+          "id": "job_ids",
+          "bindings": [
+           {
+            "stmt": {
+             "module": {
+              "corpus": {
+               "system": "panda",
+               "distribution": "panda-server"
+              },
+              "path": "pandaserver/api/v1/job_api.py"
+             },
+             "line": 235,
+             "col": 0,
+             "end_line": 332,
+             "end_col": 45
+            },
+            "name": "job_ids"
+           }
+          ],
+          "binding": {
+           "stmt": {
+            "module": {
+             "corpus": {
+              "system": "panda",
+              "distribution": "panda-server"
+             },
+             "path": "pandaserver/api/v1/job_api.py"
+            },
+            "line": 235,
+            "col": 0,
+            "end_line": 332,
+            "end_col": 45
+           },
+           "name": "job_ids"
+          },
+          "ref": null
+         }
+        ],
+        "keywords": [],
+        "site": {
+         "span": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 291,
+          "col": 66,
+          "end_line": 291,
+          "end_col": 78
+         },
+         "kind": "call"
+        }
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " since="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 291,
+         "col": 87,
+         "end_line": 291,
+         "end_col": 92
+        },
+        "id": "since",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 235,
+           "col": 0,
+           "end_line": 332,
+           "end_col": 45
+          },
+          "name": "since"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 235,
+          "col": 0,
+          "end_line": 332,
+          "end_col": 45
+         },
+         "name": "since"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " until="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 291,
+         "col": 101,
+         "end_line": 291,
+         "end_col": 106
+        },
+        "id": "until",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 235,
+           "col": 0,
+           "end_line": 332,
+           "end_col": 45
+          },
+          "name": "until"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 235,
+          "col": 0,
+          "end_line": 332,
+          "end_col": 45
+         },
+         "name": "until"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 391,
+     "col": 17,
+     "end_line": 391,
+     "end_col": 82
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "get_datasets_by_name n_names="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Call",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 391,
+         "col": 69,
+         "end_line": 391,
+         "end_col": 79
+        },
+        "func": {
+         "node": "Name",
+         "span": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 391,
+          "col": 69,
+          "end_line": 391,
+          "end_col": 72
+         },
+         "id": "len",
+         "bindings": [],
+         "ref": null
+        },
+        "args": [
+         {
+          "node": "Name",
+          "span": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 391,
+           "col": 73,
+           "end_line": 391,
+           "end_col": 78
+          },
+          "id": "names",
+          "bindings": [
+           {
+            "stmt": {
+             "module": {
+              "corpus": {
+               "system": "panda",
+               "distribution": "panda-server"
+              },
+              "path": "pandaserver/api/v1/job_api.py"
+             },
+             "line": 336,
+             "col": 0,
+             "end_line": 426,
+             "end_col": 45
+            },
+            "name": "names"
+           }
+          ],
+          "binding": {
+           "stmt": {
+            "module": {
+             "corpus": {
+              "system": "panda",
+              "distribution": "panda-server"
+             },
+             "path": "pandaserver/api/v1/job_api.py"
+            },
+            "line": 336,
+            "col": 0,
+            "end_line": 426,
+            "end_col": 45
+           },
+           "name": "names"
+          },
+          "ref": null
+         }
+        ],
+        "keywords": [],
+        "site": {
+         "span": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 391,
+          "col": 69,
+          "end_line": 391,
+          "end_col": 79
+         },
+         "kind": "call"
+        }
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 450,
+     "col": 17,
+     "end_line": 450,
+     "end_col": 102
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "generate_offline_execution_script job_id="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 450,
+         "col": 81,
+         "end_line": 450,
+         "end_col": 87
+        },
+        "id": "job_id",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 430,
+           "col": 0,
+           "end_line": 459,
+           "end_col": 17
+          },
+          "name": "job_id"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 430,
+          "col": 0,
+          "end_line": 459,
+          "end_col": 17
+         },
+         "name": "job_id"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " days="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 450,
+         "col": 95,
+         "end_line": 450,
+         "end_col": 99
+        },
+        "id": "days",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 430,
+           "col": 0,
+           "end_line": 459,
+           "end_col": 17
+          },
+          "name": "days"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 430,
+          "col": 0,
+          "end_line": 459,
+          "end_col": 17
+         },
+         "name": "days"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 485,
+     "col": 17,
+     "end_line": 485,
+     "end_col": 89
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "get_metadata_for_analysis_jobs task_id="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 485,
+         "col": 79,
+         "end_line": 485,
+         "end_col": 86
+        },
+        "id": "task_id",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 463,
+           "col": 0,
+           "end_line": 494,
+           "end_col": 49
+          },
+          "name": "task_id"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 463,
+          "col": 0,
+          "end_line": 494,
+          "end_col": 49
+         },
+         "name": "task_id"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 544,
+     "col": 17,
+     "end_line": 544,
+     "end_col": 44
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "kill "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 584,
+     "col": 17,
+     "end_line": 584,
+     "end_col": 67
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "reassign job_ids="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 584,
+         "col": 57,
+         "end_line": 584,
+         "end_col": 64
+        },
+        "id": "job_ids",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 563,
+           "col": 0,
+           "end_line": 589,
+           "end_col": 34
+          },
+          "name": "job_ids"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 563,
+          "col": 0,
+          "end_line": 589,
+          "end_col": 34
+         },
+         "name": "job_ids"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 614,
+     "col": 17,
+     "end_line": 614,
+     "end_col": 86
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "set_command job_id="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 614,
+         "col": 59,
+         "end_line": 614,
+         "end_col": 65
+        },
+        "id": "job_id",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 593,
+           "col": 0,
+           "end_line": 618,
+           "end_col": 54
+          },
+          "name": "job_id"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 593,
+          "col": 0,
+          "end_line": 618,
+          "end_col": 54
+         },
+         "name": "job_id"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " command="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 614,
+         "col": 76,
+         "end_line": 614,
+         "end_col": 83
+        },
+        "id": "command",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 593,
+           "col": 0,
+           "end_line": 618,
+           "end_col": 54
+          },
+          "name": "command"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 593,
+          "col": 0,
+          "end_line": 618,
+          "end_col": 54
+         },
+         "name": "command"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 645,
+     "col": 17,
+     "end_line": 645,
+     "end_col": 71
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "set_debug_mode job_id="
+     },
+     {
+      "hole": {
+       "value": {
+        "node": "Name",
+        "span": {
+         "module": {
+          "corpus": {
+           "system": "panda",
+           "distribution": "panda-server"
+          },
+          "path": "pandaserver/api/v1/job_api.py"
+         },
+         "line": 645,
+         "col": 62,
+         "end_line": 645,
+         "end_col": 68
+        },
+        "id": "job_id",
+        "bindings": [
+         {
+          "stmt": {
+           "module": {
+            "corpus": {
+             "system": "panda",
+             "distribution": "panda-server"
+            },
+            "path": "pandaserver/api/v1/job_api.py"
+           },
+           "line": 622,
+           "col": 0,
+           "end_line": 662,
+           "end_col": 54
+          },
+          "name": "job_id"
+         }
+        ],
+        "binding": {
+         "stmt": {
+          "module": {
+           "corpus": {
+            "system": "panda",
+            "distribution": "panda-server"
+           },
+           "path": "pandaserver/api/v1/job_api.py"
+          },
+          "line": 622,
+          "col": 0,
+          "end_line": 662,
+          "end_col": 54
+         },
+         "name": "job_id"
+        },
+        "ref": null
+       },
+       "format": "",
+       "conversion": null,
+       "spec": null
+      }
+     },
+     {
+      "literal": " "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  },
+  {
+   "key": {
+    "span": {
+     "module": {
+      "corpus": {
+       "system": "panda",
+       "distribution": "panda-server"
+      },
+      "path": "pandaserver/api/v1/job_api.py"
+     },
+     "line": 687,
+     "col": 17,
+     "end_line": 687,
+     "end_col": 46
+    },
+    "kind": "call"
+   },
+   "kind": "LogWrapper",
+   "name": null,
+   "prefix": {
+    "node": "Template",
+    "span": null,
+    "style": "concat",
+    "parts": [
+     {
+      "literal": "submit "
+     }
+    ],
+    "prefix": []
+   },
+   "wraps": [
+    {
+     "span": {
+      "module": {
+       "corpus": {
+        "system": "panda",
+        "distribution": "panda-server"
+       },
+       "path": "pandaserver/api/v1/job_api.py"
+      },
+      "line": 28,
+      "col": 10,
+      "end_line": 28,
+      "end_col": 44
+     },
+     "kind": "call"
+    }
+   ],
+   "unread": {
+    "name": "through wraps"
+   },
+   "premises": [
+    "module-stores-seen"
+   ]
+  }
+ ],
+ "stream_redirects": [
+  {
+   "template": "templates/init.d/panda_daemon.exe.template",
+   "line": 77,
+   "entry": "pandaserver/daemons/master.py",
+   "stream": "stdout",
+   "file": "panda_daemon_stdout.log",
+   "path": "/var/log/panda/panda_daemon_stdout.log",
+   "at": [
+    24,
+    36
+   ]
+  },
+  {
+   "template": "templates/init.d/panda_daemon.exe.template",
+   "line": 77,
+   "entry": "pandaserver/daemons/master.py",
+   "stream": "stderr",
+   "file": "panda_daemon_stderr.log",
+   "path": "/var/log/panda/panda_daemon_stderr.log",
+   "at": [
+    24,
+    37
+   ]
+  },
+  {
+   "template": "templates/init.d/panda_jedi.exe.template",
+   "line": 79,
+   "entry": "pandajedi/jediorder/JediMaster.py",
+   "stream": "stdout",
+   "file": "panda_jedi_stdout.log",
+   "path": "/var/log/panda/panda_jedi_stdout.log",
+   "at": [
+    20,
+    39
+   ]
+  },
+  {
+   "template": "templates/init.d/panda_jedi.exe.template",
+   "line": 79,
+   "entry": "pandajedi/jediorder/JediMaster.py",
+   "stream": "stderr",
+   "file": "panda_jedi_stderr.log",
+   "path": "/var/log/panda/panda_jedi_stderr.log",
+   "at": [
+    20,
+    40
+   ]
+  },
+  {
+   "template": "templates/init.d/panda_mcp.exe.template",
+   "line": 58,
+   "entry": "pandaserver/pandamcp/mcp_main.py",
+   "stream": "stdout",
+   "file": "panda_mcp_stdout.log",
+   "path": "/var/log/panda/panda_mcp_stdout.log",
+   "at": [
+    24,
+    34
+   ]
+  },
+  {
+   "template": "templates/init.d/panda_mcp.exe.template",
+   "line": 58,
+   "entry": "pandaserver/pandamcp/mcp_main.py",
+   "stream": "stderr",
+   "file": "panda_mcp_stderr.log",
+   "path": "/var/log/panda/panda_mcp_stderr.log",
+   "at": [
+    24,
+    35
+   ]
+  },
+  {
+   "template": "templates/systemd/panda_daemon.service.template",
+   "line": 11,
+   "entry": "pandaserver/daemons/master_systemd.py",
+   "stream": "stdout",
+   "file": "panda_daemon_stdout.log",
+   "path": "/var/log/panda/panda_daemon_stdout.log",
+   "at": []
+  },
+  {
+   "template": "templates/systemd/panda_daemon.service.template",
+   "line": 11,
+   "entry": "pandaserver/daemons/master_systemd.py",
+   "stream": "stderr",
+   "file": "panda_daemon_stderr.log",
+   "path": "/var/log/panda/panda_daemon_stderr.log",
+   "at": []
+  },
+  {
+   "template": "templates/systemd/panda_jedi.service.template",
+   "line": 15,
+   "entry": "pandajedi/jediorder/JediMaster.py",
+   "stream": "stdout",
+   "file": "panda_jedi_stdout.log",
+   "path": "/var/log/panda/panda_jedi_stdout.log",
+   "at": []
+  },
+  {
+   "template": "templates/systemd/panda_jedi.service.template",
+   "line": 15,
+   "entry": "pandajedi/jediorder/JediMaster.py",
+   "stream": "stderr",
+   "file": "panda_jedi_stderr.log",
+   "path": "/var/log/panda/panda_jedi_stderr.log",
+   "at": []
+  },
+  {
+   "template": "templates/systemd/panda_mcp.service.template",
+   "line": 11,
+   "entry": "pandaserver/pandamcp/mcp_main.py",
+   "stream": "stdout",
+   "file": "panda_mcp_stdout.log",
+   "path": "/var/log/panda/panda_mcp_stdout.log",
+   "at": []
+  },
+  {
+   "template": "templates/systemd/panda_mcp.service.template",
+   "line": 11,
+   "entry": "pandaserver/pandamcp/mcp_main.py",
+   "stream": "stderr",
+   "file": "panda_mcp_stderr.log",
+   "path": "/var/log/panda/panda_mcp_stderr.log",
+   "at": []
+  }
+ ],
+ "deployment": {
+  "path": "n6-deploy-facts.json",
+  "sha256": "d9066d484b50316953e3d6330e8d92a45830ae4d0cf01eb2377f698b45fdfaa2",
+  "taken_by": "harness",
+  "answers": {
+   "from": "2026-10-14 11:59:11",
+   "to": "2026-12-04 20:18:12",
+   "count": 540
+  },
+  "source_kind": "harness log-file table",
+  "rows": [
+   {
+    "file": "panda-api_job.log",
+    "group": "server",
+    "state": "listed-nonempty",
+    "listing": 9,
+    "nonempty": 9,
+    "newest_lag_s": -26,
+    "date_taken": "2026-12-01 12:14:25"
+   },
+   {
+    "file": "panda-api_job.log",
+    "group": "jedi",
+    "state": "not-listed",
+    "listing": 0,
+    "nonempty": 0,
+    "newest_lag_s": null,
+    "date_taken": "2026-12-01 12:14:25"
+   }
+  ],
+  "dialect": {
+   "name": "Oracle",
+   "date_taken": "2026-12-04",
+   "premise": "sqlplus-db-is-service-db"
+  }
+ }
+}
