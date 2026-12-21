@@ -19,6 +19,7 @@ from typing import Any
 from bamboo.codemap.core import census as C
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import view as CV
+from bamboo.codemap.core.instancestores import NONE as NO_INSTANCES
 from bamboo.codemap.core.models import MapFragment
 from bamboo.codemap.panda import censusbuild as CB
 from bamboo.codemap.panda import view as PV
@@ -28,7 +29,8 @@ from bamboo.querier import place as P
 
 
 def _fragment(**more: Any) -> MapFragment:
-    stamps = CB.stamps((), (), True, (), (), (), (), (), (), (), nonlocal_stores=(), level_names=())
+    stamps = CB.stamps((), (), True, (), (), (), (), (), (), (), nonlocal_stores=(), level_names=(),
+                       instances=NO_INSTANCES)
     return MapFragment(map_id="panda", derived_from="source-root:/pin",
                        censuses=[C.census_json(one) for one in stamps], **more)
 
