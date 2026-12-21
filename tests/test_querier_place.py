@@ -10,6 +10,8 @@ import datetime
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional, Union
 
+import pytest
+
 from bamboo.querier import logrecords as L
 from bamboo.querier import place as P
 
@@ -336,20 +338,22 @@ def _cut(name: str, message: str) -> P.Candidate:
 
 def test_a_handed_loggers_line_names_narrow_its_fill_to_the_cuts_that_carry_one():
     """P-b2 (B.6 (i-a), 3.15.74): a per-caller fill is matched only on the cuts whose name its handed Logger's lines
-    carry, the placement naming the names' premises; names not known, or a record with no cut, narrow nothing."""
+    carry, the placement naming the names' premises; names not known, or a record with no cut, narrow nothing.  TWO's
+    list is complete, so every fill drawn from it also names callers-seen (its binding, 3.15.87)."""
     (pl,) = _pb2(_cut("panda.log.X", "<jediTaskID=7> done"))
-    assert (pl.handed, pl.captures, pl.premises) == ("w1", {("s1", 0): "7"}, ("pandalogger-logger-names",))
+    assert (pl.handed, pl.captures, pl.premises) == ("w1", {("s1", 0): "7"}, ("callers-seen",
+                                                                             "pandalogger-logger-names"))
     # a cut w1's lines do not carry: w1's fill is not tried there (with no names asked it places)
     assert _pb2(_cut("panda.log.Y", "<jediTaskID=7> done")) == ()
     assert [pl.handed for pl in _pb2(_cut("panda.log.Y", "<jediTaskID=7> done"), names=False)] == ["w1"]
-    # w2's names are not known: its fill is matched on any cut and names no premise
+    # w2's names are not known: its fill is matched on any cut and names no names premise, only its binding
     (pl,) = _pb2(_cut("panda.log.Y", "<PandaID=8> done"))
-    assert (pl.handed, pl.premises) == ("w2", ())
+    assert (pl.handed, pl.premises) == ("w2", ("callers-seen",))
     # a record with no cut (its head matched whole) narrows nothing
     head = L.Record(L.Token("q0", 1, "records-r1.jsonl", 1), "m1", "panda-x.log", "panda-x.log", 0,
                     "<jediTaskID=7> done", (), False, "formed", None, (), (), None)
     (pl,) = _pb2(_cand(logger=1, template="done", cuts=()), rec=head)
-    assert (pl.handed, pl.cut, pl.premises) == ("w1", None, ())
+    assert (pl.handed, pl.cut, pl.premises) == ("w1", None, ("callers-seen",))
 
 
 def _sole_all(template: Any, line: str, owner: Any) -> frozenset[Any]:
@@ -358,27 +362,29 @@ def _sole_all(template: Any, line: str, owner: Any) -> frozenset[Any]:
 
 def test_a_fill_the_names_emptied_puts_their_premise_on_the_tie_and_the_run():
     """R1266 1: A's fill is not tried on a cut its names lack, B places alone, and the tie and the run resting on B's
-    placement name A's names premise; Placed.premises stays the survivor's own (B was not narrowed)."""
+    placement name A's names premise and A's binding (callers-seen: TWO is complete, 3.15.87); Placed.premises stays
+    the survivor's own (B was not narrowed: its binding only)."""
     rec = _record()
     removed: list[tuple[str, Optional[str]]] = []
     placed = P.placings(rec, [_cut("panda.log.Y", "<PandaID=7> done")], _match, _fill_prefix, None,
                         handed_of=lambda p, i: TWO, logger_of=MADE.get, sole=_sole_all, names_of_logger=NAMES.get,
                         removed=removed)
-    assert [(pl.handed, pl.premises) for pl in placed] == [("w2", ())]
+    assert [(pl.handed, pl.premises) for pl in placed] == [("w2", ("callers-seen",))]
     keys = tuple(dict.fromkeys(k for k, _ in removed))
-    assert keys == ("pandalogger-logger-names",)
+    assert keys == ("callers-seen", "pandalogger-logger-names")
     held = P.tie(rec, placed, [TASK], _laid(jeditaskid=7), lambda pl, hole, column: ("held-b",), narrowed=keys)
-    assert held.tied and held.premises == ("held-b", "pandalogger-logger-names")
+    assert held.tied and held.premises == ("held-b", "callers-seen", "pandalogger-logger-names")
     (run,) = P.runs([(rec, placed)], narrowed={rec: keys})
     assert run.premises == keys
-    # nothing removed names nothing; the defaults collect and carry nothing
+    # nothing dropped names only what the fills' being every one rests on (TWO complete: callers-seen, R1383 B);
+    # the defaults collect and carry nothing
     kept: list[tuple[str, Optional[str]]] = []
     P.placings(rec, [_cut("panda.log.X", "<jediTaskID=7> done")], _match, _fill_prefix, None,
                handed_of=lambda p, i: TWO, logger_of=MADE.get, names_of_logger=NAMES.get, removed=kept)
-    assert kept == []
+    assert kept == [("callers-seen", None)]
     assert P.tie(rec, placed, [TASK], _laid(jeditaskid=7), lambda pl, hole, column: ("held-b",)).premises == (
-        "held-b",)
-    assert P.runs([(rec, placed)])[0].premises == ()
+        "held-b", "callers-seen")
+    assert P.runs([(rec, placed)])[0].premises == ("callers-seen",)
 
 
 def test_a_candidate_dropped_by_names_or_by_files_puts_their_premises_in_removed():
@@ -768,6 +774,32 @@ def test_broken_and_assumed_premises_come_before_callers_boundary_and_writers_be
     assert all(v is not None and v.blocked is None for v in reasons.values())
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="3.15.88 (R1378, R1380 3): P-e writes census-boundary, never outside-corpus or "
+                          "callers-boundary; 3.15.88's commit drops this marker")
+def test_p_e_writes_census_boundary_never_outside_corpus_or_callers_boundary() -> None:
+    """The lock that 3.15.88 lands before DRIVER writes a result.json (the harness's R1380 3): an all-holds union and
+    one naming callers-seen both give census-boundary; outside-corpus and callers-boundary are never written."""
+    rec = _at(1)
+    seen = HELD + (("callers-seen", "holds"),)
+    held = P.line_unplaced(rec, [], lambda log: _answer(), lambda key: ("outside-the-pin",))
+    callers = P.line_unplaced(rec, [], lambda log: _answer(premises=seen), lambda key: ("outside-the-pin",))
+    assert held is not None and held.code["reason"] == "census-boundary"
+    assert callers is not None and callers.code["reason"] == "census-boundary"
+
+
+def test_no_module_but_place_calls_line_unplaced_before_3_15_88() -> None:
+    """The order lock (the harness's R1380 3): DRIVER writes P-e's stop through line_unplaced, so until 3.15.88 makes
+    P-e write census-boundary, no module of bamboo but place.py may name line_unplaced.  A DRIVER landing first fails
+    here; 3.15.88's commit removes this test with the xfail marker above."""
+    from pathlib import Path
+
+    root = Path(P.__file__).resolve().parents[1]
+    named = sorted(str(f.relative_to(root)) for f in root.rglob("*.py")
+                   if f.name != "place.py" and "line_unplaced" in f.read_text(encoding="utf-8"))
+    assert named == []
+
+
 def test_outside_corpus_rests_on_the_removal_premises_too() -> None:
     """3.15.84 (R1353, R1354): outside-corpus rests on the answer and on the narrowings that ruled read prints out;
     P-e reads the record's removal premises with the answer's, over the union, and names the union."""
@@ -827,3 +859,108 @@ def test_write_not_tied_run_ambiguous_and_frame_stops() -> None:
     old = FakeFrames({"/a/pkg/x.py": PLACED, "/a/pkg/old.py": FrameNotPlaced("other-version", "name")})
     ro = P.frames_of(_with_traceback((("/a/pkg/x.py", "a()"), ("/a/pkg/old.py", "b()"))), old)
     assert P.frame_stop(ro.blocks[0].frames[0], ro) == {"part": "RECORDS", "form": "other-version", "reason": "name"}
+
+
+# 3.15.87: every placement and every removal names the print's binding -- the PrintSite's own premises, its Logger
+# chain's (the map's panda.view logger_premises), and for a fill drawn from the handed list the caller's, the list's
+# and callers-seen where the list is complete.  CHAIN stands for logger_premises; a key it lacks answers None.
+CHAIN: dict[Any, tuple[str, ...]] = {"lg": ("module-stores-seen",), "other": ("callers-seen", "module-stores-seen"),
+                                     "unnamed": ("module-stores-seen",), "unknown": ("never-read",),
+                                     "w1": ("w1-chain",), "w2": ("w2-chain",)}
+
+
+def _own(site: str, logger: Union[str, int, None]) -> PrintSite:
+    return PrintSite(PrintKey(site, logger), "INFO", premises=("callers-seen",))
+
+
+def test_p_a_removals_and_survivors_name_the_prints_binding():
+    """P-a: a names removal names the print's own premises, then its chain's, then the names' keys; a files removal
+    names the files answer's premises alone (log_files_of's answer already unions the PrintSite's and the chain's);
+    a survivor's premises start with its binding, also where the files answer does not filter and its line names are
+    not known; a parameter or unknown logger's binding is the print's own; the index's name bucket says the same."""
+    m = Map({"s1": FOLLOWED, "s2": FOLLOWED,
+             "s3": LogFiles((LogFile("panda-y.log", "followed"),), (("stream-process", "assumed"),)),
+             "s4": LogFiles((LogFile("panda-y.log", "partly"),), reasons=("a path not followed",))},
+            {"lg": Names(frozenset({"panda.log.X"}), ("pandalogger-logger-names",)),
+             "other": Names(frozenset({"panda.log.Z"}), ("pandalogger-logger-names",)), "unnamed": None})
+    prints = [_own("s1", "lg"), _own("s2", "other"), _own("s3", "lg"), _own("s4", "unnamed"), _own("s5", "unknown"),
+              _own("s6", 0)]
+    removed: list[tuple[str, Optional[str]]] = []
+    got = P.candidates(_record(), prints, m.files_of, m.line_names_of, removed=removed, logger_premises=CHAIN.get)
+    assert [c.print.key.site for c in got] == ["s1", "s4", "s5", "s6"]
+    assert removed == [("callers-seen", None), ("module-stores-seen", None), ("pandalogger-logger-names", None),
+                       ("stream-process", "assumed")]
+    assert [[k for k, _ in c.premises] for c in got] == [
+        ["callers-seen", "module-stores-seen", "handlers-read", "pandalogger-logger-names"],
+        ["callers-seen", "module-stores-seen"], ["callers-seen"], ["callers-seen"]]
+    # the index's buckets name what candidates() names for the prints it leaves out
+    index = P.PrintIndex(prints, m.files_of, m.line_names_of, logger_premises=CHAIN.get)
+    assert index.removed(_record()) == [("stream-process", "assumed"), ("callers-seen", None),
+                                        ("module-stores-seen", None), ("pandalogger-logger-names", None)]
+    # with no view the chain's keys are not named: the print's own only (tests' default)
+    plain: list[tuple[str, Optional[str]]] = []
+    bare = P.candidates(_record(), prints, m.files_of, m.line_names_of, removed=plain)
+    assert plain[:2] == [("callers-seen", None), ("pandalogger-logger-names", None)]
+    assert [k for k, _ in bare[1].premises] == ["callers-seen"]
+
+
+def _param(premises: tuple[str, ...] = ("own-key",)) -> P.Candidate:
+    return P.Candidate(PrintSite(PrintKey("s1", 1), "INFO", "done", premises=premises),
+                       (("panda.log.Y", "INFO", "<PandaID=7> done"),), (), tuple((k, None) for k in premises))
+
+
+def test_p_b2_fills_from_the_handed_list_name_their_binding():
+    """P-b2: a fill drawn from the handed list names the handed Logger's chain, the caller's premises, the list's and
+    callers-seen where the list is complete -- on the placement after the candidate's keys, and after the print's own
+    premises in *removed* where the fill's names drop it."""
+    handed = HandedLoggers((HandedCaller("c1", ("w1",), premises=("mcp-dated",)), HandedCaller("c2", ("w2",))),
+                           premises=("module-name",))
+    removed: list[tuple[str, Optional[str]]] = []
+    placed = P.placings(_record(), [_param()], _match, _fill_prefix, None, handed_of=lambda p, i: handed,
+                        logger_of=MADE.get, names_of_logger=NAMES.get, removed=removed, logger_premises=CHAIN.get)
+    # the record first names what the fills' being every one rests on (the list's premises, callers-seen: R1383 B);
+    # then w1's lines carry panda.log.X only: its fill is dropped on the panda.log.Y cut and names its binding
+    assert [k for k, _ in removed] == ["module-name", "callers-seen", "own-key", "w1-chain", "mcp-dated",
+                                       "module-name", "callers-seen", "pandalogger-logger-names"]
+    assert [(pl.handed, pl.premises) for pl in placed] == [("w2", ("own-key", "w2-chain", "module-name",
+                                                                   "callers-seen"))]
+
+
+def test_p_b2_every_record_with_a_parameter_candidate_names_the_lists_completeness() -> None:
+    """R1383 B: wherever a parameter print is a candidate, the record's *removed* names what its fills' being every
+    one rests on -- the list's premises and callers-seen where the list is complete -- whether or not a fill is
+    dropped (a fill never tried rests on it as much as one dropped); a list not complete names its premises only (its
+    none fill stands for the rest); no handed record names nothing."""
+    def removed_with(handed: Any) -> list[tuple[str, Optional[str]]]:
+        out: list[tuple[str, Optional[str]]] = []
+        P.placings(_record(), [_param()], _match, _fill_prefix, None, handed_of=lambda p, i: handed,
+                   logger_of=MADE.get, removed=out)
+        return out
+    listed = HandedLoggers((HandedCaller("c2", ("w2",)),), premises=("mcp-dated",))
+    assert removed_with(listed) == [("mcp-dated", None), ("callers-seen", None)]
+    partial = HandedLoggers((HandedCaller("c2", ("w2",)),), complete=False, stops=("callers-unread",),
+                            premises=("mcp-dated",))
+    assert removed_with(partial) == [("mcp-dated", None)]
+    assert removed_with(None) == []
+
+
+def test_p_b2_a_list_not_complete_names_no_callers_seen_and_none_fills_name_what_they_rest_on():
+    """P-b2: a list not complete names no callers-seen; its own none fill names the print's keys only; a caller whose
+    loggers are not known gives a none fill naming the caller's and the list's keys; no handed record, the print's
+    only; with no view, a keyed fill names no chain key."""
+    partial = HandedLoggers((HandedCaller("c2", ("w2",)),), complete=False, stops=("callers-unread",))
+    got = P.placings(_record(), [_param()], _match, _fill_prefix, None, handed_of=lambda p, i: partial,
+                     logger_of=MADE.get, logger_premises=CHAIN.get)
+    assert [(pl.how.split(" (")[0], pl.premises) for pl in got] == [
+        ("parameter: caller", ("own-key", "w2-chain")), ("parameter: callers not complete", ("own-key",))]
+    unknown = HandedLoggers((HandedCaller("c3", None, ("argument-not-followed",), premises=("callers-seen",)),),
+                            premises=("module-name",))
+    (pl,) = P.placings(_record(), [_param()], _match, _fill_prefix, None, handed_of=lambda p, i: unknown,
+                       logger_of=MADE.get, logger_premises=CHAIN.get)
+    assert pl.premises == ("own-key", "callers-seen", "module-name")
+    (pl,) = P.placings(_record(), [_param()], _match, _fill_prefix, None, handed_of=lambda p, i: None,
+                       logger_of=MADE.get, logger_premises=CHAIN.get)
+    assert pl.premises == ("own-key",)
+    (pl,) = P.placings(_record(), [_param()], _match, _fill_prefix, None,
+                       handed_of=lambda p, i: HandedLoggers((HandedCaller("c2", ("w2",)),)), logger_of=MADE.get)
+    assert pl.premises == ("own-key", "callers-seen")
