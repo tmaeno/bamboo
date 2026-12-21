@@ -327,3 +327,45 @@ def test_driver_hands_census_boundary_of_through_census_bounds_a_key_with_no_cen
     got = P.line_unplaced(rec, [], lambda log: answer, of)
     assert got is not None and got.code["reason"] == P.CENSUS_BOUNDARY
     assert got.bounds == ((CV.CENSUS_CALLERS_SEEN, seen), ("no-such-premise", None))
+
+
+def test_the_positive_list_reads_the_real_premise_facts_and_census_views() -> None:
+    """3.15.85 through the map's real views (core.view premise_facts_of / census_premise_of, as DRIVER hands them):
+    a claim resting on the stamped mcp-dated (T, held) and on callers-seen (holds) stands and names mcp-dated as a
+    stated-fact item copied from the stamp; contract.check_stated_facts accepts it against the same entries and
+    refuses a changed one; not held, or a dump with no premise_facts, withholds."""
+    from bamboo.codemap.core import census as CC
+    from bamboo.codemap.core import unheld as U
+    from bamboo.querier import contract as CT
+    from bamboo.querier import positive as POS
+
+    entry = {"key": "mcp-dated", "source": "T", "as_of": "2026-12-18T12:17:00Z", "agrees_with": [],
+             "answers": [{"name": "relayed-1.md", "sha256": "a" * 64}, {"name": "relayed-2.md", "sha256": "b" * 64}],
+             "classes": [], "unresolved": [], "pins": []}  # fmt: skip
+    stamp = CC.CensusStamp(CC.UNHELD_REFERENCES, CC.OVER[CC.UNHELD_REFERENCES], U.FORMS,
+                           CC.BOUNDARIES[CC.UNHELD_REFERENCES], 0, hits=(),
+                           premises=(CC.Verdict(CC.CALLERS_SEEN, CC.HOLDS),))  # fmt: skip
+    frag = MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[CC.census_json(stamp)],
+                       premise_facts={"file": "facts.json", "sha256": "1" * 64, "premises": [entry]})
+    facts = PV.premise_facts_of(frag)
+    assert facts is not None
+    premises = [("mcp-dated", None), (CV.CENSUS_CALLERS_SEEN, PV.census_premise_of(frag, CV.CENSUS_CALLERS_SEEN))]
+    got = POS.stand(premises, facts, {"mcp-dated": CV.HELD})
+    assert got.stands and got.withheld == () and len(got.facts) == 1
+    item = got.facts[0]
+    assert item["source"] == "T" and item["as_of"] == "2026-12-18T12:17:00Z" and item["covers"] is None
+    result = {"steps": [{"premises": [item]}]}
+    listed = POS.listed(POS.DECLARED).facts
+    CT.check_stated_facts(result, facts, listed, {"mcp-dated"})
+    changed = {"steps": [{"premises": [{**item, "answers": item["answers"][:1]}]}]}
+    try:
+        CT.check_stated_facts(changed, facts, listed, {"mcp-dated"})
+    except CT.StatedFactMismatch:
+        pass
+    else:
+        raise AssertionError("a changed item was accepted")
+    assert POS.stand(premises, facts, {}).withheld == (("mcp-dated", POS.NOT_HELD),)
+    bare = MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[CC.census_json(stamp)])
+    assert PV.premise_facts_of(bare) is None
+    assert POS.stand(premises, PV.premise_facts_of(bare), {"mcp-dated": CV.HELD}).withheld == (
+        ("mcp-dated", POS.NO_VERDICT),)
