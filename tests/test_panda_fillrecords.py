@@ -381,6 +381,16 @@ def _line(source: str, needle: str, after: str = "") -> int:
     return next(number for number, line in enumerate(lines, 1) if number >= start and needle in line)
 
 
+def _stamped(instances: Any) -> Any:
+    """A fragment whose stamp records *instances* as the build stamps it (censusbuild), for verdict_in."""
+    from bamboo.codemap.core.census import census_json
+    from bamboo.codemap.core.models import MapFragment
+    from bamboo.codemap.panda import censusbuild
+
+    stamp = census_json(censusbuild.instance_stores_stamp(instances))
+    return MapFragment(map_id="m", derived_from="v", censuses=[stamp])
+
+
 def _build(tmp_path: Any, unread: tuple[int, ...] = (), extra: str = "") -> tuple[dict[int, FR.Fill], FR.Counts, Any]:
     """The fixture package's fills, with a read site at every execute (but the lines in *unread*), each statement's
     text as its rendering and the package's instance-stores census (*extra*: one more module's source)."""
@@ -417,7 +427,8 @@ def _build(tmp_path: Any, unread: tuple[int, ...] = (), extra: str = "") -> tupl
             if node.lineno not in unread:
                 read_at.add((proxy.rel_path, node.lineno))
     with panda_sql.across_calls(calls):
-        found, counts = FR.build(modules, calls, calls.index, span_of, read_at, texts, instances)
+        found, counts = FR.build(modules, calls, calls.index, span_of, read_at, texts, instances,
+                                 FR.verdict_in(_stamped(instances)))  # fmt: skip
     by_line = {(one.site.span.line if isinstance(one.site, SiteKey) else one.site.line): one for one in found}
     return by_line, counts, calls
 
@@ -534,7 +545,7 @@ def test_the_census_keeps_the_list_through_its_own_loops_its_setattr_funnel_and_
     forwards its name (B), and its __getattribute__ is JobSpec's; F44's fill stays "all", on instance-stores-seen."""
     fills, _counts, _calls = _build(tmp_path)
     fill = fills[_line(_PROXY, "job.pack(res[0])", "def peek")]
-    assert (fill.attributes, fill.store, fill.premises) == ("all", "raw", ("instance-stores-seen",))
+    assert (fill.attributes, fill.store, fill.premises) == ("all", "raw", (("instance-stores-seen", "holds"),))
 
 
 def test_a_store_of_any_name_on_the_class_or_of_the_list_s_name_opens_the_pairing(tmp_path):
@@ -556,7 +567,7 @@ def test_a_raw_store_by_a_declared_class_rests_on_subclasses_in_corpus(tmp_path)
     """R1512: a declared class's store is read on every corpus subclass's MRO, so "raw" adds subclasses-in-corpus."""
     fills, _counts, _calls = _build(tmp_path)
     alone = fills[_line(_PROXY, "job.pack(res[0])", "def declared_alone")]
-    assert alone.premises == ("instance-stores-seen", "subclasses-in-corpus")
+    assert alone.premises == (("instance-stores-seen", "holds"), ("subclasses-in-corpus", "assumed"))
 
 
 def test_a_store_on_the_class_object_outside_its_body_is_read_by_the_literal_rule(tmp_path):
@@ -568,3 +579,21 @@ def test_a_store_on_the_class_object_outside_its_body_is_read_by_the_literal_rul
         fill = fills[_line(_PROXY, "job.pack(res[0])", function)]
         assert (fill.attributes, fill.store) == ("all", "open"), function
     assert fills[_line(_PROXY, "job.pack(res[0])", "def peek")].store == "raw"
+
+
+def test_a_premise_s_verdict_is_its_census_s_and_a_view_only_key_is_assumed():
+    """R1524: Fill.premises are (key, verdict) pairs -- a census key's verdict off the fragment's stamp, a view-only
+    key (subclasses-in-corpus) assumed; a census key the stamp does not record is a build error, not a guess."""
+    from bamboo.codemap.core.instancestores import InstanceStores
+    from bamboo.codemap.core.models import MapFragment
+
+    verdict = FR.verdict_in(_stamped(InstanceStores()))
+    assert (verdict("instance-stores-seen"), verdict("subclasses-in-corpus")) == ("holds", "assumed")
+    bare = FR.verdict_in(MapFragment(map_id="m", derived_from="v"))
+    assert bare("subclasses-in-corpus") == "assumed"
+    try:
+        bare("instance-stores-seen")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an unstamped census key must not be guessed")

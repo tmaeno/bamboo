@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional
 
 from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.keys import AttributeKey
 from bamboo.codemap.panda import persisted as PR
 from bamboo.codemap.panda import writes as W
@@ -34,9 +35,18 @@ FIVE_TYPES = (bool, str, int, float, type(None))
 #: The premise a closed bind list rests on (sqlwrites.DICT_READERS, the bind stand-in's closure; 3.15.61, R1149): an
 #: assumed key, its one text here.
 RUNNER_READS_ONLY = "bind-runner-reads-only"
+#: The premises a reading of a table's key and identity rests on (R1501, R1517, R1519; spec 11.3, keys v0.45.24):
+#: assumed keys, carried by :func:`identity_unique_answer`.
+SCHEMA_IS_STAMPED_DDL = "schema-is-stamped-ddl"
+IDENTITY_NAMES_ONE_OBJECT = "identity-names-one-object"
 PREMISE_TEXTS = {
     RUNNER_READS_ONLY: "a DB runner (execute / executemany / executemanySQL) handed the bind dict reads it and changes "
                        "none of its values (assumed: the closed bind lists rest on it)",
+    SCHEMA_IS_STAMPED_DDL: "the deployed database schema is the panda-database DDL at the build's stamped schema "
+                           "commit, so a table's key and identity columns are the deployed ones (assumed)",
+    IDENTITY_NAMES_ONE_OBJECT: "a row's identity names one logical object (one job) across its table family -- a "
+                               "table with no family is its own family -- and rows sharing it at one time are copies "
+                               "of that object holding the same values (assumed)",
 }  # fmt: skip
 #: The verbs a mover is read by (R1126 1), from the Write's kind.
 VERBS = {"assign": "store", "setattr": "store", "insert": "insert", "update": "update", "delete": "delete",
@@ -345,6 +355,27 @@ def identity_unique(table: Any) -> Optional[bool]:
     if not key:
         return None
     return set(key) == set(identity)  # the same columns in any order (R1157)
+
+
+def identity_unique_answer(table: Any) -> tuple[Optional[bool], tuple[tuple[str, str], ...]]:
+    """:func:`identity_unique`'s answer for *table* (a TableRecord) with the premises reading a row by its identity
+    rests on (R1501, R1517, R1519), as (key, verdict) pairs, each verdict assumed (core.census.ASSUMED), (a) before
+    (b):
+
+    - (a) schema-is-stamped-ddl where the table has a key (the answer reads the DDL's key);
+    - (b) identity-names-one-object where the key is not the identity (False), there is no key (None), or the table
+      has a family (other tables read in its place, TableRecord.family): the identity may then name more than one row
+      at a time, copies of one object.
+
+    A table whose key is its identity and that has no family rests on (a) alone (jedi_tasks).  A reader tying a row of
+    a family takes the union of its tables' answers (the querier's DRIVER)."""
+    answer = identity_unique(table)
+    premises: list[tuple[str, str]] = []
+    if answer is not None:
+        premises.append((SCHEMA_IS_STAMPED_DDL, ASSUMED))
+    if answer is not True or getattr(table, "family", None):
+        premises.append((IDENTITY_NAMES_ONE_OBJECT, ASSUMED))
+    return answer, tuple(premises)
 
 
 # --- moving_off -----------------------------------------------------------------------------------------------------

@@ -857,7 +857,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: %d statement(s) over %d runner call(s); %s", len(statements),
                         len(statement_runs), statement_counts)  # fmt: skip
             # the fills' read sites and rendered texts, as the statements leave them (the fills are built after the
-            # instance-stores census below)
+            # stamp's censuses below)
             read_at = {(one.anchor.file, one.anchor.line_start) for one in fragment.read_sites}
             fill_texts: dict[tuple[str, int], list[str]] = {}
             for one in statements:
@@ -940,17 +940,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             if instances.every_name:
                 logger.warning("PandaCodeMapPlugin: a store by a computed name on a receiver of no type read, its name "
                                "not a constant display's: every attribute step stops: %s", instances.every_name)
-            # the fills (E6, M2b step 9, design_e6 d3; R1500 / R1508 - R1513): each spec object filled from a fetched
-            # row, with the read site it comes from, how the row is picked, whether its attributes pair with the
-            # select's columns (no instance store shadowing the attribute list, by the census above) and whether the
-            # value is stored unchanged, with the premises those rest on
-            built_fills, fill_counts = fillrecords.build(self._modules, self._calls, index, corpus_span_of, read_at,
-                                                         fill_texts, instances)  # fmt: skip
-            fragment.fills.extend(fillrecords.fill_json(one) for one in built_fills)
-            logger.info("PandaCodeMapPlugin: %d fill(s); picks %s, attributes %s, stores %s, classes by %s; read null "
-                        "at %s", fill_counts.fills, dict(sorted(fill_counts.picks.items())),
-                        dict(sorted(fill_counts.attributes.items())), dict(sorted(fill_counts.stores.items())),
-                        dict(sorted(fill_counts.classes.items())), fill_counts.read_null)  # fmt: skip
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
                                                unheld=unheld_forms, instances=instances)  # fmt: skip
             # Where each attribute store reaches its row (spec 11.1 Write.persisted_by / persisted_open, v0.45.12; the
@@ -1049,6 +1038,18 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
                 module_stores, made_unread, self._table_hits, unheld_hits, nonlocal_stores=nonlocal_stores,
                 level_names=censusbuild.level_name_hits(read_trees), instances=instances)]  # fmt: skip
+            # the fills (E6, M2b step 9, design_e6 d4; R1500 / R1508 - R1513, R1518, R1524): each spec object filled
+            # from a fetched row, with the read site it comes from, how the row is picked, whether its attributes pair
+            # with the select's columns (no instance store shadowing the attribute list, by the instance-stores census)
+            # and whether the value is stored unchanged, with the premises those rest on and their verdicts -- after
+            # the stamp, whose censuses give them
+            built_fills, fill_counts = fillrecords.build(self._modules, self._calls, index, corpus_span_of, read_at,
+                                                         fill_texts, instances, fillrecords.verdict_in(fragment))
+            fragment.fills.extend(fillrecords.fill_json(one) for one in built_fills)
+            logger.info("PandaCodeMapPlugin: %d fill(s); picks %s, attributes %s, stores %s, classes by %s; read null "
+                        "at %s", fill_counts.fills, dict(sorted(fill_counts.picks.items())),
+                        dict(sorted(fill_counts.attributes.items())), dict(sorted(fill_counts.stores.items())),
+                        dict(sorted(fill_counts.classes.items())), fill_counts.read_null)  # fmt: skip
             self._records.update((row.owner, row) for row in fragment.reach_graph)
             logger.info(
                 "PandaCodeMapPlugin: %d call site(s), %d definition(s); %s",

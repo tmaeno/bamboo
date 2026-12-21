@@ -266,7 +266,13 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
     made.append(C.CensusStamp(C.LEVEL_NAMES, C.OVER[C.LEVEL_NAMES], LEVEL_NAME_FORMS, C.BOUNDARIES[C.LEVEL_NAMES],
                               len(level_names), _hits(level_names),
                               premises=(_verdict(C.STANDARD_LEVEL_NAMES, bool(level_names)),)))  # fmt: skip
-    made.append(C.CensusStamp(C.INSTANCE_STORES, C.OVER[C.INSTANCE_STORES], INSTANCE_STORE_FORMS,
-                              C.BOUNDARIES[C.INSTANCE_STORES], len(instances.hits), tuple(instances.hits),
-                              premises=(C.Verdict(C.INSTANCE_STORES_SEEN, C.HOLDS),)))  # fmt: skip
+    made.append(instance_stores_stamp(instances))
     return made
+
+
+def instance_stores_stamp(instances: InstanceStores) -> C.CensusStamp:
+    """The instance-stores census as the stamp records it, with its premise's verdict (instance-stores-seen holds: the
+    census reads every store by its form, its boundary named)."""
+    return C.CensusStamp(C.INSTANCE_STORES, C.OVER[C.INSTANCE_STORES], INSTANCE_STORE_FORMS,
+                         C.BOUNDARIES[C.INSTANCE_STORES], len(instances.hits), tuple(instances.hits),
+                         premises=(C.Verdict(C.INSTANCE_STORES_SEEN, C.HOLDS),))  # fmt: skip

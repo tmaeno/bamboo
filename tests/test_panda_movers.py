@@ -317,3 +317,25 @@ def test_an_identity_is_unique_only_where_the_key_is_the_identity():
                             identity=["jeditaskid", "datasetid", "fileid"])  # fmt: skip
     assert identity_unique(reordered) is True  # R1157: compared as sets
 
+
+def test_the_identity_answer_names_its_premises_as_assumed_pairs():
+    """R1501 / R1517 / R1519: (a) schema-is-stamped-ddl where the table has a key; (b) identity-names-one-object where
+    the key is not the identity, there is no key, or the table has a family -- a family of tables each keyed by the
+    identity may hold copies of one object at once.  (key, "assumed") pairs, (a) before (b), for DRIVER's union."""
+    from bamboo.codemap.core.census import ASSUMED
+    from bamboo.codemap.core.models import TableRecord
+    from bamboo.codemap.panda.view import identity_unique_answer
+
+    a, b = (MV.SCHEMA_IS_STAMPED_DDL, ASSUMED), (MV.IDENTITY_NAMES_ONE_OBJECT, ASSUMED)
+    tasks = TableRecord(name="jedi_tasks", key=["jeditaskid"], identity=["jeditaskid"])
+    assert identity_unique_answer(tasks) == (True, (a,))
+    active = TableRecord(name="jobsactive4", key=["pandaid"], identity=["pandaid"], family=["jobsarchived4"])
+    assert identity_unique_answer(active) == (True, (a, b))
+    archived = TableRecord(name="jobsarchived4", key=["modificationtime", "pandaid"], identity=["pandaid"])
+    assert identity_unique_answer(archived) == (False, (a, b))
+    assert identity_unique_answer(TableRecord(name="jobsarchived", key=[], identity=[])) == (None, (b,))
+    assert ASSUMED == "assumed"
+    for key in (MV.SCHEMA_IS_STAMPED_DDL, MV.IDENTITY_NAMES_ONE_OBJECT):
+        assert MV.PREMISE_TEXTS[key].endswith("(assumed)")
+    assert "its own family" in MV.PREMISE_TEXTS[MV.IDENTITY_NAMES_ONE_OBJECT]
+

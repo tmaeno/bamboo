@@ -29,9 +29,10 @@ region or tail holds it, as a reader of the value reads it at query time.  One r
   (:func:`_data_descriptor`, a positive list); a tuple fill is a plain store, so a __setattr__ defined in the chain
   opens it too.  The runtime class is the class where the constructor binds it, else the class or any corpus
   subclass of it (R1508 1): every such MRO is read, and their packs must read one attribute list;
-- ``premises``: the keys those values rest on (R1512), in the fields' order, once each: instance-stores-seen where
-  attributes are "all"; subclasses-in-corpus where the store is "raw" for a class read by its declared type, every
-  corpus subclass's MRO read; none for a value "open".
+- ``premises``: the keys those values rest on (R1512), in the fields' order, once each, as (key, verdict) pairs
+  (R1524, as LogFiles.premises): instance-stores-seen where attributes are "all", with the verdict the stamp's
+  instance-stores census gives; subclasses-in-corpus where the store is "raw" for a class read by its declared type
+  (every corpus subclass's MRO read), assumed (a view-only key); none for a value "open" (:func:`verdict_in`).
 
 What a read of the stored value gives (JobSpec.__getattribute__) is not the fill's: ORIGIN's and the print's (R1508 5);
 nor is a list element picked from a callee's result (Watcher's ``peekJobs(...)[0]``: ORIGIN's, PY-CONT).
@@ -45,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Union
 
 from bamboo.codemap.core import callfacts, declared, instancestores, pathcond
+from bamboo.codemap.core import census as core_census
 from bamboo.codemap.core import keys as core_keys
 from bamboo.codemap.core.census import INSTANCE_STORES_SEEN
 from bamboo.codemap.core.classes import SUBCLASSES_IN_CORPUS
@@ -84,7 +86,7 @@ class Fill:
     read: Optional[SiteKey]
     attributes: Union[str, tuple[AttributeKey, ...]]
     store: str
-    premises: tuple[str, ...] = ()
+    premises: tuple[tuple[str, str], ...] = ()
 
 
 def fill_json(fill: Fill, table: Optional[Any] = None) -> dict[str, Any]:
@@ -98,7 +100,7 @@ def fill_json(fill: Fill, table: Optional[Any] = None) -> dict[str, Any]:
         "attributes": fill.attributes if isinstance(fill.attributes, str)
         else [core_keys.to_json(one, table) for one in fill.attributes],
         "store": fill.store,
-        "premises": list(fill.premises),
+        "premises": [list(one) for one in fill.premises],
     }  # fmt: skip
     if fill.index is not None:
         out["index"] = fill.index
@@ -120,7 +122,7 @@ def fill_from_json(value: Any, table: Optional[Any] = None) -> Fill:
         attributes=attributes if isinstance(attributes, str)
         else tuple(core_keys.from_json(one, "AttributeKey", table) for one in attributes),  # type: ignore[misc]
         store=str(value["store"]),
-        premises=tuple(str(one) for one in value.get("premises", ())),
+        premises=tuple((str(key), str(verdict)) for key, verdict in value.get("premises", ())),
     )  # fmt: skip
 
 
@@ -653,13 +655,30 @@ def _reads(reader: Any, func: ast.AST, origins: list[Any]) -> list[ast.Call]:
     return list(found.values())
 
 
+def verdict_in(fragment: Any) -> Callable[[str], str]:
+    """A premise key's verdict as *fragment* records it: a census key's, its census's (core.census.premise_of, the
+    stamp's censuses written first); a view-only key's (subclasses-in-corpus), assumed.  A census key whose census the
+    fragment does not record raises: the fills are built after the stamp."""
+
+    def verdict(key: str) -> str:
+        if key not in core_census.PREMISE_KEYS:
+            return core_census.ASSUMED
+        found = core_census.premise_of(fragment, key)
+        if found is None:
+            raise ValueError(f"premise {key!r}: its census is not in the fragment's stamp")
+        return found
+
+    return verdict
+
+
 def build(modules: Iterable[Any], calls: Any, index: Any, span_of: Callable[[Any, ast.AST], Span],
           read_at: Collection[tuple[str, int]], texts: Mapping[tuple[str, int], list[str]],
-          instances: Any) -> tuple[list[Fill], Counts]:  # fmt: skip
+          instances: Any, verdict_of: Callable[[str], str]) -> tuple[list[Fill], Counts]:  # fmt: skip
     """Every fill of *modules* (``rel_path`` and ``tree``) as a :class:`Fill`, in source order, and the counts.
     *read_at*: the ``(path, line)`` of each read site the build made; *texts*: the Statements' rendered texts by their
-    run's ``(path, line)``; *instances*: the build's instance-stores census (core.instancestores.census).  Run where
-    the build reads statements (sql.across_calls, the schema, the queue registry)."""
+    run's ``(path, line)``; *instances*: the build's instance-stores census (core.instancestores.census); *verdict_of*:
+    a premise key's verdict (:func:`verdict_in` the fragment, its censuses stamped).  Run where the build reads
+    statements (sql.across_calls, the schema, the queue registry)."""
     found: list[Fill] = []
     counts = Counts()
     marks = _Marks.of(instances)
@@ -686,7 +705,7 @@ def build(modules: Iterable[Any], calls: Any, index: Any, span_of: Callable[[Any
             reader = fills._Reader(func)  # type: ignore[arg-type]
             for node in sorted(targets, key=lambda one: (getattr(one, "lineno", 0), getattr(one, "col_offset", 0))):
                 fill = _fill(calls, reader, source.rel_path, module, func, node, span_of, read_at, texts, counts,
-                             marks, trees, class_stores)  # fmt: skip
+                             marks, trees, class_stores, verdict_of)  # fmt: skip
                 if fill is not None:
                     found.append(fill)
     counts.fills = len(found)
@@ -695,7 +714,8 @@ def build(modules: Iterable[Any], calls: Any, index: Any, span_of: Callable[[Any
 
 def _fill(calls: Any, reader: Any, file: str, module: Any, func: ast.AST, node: ast.AST, span_of: Callable,
           read_at: Collection[tuple[str, int]], texts: Mapping[tuple[str, int], list[str]], counts: Counts,
-          marks: _Marks, trees: Mapping[str, ast.AST], class_stores: _ClassStores) -> Optional[Fill]:  # fmt: skip
+          marks: _Marks, trees: Mapping[str, ast.AST], class_stores: _ClassStores,
+          verdict_of: Callable[[str], str]) -> Optional[Fill]:  # fmt: skip
     pack = isinstance(node, ast.Call)
     row = node.args[0] if isinstance(node, ast.Call) else node.value  # type: ignore[attr-defined]
     origins = reader.origins(row)
@@ -775,7 +795,7 @@ def _fill(calls: Any, reader: Any, file: str, module: Any, func: ast.AST, node: 
         counts.read_null.append(f"{file}:{getattr(node, 'lineno', '?')}")
     # the premises the values rest on (R1512): "all" on the instance-stores census, "raw" by a declared class on every
     # corpus subclass's MRO read; none where the value is open; in the fields' order, once each
-    premises = tuple(key for key, holds in ((INSTANCE_STORES_SEEN, attributes == ALL),
-                                            (SUBCLASSES_IN_CORPUS, store == RAW and declared_class)) if holds)
+    premises = tuple((key, verdict_of(key)) for key, holds in ((INSTANCE_STORES_SEEN, attributes == ALL),
+                     (SUBCLASSES_IN_CORPUS, store == RAW and declared_class)) if holds)  # fmt: skip
     return Fill(site=site, object=name, cls=cls_name, pick=pick, index=index, read=read, attributes=attributes,
                 store=store, premises=premises)  # fmt: skip

@@ -112,6 +112,7 @@ from bamboo.codemap.panda.movers import WriteValues as WriteValues
 from bamboo.codemap.panda.movers import chain_truth as chain_truth
 from bamboo.codemap.panda.movers import columns_of as columns_of
 from bamboo.codemap.panda.movers import identity_unique as identity_unique
+from bamboo.codemap.panda.movers import identity_unique_answer as identity_unique_answer
 from bamboo.codemap.panda.movers import moving_off as moving_off
 from bamboo.codemap.panda.movers import values_of as values_of
 from bamboo.codemap.panda.standin import StandIn as StandIn

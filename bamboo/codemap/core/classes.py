@@ -33,6 +33,7 @@ from typing import Iterable, Optional, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.callsites import CallSite
+from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.corpus import DefIndex, NotFound, base_name, span_of
 from bamboo.codemap.core.flowview import FlowView, ValueStop, ViewError
 from bamboo.codemap.core.keys import Binding, DefKey, Module, SiteKey, Span
@@ -44,12 +45,14 @@ SELF_IS_ITS_CLASS = "self-is-its-class"
 SUBCLASSES_IN_CORPUS = "subclasses-in-corpus"
 PREMISE_TEXTS: dict[str, str] = {
     ANNOTATION_HOLDS: "a parameter's or a return's annotation is its value's class at run time: Python does not check "
-                      "annotations, and a cast, an Any or a '# type: ignore' on the way would break it (the view "
-                      "answers none of those)",
+                      "annotations, and a cast, an Any or a '# type: ignore' on the way would break it; the view "
+                      "answers none where the annotation itself is Any or object or the def's header carries a "
+                      "'# type: ignore', and it reads no caller",
     SELF_IS_ITS_CLASS: "a method's first parameter is an instance of its class or of a subclass: no call hands it "
                        "another object (an unbound K.m(other))",
-    SUBCLASSES_IN_CORPUS: "every subclass of the class is in the corpus: no library or generated code subclasses it "
-                          "where the map would not see",
+    SUBCLASSES_IN_CORPUS: "every subclass of the class is in the corpus and names it as a base by its name: no library "
+                          "or generated code subclasses it, and no alias or type() call makes one, where the map "
+                          "would not see",
 }  # fmt: skip
 PREMISE_KEYS = tuple(PREMISE_TEXTS)
 
@@ -74,11 +77,13 @@ _NONE_AS_NULL = 'ret = object.__getattribute__({s}, {n})\nif ret is None:\n    r
 @dataclass(frozen=True)
 class ClassAnswer:
     """The classes a name's value has: *named* the class the form names, *classes* it and every corpus subclass;
-    *premises* in :data:`PREMISE_KEYS`' order; *via* the call sites a call-bound local rests on (``path:line:col``)."""
+    *premises* as (key, verdict) pairs in :data:`PREMISE_KEYS`' order, each verdict assumed (core.census.ASSUMED; R1527:
+    view-only keys, judged by the contract's listing); *via* the call sites a call-bound local rests on
+    (``path:line:col``)."""
 
     classes: frozenset[DefKey]
     named: DefKey
-    premises: tuple[str, ...]
+    premises: tuple[tuple[str, str], ...]
     via: tuple[str, ...] = ()
 
 
@@ -147,7 +152,7 @@ class ClassIndex:
         premises = {SUBCLASSES_IN_CORPUS}.union(*(one[1] for one in found))
         via = sorted({site for one in found for site in one[2]})
         return ClassAnswer(frozenset({cls} | self._subclasses(cls)), cls,
-                           tuple(key for key in PREMISE_KEYS if key in premises), tuple(via))  # fmt: skip
+                           tuple((key, ASSUMED) for key in PREMISE_KEYS if key in premises), tuple(via))  # fmt: skip
 
     def read_changes(self, answer: ClassAnswer, attr: str) -> tuple[ReadChange, ...]:
         """What may make a read of *attr* on a value of *answer* give other than the attribute as stored: each class of

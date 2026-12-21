@@ -11,6 +11,7 @@ from bamboo.codemap.core import callsites as CS
 from bamboo.codemap.core import classes as K
 from bamboo.codemap.core import closing
 from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import FlowView, read_pin
 from bamboo.codemap.core.keys import ClassBody, DefKey, SiteKey
@@ -327,7 +328,7 @@ def test_an_annotated_parameter_names_its_class(p: Pin, qualname: str) -> None:
     got = p.of(qualname)
     assert _named(got) == "TaskSpec"
     assert isinstance(got, K.ClassAnswer) and got.named.module.path == "pkg/spec.py"
-    assert got.premises == (K.ANNOTATION_HOLDS, K.SUBCLASSES_IN_CORPUS)
+    assert got.premises == ((K.ANNOTATION_HOLDS, ASSUMED), (K.SUBCLASSES_IN_CORPUS, ASSUMED))
 
 
 @pytest.mark.parametrize(
@@ -366,9 +367,10 @@ def test_a_same_named_class_imported_from_outside_is_no_corpus_class(p: Pin) -> 
 def test_self_construction_and_same_class_bindings(p: Pin) -> None:
     got = p.of("Holder.method")
     assert _named(got) == "Holder" and isinstance(got, K.ClassAnswer)
-    assert got.premises == (K.SELF_IS_ITS_CLASS, K.SUBCLASSES_IN_CORPUS)
+    assert got.premises == ((K.SELF_IS_ITS_CLASS, ASSUMED), (K.SUBCLASSES_IN_CORPUS, ASSUMED))
     made = p.of("made")
-    assert _named(made) == "TaskSpec" and isinstance(made, K.ClassAnswer) and made.premises == (K.SUBCLASSES_IN_CORPUS,)
+    assert _named(made) == "TaskSpec" and isinstance(made, K.ClassAnswer)
+    assert made.premises == ((K.SUBCLASSES_IN_CORPUS, ASSUMED),)
     assert _named(p.of("same_class")) == "TaskSpec"
 
 
@@ -380,7 +382,7 @@ def test_a_call_bound_local_on_a_complete_call_site(pin: Path) -> None:
     site = CS.CallSite(SiteKey(span_of(function.module, call), "call"), function, (CS.Outcome(targets=(target,)),))
     got = Pin(pin, (site,)).of("call_bound")
     assert _named(got) == "TaskSpec" and isinstance(got, K.ClassAnswer)
-    assert got.premises == (K.ANNOTATION_HOLDS, K.SUBCLASSES_IN_CORPUS)
+    assert got.premises == ((K.ANNOTATION_HOLDS, ASSUMED), (K.SUBCLASSES_IN_CORPUS, ASSUMED))
     assert got.via == (f"pkg/use.py:{call.lineno}:{call.col_offset}",)
     opened = CS.CallSite(site.site, function, (CS.Outcome(open=closing.OPEN_REASONS[0]),))
     still = Pin(pin, (opened,)).of("call_bound")
@@ -417,7 +419,7 @@ def test_the_named_class_binding_the_attribute_otherwise_than_plainly(p: Pin) ->
 
 def test_a_hook_on_a_base_is_found_through_the_line(p: Pin) -> None:
     sub = p.key("pkg/spec.py", "SubJob")
-    answer = K.ClassAnswer(frozenset({sub}), sub, (K.SUBCLASSES_IN_CORPUS,))
+    answer = K.ClassAnswer(frozenset({sub}), sub, ((K.SUBCLASSES_IN_CORPUS, ASSUMED),))
     assert [(one.cls.qualname, one.kind, one.form) for one in p.classes.read_changes(answer, "status")] == [
         ("JobSpec", K.HOOK, K.NONE_AS_NULL)]  # fmt: skip
 

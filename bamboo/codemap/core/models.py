@@ -5518,7 +5518,13 @@ DUMP_FORMAT_PUTS = 2
 #: (the read site's SiteKey or null), attributes (all / the tuple's AttributeKeys / open), store (raw / open), premises
 #: (instance-stores-seen for "all", subclasses-in-corpus for "raw" by a declared class).  Readers: the querier's B.4
 #: F44 (the row a printed attribute is dated from), which copies the premises.
-KEYS_SCHEMA = "0.45.23"
+#: 0.45.24: the key premises (R1501, R1517, R1519): PremiseKey gains schema-is-stamped-ddl and
+#: identity-names-one-object, which panda.movers.identity_unique_answer carries beside identity_unique as (key,
+#: "assumed") pairs.  One record moves its form (R1524): MapFragment.fills' premises become (key, verdict) pairs, a
+#: census key's verdict off the stamp (fillrecords.verdict_in), a view-only key "assumed".  class_of's
+#: ClassAnswer.premises take (key, "assumed") pairs too, a view shape.  Readers: the querier's tie() (Tie.premises,
+#: through DRIVER's union over a row's family), its ROWS, and B.4 F44, which copies Fill.premises.
+KEYS_SCHEMA = "0.45.24"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -6206,7 +6212,13 @@ class TableRecord(BaseModel):
         default_factory=list,
         description="The schemas whose DDL creates it (``ATLAS_PANDA``, ``ATLAS_PANDAARCH``); empty where none does.",
     )
-    key: list[str] = Field(default_factory=list, description="Its primary key's columns, lowered; empty where none.")
+    key: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Its primary key's columns, lowered; empty where none.  Read off the DDL at the build's stamped schema "
+            "commit, so a reading of it rests on schema-is-stamped-ddl (panda.movers.identity_unique_answer)."
+        ),
+    )
     identity: list[str] = Field(
         default_factory=list,
         description="The columns naming its row: *key* less dated ones (``jobsArchived4``: ``pandaid``).",
