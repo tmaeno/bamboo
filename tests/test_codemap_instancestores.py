@@ -542,3 +542,95 @@ def test_the_census_stamp_and_its_premise(tmp_path: Path) -> None:
     assert view.census_premise_of(fragment, C.INSTANCE_STORES_SEEN) == C.HOLDS
     assert view.census_boundary_of(fragment, C.INSTANCE_STORES_SEEN) == C.BOUNDARIES[C.INSTANCE_STORES]
     assert all(one in C.BOUNDARY_TEXTS for one in C.BOUNDARIES[C.INSTANCE_STORES])
+
+
+def test_a_walk_bound_through_an_attribute_step_names_instance_stores_seen(planted: Planted) -> None:
+    """design_iss d4 step 2: a walk that binds `<self>.<attr>` to the stores it reads sets through_attribute, and
+    record_premises names instance-stores-seen third; a walk stopped on the census does not bind, so does not."""
+    from bamboo.codemap.core import census as C
+
+    _instances, flow, walk = planted
+    control = _reached(flow, walk, "control")
+    assert control.makers == [_maker(flow)] and control.through_attribute
+    assert C.record_premises(False, False, control.through_attribute) == (C.INSTANCE_STORES_SEEN,)
+    assert not _reached(flow, walk, "looped").through_attribute  # stopped: Looped's setattr loop
+
+
+def test_every_key_record_premises_can_name_is_a_listed_premise_key() -> None:
+    """R1418 4 (the querier's condition): every key record_premises can name is in census.PREMISE_KEYS, in its order,
+    so logfiles._checked, census_premise_of and the querier's census_bounds read it as listed."""
+    from bamboo.codemap.core import census as C
+
+    every = C.record_premises(True, True, True)
+    assert every == (C.MODULE_STORES_SEEN, C.CALLERS_SEEN, C.INSTANCE_STORES_SEEN)
+    assert [one for one in C.PREMISE_KEYS if one in every] == list(every)
+    assert all(one in C.RESTS_ON and C.RESTS_ON[one] in C.BOUNDARIES for one in every)
+
+
+# --- step 2's key on the handed and unread records (R1428 1 / 2: a planted control for each kind) ---
+
+_KINDS = '''\
+import logging
+from pandacommon.pandalogger.LogWrapper import LogWrapper
+
+_base = logging.getLogger("base")
+
+
+def show(tmp_log):
+    tmp_log.info("shown")
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.logger = LogWrapper(_base, "held")
+
+    def hand(self) -> None:
+        show(self.logger)
+
+    def direct(self) -> None:
+        show(LogWrapper(_base, "direct"))
+
+    def out(self, sink) -> None:
+        sink.attach(self.logger)
+'''
+
+
+def test_a_handed_caller_and_an_unread_tie_through_self_logger_name_instance_stores_seen(tmp_path: Path) -> None:
+    """design_iss d4 step 2 (R1428): a handed entry whose argument is `self.logger` and an unread writer handing
+    `self.logger` out both bind through the attribute step, so both name instance-stores-seen; the handed entry
+    making its LogWrapper in place does not."""
+    from bamboo.codemap.core import census as C
+    from bamboo.codemap.core import rebound as RB
+    from bamboo.codemap.core import unheld as U
+    from bamboo.codemap.panda import handedbuild as HB
+    from bamboo.codemap.panda import printbuild as PB
+    from bamboo.codemap.panda import unreadbuild as UB
+
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(_KINDS)
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    builder = Builder(calls, calls.index)
+    found = builder.build()
+    flow = view.FlowView(calls.index)
+    trees = list(calls.index.trees.items())
+    stores = RB.module_stores(trees, [module.path for module, _ in trees], [module for module, _ in trees])
+    hits, _figures = U.unheld_references(trees, [], calls.index, calls.typed.mro, found, builder.handed_nothing,
+                                         stores)  # fmt: skip
+    forms = U.by_def(hits)
+    sites = view.Sites(found, calls.index, unheld=forms)
+    walk = LB.WrapsWalk(flow, sites, lambda cls: (cls,), unheld=forms)
+    loggers = LB.LoggerBuilder(flow, sites, walk).build()
+    prints = PB.build(flow, sites, walk, loggers)
+    handed = HB.build(flow, sites, walk, prints, forms)
+    unread = UB.build(flow, sites, walk, loggers)
+    lines = _KINDS.splitlines()
+    hand, direct, out = (next(i for i, one in enumerate(lines, start=1) if text in one)
+                         for text in ("show(self.logger)", "show(LogWrapper(", "sink.attach("))  # fmt: skip
+    (record,) = [one for one in handed if one.def_.qualname == "show"]
+    by_line = {one.caller_site.span.line: one for one in record.callers}
+    assert C.INSTANCE_STORES_SEEN in by_line[hand].premises and by_line[hand].loggers
+    assert C.INSTANCE_STORES_SEEN not in by_line[direct].premises
+    (writer,) = [one for one in unread if (one.site.span if isinstance(one.site, SiteKey) else one.site).line == out]
+    assert writer.form == "handed-out" and C.INSTANCE_STORES_SEEN in writer.premises

@@ -185,10 +185,12 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
 }
 
 
-def record_premises(through_global: bool, through_callers: bool) -> tuple[str, ...]:
+def record_premises(through_global: bool, through_callers: bool, through_attribute: bool = False) -> tuple[str, ...]:
     """The premises a record's reading rests on by how its walk read (M1 step 5a): module-stores-seen where it read a
-    module global, callers-seen where it read a definition's callers -- in that order, each where it did."""
-    return (*((MODULE_STORES_SEEN,) if through_global else ()), *((CALLERS_SEEN,) if through_callers else ()))
+    module global, callers-seen where it read a definition's callers, instance-stores-seen where it bound an
+    attribute step to its stores (design_iss d4) -- in that order, each where it did."""
+    return (*((MODULE_STORES_SEEN,) if through_global else ()), *((CALLERS_SEEN,) if through_callers else ()),
+            *((INSTANCE_STORES_SEEN,) if through_attribute else ()))
 
 
 @dataclass(frozen=True)

@@ -241,7 +241,7 @@ def test_a_walk_read_that_sets_no_flag_refuses_the_build(tmp_path, monkeypatch):
 
 
 def test_a_record_built_on_a_read_without_callers_seen_refuses_the_build(tmp_path, monkeypatch):
-    monkeypatch.setattr(C, "record_premises", lambda through_global, through_callers: ())
+    monkeypatch.setattr(C, "record_premises", lambda *flags: ())
     with pytest.raises(CallersRefused, match="names no callers-seen"):
         _builds(tmp_path / PACKAGE, _FILES, watched=True)
 

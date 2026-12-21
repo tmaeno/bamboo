@@ -189,7 +189,7 @@ class PrintBuilder:
         found: list[Logger] = [*reached.makers, *reached.handed]
         if reached.reasons or not found:
             found.append(None)
-        premises = census.record_premises(reached.through_global, reached.through_callers)
+        premises = census.record_premises(reached.through_global, reached.through_callers, reached.through_attribute)
         span = receiver.span  # type: ignore[union-attr]
         watch.check_record(read, premises, f"the PrintSite's logger at {span.module.path}:{span.line}")
         return found, premises

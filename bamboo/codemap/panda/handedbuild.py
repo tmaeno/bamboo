@@ -58,7 +58,7 @@ def _record(flow: FlowView, sites: Sites, walk: WrapsWalk, def_: DefKey, param: 
             continue
         with watch.record() as read:
             reached = walk.of(arg.expr)
-        premises = census.record_premises(reached.through_global, reached.through_callers)
+        premises = census.record_premises(reached.through_global, reached.through_callers, reached.through_attribute)
         watch.check_record(read, premises, f"a handed entry at {site.span.module.path}:{site.span.line}")
         if reached.reasons:
             reasons = tuple(one for one in P.HANDED_REASONS if one in reached.reasons)

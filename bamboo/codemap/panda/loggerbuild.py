@@ -80,6 +80,10 @@ class Reached:
     #: Whether some path read a definition's callers (a parameter to the calls into its function): the answer is then
     #: complete only where every call is one the records list -- the record premise callers-seen (M1 step 5a-2, R580).
     through_callers: bool = False
+    #: Whether some path bound ``<self>.<attr>`` to the stores it reads (an attribute step that did not stop): the
+    #: answer is then complete only for the stores the instance-stores census sees -- the record premise
+    #: instance-stores-seen (design_iss d4).
+    through_attribute: bool = False
 
     def add(self, other: Reached) -> None:
         self.makers.extend(one for one in other.makers if one not in self.makers)
@@ -87,6 +91,7 @@ class Reached:
         self.handed.extend(one for one in other.handed if one not in self.handed)
         self.through_global = self.through_global or other.through_global
         self.through_callers = self.through_callers or other.through_callers
+        self.through_attribute = self.through_attribute or other.through_attribute
 
     def stop(self, reason: str) -> Reached:
         if reason not in self.reasons:
@@ -396,6 +401,7 @@ class WrapsWalk:
         stores = [one for cls in family for one in self._stores(cls, x.attr)]
         if not stores:
             return reached.stop(OUTSIDE)  # set where the walk does not see it (setattr, a dict installed as fields)
+        reached.through_attribute = True  # bound to the stores it reads: instance-stores-seen
         outer = self._receiver
         for store in stores:
             self._receiver = (record.cls, depth + 1)
@@ -578,6 +584,7 @@ class LoggerBuilder:
         self.suffix_hits, self.profile_on = tuple(suffix_hits), profile_on
         self._through_global: set[SiteKey] = set()  # the Logger sites whose wraps were read through a module global
         self._through_callers: set[SiteKey] = set()  # ... and through a definition's callers
+        self._through_attribute: set[SiteKey] = set()  # ... and through an attribute step
         self._callers_read: dict[SiteKey, list[int]] = {}  # the callers reads each Logger's walks made (design d5)
         self._bodies: dict[DefKey, object] = {}
         self._own_suffix: dict[SiteKey, tuple[frozenset, Optional[str]]] = {}
@@ -764,6 +771,8 @@ class LoggerBuilder:
             self._through_global.add(site)
         if reached.through_callers:
             self._through_callers.add(site)
+        if reached.through_attribute:
+            self._through_attribute.add(site)
         if read:
             self._callers_read.setdefault(site, []).extend(read)
 
@@ -935,7 +944,8 @@ class LoggerBuilder:
             prefix = _template((*self._wrapped(logger, found, own, reading | {key}), *own[key]))
         suffix, why = self._suffix_field(key, found)
         unread = (*logger.unread, *((("suffix", why),) if why else ()))
-        premises = census.record_premises(key in self._through_global, key in self._through_callers)
+        premises = census.record_premises(key in self._through_global, key in self._through_callers,
+                                          key in self._through_attribute)  # fmt: skip
         watch_of(self.sites).check_record(self._callers_read.get(key, ()), premises,
                                           f"the Logger at {key.span.module.path}:{key.span.line}")  # fmt: skip
         return L.Logger(logger.key, logger.kind, logger.name, prefix, logger.wraps, unread, suffix, premises)

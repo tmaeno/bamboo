@@ -212,7 +212,7 @@ class UnreadBuilder:
         """The ties a walk gives (M1 step 5b-1; the spec's v0.44.10 5b bullet): each maker or own parameter reached,
         with the record premises the walk rests on; a walk that reached one and stopped on a reason is ``unknown``
         with that reason (never the stand-in's makers); none reached: ``unknown`` where *untied* asks for it."""
-        premises = census.record_premises(reached.through_global, reached.through_callers)
+        premises = census.record_premises(reached.through_global, reached.through_callers, reached.through_attribute)
         found: list[Logger] = [*reached.makers, *reached.handed]
         if found and reached.reasons:
             return [_Tie(None, reached.reasons[0], premises)]
@@ -491,7 +491,8 @@ class UnreadBuilder:
         with watch_of(self.sites).record() as read:
             reached = self._walked(span)
         ties = self._ties(Reached(makers=reached.makers, reasons=reached.reasons, through_global=reached.through_global,
-                                  through_callers=reached.through_callers), untied=False)  # fmt: skip
+                                  through_callers=reached.through_callers,
+                                  through_attribute=reached.through_attribute), untied=False)  # fmt: skip
         return self._checked(ties, read, span)
 
 
