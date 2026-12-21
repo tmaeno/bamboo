@@ -22,6 +22,7 @@ from typing import (
     Callable,
     Iterable,
     Mapping,
+    NamedTuple,
     Optional,
     Sequence,
     Union,
@@ -116,6 +117,46 @@ CENSUS_HOLDS, CENSUS_BROKEN, CENSUS_ASSUMED, CENSUS_VERDICTS = (_census.HOLDS, _
 #: lacks the census.
 CENSUS_CALLERS_SEEN, CENSUS_BOUNDARY_TEXTS = _census.CALLERS_SEEN, _census.BOUNDARY_TEXTS
 census_boundary_of = _census.boundary_of
+#: DRIVER's positive list (the querier's 3.15.81 / 3.15.85, contract v0.10.6): the census premise keys a reader may
+#: ask of, and each one's verdict on the stamp -- holds, broken or assumed; None where the census it rests on is not
+#: recorded; ValueError on a key outside the list, as census_boundary_of.
+CENSUS_PREMISE_KEYS = _census.PREMISE_KEYS
+census_premise_of = _census.premise_of
+
+
+class StatedFact(NamedTuple):
+    """One premise-facts entry as the dump's stamp holds it (MapFragment.premise_facts; contract v0.10.6 T3): its
+    *source* (A / T), its *as_of*, and the *answers* it rests on, (name, sha256) each, in the stamp's order."""
+
+    source: str
+    as_of: str
+    answers: tuple[tuple[str, str], ...]
+
+
+def premise_facts_of(fragment: Any) -> Optional[dict[str, StatedFact]]:
+    """The premise facts the build was handed, by key, as the stamp holds them -- what a result's stated-fact item
+    copies and is checked against (contract v0.10.6 T3 (a), the querier's DRIVER); None where the dump holds none.
+    Each entry is checked as the build checked its input (core.bounds.premise_entry: known fields, a key, a source A /
+    T, an as_of, at least one answer, the sha256 forms, the unresolved names) and a key twice is refused: a breaking
+    entry raises ValueError, so no reader copies one.  Whether a key is held is the build's status,
+    hand_ins.premise_status (:data:`HELD`), not this."""
+    from bamboo.codemap.core import bounds, store
+
+    store.require_fragment(fragment, "premise_facts_of")
+    held: Optional[Mapping[str, Any]] = getattr(fragment, "premise_facts", None)
+    if held is None:
+        return None
+    found: dict[str, StatedFact] = {}
+    for i, one in enumerate(held.get("premises", ())):
+        where = f"premise_facts entry {i}"
+        try:
+            made = bounds.premise_entry(one, where)
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"{where}: {error!r}") from error
+        if made.key in found:
+            raise ValueError(f"{where}: key {made.key!r} twice")
+        found[made.key] = StatedFact(made.source, made.as_of, made.answers)
+    return found
 #: class_of's read-change kinds and forms and its NotAClass reasons (the querier's TieHolds, R1235 2), prefixed alike.
 CLASS_BINDS, CLASS_HOOK, CLASS_NONE_AS_NULL, CLASS_UNREAD = (_classes.BINDS, _classes.HOOK, _classes.NONE_AS_NULL,
                                                              _classes.UNREAD)  # fmt: skip

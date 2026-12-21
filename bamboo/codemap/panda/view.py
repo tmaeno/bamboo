@@ -15,8 +15,9 @@ v0.45.13 / M2 step 6: a log file's line form (:func:`line_form_of`; core.view pu
 the parts B.5 calls (:func:`values_of`, :func:`chain_truth`, :func:`columns_of`), published here for readers; and
 PLACE's views (R1162): log_files_of, unread_writers_of, logger_names, Logger, PrintSite, filled, match, may_overlap,
 may_fit (the pre-test, 3.15.79), CENSUS_CALLERS_SEEN / census_boundary_of / CENSUS_BOUNDARY_TEXTS (design d5),
-logger_premises (v0.45.20, the querier's 3.15.87), and the classes whose methods it calls (DefIndex.stmt_at / def_at,
-FlowView.returns_of).
+logger_premises (v0.45.20, the querier's 3.15.87), DRIVER's positive list's census_premise_of /
+CENSUS_PREMISE_KEYS / premise_facts_of / StatedFact (contract v0.10.6), and the classes whose methods it calls
+(DefIndex.stmt_at / def_at, FlowView.returns_of).
 """
 
 from bamboo.codemap.core import calls as _calls
@@ -29,6 +30,7 @@ from bamboo.codemap.core.view import CENSUS_BOUNDARY_TEXTS as CENSUS_BOUNDARY_TE
 from bamboo.codemap.core.view import CENSUS_BROKEN as CENSUS_BROKEN
 from bamboo.codemap.core.view import CENSUS_CALLERS_SEEN as CENSUS_CALLERS_SEEN
 from bamboo.codemap.core.view import CENSUS_HOLDS as CENSUS_HOLDS
+from bamboo.codemap.core.view import CENSUS_PREMISE_KEYS as CENSUS_PREMISE_KEYS
 from bamboo.codemap.core.view import CENSUS_VERDICTS as CENSUS_VERDICTS
 from bamboo.codemap.core.view import (
     CLASS_AMBIGUOUS_CLASS as CLASS_AMBIGUOUS_CLASS,  # class_of's values (R1235 2)
@@ -71,14 +73,17 @@ from bamboo.codemap.core.view import LineForm as LineForm
 from bamboo.codemap.core.view import NotAClass as NotAClass
 from bamboo.codemap.core.view import PrintSite as PrintSite
 from bamboo.codemap.core.view import ReadChange as ReadChange
+from bamboo.codemap.core.view import StatedFact as StatedFact
 from bamboo.codemap.core.view import ViewError as ViewError
 from bamboo.codemap.core.view import carried_from_json as carried_from_json
 from bamboo.codemap.core.view import census_boundary_of as census_boundary_of
+from bamboo.codemap.core.view import census_premise_of as census_premise_of
 from bamboo.codemap.core.view import cuts as cuts
 from bamboo.codemap.core.view import filled as filled
 from bamboo.codemap.core.view import match as match
 from bamboo.codemap.core.view import may_fit as may_fit
 from bamboo.codemap.core.view import may_overlap as may_overlap
+from bamboo.codemap.core.view import premise_facts_of as premise_facts_of
 from bamboo.codemap.core.view import print_site_from_json as print_site_from_json
 from bamboo.codemap.core.view import sole_holes as sole_holes
 from bamboo.codemap.panda import (

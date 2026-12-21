@@ -241,32 +241,43 @@ def read_premise_facts(path: Path) -> PremiseFacts:
     premises: dict[str, Premise] = {}
     try:
         for i, held in enumerate(facts.get("premises", ())):
-            one = _known(held, PREMISE_FIELDS, f"premise {i}")
-            agrees = tuple((str(a["record"]), str(a["as_of"]))
-                           for a in (_known(x, AGREES_FIELDS, f"premise {i} agrees_with")
-                                     for x in one.get("agrees_with", ())))  # fmt: skip
-            made = Premise(str(one["key"]), str(one["source"]), str(one["as_of"]), agrees,
-                           tuple(_file(a, f"premise {i} answer") for a in one.get("answers", ())),
-                           tuple(str(c) for c in one.get("classes", ())),
-                           tuple(Unresolved(**_known(u, UNRESOLVED_FIELDS, f"premise {i} unresolved"))
-                                 for u in one.get("unresolved", ())),
-                           tuple((str(x["path"]), _sha256(x["sha256"], f"premise {i} pin"))
-                                 for x in (_known(y, PIN_FIELDS, f"premise {i} pin")
-                                           for y in one.get("pins", ()))))  # fmt: skip
-            if made.source not in ("A", "T") or not made.as_of:
-                raise BoundsError(f"premise {i}: source {made.source!r} not A / T, or no as_of")
+            made = premise_entry(held, f"premise {i}")
             if made.key in premises:
                 raise BoundsError(f"premise {i}: key {made.key!r} twice")
-            if any(one.name not in made.classes for one in made.unresolved):
-                raise BoundsError(f"premise {i}: an unresolved name is not among its classes")
-            if not made.answers:
-                raise BoundsError(f"premise {i}: no answers -- a stated fact names the words it rests on")
             premises[made.key] = made
     except (KeyError, TypeError, ValueError) as error:
         if isinstance(error, BoundsError):
             raise
         raise BoundsError(f"{path}: {error!r}") from error
     return PremiseFacts(Path(path).name, hashlib.sha256(raw).hexdigest(), premises)
+
+
+def premise_entry(held: Any, where: str) -> Premise:
+    """One premise entry, as the premise-facts input writes it and the dump's stamp copies it
+    (:func:`premise_facts_json`), checked: its fields known, a key, its source one of A / T, its ``as_of`` given, every
+    unresolved name among its classes, at least one answer (contract v0.10.6: a result's stated-fact item copies the
+    stamp's answers, at least one), each answer's and pin's sha256 64 lowercase hex digits.  The build's input
+    (:func:`read_premise_facts`) and a dump's reader (core.view.premise_facts_of) check alike.  Raises BoundsError, or
+    KeyError / TypeError on a field of the wrong shape."""
+    one = _known(held, PREMISE_FIELDS, where)
+    agrees = tuple((str(a["record"]), str(a["as_of"]))
+                   for a in (_known(x, AGREES_FIELDS, f"{where} agrees_with") for x in one.get("agrees_with", ())))
+    made = Premise(str(one["key"]), str(one["source"]), str(one["as_of"]), agrees,
+                   tuple(_file(a, f"{where} answer") for a in one.get("answers", ())),
+                   tuple(str(c) for c in one.get("classes", ())),
+                   tuple(Unresolved(**_known(u, UNRESOLVED_FIELDS, f"{where} unresolved"))
+                         for u in one.get("unresolved", ())),
+                   tuple((str(x["path"]), _sha256(x["sha256"], f"{where} pin"))
+                         for x in (_known(y, PIN_FIELDS, f"{where} pin") for y in one.get("pins", ()))))  # fmt: skip
+    if not made.key:
+        raise BoundsError(f"{where}: no key")
+    if made.source not in ("A", "T") or not made.as_of:
+        raise BoundsError(f"{where}: source {made.source!r} not A / T, or no as_of")
+    if any(name.name not in made.classes for name in made.unresolved):
+        raise BoundsError(f"{where}: an unresolved name is not among its classes")
+    if not made.answers:
+        raise BoundsError(f"{where}: no answers -- a stated fact names the words it rests on")
+    return made
 
 
 def premise_facts_json(facts: PremiseFacts) -> dict[str, Any]:

@@ -572,6 +572,8 @@ def test_a_premise_with_no_answers_is_refused(tmp_path):
                     {"key": "mcp-dated", "source": "T", "as_of": "2026-12-18T12:17:00Z"}):
         with pytest.raises(B.BoundsError, match="no answers"):
             _facts(tmp_path, [premise])
+    with pytest.raises(B.BoundsError, match="no key"):
+        _facts(tmp_path, [{"key": "", "source": "T", "as_of": "2026-12-18T12:17:00Z", "answers": _ANSWERS}])
     facts = _facts(tmp_path, [{"key": "mcp-dated", "source": "T", "as_of": "2026-12-18T12:17:00Z",
                                "answers": _ANSWERS}])  # fmt: skip
     assert [name for name, _sha256 in facts.premises["mcp-dated"].answers] == ["answer.json"]
