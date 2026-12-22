@@ -7,13 +7,17 @@ its verdict after (v0.10.10 (2)):
 
 * a premise_facts key it lists: where the dump holds it (its status in ``hand_ins.premise_status``) and it covers what
   the claim reads.  The END names it ``stated-fact`` with the stamp's source, as_of and answers (T3 (a), the querier's
-  and the harness's form 7d908200).  T (tmaeno's word) covers every time while held, or, listed with a start, every time
-  from it on: *read_from* gives per key the earliest time the claim reads under it (for a fact about log lines the log
-  times read, never the subject's birth).  A (a W3 read) covers only the window design 3.15.86 reads from its answers;
-  until that reading is built here, an A key withholds (fail-closed; no version lists one);
+  and the harness's form 7d908200).  T (tmaeno's word) covers every time while held.  A (a W3 read) covers only the
+  window design 3.15.86 reads from its answers; until that reading is built here, an A key withholds (fail-closed; no
+  version lists one);
 * an assumed key it lists: on the verdict holds, or assumed, and then the END names it ``closed-by-assumption``;
 * a key it lists nowhere: on a census's verdict holds alone.  A key the dump has as a fact is read as one, whatever
   verdict it is handed: its truth is tmaeno's word, never a producer's (R1747).
+
+A key listed with a start stands only for what is read from it on, whatever its verdict: *read_from* gives per key the
+earliest time, naive UTC, the claim reads under it -- for a fact about log lines the log times read, never the subject's
+birth; for the archive's the row's making; for the status log the time of the row before the one that begins the stay,
+or the birth.
 
 Any other key withholds the claim, and why is kept per key.  ``stop`` makes the step's stop of them: premise-not-listed
 where listing the key would lift it (an assumed key, or a fact the dump holds, not listed), else premise-not-held.
@@ -46,7 +50,7 @@ from bamboo.querier.contract import (
 @dataclass(frozen=True)
 class Listed:
     """A contract version's listed keys: the assumed keys (T3's ``assumed`` item) and the premise_facts keys (T3's
-    third kind), with from when a fact holds where the version says so (*starts*, UTC)."""
+    third kind), with from when a key holds where the version says so (*starts*, naive UTC)."""
 
     assumed: frozenset[str]
     facts: frozenset[str] = field(default_factory=frozenset)
@@ -56,6 +60,7 @@ class Listed:
 #: v0.10.10 (5)'s one start: tmaeno's "from long ago", read as before this day
 _LOG_FACTS_START = datetime.datetime(2026, 9, 28)
 _LOG_FACTS = ("log-times-utc", "log-level-debug", "logging-set-by-code-only", "log-dir-no-links")
+_ARCHIVE_FACTS = ("archive-as-stamped-ddl", "archive-copies-keep-values")
 
 
 #: The listed keys per contract version, each written from that version's T3 and checked against it by hand.  Only
@@ -96,6 +101,17 @@ LISTED: Mapping[str, Listed] = {
                                  "host-clocks-in-step"}),
                       frozenset({"mcp-dated", "archive-as-stamped-ddl", "archive-copies-keep-values", *_LOG_FACTS}),
                       dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START)),
+    # v0.10.11 (R1753; tmaeno's answers 2026-12-22 10:43:45Z and 10:47:20Z): one more assumed key, from when pin s's
+    # code ran on every machine that writes the two status logs; and the two archive facts' start
+    "0.10.11": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                 "schema-is-stamped-ddl", "identity-names-one-object",
+                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
+                                 "bind-runner-reads-only", "rows-written-by-corpus", "store-object-as-typed",
+                                 "host-clocks-in-step", "status-log-records-commits"}),
+                      frozenset({"mcp-dated", *_ARCHIVE_FACTS, *_LOG_FACTS}),
+                      {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
+                       **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
+                       "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20)}),
 }
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.
@@ -104,7 +120,7 @@ DECLARED = CONTRACT
 #: Why a key withholds its claim (kept for the measure).
 NO_VERDICT, BROKEN, UNLISTED_ASSUMED = "no verdict", "broken", "assumed key not listed"
 UNLISTED_FACT, NOT_HELD, A_NOT_READ = "fact not listed", "fact not held", "A coverage not read"
-BEFORE_START, NO_WINDOW = "read before the fact's start", "what the claim reads under the fact is not given"
+BEFORE_START, NO_WINDOW = "read before the key's start", "from when the claim reads under the key is not given"
 #: the whys a key would no longer give once it is listed; every other is premise-not-held
 _LIFTED_BY_LISTING = frozenset({UNLISTED_ASSUMED, UNLISTED_FACT})
 
@@ -157,29 +173,25 @@ def stand(premises: Sequence[tuple[str, Optional[str]]], facts: Optional[Mapping
           read_from: Optional[Mapping[str, datetime.datetime]] = None) -> Standing:
     """Whether a claim resting on *premises* -- (key, verdict) pairs, the verdict None where none is known -- stands
     under *version*'s listed keys (module docstring).  *facts* is the stamp's premise_facts entries (None: the dump
-    holds none), *status* each premise key's build status (held or not) and *read_from* the earliest time (UTC) the
-    claim reads under a key listed with a start; one not given withholds."""
+    holds none), *status* each premise key's build status (held or not) and *read_from* the earliest time (naive UTC)
+    the claim reads under a key listed with a start; one not given withholds."""
     entry = listed(version)
     assumed: list[str] = []
     items: list[Mapping[str, Any]] = []
     withheld: list[tuple[str, str]] = []
     for key, verdict in dict.fromkeys((str(k), v) for k, v in premises):
         fact = None if facts is None or status.get(key) != HELD else facts.get(key)
+        start, read = entry.starts.get(key), (read_from or {}).get(key)
+        late = None if start is None else NO_WINDOW if read is None else BEFORE_START if read < start else None
         why: Optional[str] = None
         if key in entry.facts:
-            start, read = entry.starts.get(key), (read_from or {}).get(key)
-            if fact is None:
-                why = NOT_HELD
-            elif fact.source != "T":
-                why = A_NOT_READ
-            elif start is not None and read is None:
-                why = NO_WINDOW
-            elif start is not None and read is not None and read < start:
-                why = BEFORE_START
-            elif not any(item["key"]["fact"] == key for item in items):
+            why = NOT_HELD if fact is None else A_NOT_READ if fact.source != "T" else late
+            if fact is not None and why is None and not any(item["key"]["fact"] == key for item in items):
                 items.append(stated_fact_item(key, fact))
         elif facts is not None and key in facts:
             why = NOT_HELD if fact is None else UNLISTED_FACT
+        elif late is not None and verdict in (CENSUS_HOLDS, CENSUS_ASSUMED):
+            why = late
         elif verdict == CENSUS_HOLDS:
             continue
         elif verdict == CENSUS_ASSUMED and key in entry.assumed:
