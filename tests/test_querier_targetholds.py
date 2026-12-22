@@ -138,7 +138,7 @@ def _holds(view: FlowView, def_: str, marker: str, name: str, target: str = "rec
     want, where = _call(view, def_, target, takes)
     held = T.value_of(want)
     assert held is not None
-    holds = T.TargetHolds(view, where, held)
+    holds = T.TargetHolds(view, where, held, only=True)
     got = holds(_placed(value, at, **more), HoleKey(None, bool(more.get("prefix")), 0, False), COLUMN)
     assert got in (None, ())
     return got == ()
@@ -160,7 +160,7 @@ def test_a_mark_is_read_where_its_logger_was_made(view: FlowView) -> None:
     held = T.value_of(want)
     assert held is not None
     line = _placed(value, elsewhere, prefix=True)  # made in another def: its name is that def's
-    assert T.TargetHolds(view, where, held)(line, HoleKey(None, True, 0, False), COLUMN) is None
+    assert T.TargetHolds(view, where, held, only=True)(line, HoleKey(None, True, 0, False), COLUMN) is None
 
 
 def test_a_name_bound_again_between_is_another_value(view: FlowView) -> None:
@@ -194,7 +194,8 @@ def test_an_attribute_names_its_own_objects_and_never_surely(view: FlowView) -> 
     for takes, sure in (("spec.tid", False), ("tid", True)):
         value, where = _call(view, "attribute" if "." in takes else "plain", "record(", takes)
         held = T.value_of(value)
-        assert held is not None and T.TargetHolds(view, where, held).sure == sure
+        assert held is not None and T.TargetHolds(view, where, held, only=True).sure == sure
+        assert not T.TargetHolds(view, where, held, only=False).sure  # it may take another row
 
 
 def test_a_form_that_is_no_name_is_no_value() -> None:
@@ -207,7 +208,7 @@ def test_a_line_another_print_may_have_written_may_be_the_rows(view: FlowView) -
     want, where = _call(view, "plain", "record(", "tid")
     held = T.value_of(want)
     assert held is not None
-    holds, hole = T.TargetHolds(view, where, held), HoleKey(None, False, 0, False)
+    holds, hole = T.TargetHolds(view, where, held, only=True), HoleKey(None, False, 0, False)
     relay, elsewhere = _call(view, "loop", "log.info(tid", "tid")
 
     def line(value: Any, at: Span, text: str = "7") -> Any:
@@ -235,5 +236,5 @@ def test_a_line_another_print_may_have_written_may_be_the_rows(view: FlowView) -
     value, at = _call(view, "attribute", "log.info(spec.tid)", "spec.tid")
     held = T.value_of(want)
     assert held is not None
-    holds = T.TargetHolds(view, where, held)
+    holds = T.TargetHolds(view, where, held, only=True)
     assert said(line(value, at)) == MAY_BE_THIS_ROW  # every print names it, and x.a is never sure
