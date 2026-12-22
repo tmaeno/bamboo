@@ -86,7 +86,7 @@ def test_the_records_name_each_text_once_and_say_how_the_call_was_read():
     def texts_at(func, call, module):
         return ([built], True, "rendered") if call.lineno == 10 else ([], False, "rendered incomplete")
 
-    statements, records, counts = statement_records(view, runs, texts_at, lambda column: None)
+    statements, records, counts = statement_records(view, runs, texts_at, lambda column: None, lambda column: None)
     assert counts == {"literal": 3, "rendered": 1, "rendered covering": 0, "rendered incomplete": 1}
     assert [len(one.statements) for one in records] == [1, 1, 2, 1, 0]
     assert len(statements) == 5
@@ -1272,7 +1272,8 @@ def _records_of(tmp_path, name: str) -> tuple[list, list]:
     with sql.across_calls(calls):
         sql.executions(func, skipped)
         picked = [one for one in corpus_runs(modules, calls.index, sql.executions) if one[0] is func]
-        _statements, records, _counts = statement_records(flow, iter(picked), reader.records_texts, lambda col: None)
+        _statements, records, _counts = statement_records(flow, iter(picked), reader.records_texts, lambda col: None,
+                                                           lambda col: None)  # fmt: skip
     return skipped, records
 
 

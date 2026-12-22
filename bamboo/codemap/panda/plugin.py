@@ -142,6 +142,7 @@ from bamboo.codemap.panda import (
     unreadbuild,
     wakers,
     wholewrites,
+    writesreader,
 )
 from bamboo.codemap.panda import closing as panda_closing
 from bamboo.codemap.panda import loggers as panda_loggers
@@ -1440,6 +1441,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             store_list, bind_counts, unheld_binds = sqlwrites.with_bind_values(store_list, fragment.set_froms,
                                                                               flow_view)  # fmt: skip
             fragment.writes.extend(store_writes.write_json(one) for one in store_list)
+            # The class families writers_of asks (M3 row 2, panda.writesreader): mypy's orders and the classes below,
+            # for every class that owns a Write's attribute, every spec class with a column, and every class below one
+            # of those -- what a dump's reader cannot read again.
+            asked = [one.attribute.owner for one in store_list if one.attribute is not None]
+            asked += [one.attribute.owner for one in self._spec_columns.records]
+            built_families = writesreader.families(asked, store_builder.mro, store_builder.runs_as)
+            fragment.class_families = [writesreader.family_json(one) for one in built_families]
+            logger.info("PandaCodeMapPlugin: class families: %d, %d with an order not read, %d with a class that may "
+                        "be below", len(built_families), sum(one.mro is None for one in built_families),
+                        sum(bool(one.unresolved) for one in built_families))  # fmt: skip
             logger.info("PandaCodeMapPlugin: bind values (stand-in, set_froms): %s; SetFrom keys no Write holds: %s",
                         bind_counts, unheld_binds[:20])  # fmt: skip
         # What is set on the object a changed-attributes write writes, in its function and on each way in: which

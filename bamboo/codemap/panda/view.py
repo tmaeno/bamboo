@@ -129,6 +129,7 @@ from bamboo.codemap.panda.transactions import transactions_of as transactions_of
 from bamboo.codemap.panda.writes import Writers as Writers
 from bamboo.codemap.panda.writes import on_tables as on_tables
 from bamboo.codemap.panda.writes import writers_of as writers_of
+from bamboo.codemap.panda.writesreader import WritesReader as WritesReader
 
 # the dated MCP premise's rule: a dump's reader drops MCP's dispatch stops where the build's status for it is held
 _view.register_premise_rule(_dispatch.MCP_DATED, _dispatch.is_mcp_stop)

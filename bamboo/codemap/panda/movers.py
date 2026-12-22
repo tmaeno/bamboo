@@ -411,6 +411,9 @@ class Movers:
     unresolved: tuple[Any, ...] = ()
     #: the Writes dropped as writing only V, for the reader to name
     dropped: tuple[W.Write, ...] = field(default=())
+    #: whether the Python conditions were read (a FlowView was given): where not, a store's empty ``conditions`` says
+    #: nothing of what it runs under
+    conditions_read: bool = False
 
 
 def _conditions(write: W.Write, statement: Any, view: Any, column: str) -> tuple[Condition, ...]:
@@ -467,4 +470,4 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
         movers.append(Mover(write, VERBS.get(write.kind, write.kind), _conditions(write, statement, view, column),
                             can_run))  # fmt: skip
     return Movers(tuple(movers), complete, tuple(dict.fromkeys(premises)), tuple(writers.opened),
-                  tuple(writers.unresolved), tuple(dropped))  # fmt: skip
+                  tuple(writers.unresolved), tuple(dropped), view is not None)  # fmt: skip

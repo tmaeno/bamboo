@@ -666,7 +666,7 @@ def statement_records(
     runs: Iterable[tuple[ast.AST, ast.Call, Module]],
     texts_at: Callable[[ast.AST, ast.Call, Module], tuple[list[Any], bool, str]],
     subject_of: Callable[[sql_keys.ColumnKey], Any],
-    written_of: Optional[Callable[[sql_keys.ColumnKey], Any]] = None,
+    written_of: Callable[[sql_keys.ColumnKey], Any],
 ) -> tuple[list[Statement], list[StatementRun], dict[str, int]]:
     """Every statement each call of *runs* runs, read off its texts, and each call's run record.  *texts_at* gives a
     call's rendered texts (panda.renderedtexts' Built: each stretch ``(start, end, kind, span)``, its kind a literal
@@ -674,7 +674,8 @@ def statement_records(
     switch (1) the rebuilt renderings, past set-bound their cover (TextsReader.records_texts); a call whose texts
     are each one literal is read by :func:`one_literal` instead.  The counts say how many calls went each way (the
     design's 36 of 751 on pin s, read syntactically).  *subject_of* / *written_of*: the attribute a column holds where a
-    condition tests it / where a write sets it (:func:`bamboo.codemap.sql.statement.read_statement`)."""
+    condition tests it / where a write sets it (:func:`bamboo.codemap.sql.statement.read_statement`); both are asked
+    for, so no caller reads a side table's key as a written attribute by leaving one out (R1635)."""
     digests = sql_keys.Digests()
     statements: dict[sql_keys.StatementKey, Statement] = {}
     records: list[StatementRun] = []

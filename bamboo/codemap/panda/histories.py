@@ -69,7 +69,7 @@ PREMISE_TEXTS = {
 }
 
 #: The keys-schema versions whose fragments carry the HistoryOf records in this meaning.
-HISTORY_KEYS = ("0.45.26",)
+HISTORY_KEYS = ("0.45.26", "0.45.27")
 
 
 @dataclass(frozen=True)

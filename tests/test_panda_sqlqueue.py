@@ -432,7 +432,7 @@ def _records(tmp_path: Any, source: str) -> tuple[list[Any], dict[int, Any], Q.C
     with sqleval.queue_writers(Q.registry(found[0])), panda_sql.across_calls(calls):
         runs = list(sqlruns.corpus_runs(modules, calls.index, panda_sql.executions))
         statements, records, _counts = sqlruns.statement_records(flow, iter(runs), reader.records_texts,
-                                                                 lambda column: None)  # fmt: skip
+                                                                 lambda column: None, lambda column: None)  # fmt: skip
         census = Q.census(found, runs, calls.index, sites.callers_of, span_of)
     Q.with_runs_queued(records, census)
     return Q.with_queued(statements, census), {run.site.span.line: run for run in records}, census

@@ -5540,7 +5540,11 @@ DUMP_FORMAT_PUTS = 2
 #: value was come by, its finest clock and its partition's, their DDL types and nullability, and the premise its last
 #: row may be read under (status-log-records-commits, which PremiseKey gains; listed by no output contract yet).
 #: Readers: panda.view's SpecColumns, attribute_named, Histories, writers_of, and through them the querier's INTAKE.
-KEYS_SCHEMA = "0.45.26"
+#: 0.45.27: the class families (M3 row 2, plan_row2 d1, R1636; panda.writesreader): MapFragment.class_families, one per
+#: class writers_of can be asked about -- the owner of a Write's attribute, a spec class with a SpecColumn, a class
+#: below one of those -- with its order over the corpus (null: not read), the classes below it and those that may be.
+#: Readers: panda.view.WritesReader and, through it, the querier's WRITES and RAN.
+KEYS_SCHEMA = "0.45.27"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7832,6 +7836,9 @@ class MapFragment(BaseModel):
     #: The Write records (spec 11.1 Write, v0.45; M2 step 2): one per attribute store and class its object may be, a
     #: computed name placed by where it sits; as JSON (bamboo.codemap.panda.writes.write_json).
     writes: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The class orders writers_of reads the Writes by (M3 row 2), as JSON; read through
+    #: bamboo.codemap.panda.writesreader (WritesReader.of_fragment).
+    class_families: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The premises writers_of rests on, each with its census's state and hits (spec v0.45.2; M2 step 2b), as JSON
     #: (bamboo.codemap.panda.premises.premise_json).
     write_premises: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)

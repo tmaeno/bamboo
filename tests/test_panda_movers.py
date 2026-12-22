@@ -97,8 +97,7 @@ def _bound(*values, closed=True):
     listed = W.BindValues(typed, closed)
     made = W.Write(_site(9), _JOBSPEC, None, None, "update", W.WriteValue("runtime", bind=":s", bind_values=listed),
                    statement=K.StatementKey(_site(9), K.digest("UPDATE")))  # fmt: skip
-    written = json.loads(json.dumps(W.write_json(made)))["value"]["bind_values"]
-    assert W.BindValues(tuple(E.from_json(one) for one in written["values"]), written["closed"]) == listed
+    assert W.write_from_json(json.loads(json.dumps(W.write_json(made)))) == made
     return made
 
 

@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterable, Optional, Union
+from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.corpus import span_of
@@ -51,9 +51,12 @@ from bamboo.codemap.core.flowview import UNSET
 from bamboo.codemap.core.keys import (
     AttributeKey,
     DefKey,
+    KeyFormError,
     ModuleBody,
     SiteKey,
+    Span,
     StmtKey,
+    from_json,
     to_json,
 )
 from bamboo.codemap.panda import premises as premises_mod
@@ -1026,6 +1029,85 @@ def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
     if write.table is not None:
         out["table"] = key(write.table)
     return out
+
+
+#: The fields of a Write's JSON: always there, and only where the Write has one.
+_WRITE_FIELDS = frozenset({"site", "scope", "kind", "many", "value", "columns", "co_writes", "records_history",
+                           "persisted_by", "persisted_open"})  # fmt: skip
+_WRITE_OPTIONAL = frozenset({"statement", "if_changed", "runs_at", "attribute", "name", "owner", "via", "role",
+                             "table"})  # fmt: skip
+_VALUE_FIELDS = frozenset({"value", "attr", "bind", "clock", "offset", "bind_values"})
+
+
+def write_from_json(value: Mapping[str, Any], table: Optional[Any] = None) -> Write:
+    """The Write *value* writes (:func:`write_json`'s inverse; M3 row 2): equal, field by field, to the one written.
+    Raises :class:`~bamboo.codemap.core.keys.KeyFormError` on a missing or an unknown field: a record of another form
+    is not read on."""
+    from bamboo.codemap.sql import keys as sql_keys
+
+    def known(held: Mapping[str, Any], needed: frozenset[str], optional: frozenset[str], what: str) -> None:
+        if not needed <= set(held) <= needed | optional:
+            raise KeyFormError(f"a Write's {what}: fields {sorted(set(held) ^ needed)}")
+
+    def attribute(held: Any) -> AttributeKey:
+        made = from_json(held, "AttributeKey", table)
+        assert isinstance(made, AttributeKey)
+        return made
+
+    def site_key(held: Any) -> SiteKey:
+        made = from_json(held, "SiteKey", table)
+        assert isinstance(made, SiteKey)
+        return made
+
+    def constant(held: Any) -> E.Constant:
+        made = E.from_json(held)
+        if not isinstance(made, E.Constant):
+            raise KeyFormError(f"a bind's value is a Constant, not {type(made).__name__}")
+        return made
+
+    def write_value(held: Mapping[str, Any]) -> WriteValue:
+        known(held, frozenset({"kind"}), _VALUE_FIELDS, "value")
+        listed = held.get("bind_values")
+        return WriteValue(
+            held["kind"], E.from_json(held["value"]) if "value" in held else None,
+            attribute(held["attr"]) if "attr" in held else None, held.get("bind"), held.get("clock"),
+            E.from_json(held["offset"]) if "offset" in held else None,
+            BindValues(tuple(constant(one) for one in listed["values"]), listed["closed"], listed["by"])
+            if listed is not None else None,
+        )  # fmt: skip
+
+    def entry(held: Mapping[str, Any]) -> PersistedEntry:
+        known(held, frozenset({"statement", "hops", "value", "may"}), frozenset(), "persisted_by")
+        return PersistedEntry(sql_keys.from_json(held["statement"], "StatementKey", table), tuple(held["hops"]),
+                              held["value"]["kind"], tuple(held["value"]["transforms"]), held["may"])  # fmt: skip
+
+    def opened(held: Mapping[str, Any]) -> dict[str, Any]:
+        known(held, frozenset({"cause"}), frozenset({"at"}), "persisted_open")
+        return {"cause": held["cause"], **({"at": from_json(held["at"], "Span", table)} if "at" in held else {})}
+
+    def co_write(held: Mapping[str, Any]) -> dict[str, Any]:
+        known(held, frozenset({"attribute", "value"}), frozenset({"if_changed"}), "co_writes")
+        made: dict[str, Any] = {"attribute": attribute(held["attribute"]), "value": write_value(held["value"])}
+        if "if_changed" in held:
+            made["if_changed"] = held["if_changed"]
+        return made
+
+    known(value, _WRITE_FIELDS, _WRITE_OPTIONAL, "record")
+    site = from_json(value["site"], "SiteKey" if "span" in value["site"] else "StmtKey", table)
+    scope = from_json(value["scope"], "Scope", table)
+    assert isinstance(site, (SiteKey, Span)) and isinstance(scope, (DefKey, ModuleBody))
+    return Write(
+        site, scope, attribute(value["attribute"]) if "attribute" in value else None, value.get("name"), value["kind"],
+        write_value(value["value"]), value.get("via"), value.get("role"),
+        from_json(value["owner"], "Owner", table) if "owner" in value else None, value["many"],
+        tuple(sql_keys.from_json(one, "ColumnKey", table) for one in value["columns"]),
+        sql_keys.from_json(value["table"], "TableKey", table) if "table" in value else None,
+        tuple(co_write(one) for one in value["co_writes"]),
+        tuple(site_key(one) for one in value["records_history"]),
+        tuple(entry(one) for one in value["persisted_by"]), tuple(opened(one) for one in value["persisted_open"]),
+        sql_keys.from_json(value["statement"], "StatementKey", table) if "statement" in value else None,
+        value.get("if_changed", False), site_key(value["runs_at"]) if "runs_at" in value else None,
+    )  # fmt: skip
 
 
 def counts(writes: Iterable[Write]) -> dict[str, int]:

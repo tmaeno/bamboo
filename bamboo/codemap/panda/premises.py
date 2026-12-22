@@ -31,9 +31,9 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional, cast
 
-from bamboo.codemap.core.keys import DefKey, Module, to_json
+from bamboo.codemap.core.keys import DefKey, KeyFormError, Module, from_json, to_json
 from bamboo.codemap.panda import stores
 
 WALKED_PAST_STORES = "walked-past-stores"
@@ -333,6 +333,29 @@ def opening(premises: Iterable[Premise], name: str, owner: Any, family: set[Any]
             found.append(one.premise)
             break
     return found
+
+
+def premise_from_json(value: Mapping[str, Any], table: Optional[Any] = None) -> Premise:
+    """The Premise *value* writes (:func:`premise_json`'s inverse; M3 row 2).  Its text is not read back: the key's own
+    (:data:`TEXTS`) stands.  Raises :class:`~bamboo.codemap.core.keys.KeyFormError` on a field it does not know."""
+    fields, held = {"premise", "state", "files", "text", "hits"}, set(value)
+    if not fields <= held <= fields | {"site", "capable"} or value["premise"] not in TEXTS:
+        raise KeyFormError(f"a write premise: {value.get('premise')!r} with the fields {sorted(held)}")
+
+    def defs(rows: Iterable[Any]) -> tuple[DefKey, ...]:
+        return tuple(cast(DefKey, from_json(one, "DefKey", table)) for one in rows)
+
+    hits = []
+    for one in value["hits"]:
+        needed = {"file", "line", "form", "why", "on"}
+        if not needed <= set(one) <= needed | {"name", "classes", "objects", "table"}:
+            raise KeyFormError(f"a write premise's hit: fields {sorted(one)}")
+        hits.append(Hit(one["file"], one["line"], one["form"], one["why"], one["on"], one.get("name"),
+                        defs(one.get("classes", ())), defs(one.get("objects", ())), one.get("table")))  # fmt: skip
+    site = value.get("site")
+    return Premise(value["premise"], value["state"], value["files"], tuple(hits),
+                   (site["file"], site["line"]) if site is not None else None,
+                   defs(value.get("capable", ())))  # fmt: skip
 
 
 def premise_json(premise: Premise, table: Optional[Any] = None) -> dict[str, Any]:
