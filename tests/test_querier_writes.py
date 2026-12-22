@@ -2,18 +2,30 @@
 3.15.100; R1565 - R1569).
 
 The unit tests hand in fakes of the map's answers (Writers, Movers, WriteValues); the Template tests run the map's real
-core.texts.match on real core.expr Templates.  The wiring test through the map's reader over a dump waits for that
-reader, M3's first item (R1566), and is held as a strict xfail.
+core.texts.match on real core.expr Templates.  The wiring tests go through the map's reader (panda.view.WritesReader,
+M3 row 2) over a small fragment written to JSON and read back, as a dump is.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
 
 from bamboo.codemap.core import expr as E
+from bamboo.codemap.core import keys as K
+from bamboo.codemap.core.models import KEYS_SCHEMA
+from bamboo.codemap.panda import movers as MV
+from bamboo.codemap.panda import premises as P
+from bamboo.codemap.panda import speccolumns as SC
+from bamboo.codemap.panda import view as PV
+from bamboo.codemap.panda import writes as MW
+from bamboo.codemap.panda import writesreader as WR
+from bamboo.codemap.sql import keys as SK
+from bamboo.codemap.sql.statement import read_statement, statement_json
 from bamboo.querier import writes as W
 
 TEMPLATE = E.Template("fstring", (E.Literal("failed: "), E.Hole(E.Name("why"))), None, ())
@@ -85,6 +97,7 @@ class Movers:
     opened: tuple[str, ...] = ("sql writes not read",)
     unresolved: tuple[Any, ...] = ()
     dropped: tuple[Write, ...] = field(default=())
+    conditions_read: bool = True
 
 
 def _match(template: Any, text: str) -> Optional[dict]:
@@ -175,10 +188,98 @@ def test_not_out_takes_the_movers_as_given_and_rules_out_those_that_cannot_run()
     assert got.unknown[0].verb == "deletes" and got.unknown[0].conditions == ("cond",)
     assert (got.reading, got.complete, got.opened, got.dropped) == (W.NOT_OUT, False, ("sql writes not read",), (d,))
     assert W.writes_of([got]) == (a, c)
+    # an empty condition list says "none" only where the map read the conditions
+    assert got.conditions_read and not W.not_out(Movers((), conditions_read=False)).conditions_read
+    assert not _into(values={}).conditions_read
 
 
-@pytest.mark.xfail(strict=True, reason="R1566: the reader of writers_of / moving_off over a dump is M3's first item")
-def test_wiring_through_the_maps_reader_over_a_dump():
-    from bamboo.codemap.panda import view as PV
+# --- through the map's reader over a dump (R1566; M3 row 2) -----------------------------------------------------------
 
-    PV.WritesReader  # noqa: B018 -- the reader M3 publishes; absent until then
+_MODULE = K.Module(K.Corpus("fixture", "wpkg"), "wpkg/m.py")
+_SPEC, _CHILD = K.DefKey(_MODULE, "Spec"), K.DefKey(_MODULE, "Child")
+_STATUS, _NOTE = K.AttributeKey(_SPEC, "status"), K.AttributeKey(_SPEC, "note")
+_TABLE = SK.TableKey("specs")
+_COLUMN = SK.ColumnKey(_TABLE, "status")
+
+
+def _span(line: int) -> K.Span:
+    return K.Span(_MODULE, line, 0, line, 9)
+
+
+def _fragment() -> SimpleNamespace:
+    """What a dump holds of a class, its child, the stores on them and two statements on their table, by JSON's text:
+
+    3 self.status = "failed"; 4 self.status = f"failed: {why}"; 5 (Child) self.status = "late"; 6 self.note = "failed";
+    20 UPDATE specs SET status=:s WHERE status='new', :s one of failed / done; 21 DELETE FROM specs WHERE id=:id."""
+    flush = SK.StatementKey(K.SiteKey(_span(9), "call"), SK.digest("flush"))
+
+    def store(line: int, scope: K.DefKey, attribute: K.AttributeKey, value: MW.WriteValue) -> MW.Write:
+        return MW.Write(_span(line), scope, attribute, None, "assign", value,
+                        persisted_by=(MW.PersistedEntry(flush, kind="as-stored"),), persisted_open=())  # fmt: skip
+
+    def literal(text: str) -> MW.WriteValue:
+        return MW.WriteValue("literal", E.Constant(text, "str"))
+
+    writes = [store(3, K.DefKey(_MODULE, "Spec.fail"), _STATUS, literal("failed")),
+              store(4, K.DefKey(_MODULE, "Spec.why"), _STATUS, MW.WriteValue("runtime", TEMPLATE)),
+              store(5, K.DefKey(_MODULE, "Child.late"), K.AttributeKey(_CHILD, "status"), literal("late")),
+              store(6, K.DefKey(_MODULE, "Spec.fail"), _NOTE, literal("failed"))]  # fmt: skip
+    statements = []
+    for line, text, kind in ((20, "UPDATE specs SET status=:s WHERE status='new'", "update"),
+                             (21, "DELETE FROM specs WHERE id=:id", "delete")):  # fmt: skip
+        site = K.SiteKey(_span(line), "call")
+        read = read_statement(SK.StatementKey(site, SK.digest(text)), text, (), lambda column: None)
+        statements.append(read)
+        value = MW.WriteValue("runtime", bind=":s", bind_values=MW.BindValues((E.Constant("failed", "str"),
+                                                                          E.Constant("done", "str")), True))
+        writes.append(MW.Write(site, K.DefKey(_MODULE, "anywhere"), None, None, kind,
+                               value if kind == "update" else MW.WriteValue("runtime"),
+                               columns=(_COLUMN,) if kind == "update" else (), table=_TABLE, statement=read.key,
+                               persisted_open=()))  # fmt: skip
+    premises = [P.Premise(P.WALKED_PAST_STORES, "fails", 1, (P.Hit("p.py", 3, "assign", "w", "class", "status",
+                                                                   (_SPEC,)),)),
+                P.Premise(P.WALKED_PAST_SQL, "holds", 1)]  # fmt: skip
+    families = [WR.ClassFamily(_SPEC, (_SPEC,), (_SPEC, _CHILD)), WR.ClassFamily(_CHILD, (_CHILD, _SPEC), (_CHILD,))]
+    held = {"writes": [MW.write_json(one) for one in writes],
+            "write_premises": [P.premise_json(one) for one in premises],
+            "spec_columns": [SC.spec_column_json(SC.SpecColumn(_STATUS, _COLUMN, SC.ROW))],
+            "class_families": [WR.family_json(one) for one in families],
+            "statements": [statement_json(one) for one in statements]}  # fmt: skip
+    return SimpleNamespace(keys_schema=KEYS_SCHEMA, **json.loads(json.dumps(held)))
+
+
+def _lines(candidates: tuple[W.Candidate, ...]) -> list[int]:
+    return sorted(getattr(one.write.site, "span", one.write.site).line for one in candidates)
+
+
+def test_into_through_the_maps_reader_over_a_dump():
+    reader = PV.WritesReader.of_fragment(_fragment())
+    got = W.into(reader.writers_of(_STATUS), "failed", values_of=reader.values_of, match=_match)
+    assert (_lines(got.fits), _lines(got.unknown), _lines(got.ruled_out)) == ([3, 20], [], [4, 5])  # 6 is note's
+    by_line = {getattr(one.write.site, "span", one.write.site).line: one for one in (*got.fits, *got.ruled_out)}
+    assert by_line[20].premises == ("bind-runner-reads-only",) and by_line[3].premises == ()
+    assert by_line[4].reasons == (W.TEMPLATE_CANNOT_GIVE,)
+    # the walked-past store keeps the list open, and that stays the list's, never a candidate's
+    assert not got.complete and got.opened == (P.WALKED_PAST_STORES,) and P.WALKED_PAST_STORES in got.premises
+    late = W.into(reader.writers_of(_STATUS), "failed: disk", values_of=reader.values_of, match=_match)
+    assert _lines(late.fits) == [4]
+
+
+def test_not_out_through_the_maps_reader_over_a_dump():
+    reader = PV.WritesReader.of_fragment(_fragment())
+    got = W.not_out(reader.moving_off(_STATUS, "failed"))
+    # 3 writes only V, so the map drops it; 20 runs on a row at 'new' alone, so it cannot move one at V
+    assert [one.site.line for one in got.dropped] == [3] and _lines(got.ruled_out) == [20]
+    assert _lines(got.fits + got.unknown) == [4, 5, 21]
+    assert {one.verb for one in got.fits + got.unknown if one.write.kind == "delete"} == {MV.VERBS["delete"]}
+    assert not got.conditions_read and all(not one.conditions for one in got.fits)  # not read, so not "none"
+    held = PV.WritesReader.of_fragment(_fragment(), view=SimpleNamespace())
+    assert W.not_out(held.moving_off(_STATUS, "failed")).conditions_read
+    at_new = W.not_out(reader.moving_off(_STATUS, "new"))
+    assert 20 in _lines(at_new.fits + at_new.unknown) and _lines(at_new.ruled_out) == []
+
+
+def test_a_class_the_build_read_no_family_of_is_refused_not_answered():
+    reader = PV.WritesReader.of_fragment(_fragment())
+    with pytest.raises(LookupError):
+        reader.writers_of(K.AttributeKey(K.DefKey(_MODULE, "Other"), "status"))
