@@ -109,3 +109,35 @@ def test_a_record_of_the_asked_strings_not_placed_in_the_span_blocks_not_seen():
 
 def test_no_before_print_gives_unknown():
     assert _ran(before=()).reasons == (R.NO_BEFORE_PRINT,)
+
+
+def test_a_reached_runs_write_is_persisted_only_by_a_committed_print_tied_to_the_row():
+    """3.15.103 / R1596 2 / R1599: persisted means the transaction committed -- "rows matched unknown" -- and only a
+    committed print tied to this row says so; anything else is unknown, naming why."""
+    reached = R.Placement("r1", _t(5), R.THIS_ROW, "rec1")
+
+    def write(*more: R.Placement, committed=("c1",)) -> R.SpanAnswer:
+        return R.ran(W, before=("b1",), reached_by=("r1",), placed=[reached, *more], unplaced=(),
+                     expected=EXPECTED, committed=committed)
+
+    got = write(R.Placement("c1", _t(6), R.THIS_ROW, "rec2"))
+    assert (got.answer, got.write, got.write_reasons, got.write_evidence) == (
+        R.REACHED, R.PERSISTED, (R.ROWS_MATCHED_UNKNOWN,), ("rec2",))
+    # a 0-row run: its "Not found" print tied in the same run changes nothing -- still rows matched unknown
+    zero = write(R.Placement("c1", _t(6), R.THIS_ROW, "rec2"), R.Placement("n0", _t(5), R.THIS_ROW, "rec3"))
+    assert (zero.write, zero.write_reasons) == (R.PERSISTED, (R.ROWS_MATCHED_UNKNOWN,))
+    assert write(R.Placement("c1", _t(6), R.OTHER_ROW, "rec4")).write_reasons == (R.OTHER_ROW,)
+    assert write(R.Placement("c1", _t(6), P.NOT_COVERED, "rec5")).write_reasons == (P.NOT_COVERED,)
+    assert write(R.Placement("c1", _t(6), R.NO_ID_HOLE, "rec6")).write_reasons == (R.NO_ID_HOLE,)
+    assert write(R.Placement("c1", _t(90), R.THIS_ROW, "rec7")).write_reasons == (R.COMMITTED_NOT_PLACED,)
+    assert write(committed=()).write_reasons == (R.NO_COMMITTED,)
+    assert all(one.write == R.WRITE_UNKNOWN for one in (write(), write(committed=())))
+    # came and not-seen carry no write
+    assert _ran([R.Placement("b1", _t(5), R.THIS_ROW, "rec8")]).write is None and _ran().write is None
+
+
+@pytest.mark.xfail(strict=True, reason="3.15.103: the map's transactions_of is not yet on this line's base")
+def test_the_commits_come_from_the_maps_transactions_reader():
+    from bamboo.codemap.panda import view as PV
+
+    PV.transactions_of  # noqa: B018 -- published by the map's next commit (tree bb133589)

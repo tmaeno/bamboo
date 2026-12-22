@@ -27,8 +27,17 @@ then call the same function.  It reads only placed records and what the asks sea
   blocks nothing;
 - ``unknown``: anything else, with its reasons.
 
-Not in RAN-a: not-reached and its reasons, caps (F30 / F31) and ``write`` (persisted / rolled-back), which come with
-must_show's after / cannot, TRIGGER and ROWS.  The map's and RECORDS' answers are handed in, typed by Protocols.
+A reached answer carries ``write`` (B.11's Out; design 3.15.103, R1596 2 / R1599 / R1603): ``persisted`` where a
+record of a committed print (PATH.committed_by: a print every way to which passes a commit that itself runs only after
+the target completed, in the same loop turn) in the span is tied to the row -- its transaction committed, which covers
+a run that matched no row, so the write says "rows matched unknown" and is never "V is the row's value now".
+Otherwise ``unknown``, naming why: no committed print, one tied to another row, its tie refused or no identity hole,
+or none placed in the span.  came, not-seen and unknown answers carry no ``write``.
+
+Not here: not-reached and its reasons (with its span rule, carried to M3 with TIMELINE's T-a, R1597), caps
+(F30 / F31), and a write rolled back or none, which come with must_show's after / cannot, TRIGGER and ROWS.  The map's
+and RECORDS' answers are handed in, typed by Protocols; the commits behind ``committed`` come from the map's
+transactions record (panda.view.transactions_of), by called name only.
 """
 
 from __future__ import annotations
@@ -47,6 +56,9 @@ FOLLOWED, STREAM = "followed", "stream"
 NO_BEFORE_PRINT = "no print must show before the target"
 NOT_ASKED, NOT_SEARCHED, FILES_HOW = "not asked", "not searched", "files"
 ONLY_IN_W = "came / reached hold over W only"
+PERSISTED, WRITE_UNKNOWN = "persisted", "unknown"
+ROWS_MATCHED_UNKNOWN = "rows matched unknown"
+NO_COMMITTED, COMMITTED_NOT_PLACED = "no committed print", "no committed print placed in the span"
 UNPLACED_IN_SPAN = "a record of the asked strings in the span not placed"
 
 Span = tuple[datetime.datetime, datetime.datetime]
@@ -118,6 +130,10 @@ class SpanAnswer:
     evidence: tuple[Any, ...] = ()
     premises: tuple[Any, ...] = ()
     reasons: tuple[str, ...] = ()
+    #: a reached answer's write (3.15.103): PERSISTED or WRITE_UNKNOWN, its reasons and evidence; None otherwise
+    write: Optional[str] = None
+    write_reasons: tuple[str, ...] = ()
+    write_evidence: tuple[Any, ...] = ()
 
     def in_sub_span(self, sub: Span) -> SpanAnswer:
         """This answer read over *sub*, a part of its span: not-seen carries over; came and reached do not (R1573 2)."""
@@ -127,7 +143,8 @@ class SpanAnswer:
             return SpanAnswer(sub, NOT_SEEN, None, self.evidence, self.premises, self.reasons)
         if self.answer in (CAME, REACHED) and sub != self.span:
             return SpanAnswer(sub, UNKNOWN, None, (), (), (ONLY_IN_W, self.answer))
-        return SpanAnswer(sub, self.answer, self.scope, self.evidence, self.premises, self.reasons)
+        return SpanAnswer(sub, self.answer, self.scope, self.evidence, self.premises, self.reasons, self.write,
+                          self.write_reasons, self.write_evidence)
 
 
 def _gaps(span: Span, coverage: Sequence[CoverageLike]) -> tuple[list[str], list[str]]:
@@ -152,8 +169,21 @@ def _gaps(span: Span, coverage: Sequence[CoverageLike]) -> tuple[list[str], list
     return gaps, premises
 
 
+def _write(inside: Sequence[Placement], committed: Sequence[Any]) -> tuple[str, tuple[str, ...], tuple[Any, ...]]:
+    """A reached answer's write (module docstring): (PERSISTED or WRITE_UNKNOWN, reasons, evidence)."""
+    if not committed:
+        return WRITE_UNKNOWN, (NO_COMMITTED,), ()
+    mine = [one.evidence for one in inside if one.site in committed and one.row == THIS_ROW]
+    if mine:
+        return PERSISTED, (ROWS_MATCHED_UNKNOWN,), tuple(mine)
+    others = [one for one in inside if one.site in committed]
+    if others:
+        return WRITE_UNKNOWN, tuple(dict.fromkeys(one.row for one in others)), tuple(one.evidence for one in others)
+    return WRITE_UNKNOWN, (COMMITTED_NOT_PLACED,), ()
+
+
 def ran(span: Span, *, before: Sequence[Any], reached_by: Sequence[Any], placed: Sequence[Placement],
-        unplaced: Sequence[Unplaced], expected: Mapping[Any, Expected]) -> SpanAnswer:
+        unplaced: Sequence[Unplaced], expected: Mapping[Any, Expected], committed: Sequence[Any] = ()) -> SpanAnswer:
     """RAN-a's answer over *span* (module docstring): *before* and *reached_by* the target's print sites, *placed* the
     def's placed records, *unplaced* the asks' records PLACE did not place (R1578; keyword-only with no default, so a
     caller that forgets them fails instead of reading not-seen past them), *expected* each before-print's files and
@@ -163,7 +193,9 @@ def ran(span: Span, *, before: Sequence[Any], reached_by: Sequence[Any], placed:
     mine = [one for one in inside if one.row == THIS_ROW]
     reached = [one.evidence for one in mine if one.site in reached_by]
     if reached:
-        return SpanAnswer(span, REACHED, SCOPE_W, tuple(reached))
+        write, why, evidence = _write(inside, committed)
+        return SpanAnswer(span, REACHED, SCOPE_W, tuple(reached), write=write, write_reasons=why,
+                          write_evidence=evidence)
     came = [one.evidence for one in mine if one.site in before]
     if came:
         return SpanAnswer(span, CAME, SCOPE_W, tuple(came))
