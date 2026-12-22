@@ -1,13 +1,15 @@
-"""DRIVER's positive list (designs 3.15.81, 3.15.85 and 3.15.91; contract v0.10.9 T3): the listed keys per contract
+"""DRIVER's positive list (designs 3.15.81, 3.15.85 and 3.15.91; contract v0.10.10): the listed keys per contract
 version and the rule that lets a claim stand, names what it rests on, or withholds it."""
 
 from __future__ import annotations
 
+import datetime
 from typing import NamedTuple, Optional
 
 import pytest
 
 from bamboo.codemap.core import view as CV
+from bamboo.querier import contract as CT
 from bamboo.querier import positive as POS
 
 
@@ -25,16 +27,14 @@ HELD = {"mcp-dated": CV.HELD, "a-read": CV.HELD}
 
 
 def _stand(*premises: tuple[str, Optional[str]], facts: Optional[dict] = None, status: Optional[dict] = None,
-           version: str = POS.DECLARED) -> POS.Standing:
-    return POS.stand(premises, facts, HELD if status is None else status, version)
+           version: str = POS.DECLARED, read_from: Optional[dict] = None) -> POS.Standing:
+    return POS.stand(premises, facts, HELD if status is None else status, version, read_from=read_from)
 
 
 def test_the_declared_version_has_an_entry_and_an_unknown_version_is_refused() -> None:
     """DECLARED is result.json's contract itself (R1429 2): the listed keys are a reading rule, so the two move
     together."""
-    from bamboo.querier import contract as CT
-
-    assert POS.DECLARED is CT.CONTRACT == "0.10.9" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.9"]
+    assert POS.DECLARED is CT.CONTRACT == "0.10.10" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.10"]
     with pytest.raises(POS.UnknownVersion):
         POS.listed("0.10.4")
 
@@ -58,19 +58,30 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
     unlisted = {"cpython311-frame-form", "frame-code-on-disk", "sqlplus-db-is-service-db", "status-log-records-commits",
                 "host-clocks-in-step", "level-logged", "rows-written-by-corpus", "store-object-as-typed"}
     assert not (new.assumed | new.facts) & unlisted
+    # v0.10.10 (R1744): three more assumed keys, and the four facts about log lines from their start on
+    newest = POS.LISTED["0.10.10"]
+    log_facts = {"log-times-utc", "log-level-debug", "logging-set-by-code-only", "log-dir-no-links"}
+    assert newest.assumed == new.assumed | {"rows-written-by-corpus", "store-object-as-typed", "host-clocks-in-step"}
+    assert newest.facts == new.facts | log_facts and set(newest.starts) == log_facts
+    assert set(newest.starts.values()) == {datetime.datetime(2026, 9, 28)}
+    assert not (newest.assumed | newest.facts) & {
+        "cpython311-frame-form", "frame-code-on-disk", "handler-settings-read", "sqlplus-db-is-service-db",
+        "status-log-records-commits"}  # fmt: skip
+    assert not any(one.starts for version, one in POS.LISTED.items() if version != "0.10.10")
 
 
 def test_0_10_9_lets_the_archive_facts_stand_only_where_the_dump_holds_them() -> None:
     """v0.10.9 T3 (1) and (2): life_of names archive-as-stamped-ddl with the producer's verdict assumed, and the held
     fact of that name decides it, so an END names it once, as the stated fact.  A dump from before the facts are stamped
-    (keys v0.45.32) holds none: the assumed verdict then lists nothing and withholds."""
+    (keys v0.45.32) holds none, and the listed fact is then not held, whatever verdict it is handed (R1704 1)."""
     pairs = (("archive-as-stamped-ddl", CV.CENSUS_ASSUMED), ("bind-runner-reads-only", CV.CENSUS_ASSUMED))
     fact = MCP._replace(as_of="2026-12-22T01:34:55Z")
     got = _stand(*pairs, facts={"archive-as-stamped-ddl": fact}, status={"archive-as-stamped-ddl": CV.HELD})
     assert got.stands and got.assumed == ("bind-runner-reads-only",)
     assert [one["key"] for one in got.facts] == [{"fact": "archive-as-stamped-ddl"}]
-    assert _stand(*pairs, facts={"mcp-dated": MCP}).withheld == (("archive-as-stamped-ddl", POS.UNLISTED_ASSUMED),)
-    assert _stand(*pairs, facts={"archive-as-stamped-ddl": fact}, version="0.10.8").withheld == (
+    assert _stand(*pairs, facts={"mcp-dated": MCP}).withheld == (("archive-as-stamped-ddl", POS.NOT_HELD),)
+    assert _stand(*pairs, facts={"archive-as-stamped-ddl": fact}, status={"archive-as-stamped-ddl": CV.HELD},
+                  version="0.10.8").withheld == (
         ("archive-as-stamped-ddl", POS.UNLISTED_FACT), ("bind-runner-reads-only", POS.UNLISTED_ASSUMED))
 
 
@@ -123,8 +134,90 @@ def test_a_fact_not_held_not_listed_or_absent_from_the_dump_withholds() -> None:
     assert not_held.withheld == (("mcp-dated", POS.NOT_HELD),)
     unlisted = _stand(("mcp-dated", None), facts={"mcp-dated": MCP}, version="0.10.5")
     assert unlisted.withheld == (("mcp-dated", POS.UNLISTED_FACT),)
-    absent = _stand(("mcp-dated", None), facts=None)  # a dump with no premise_facts: no verdict
-    assert absent.withheld == (("mcp-dated", POS.NO_VERDICT),)
+    absent = _stand(("mcp-dated", None), facts=None)  # a dump with no premise_facts: a listed fact it does not hold
+    assert absent.withheld == (("mcp-dated", POS.NOT_HELD),)
+
+
+def test_the_list_a_key_stands_in_is_read_before_its_verdict() -> None:
+    """v0.10.10 (2), every line of it: a key by its list, its verdict and what the dump holds, and the form it gives."""
+    T, held, moved = MCP, {"k": CV.HELD}, {"k": "closed"}
+    lists = {"fact": POS.Listed(frozenset(), frozenset({"k"})), "assumed": POS.Listed(frozenset({"k"})),
+             "none": POS.Listed(frozenset())}  # fmt: skip
+    rows: list[tuple[str, Optional[str], Optional[dict], dict, Optional[str]]] = [
+        ("fact", None, {"k": T}, held, None),
+        ("fact", CV.CENSUS_ASSUMED, {"k": T}, held, None),
+        ("fact", CV.CENSUS_ASSUMED, {"k": T}, moved, CT.PREMISE_NOT_HELD),
+        ("fact", CV.CENSUS_ASSUMED, {}, held, CT.PREMISE_NOT_HELD),
+        ("fact", CV.CENSUS_HOLDS, None, held, CT.PREMISE_NOT_HELD),
+        ("assumed", CV.CENSUS_ASSUMED, None, {}, None),
+        ("assumed", CV.CENSUS_HOLDS, None, {}, None),
+        ("assumed", CV.CENSUS_BROKEN, None, {}, CT.PREMISE_NOT_HELD),
+        ("assumed", None, None, {}, CT.PREMISE_NOT_HELD),
+        ("none", CV.CENSUS_HOLDS, None, {}, None),
+        ("none", CV.CENSUS_ASSUMED, None, {}, CT.PREMISE_NOT_LISTED),
+        ("none", None, {"k": T}, held, CT.PREMISE_NOT_LISTED),
+        ("none", CV.CENSUS_HOLDS, {"k": T}, held, CT.PREMISE_NOT_LISTED),  # a producer's word does not settle a fact
+        ("none", CV.CENSUS_HOLDS, {"k": T}, moved, CT.PREMISE_NOT_HELD),
+        ("assumed", CV.CENSUS_ASSUMED, {"k": T}, held, CT.PREMISE_NOT_LISTED),
+        ("none", None, {"k": T}, moved, CT.PREMISE_NOT_HELD),  # its pin moved: listing it would lift nothing
+        ("none", CV.CENSUS_ASSUMED, {"k": T}, moved, CT.PREMISE_NOT_HELD),
+        ("none", CV.CENSUS_BROKEN, None, {}, CT.PREMISE_NOT_HELD),
+        ("none", None, None, {}, CT.PREMISE_NOT_HELD),
+    ]
+    for name, verdict, facts, status, form in rows:
+        POS.LISTED["test"] = lists[name]  # type: ignore[index]
+        try:
+            got = _stand(("k", verdict), facts=facts, status=status, version="test")
+        finally:
+            del POS.LISTED["test"]  # type: ignore[attr-defined]
+        stopped = POS.stop("ROWS", (), got.withheld)
+        assert got.stands == (form is None), (name, verdict, facts, status)
+        assert (stopped and stopped["stop"]["form"]) == form, (name, verdict, facts, status)
+
+
+def test_a_fact_listed_with_a_start_covers_what_is_read_from_it_on() -> None:
+    """v0.10.10 (5): the time compared is the log time the claim reads, and one not given withholds."""
+    key, start = "log-times-utc", datetime.datetime(2026, 9, 28)
+
+    def got(read_from: Optional[dict]) -> POS.Standing:
+        return _stand((key, None), facts={key: MCP}, status={key: CV.HELD}, read_from=read_from)
+
+    assert got({key: start}).stands and [one["covers"] for one in got({key: start}).facts] == [None]
+    assert got({key: start - datetime.timedelta(seconds=1)}).withheld == ((key, POS.BEFORE_START),)
+    assert got(None).withheld == got({"log-level-debug": start}).withheld == ((key, POS.NO_WINDOW),)
+    for one in (got(None), got({key: datetime.datetime(2026, 9, 1)})):
+        found = POS.stop("RAN", (), one.withheld)
+        assert found is not None and found["stop"]["form"] == CT.PREMISE_NOT_HELD
+
+
+def test_the_stop_takes_the_first_form_and_name_and_keeps_every_cause() -> None:
+    withheld = (("rows-kept", POS.UNLISTED_ASSUMED), ("b-key", POS.BROKEN), ("no-walked-past-sql", POS.NO_VERDICT),
+                ("a-key", POS.NO_VERDICT), ("plugin-interface", POS.UNLISTED_ASSUMED))  # fmt: skip
+    got = POS.stop("RAN", ("no-walked-past-sql", "open-sql-write"), withheld, asks=("f" * 32,))
+    assert got == {
+        "asks": ["f" * 32], "stop": {"part": "WRITES", "form": "writers-open", "reason": "open-sql-write"},
+        "causes": [{"form": "writers-open", "names": ["open-sql-write", "no-walked-past-sql"]},
+                   {"form": "premise-not-held", "names": ["a-key", "b-key"]},
+                   {"form": "premise-not-listed", "names": ["rows-kept"]}]}  # fmt: skip
+    CT.check_causes({"steps": [{"unknown": got}, {"unknown": None}]})
+    less = POS.stop("RAN", (), withheld[:2])
+    assert less is not None and less["stop"] == {"part": "RAN", "form": "premise-not-held", "reason": "b-key"}
+    CT.check_causes({"steps": [{"unknown": less}]})
+    assert POS.stop("RAN", (), ()) is None
+
+
+def test_a_cause_outside_the_closed_list_is_a_contract_error() -> None:
+    """v0.10.10 (6): it writes no result, and is folded into no other name, whatever else applies.  The names before
+    keys v0.45.32 are such causes: a dump before it gives no writers answer under this contract."""
+    for name in ("sql-not-read", "walked-past-sql"):
+        with pytest.raises(CT.UnknownCause, match=name):
+            POS.stop("WRITES", ("open-sql-write", name), (("a-key", POS.BROKEN),))
+    with pytest.raises(ValueError, match="list of writers is whole"):
+        POS.stop("WRITES", (), (("no-walked-past-sql", POS.BROKEN),))
+    for part in ("INTAKE", "PLACE", "ASK", "ANSWER", "DRIVER"):
+        with pytest.raises(ValueError, match=part):
+            POS.stop(part, (), (("a-key", POS.BROKEN),))
+        assert POS.stop(part, ("open-store",), ()) is not None  # writers-open is WRITES' wherever the list is read
 
 
 def test_an_a_fact_withholds_until_its_coverage_is_read() -> None:

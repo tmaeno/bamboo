@@ -402,4 +402,4 @@ def test_the_positive_list_reads_the_real_premise_facts_and_census_views() -> No
     bare = MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[CC.census_json(stamp)])
     assert PV.premise_facts_of(bare) is None
     assert POS.stand(premises, PV.premise_facts_of(bare), {"mcp-dated": CV.HELD}).withheld == (
-        ("mcp-dated", POS.NO_VERDICT),)
+        ("mcp-dated", POS.NOT_HELD),)

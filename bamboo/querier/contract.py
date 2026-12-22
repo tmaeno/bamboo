@@ -25,14 +25,15 @@ from bamboo.codemap.core import keys as core_keys
 from bamboo.codemap.sql import keys as sql_keys
 
 #: The contract revision this module writes and reads (``result.json``'s ``contract``): the revision that last moved
-#: result.json's form or a reading rule (R1417) -- v0.10.9, which names a row by its family's tables and its attributes'
-#: values (RowRef and a reading's row), adds INTAKE's value-not-held, and lists one more assumed key and two stated
-#: facts (T3: which ENDs stand); v0.10.8 listed five assumed keys; v0.10.6 added Step.premises' stated-fact item (T3
-#: (a)).  A text-only revision does not move it.  A "0.9", "0.10.6" or "0.10.8" result is that revision's form and
-#: reading, read by that revision's reader and its frozen schema, not this one; v0.10.1 .. v0.10.5 take no value, since
-#: no rebuilt result was written under them (R1412; v0.10.8's contract line: the reader picks the schema and rules by
-#: this value).
-CONTRACT = "0.10.9"
+#: result.json's form or a reading rule (R1417) -- v0.10.10, which adds the stops of a claim withheld (writers-open,
+#: premise-not-held, premise-not-listed) with their causes, and lists three more assumed keys and four stated facts;
+#: v0.10.9 named a row by its family's tables and its attributes' values (RowRef and a reading's row), and added
+#: INTAKE's value-not-held, one assumed key and two facts; v0.10.8 listed five assumed keys; v0.10.6 added
+#: Step.premises' stated-fact item (T3 (a)).  A text-only revision does not move it.  A result of an earlier value
+#: ("0.9", "0.10.6", "0.10.8", "0.10.9") is that revision's form and reading, read by that revision's reader and its
+#: frozen schema, not this one; v0.10.1 .. v0.10.5 take no value, since no rebuilt result was written under them (R1412;
+#: v0.10.8's contract line: the reader picks the schema and rules by this value).
+CONTRACT = "0.10.10"
 #: ``result.json``'s ``version``.
 VERSION = 5
 #: The case's own question's id (the contract's section 1); a hop's is :func:`question_id`.
@@ -43,9 +44,31 @@ class ContractMismatch(ValueError):
     """A ``result.json`` written under another contract revision: it is not displayed (the contract's section 5)."""
 
 
+class UnknownCause(ValueError):
+    """A cause of writers-open outside the closed list (v0.10.10 (6)): a contract error.  Its question's run writes no
+    ``result.json``, and nothing is folded into another name."""
+
+
+class CausesMismatch(ValueError):
+    """A stop's causes that break v0.10.10 (3)'s order or are not the stop's own: a contract error, not a reading."""
+
+
 class StatedFactMismatch(ValueError):
     """A stated-fact item that breaks v0.10.6's consistency rule (T3 (a); the querier's and the harness's form
     7d908200, rule 3): a contract error, not a reading."""
+
+
+#: the stops of a claim withheld (v0.10.10 (1) and (2)), in the order the first that applies is taken
+WRITERS_OPEN, PREMISE_NOT_HELD, PREMISE_NOT_LISTED = "writers-open", "premise-not-held", "premise-not-listed"
+CAUSED_FORMS = (WRITERS_OPEN, PREMISE_NOT_HELD, PREMISE_NOT_LISTED)
+#: the parts whose claims a premise may withhold; writers-open is WRITES' alone, and PLACE has reasons of its own
+PREMISE_PARTS = ("ROWS", "RECORDS", "TIMELINE", "WRITES", "PATH", "ENTRY", "ORIGIN", "TRIGGER", "RAN")
+#: writers-open's closed list, in its order: the first five for which statement wrote or moved the row, all eight for
+#: where a value came from.  The names are the map's from keys v0.45.32 on
+OPEN_REASONS = ("written-outside", "outside-not-read", "open-sql-write", "unresolved-class", "no-walked-past-sql",
+                "open-store", "no-walked-past-stores", "plugin-interface")
+#: the write premises among them: never a premise form's names
+WRITE_PREMISES = ("no-walked-past-sql", "no-walked-past-stores", "plugin-interface")
 
 
 # --- the canonical form and the ids (the contract's sections 1, 2 and 4) --------------------------------------------
@@ -95,6 +118,33 @@ def check_contract(result: Mapping[str, Any]) -> None:
             f"result.json version {result.get('version')!r}, contract {result.get('contract')!r}; "
             f"this module reads version {VERSION}, contract {CONTRACT}"
         )
+
+
+def check_causes(result: Mapping[str, Any]) -> None:
+    """Raise :class:`CausesMismatch` unless every step's causes are its stop's, in the contract's order (v0.10.10 (3)):
+    present for the three caused forms alone, each form and each name once, the forms in :data:`CAUSED_FORMS`' order,
+    writers-open's names in the closed list's and the keys by name, the first form and name the stop's own.  The schema
+    cannot say the orders, nor that the first name is the reason."""
+    for step in result.get("steps", ()):
+        unknown = step.get("unknown")
+        if not unknown:
+            continue
+        code, causes = unknown["stop"], unknown.get("causes")
+        if causes is None:
+            if code["form"] in CAUSED_FORMS:
+                raise CausesMismatch(f"{code_text(code)}: no causes")
+            continue
+        forms = [one["form"] for one in causes]
+        if forms != [one for one in CAUSED_FORMS if one in forms] or not forms:
+            raise CausesMismatch(f"{code_text(code)}: the causes' forms {forms} are not in order, each once")
+        for one in causes:
+            names = list(one["names"])
+            order = [n for n in OPEN_REASONS if n in names] if one["form"] == WRITERS_OPEN else (
+                sorted(set(names) - set(WRITE_PREMISES)))  # fmt: skip
+            if names != order or not names:
+                raise CausesMismatch(f"{code_text(code)}: {one['form']}'s names {names} are not in order, each once")
+        if (code["form"], code.get("reason")) != (forms[0], causes[0]["names"][0]):
+            raise CausesMismatch(f"{code_text(code)}: not the first of its causes")
 
 
 def check_stated_facts(result: Mapping[str, Any], facts: Optional[Mapping[str, Any]], listed: Collection[str],
@@ -211,11 +261,15 @@ def code_text(code: Mapping[str, Any]) -> str:
 
 
 def step_text(step: Mapping[str, Any]) -> str:
-    """One step: its id, question, claim and mark, its ``about`` field by field, and the stop it waits on."""
+    """One step: its id, question, claim and mark, its ``about`` field by field, and the stop it waits on with
+    every cause where it has more than one."""
     about = " ".join(f"{k}={value_text(v)}" for k, v in step["about"].items())
     line = f"{step['id']} [{step['question']}] {step['claim']} ({step['mark']}) {about}".rstrip()
     if step.get("unknown"):
         line += f" -- waits: {code_text(step['unknown']['stop'])}"
+        causes = step["unknown"].get("causes") or []
+        if sum(len(one["names"]) for one in causes) > 1:
+            line += "; all: " + "; ".join(f"{one['form']} {', '.join(one['names'])}" for one in causes)
     return line
 
 
