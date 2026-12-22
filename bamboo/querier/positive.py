@@ -112,6 +112,17 @@ LISTED: Mapping[str, Listed] = {
                       {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
                        **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
                        "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20)}),
+    # v0.10.12 (R1852; tmaeno's answers 2026-12-22 18:35:34Z): one more assumed key, with no start: it speaks of the
+    # pin's code and of the schemas' names, which have been so for longer than any case reads
+    "0.10.12": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                 "schema-is-stamped-ddl", "identity-names-one-object",
+                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
+                                 "bind-runner-reads-only", "rows-written-by-corpus", "store-object-as-typed",
+                                 "host-clocks-in-step", "status-log-records-commits", "filled-part-stays-in-place"}),
+                      frozenset({"mcp-dated", *_ARCHIVE_FACTS, *_LOG_FACTS}),
+                      {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
+                       **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
+                       "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20)}),
 }
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.
