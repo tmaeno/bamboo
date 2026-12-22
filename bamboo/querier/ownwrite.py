@@ -25,8 +25,17 @@ Neither says which row.  That the statement took the asked one is not read yet."
 
 from __future__ import annotations
 
-import re
-from typing import Any, Collection, Iterable, Mapping, Optional, Protocol, Sequence
+from dataclasses import dataclass
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+)
 
 from bamboo.codemap.core.keys import SiteKey, StmtKey
 from bamboo.codemap.core.view import FlowView
@@ -37,16 +46,36 @@ COUNTED, BY_IDENTITY = "the row count", "the identity alone"
 
 #: the kinds of a Write that puts a value into a column it names
 _SETS = frozenset({"update", "insert"})
-_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+#: a premise's key and its verdict
+_Pair = tuple[str, str]
+#: what it rests on that a statement's WHERE is read whole; None where it is not (PinViews.whole_where)
+WholeWhere = Callable[[Any], Optional[tuple[_Pair, ...]]]
+
+
+@dataclass(frozen=True)
+class Matched:
+    """*how* a statement is shown to have matched a row, and what that *rests* on."""
+
+    how: str
+    rests: tuple[_Pair, ...] = ()
+
+
+@dataclass(frozen=True)
+class Picked:
+    """The *column* a statement picks its row by, alone, the *bind* it is equal to, and what that *rests* on."""
+
+    column: ColumnKey
+    bind: str
+    rests: tuple[_Pair, ...]
 
 
 class CondLike(Protocol):
     """sql.statement.Cond: a node of a WHERE's tree."""
 
     @property
-    def items(self) -> Sequence[Any]: ...
+    def node(self) -> str: ...
     @property
-    def text(self) -> Any: ...
+    def items(self) -> Sequence[Any]: ...
     @property
     def column(self) -> Optional[ColumnKey]: ...
     @property
@@ -60,8 +89,6 @@ class StatementLike(Protocol):
 
     @property
     def op(self) -> str: ...
-    @property
-    def text(self) -> str: ...
     @property
     def where(self) -> CondLike: ...
     @property
@@ -99,28 +126,34 @@ def surely_set(writes: Iterable[WriteLike], statements: Mapping[StatementKey, St
 
 
 def matched(view: FlowView, statement: StmtKey, place: StmtKey, texts: Sequence[StatementLike], *,
-            copied_by: Optional[ColumnKey]) -> Optional[str]:
+            copied_by: Optional[ColumnKey], whole: WholeWhere) -> Optional[Matched]:
     """How *statement*, whose texts are *texts*, is shown to have matched a row wherever *place* runs after it (module
     docstring); None where it is not shown.  *copied_by*: the column that alone names a row of the table the recorder
-    called at *place* copies the row from, by which it picks it; None where it is handed the value."""
+    called at *place* copies the row from, by which it picks it; None where it is handed the value.  *whole*: what it
+    rests on that a statement's WHERE is read whole (PinViews.whole_where)."""
     if rows_shown(view, [statement], place) is not None:
-        return COUNTED
-    if copied_by is not None and texts and all(_by_identity(one, copied_by) for one in texts):
-        return BY_IDENTITY
-    return None
+        return Matched(COUNTED)
+    if not texts:
+        return None
+    picked = [picked_by(one, whole) if _runs_here(one) and one.op == "update" else None for one in texts]
+    if any(one is None or one.column != copied_by for one in picked):
+        return None
+    return Matched(BY_IDENTITY, tuple(dict.fromkeys(pair for one in picked if one is not None for pair in one.rests)))
 
 
-def _by_identity(statement: StatementLike, identity: ColumnKey) -> bool:
-    """Whether *statement* is an UPDATE whose whole WHERE is *identity*, a column of its table, equal to one bind.  The
-    tree leaves out a part of the WHERE that a value of the code fills, so the condition has to be all the text has
-    there."""
-    if statement.op != "update" or statement.deferred is not None or statement.queued is not None:
-        return False
+def _runs_here(statement: StatementLike) -> bool:
+    return statement.deferred is None and statement.queued is None
+
+
+def picked_by(statement: StatementLike, whole: WholeWhere) -> Optional[Picked]:
+    """The one column *statement* picks its row by, where its whole WHERE is that column equal to one bind; None for any
+    other condition."""
     one = statement.where
     while one.items:
+        if len(one.items) != 1:
+            return None
         one = one.items[0]
-    if one.op != "=" or one.column != identity or one.text is None or [x.kind for x in one.values] != ["bind"]:
-        return False
-    before, after = (_COMMENT.sub(" ", part).split() for part in (statement.text[: one.text.start],
-                                                                  statement.text[one.text.end :]))
-    return bool(before) and before[-1].upper() == "WHERE" and not after
+    if one.node != "equal" or one.op != "=" or one.column is None or [x.kind for x in one.values] != ["bind"]:
+        return None
+    rests = whole(statement)
+    return None if rests is None else Picked(one.column, one.values[0].binds[0], rests)

@@ -307,7 +307,7 @@ def test_a_pass_with_no_line_past_its_call_may_hold_any_later_one():
 
 
 def _call(site: str, statements: Sequence[str], *found: S.Pass, alone: Optional[tuple[str, ...]] = (),
-          matched: Optional[str] = "the row count", **shown: bool) -> S.Call:  # fmt: skip
+          matched: Optional[str] = "the row count", **shown: Any) -> S.Call:  # fmt: skip
     return S.Call(site, tuple(statements), found, alone, matched, **shown)
 
 
