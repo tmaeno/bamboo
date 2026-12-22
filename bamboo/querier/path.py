@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from typing import Collection, Literal, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core.keys import DefKey, SiteKey, Span, StmtKey, display
-from bamboo.codemap.core.view import FlowView, Sites, StmtRef, ViewError
+from bamboo.codemap.core.view import CallSite, FlowView, Sites, StmtRef, ViewError
 from bamboo.codemap.panda.view import StandIn, runner_names
 from bamboo.codemap.sql.view import runs_fed_by
 
@@ -58,6 +58,9 @@ _TRIES = frozenset({"Try", "TryStar"})
 _WITHS = frozenset({"With", "AsyncWith"})
 _EXITS = frozenset({"Return", "Raise", "Continue", "Break"})
 _LOOP_BODIES = frozenset({"for-body", "while-body"})
+
+#: core.closing's word for a rule Python itself guarantees; a call any other rule closed rests on an assumption
+_PREMISE = "premise"
 
 #: A block: the statement (or the def, for its body) and which of its blocks -- the ArmKey's part and index.
 _Block = tuple[Union[StmtKey, DefKey], str, int]
@@ -137,6 +140,13 @@ def leads(view: FlowView, start: StmtKey, to: StmtKey, turn: Optional[StmtKey]) 
     if view.cannot_pass([to], to, start=start, to_ran=True):
         return False
     return turn is None or not view.must_pass([turn], to=to, start=start)
+
+
+def _way(view: FlowView, start: StmtKey, to: StmtKey, avoiding: Sequence[StmtKey],
+         turn: Optional[StmtKey] = None) -> bool:  # fmt: skip
+    """:func:`leads`, by a way that passes none of *avoiding* on it."""
+    return leads(view, start, to, turn) and not view.must_pass(
+        [*avoiding, *([] if turn is None else [turn])], to=to, start=start)  # fmt: skip
 
 
 def _inside(key: Span, outer: Span) -> bool:
@@ -279,6 +289,62 @@ class Path:
             if not self.view.must_pass(others, to=target, region=region, start=one):
                 found.append(one)
         return tuple(found)
+
+    def alone(self, call: SiteKey, statements: Sequence[StmtKey], ends: Sequence[StmtKey],
+              writers: Collection[DefKey], *, handed: bool) -> Optional[tuple[str, ...]]:
+        """Whether, of all the writes of an attribute, only those of *call*'s own def may be the last before *call* in
+        its transaction (design 3.15.128; the auditor's R1781): None where another's may, else the assumptions the
+        answer rests on, by the names of the rules that closed the calls read (core.closing), () for none.
+        *statements* and *ends* are what :meth:`last_before` is asked with; *writers*: every def with a statement that
+        writes the attribute; *handed*: *call* hands the value over, and does not leave it to be read off the row.
+
+        - Every way from the def's start to *call* passes one of last_before's answer.  So what a caller wrote, or a
+          run that left its transaction open on this connection, comes before it.
+        - No call that may run between the last of those, or of *ends*, and *call* reaches a def of *writers* or, there
+          or deeper, a call whose target is not known.  The other calls of their own statements and of *call*'s count
+          too: which runs first within a statement is not read.  What *call* itself runs is :meth:`quiet`'s.
+        - Where the value is *handed*, no statement of the def follows *call* in the transaction: it might write only
+          then what *call* recorded.
+
+        It says which statement ran last, not that it matched the row: no view reads a row count.  Not read: code the
+        language runs with no call written (a property, a dunder method)."""
+        target = self._statement(call)
+        def_ = self._def_of(target)
+        last = self.last_before(target, statements, ends)
+        if not self.view.must_pass(last, target, region=def_):
+            return None
+        around = self._def(def_).loops.get(target) or []
+        if handed and any(_way(self.view, target, one, ends, around[-1] if around else None) for one in statements):
+            return None
+        stops = [*last, *ends]
+        between = []
+        for found in self.sites.calls_from(def_):
+            stmt = self._statement(found.site)
+            if found.site != call and (stmt in last or any(_way(self.view, one, stmt, stops) for one in stops)) and (
+                stmt == target or _way(self.view, stmt, target, stops)):  # fmt: skip
+                between.append(found)
+        return self._writes_nothing(between, writers)
+
+    def quiet(self, target: StmtKey, writers: Collection[DefKey]) -> Optional[tuple[str, ...]]:
+        """The same of what *target*'s def runs before *target*, with no statement of its own to look for: None where a
+        call on a way to it, or one of its own statement, may reach a def of *writers* or a call whose target is not
+        known; else the assumptions.  Asked of a recorder's INSERT, it is the rest of :meth:`alone`'s answer."""
+        def_ = self._def_of(target)
+        return self._writes_nothing([
+            one for one in self.sites.calls_from(def_)
+            if self._statement(one.site) == target or leads(self.view, self._statement(one.site), target, None)
+        ], writers)  # fmt: skip
+
+    def _writes_nothing(self, calls: Sequence[CallSite], writers: Collection[DefKey]) -> Optional[tuple[str, ...]]:
+        """None where one of *calls* may reach a def of *writers* or, there or deeper, a call whose target is not known;
+        else the names of the assumptions that closed a call among all of these."""
+        reached = self.sites.closure({to.def_ for one in calls for outcome in one.outcomes for to in outcome.targets})
+        outcomes = [outcome for one in (*calls, *(two for key in reached for two in self.sites.calls_from(key)))
+                    for outcome in one.outcomes]  # fmt: skip
+        if any(one in writers for one in reached) or any(outcome.open for outcome in outcomes):
+            return None
+        return tuple(sorted({outcome.closed.name for outcome in outcomes
+                             if outcome.closed is not None and outcome.closed.by != _PREMISE}))  # fmt: skip
 
     def past(self, target: StmtKey) -> tuple[SiteKey, ...]:
         """The print sites of *target*'s def after which *target* cannot run any more in the pass (design 3.15.123): no

@@ -39,13 +39,18 @@ Which pass wrote R (3.15.120):
 - ``holding``, where only the candidates' own lines stand around the INSERT.  A pass of theirs may write no row, so
   numbers say nothing: every pass that may have written R is given.
 
-Which call recorded R, and so which statement wrote V (3.15.121): ``recorded`` keeps, of the calls of the recorder,
-those a pass of whose def may have made it write R, and those not seen: a def that prints nothing of the row is not
-absent.  A call carries the statements whose write it may record (PATH.last_before).  R begins a stay, so its
-transaction changed the attribute (the premise R rests on), and a run that came to the call past none of them changed
-nothing: so one statement over the calls kept is the one, where every call kept was seen and the recorder has no other
-caller.  A call that carries none records a value its def did not write, and leaves the statement open.  A def's pass
-with no line past its call is kept however long ago it began.
+Which call recorded R, and so which statement wrote V (3.15.121, corrected in 3.15.128): ``recorded`` keeps, of the
+calls of the recorder, those a pass of whose def may have made it write R, and those not seen: a def that prints
+nothing of the row is not absent.  A call carries the statements of its def whose write it may record
+(PATH.last_before).
+
+R begins a stay, so in its transaction something changed the attribute before it was written.  That need not be a
+statement of the def that calls the recorder: a def it calls may have written the row, or a caller, or a run that left
+its transaction open on the connection.  A call is *alone* where only its own statements may be the last
+(PATH.alone).  So one statement over the calls kept is the one, if it matched the row, where every call kept is alone
+and was seen, and the recorder has no other caller.  That holds under rows-written-by-corpus, and as long as one run
+at a time uses a connection.  A call that carries none records a value its def did not write, and leaves the statement
+open.  A def's pass with no line past its call is kept however long ago it began.
 
 - With the recorder's own pass matched, a def's pass is set against that pass: it must hold it.  Both are log lines of
   one host, so there is no skew.  In one file the file's order decides; in two, equal times set nothing aside.
@@ -241,14 +246,18 @@ def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, 
 @dataclass(frozen=True)
 class Call:
     """A direct call of the attribute's recorder: its *site*, the *statements* whose write it may record
-    (PATH.last_before) and the *passes* of its def on R's host, cut at it.  *absent*: it is shown that no pass of its
-    def made it write R (RAN's not-seen over the recorder's file, 3.15.125); a call merely not seen is not absent.  The
-    line not seen must be one that surely names the row (TargetHolds.sure): a pass on it may have printed another value
-    of ``x.a``."""
+    (PATH.last_before) and the *passes* of its def on R's host, cut at it.
+
+    *alone*: the assumptions under which no other def's statement may be the last before it (PATH.alone, and PATH.quiet
+    of the recorder's INSERT), () for none; None where one may be, or where it was not asked.  *absent*: it is shown
+    that no pass of its def made it write R (RAN's not-seen over the recorder's file, 3.15.125); a call merely not
+    seen is not absent.  The line not seen must be one that surely names the row (TargetHolds.sure): a pass on it may
+    have printed another value of ``x.a``."""
 
     site: Any
     statements: tuple[Any, ...]
     passes: tuple[Pass, ...]
+    alone: Optional[tuple[str, ...]]
     absent: bool = False
 
 
@@ -267,10 +276,11 @@ class Recorded:
 
     @property
     def one(self) -> Optional[Any]:
-        """The one statement left; None where there are more, a call that carries none, a call not seen and not shown
-        absent, or a caller not known."""
+        """The one statement left, if it matched the row; None where there are more, a call that carries none, a call
+        whose row another def may have written last, a call not seen and not shown absent, or a caller not known."""
         found = self.seen
-        left = self.whole and len(found) == 1 and all(call.passes and call.statements for call in self.calls)
+        left = self.whole and len(found) == 1 and all(
+            call.passes and call.statements and call.alone is not None for call in self.calls)  # fmt: skip
         return found[0] if left else None
 
 
@@ -283,5 +293,5 @@ def recorded(begins: Beginning, calls: Sequence[Call], skew: datetime.timedelta,
         may = holding(begins, call.passes, skew) if own is None else tuple(
             one for one in call.passes if one.may_hold(own))  # fmt: skip
         if may or not call.absent:
-            kept.append(Call(call.site, call.statements, may))
+            kept.append(Call(call.site, call.statements, may, call.alone))
     return Recorded(tuple(kept), whole)
