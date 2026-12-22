@@ -35,7 +35,7 @@ def _holds(row: dict, cond: list) -> bool:
     col, op, value = cond[0].lower(), cond[1], cond[2]
     got = _dt(row.get(col))
     if op == "=":
-        return got == value
+        return bool(got == value)
     if op == ">=":
         return got is not None and got >= datetime.datetime.fromisoformat(value)
     if op == "in":
