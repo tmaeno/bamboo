@@ -137,7 +137,7 @@ def _fragment(root: Path, settings: bool) -> SimpleNamespace:
     stamps = CB.stamps((), (), True, (), (), (), (), writers, [],
                        [one for one in hits if one.def_ in walk.read_callers], nonlocal_stores=(), level_names=(),
                        instances=NO_INSTANCES, write_premises=(),
-                       handlers=handlerbuild.stamp(uses) if settings else None)  # fmt: skip
+                       handlers=handlerbuild.stamp(uses) if settings else None, sources=None)  # fmt: skip
     return SimpleNamespace(
         loggers=[L.logger_json(one) for one in loggers], print_sites=[P.print_site_json(one) for one in prints],
         handed_loggers=[P.handed_json(one) for one in handed], stream_redirects=_STREAMS,
@@ -223,6 +223,8 @@ def test_a_file_one_of_whose_records_gives_no_name_closes_the_absence() -> None:
     assert LF.LogFiles((lands,), ()).surely_in == {"panda.log.a": ("panda-a.log",)}
     assert LF.LogFiles((lands, LF.LogFile("panda_stdout.log", LF.STREAM)), ()).surely_in is None
     assert LF.LogFiles((), (), ("no stream file",)).surely_in is None
+    # a line through a logger with no file is in none of them (the querier's 1 on design_forward d3)
+    assert LF.LogFiles((lands,), (), unfiled=("other",)).surely_in is None
 
 
 def test_a_print_s_line_is_never_said_to_land(now: SimpleNamespace) -> None:

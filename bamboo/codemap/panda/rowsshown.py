@@ -23,7 +23,8 @@ itself shown.  The answer is given where no way is left.
 
 **The count is the run's own** where nothing that may run a statement stands between the run and the read of
 ``rowcount``: a cursor's count is its last run's, whoever runs it.  :func:`rowcounts.tests_from` leaves out a test with
-another run of the def between; a call of something else there, which may run one, leaves the test out here.
+another run of the def between; a call of something else there, which may run one, leaves the test out here: any call
+but one of a builtin that formats or converts (:data:`_NO_RUN`).  A method by its name alone is no logger's print.
 """
 
 from __future__ import annotations
@@ -37,17 +38,16 @@ from bamboo.codemap.core import calls as C
 from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.flowview import FlowView, StmtKey, ViewError
 from bamboo.codemap.core.models import ROWS_ONE, ROWS_SOME
-from bamboo.codemap.core.reaching import reaching, runs_exactly_once
+from bamboo.codemap.core.reaching import is_the_builtin, reaching, runs_exactly_once
 from bamboo.codemap.panda import flow as panda_flow
 from bamboo.codemap.panda import rowcounts
 
 _Function = Union[ast.FunctionDef, ast.AsyncFunctionDef]
 _SOME = frozenset({ROWS_SOME, ROWS_ONE})
 BODY, ORELSE = "body", "orelse"
-#: The names a call between a run and the read of its count may have and run no statement: the builtins that format and
-#: convert, and a logger's prints.
-_NO_RUN = frozenset({"str", "int", "len", "repr", "format", "print", "debug", "info", "warning", "error", "exception",
-                     "critical"})  # fmt: skip
+#: The builtins a call of which between a run and the read of its count runs no statement: they format and convert.
+#: What they call themselves with no call written, an object's ``__str__`` or a property, is not read.
+_NO_RUN = frozenset({"str", "int", "len", "repr", "format", "print"})
 
 
 @dataclass(frozen=True)
@@ -237,8 +237,7 @@ class _Reading:
 
 
 def _runs_nothing(call: ast.Call) -> bool:
-    return isinstance(call.func, (ast.Name, ast.Attribute)) and (
-        call.func.id if isinstance(call.func, ast.Name) else call.func.attr) in _NO_RUN  # fmt: skip
+    return isinstance(call.func, ast.Name) and call.func.id in _NO_RUN and is_the_builtin(call.func, call.func.id)
 
 
 def _false(one: pathcond.Binding) -> bool:

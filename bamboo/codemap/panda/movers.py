@@ -30,7 +30,7 @@ from bamboo.codemap.core.keys import AttributeKey
 from bamboo.codemap.panda import ddlwriters
 from bamboo.codemap.panda import persisted as PR
 from bamboo.codemap.panda import writes as W
-from bamboo.codemap.sql.statement import filled_where
+from bamboo.codemap.sql.statement import filled_at_all, filled_where
 
 #: The types a value fit closes on (R1076 / R1077): any other opens the set.
 FIVE_TYPES = (bool, str, int, float, type(None))
@@ -41,6 +41,9 @@ RUNNER_READS_ONLY = "bind-runner-reads-only"
 #: assumed keys, carried by :func:`identity_unique_answer`.
 SCHEMA_IS_STAMPED_DDL = "schema-is-stamped-ddl"
 IDENTITY_NAMES_ONE_OBJECT = "identity-names-one-object"
+#: The premise what is said of a statement's rows rests on where the code fills a part of its text (R1799, R1806): an
+#: assumed key, carried by a False of :func:`chain_truth`, and by a reader of panda.view.whole_where's True.
+FILLED_STAYS = "filled-part-stays-in-place"
 PREMISE_TEXTS = {
     RUNNER_READS_ONLY: "the driver, handed the bind dict, reads it and changes none of its values (assumed).  PanDA's "
                        "own runners pass it on unchanged on Oracle and build a new list on Postgres (read); on MySQL a "
@@ -51,6 +54,14 @@ PREMISE_TEXTS = {
     IDENTITY_NAMES_ONE_OBJECT: "a row's identity names one logical object (one job) across its table family -- a "
                                "table with no family is its own family -- and rows sharing it at one time are copies "
                                "of that object (assumed)",
+    FILLED_STAYS: "Where the code fills a part of an SQL text -- a schema's name anywhere in it, or a part outside"
+                  " its WHERE -- the part stays in its place: a schema's name, a column's name or a bind's name is"
+                  " a name, and what a SET item is given ends no SET (it adds no WHERE or other clause). On both "
+                  "pins every schema name the code fills comes from the deployment's configuration "
+                  "(panda_config.schema*, jedi_config.db.schemaJEDI); what the configuration holds is not checked."
+                  " What fills the other parts outside a WHERE (42 writes on each pin: a SET's column names, bind "
+                  "names and values) is not read; in harvesterIsAlive (worker_module.py) the column and bind names"
+                  " are the keys a client sends.",
 }  # fmt: skip
 #: The verbs a mover is read by (R1126 1), from the Write's kind.
 VERBS = {"assign": "store", "setattr": "store", "insert": "insert", "update": "update", "delete": "delete",
@@ -342,7 +353,8 @@ def chain_truth(statement: Any, env: Mapping[Any, object], binds: Optional[Mappi
     if falses and filled_where(statement):
         return Verdict(None, (*undecided, *(f"{one}: {FILLED}" for one in falses)))
     if falses:
-        return Verdict(False, tuple(falses), tuple(dict.fromkeys(false_premises)))
+        stays = [(FILLED_STAYS, ASSUMED)] if filled_at_all(statement) else []
+        return Verdict(False, tuple(falses), tuple(dict.fromkeys((*false_premises, *stays))))
     if trues and not undecided and trues == _chain_size(where):
         return Verdict(True, (), tuple(dict.fromkeys(true_premises)))
     return Verdict(None, tuple(undecided))

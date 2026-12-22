@@ -28,14 +28,16 @@ record per (log call, logger, message template) (D1).
 from __future__ import annotations
 
 import dataclasses
-from typing import Iterator, Mapping, Optional, Sequence, Union
+from typing import Any, Iterator, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core import census
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import prints as P
 from bamboo.codemap.core.callerswatch import watch_of
+from bamboo.codemap.core.calls import imports_of
 from bamboo.codemap.core.flowview import SCOPE_NOT_READ, FlowView, ViewError
-from bamboo.codemap.core.keys import Binding, DefKey, SiteKey, Span
+from bamboo.codemap.core.keys import Binding, DefKey, Module, OutsideType, SiteKey, Span
+from bamboo.codemap.core.types_mypy import ClassObject
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import loggers as L
 from bamboo.codemap.panda.loggerbuild import WrapsWalk
@@ -54,6 +56,8 @@ WRAPPER_METHODS = {"LogWrapper": _LOG_WRAPPER, "make_logger": _LOG_WRAPPER, "cre
 _PRINT_WHERE = frozenset({"file", "flush"})
 #: How many bindings deep a message name is read (D6).
 MESSAGE_DEPTH = 3
+#: How many names deep a text of literals is read (``whole = sql + comment``).
+TEXT_DEPTH = 4
 Logger = Union[SiteKey, int, None]
 
 
@@ -76,8 +80,14 @@ class PrintBuilder:
     (site, logger) pairs and messages given no record, and the messages read as grown, by why."""
 
     def __init__(self, flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Mapping[SiteKey, L.Logger],
-                 carried: Optional[Sequence[Sequence[P.Part]]] = ()) -> None:  # fmt: skip
+                 carried: Optional[Sequence[Sequence[P.Part]]] = (), typed: Optional[Any] = None) -> None:  # fmt: skip
+        """*typed*: mypy's answers (types_mypy.Types), by which a call spelled as a print whose receiver is no logger is
+        none (:meth:`_no_logger`); without them each is one."""
         self.flow, self.sites, self.walk, self.loggers, self.carried = flow, sites, walk, loggers, carried
+        self.typed = typed
+        self._own = {"logging", *(module.path.split("/", 1)[0].removesuffix(".py") for module in flow.index.trees)}
+        self._imported: dict[Module, dict[str, tuple[str, str]]] = {}
+        self._texts: dict[Binding, tuple[Optional[str], bool]] = {}
         self.noted: dict[str, int] = {}
 
     def _note(self, why: str) -> None:
@@ -96,6 +106,9 @@ class PrintBuilder:
                 read = self._log_call(x) if isinstance(x, E.Call) else None
                 if read is None:
                     continue
+                if self._no_logger(read.receiver):
+                    self._note("site: its receiver's class is no logger's")
+                    continue
                 templates = P.template_order(self._messages(read.message, read.args))
                 if not templates:
                     self._note("site: every message raises in Python")
@@ -109,6 +122,29 @@ class PrintBuilder:
                         key = P.PrintKey(site.site, logger, place)
                         found.append(P.PrintSite(key, scope, read.level, held, premises))  # type: ignore[arg-type]
         return found
+
+    def _imports(self, module: Module) -> dict[str, tuple[str, str]]:
+        if module not in self._imported:
+            self._imported[module] = imports_of(module.path, self.flow.index.trees.get(module))
+        return self._imported[module]
+
+    def _no_logger(self, receiver: Optional[E.Expr]) -> bool:
+        """Whether *receiver* is no logger: mypy types it as classes outside the corpus alone, none of them a logger's
+        (argparse's ``parser.error(..)``), or it is another module than logging, from outside the corpus (the exception
+        ``socket.error(..)``) (R1774)."""
+        span = getattr(receiver, "span", None)
+        if self.typed is None or span is None:
+            return False
+        if isinstance(receiver, E.Name) and not receiver.bindings:
+            dotted, name = self._imports(span.module).get(receiver.id, ("", ""))
+            if dotted and not name and dotted.split(".", 1)[0] not in self._own:
+                return True
+        got = self.typed.receiver_classes(span)
+        if not isinstance(got, tuple) or not got or any(self.typed.any_class(one) for one in got):
+            return False
+        held = [one.cls if isinstance(one, ClassObject) else one for one in got]
+        return all(isinstance(one, OutsideType) and not one.fqname.startswith(("logging.", "pandacommon."))
+                   for one in held)  # fmt: skip
 
     def _held(self, template: E.Template, logger: Logger, method: str) -> list[E.Template]:
         """The records' Templates for one message through *logger*: filled with its prefix and each suffix; a
@@ -199,11 +235,91 @@ class PrintBuilder:
     def _messages(self, message: E.Expr, args: Sequence[E.Expr], depth: int = 0) -> list[E.Template]:
         if isinstance(message, E.Name) and not args:
             return self._named(message, depth)
-        read = P.message_template(message, args)
+        read = P.message_template(message if args else self._with_texts(message), args)
         if read is None:
             self._note("message: Python raises")
             return []
         return [read]
+
+    def _with_texts(self, message: E.Expr, depth: int = 0) -> E.Expr:
+        """*message*, a ``+`` of parts, with each operand that is a name surely one string (:meth:`_one_text`) put in as
+        that string, so the message is read as a text of parts (``sql + comment + str(varMap)``); any other message as
+        it is."""
+        if not (isinstance(message, E.BinOp) and message.op == "Add"):
+            return message
+        left, right = (self._with_texts(one, depth) if isinstance(one, E.BinOp) else self._one_text(one, depth)
+                       for one in (message.left, message.right))  # fmt: skip
+        if left is message.left and right is message.right:
+            return message
+        self._note("message: a + part read as its one string")
+        return dataclasses.replace(message, left=left, right=right)
+
+    def _one_text(self, x: E.Expr, depth: int) -> E.Expr:
+        """The string the name *x* surely holds at its read, as a constant: a name of the function's own that one
+        binding gives, whichever way the run came, with a text of literals alone (:meth:`_sole_text`).  Any other *x* as
+        it is: a name bound twice or in one arm only, a module's, an attribute, a call."""
+        if not isinstance(x, E.Name) or not x.bindings or x.span is None or depth >= TEXT_DEPTH:
+            return x
+        try:
+            at = self.flow.statement_of(x.span)
+        except ViewError:
+            return x
+        text = self._sole_text(at, x.id, depth)
+        return E.Constant(text, "str", x.span) if text else x
+
+    def _sole_text(self, at: Span, name: str, depth: int) -> Optional[str]:
+        """The text the local *name* holds before *at*, its ``+=`` steps read back one by one; None where at any step
+        more than one write may be the last, or one is no text of literals.  It stops at the first such step: a text
+        put together in many arms is not read out for this."""
+        steps: list[str] = []
+        seen: set[Binding] = set()
+        while True:
+            write = self._last_write(at, name)
+            if write is None or write in seen:
+                return None
+            seen.add(write)
+            if write not in self._texts:
+                self._texts[write] = self._text_of(write, depth)
+            text, more = self._texts[write]
+            if text is None:
+                return None
+            steps.insert(0, text)
+            if not more:
+                return "".join(steps)
+            at = write.stmt
+
+    def _last_write(self, at: Span, name: str) -> Optional[Binding]:
+        """The one write of the local *name* every way to *at* leaves last; None where there are more, or one in an arm
+        that *at* is not in."""
+        reached = self.flow.values_along((), at, local=name).get(name, [])
+        writes = [one.write for one in reached if isinstance(one.write, Binding) and not one.needs
+                  and one.stop in ("", "augmented")]  # fmt: skip
+        if len(writes) != len(reached):
+            return None
+        last: list[Binding] = []
+        for one in sorted(writes, key=lambda write: (write.stmt.line, write.stmt.col), reverse=True):
+            # reaching keeps what a ``+=`` read again: a write every way from which passes another one is not the last
+            others = [two.stmt for two in writes if two != one]
+            if not others or not self.flow.must_pass(others, at, start=one.stmt):
+                last.append(one)
+            if len(last) > 1:
+                return None
+        return last[0] if last else None
+
+    def _text_of(self, write: Binding, depth: int) -> tuple[Optional[str], bool]:
+        """The text of literals *write* gives its name, None where it is not one, and whether it adds it to what the
+        name held (``+=``)."""
+        value = self.flow.value_of(write)
+        span = value if isinstance(value, Span) else value.value if value.kind == "augmented" else None
+        if span is None:
+            return None, False
+        x = self.flow.expr_of(span)
+        read = P.message_template(self._one_text(x, depth + 1) if isinstance(x, E.Name) else
+                                  self._with_texts(x, depth + 1))  # fmt: skip
+        parts = read.parts if read is not None else ()
+        whole = bool(parts) and all(isinstance(one, E.Literal) for one in parts)
+        return ("".join(one.text for one in parts if isinstance(one, E.Literal)) if whole else None,
+                not isinstance(value, Span))  # fmt: skip
 
     def _named(self, name: E.Name, depth: int) -> list[E.Template]:
         hole = E.Template("concat", (E.Hole(name),), name.span)
@@ -327,11 +443,12 @@ def _names(x: object, name: str) -> Iterator[E.Name]:
 
 def build(flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Sequence[L.Logger],
           noted: Optional[dict[str, int]] = None,
-          carried: Optional[Sequence[Sequence[P.Part]]] = ()) -> list[P.PrintSite]:  # fmt: skip
+          carried: Optional[Sequence[Sequence[P.Part]]] = (),
+          typed: Optional[Any] = None) -> list[P.PrintSite]:  # fmt: skip
     """Every PrintSite of one build (M1 step 3); *noted*, where given, gets the builder's counts of what it gave no
     record and read as grown (:attr:`PrintBuilder.noted`); *carried*: the suffixes a chain may carry
-    (LoggerBuilder.carried; None where not one set)."""
-    builder = PrintBuilder(flow, sites, walk, L.by_key(loggers), carried)
+    (LoggerBuilder.carried; None where not one set); *typed*: mypy's answers, by which a call on no logger is none."""
+    builder = PrintBuilder(flow, sites, walk, L.by_key(loggers), carried, typed)
     found = builder.build()
     if noted is not None:
         noted.update(builder.noted)

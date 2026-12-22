@@ -6,6 +6,7 @@ In core, since the resolver is: panda reads it from here."""
 from __future__ import annotations
 
 import ast
+import builtins
 from dataclasses import dataclass, field
 from typing import Collection, Iterable, Iterator, Mapping, Optional
 
@@ -38,6 +39,21 @@ class ModuleStore:
     name: Optional[str]
     value: Optional[Span]
     node: Optional[ast.expr] = field(default=None, compare=False, repr=False)
+
+
+class BuiltinRebound(ValueError):
+    """A file's global of a builtin's name is, or may be, stored where the file itself does not show it."""
+
+
+def refuse_builtins(stores: Iterable[ModuleStore]) -> None:
+    """Refuse the build where a store of the census may put another object under a builtin's name in a file's globals:
+    one of such a name, or of a name not read.  ``range`` and ``str`` are read as Python's where nothing in the file
+    binds them (core.reaching.is_the_builtin, core.forward.Files.builtin)."""
+    wrong = [(one.module.path, one.line, one.form, one.target, one.name) for one in stores
+             if one.name is None or hasattr(builtins, one.name)]  # fmt: skip
+    if wrong:
+        raise BuiltinRebound(f"stored under a builtin's name, or one not read: {wrong[:10]}: what reads a builtin by "
+                             "its name has to be told")  # fmt: skip
 
 
 def module_stores(trees: Iterable[tuple[Module, ast.AST]], corpus: Collection[str],

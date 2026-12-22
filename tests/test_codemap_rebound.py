@@ -322,3 +322,21 @@ def test_a_store_through_the_file_s_own_globals_is_a_store_of_its_global(use: st
     found = RB.module_stores([(here, ast.parse(use + "\n"))], ["pkg/m.py"], [here])
     assert [(one.name, one.value is not None) for one in found] == said
     assert all(one.form == RB.GLOBAL_STORE and one.target == "pkg/m.py" for one in found)
+
+
+@pytest.mark.parametrize(("store", "refused"), [
+    ("base.range = list\n", True), ("setattr(base, 'str', repr)\n", True), ("base.__dict__['len'] = max\n", True),
+    ("def f(name, value):\n    setattr(base, name, value)\n", True),  # a name not read may be any
+    ("base.ranges = list\n", False), ("base.Proxy = object\n", False),
+])  # fmt: skip
+def test_a_store_under_a_builtin_s_name_from_another_file_refuses_the_build(store: str, refused: bool) -> None:
+    """R1790 2: what reads ``range`` as Python's looks at its own file alone."""
+    trees = [(Module(FIXTURE, "pkg/base.py"), ast.parse(_BASE)),
+             (Module(FIXTURE, "pkg/other.py"), ast.parse("from pkg import base\n" + store))]  # fmt: skip
+    found = RB.module_stores(trees, ["pkg/base.py", "pkg/other.py"], [one for one, _tree in trees])
+    assert found
+    if refused:
+        with pytest.raises(RB.BuiltinRebound):
+            RB.refuse_builtins(found)
+    else:
+        RB.refuse_builtins(found)

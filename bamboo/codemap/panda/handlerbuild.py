@@ -312,6 +312,12 @@ class _Module:
             values.append(up.value)
         return (scope, values) if values else None
 
+    def values_of(self, node: ast.Name) -> list[ast.expr]:
+        """Every value a plain assignment binds *node*'s name to, whatever else binds it."""
+        _scope, binders = self._scope_binding(node)
+        ups = [(self.parents.get(id(one)), one) for one in binders]
+        return [up.value for up, one in ups if isinstance(up, ast.Assign) and one in up.targets]
+
     def _scope_binding(self, node: ast.Name) -> tuple[ast.AST, list[ast.AST]]:
         """The scope that binds *node*'s name, the function it stands in or else the module, and what binds it there:
         for a name of the module's, everything in the file that binds it, another function's binding too."""
@@ -628,14 +634,15 @@ class _Census:
                 bound = _last(node.func) == "__setattr__" and len(node.args) == 2  # x.__setattr__(name, v)
                 given = [node.func.value, *node.args] if bound and isinstance(node.func, ast.Attribute) else node.args
                 if len(given) < 2 or not isinstance(given[1], ast.Constant):
-                    self._open(self._module_path(module, given[0] if given else None))
+                    self._open(self._module_paths(module, given[0] if given else None))
             if isinstance(node, (ast.Call, ast.Attribute)):
                 own, holder = _namespace(module, node)
                 if own or holder is not None:
-                    self._namespace_use(module, node, module.module.path if own else self._module_path(module, holder))
+                    paths = {module.module.path} if own else self._module_paths(module, holder)
+                    self._namespace_use(module, node, paths)
 
-    def _namespace_use(self, module: _Module, node: ast.expr, path: Optional[str]) -> None:
-        """What a use of the namespace *node*, the file *path*'s or an object's (None), may store."""
+    def _namespace_use(self, module: _Module, node: ast.expr, paths: set[str]) -> None:
+        """What a use of the namespace *node*, of the files *paths* or of an object (none), may store."""
         up = module.parents.get(id(node))
         if isinstance(up, ast.Subscript) and up.value is node:
             if isinstance(up.ctx, ast.Load):
@@ -656,29 +663,29 @@ class _Census:
                     self._stored_names.add(one.value)
                 elif isinstance(one, ast.keyword) and one.arg is not None:
                     self._stored_names.add(one.arg)
-        self._open(path)
+        self._open(paths)
 
-    def _open(self, path: Optional[str]) -> None:
-        if path is not None:
-            self._open_files.add(path)
+    def _open(self, paths: set[str]) -> None:
+        self._open_files |= paths
 
-    def _module_path(self, module: _Module, node: Optional[ast.AST], depth: int = 0) -> Optional[str]:
-        """The file whose module *node* is: by its import, ``sys.modules["a.b"]``, ``sys.modules[__name__]``, or a name
-        bound to one of these; None for any other object."""
+    def _module_paths(self, module: _Module, node: Optional[ast.AST], depth: int = 0) -> set[str]:
+        """The files whose module *node* may be: by its import, ``sys.modules["a.b"]``, ``sys.modules[__name__]``, a
+        name bound to these, each of its bindings (R1774 2), or either arm of a choice; none for any other object."""
+        if isinstance(node, ast.IfExp):
+            return self._module_paths(module, node.body, depth) | self._module_paths(module, node.orelse, depth)
         if isinstance(node, ast.Subscript) and module.imported(node.value) == "sys.modules":
             if isinstance(node.slice, ast.Name) and node.slice.id == "__name__":
-                return module.module.path
-            return self._paths.get(str(node.slice.value)) if isinstance(node.slice, ast.Constant) else None
+                return {module.module.path}
+            said = str(node.slice.value) if isinstance(node.slice, ast.Constant) else ""
+            return {self._paths[said]} if said in self._paths else set()
         if node is None:
-            return None
-        said = module.imported(node)
-        if said is not None:
-            return self._paths.get(said)
+            return set()
+        said = module.imported(node) or ""
+        if said in self._paths:
+            return {self._paths[said]}
         if isinstance(node, ast.Name) and depth < 3:
-            held = module.bound_to(node)
-            found = {self._module_path(module, one, depth + 1) for one in held[1]} if held is not None else set()
-            return next(iter(found - {None}), None)
-        return None
+            return {path for one in module.values_of(node) for path in self._module_paths(module, one, depth + 1)}
+        return set()
 
     def scan(self, held: _Module, past: bool) -> None:
         for node in ast.walk(held.tree):

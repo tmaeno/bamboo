@@ -25,6 +25,9 @@ from bamboo.codemap.core import view as _view
 from bamboo.codemap.core.corpus import (
     DefIndex as DefIndex,  # stmt_at / def_at are its methods
 )
+from bamboo.codemap.core.deployment import rows_of as rows_of
+from bamboo.codemap.core.models import KEYS_SCHEMA as KEYS_SCHEMA
+from bamboo.codemap.core.texts import literals as literals
 from bamboo.codemap.core.view import CENSUS_ASSUMED as CENSUS_ASSUMED
 from bamboo.codemap.core.view import CENSUS_BOUNDARY_TEXTS as CENSUS_BOUNDARY_TEXTS
 from bamboo.codemap.core.view import CENSUS_BROKEN as CENSUS_BROKEN
@@ -107,6 +110,8 @@ from bamboo.codemap.panda.logfiles import (
 )
 from bamboo.codemap.panda.logfiles import line_form_of as line_form_of
 from bamboo.codemap.panda.logfiles import log_files_of as log_files_of
+from bamboo.codemap.panda.logfiles import logger_held as logger_held
+from bamboo.codemap.panda.logfiles import logger_names_of as logger_names_of
 from bamboo.codemap.panda.logfiles import unread_writers_of as unread_writers_of
 from bamboo.codemap.panda.loggers import Logger as Logger
 from bamboo.codemap.panda.loggers import line_names as line_names  # v0.45.15
@@ -114,6 +119,7 @@ from bamboo.codemap.panda.loggers import line_names_of_logger as line_names_of_l
 from bamboo.codemap.panda.loggers import logger_from_json as logger_from_json
 from bamboo.codemap.panda.loggers import logger_names as logger_names
 from bamboo.codemap.panda.loggers import logger_premises as logger_premises  # v0.45.20
+from bamboo.codemap.panda.movers import FILLED_STAYS as FILLED_STAYS
 from bamboo.codemap.panda.movers import Condition as Condition
 from bamboo.codemap.panda.movers import Mover as Mover
 from bamboo.codemap.panda.movers import Movers as Movers
@@ -138,6 +144,7 @@ from bamboo.codemap.panda.writes import on_tables as on_tables
 from bamboo.codemap.panda.writes import writers_of as writers_of
 from bamboo.codemap.panda.writesreader import WritesReader as WritesReader
 from bamboo.codemap.sql.view import WhereNotKept as WhereNotKept
+from bamboo.codemap.sql.view import filled_at_all as filled_at_all
 from bamboo.codemap.sql.view import whole_where as whole_where
 
 #: The write premises' keys, Writers.premises: which of an answer's premises are writers_of's own.

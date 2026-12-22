@@ -44,9 +44,10 @@ from bamboo.codemap.sql.statement import TextSpan as TextSpan
 from bamboo.codemap.sql.statement import UsedTable as UsedTable
 from bamboo.codemap.sql.statement import Value as Value
 from bamboo.codemap.sql.statement import entry_text, reads_whole
+from bamboo.codemap.sql.statement import filled_at_all as filled_at_all
 
 #: The keys-schema versions whose statements hold in ``where`` what its reading leaves out (:func:`whole_where`).
-WHERE_KEYS = ("0.45.35",)
+WHERE_KEYS = ("0.45.35", "0.45.36")
 
 #: The calls that run a statement in every DB-API driver: the cursor's own.  The database's layer adds its own runners
 #: (a function that runs a statement it is handed) by name.
@@ -61,8 +62,9 @@ class WhereNotKept(LookupError):
 
 def whole_where(fragment: Any, statement: "Statement") -> bool:
     """Whether *statement*'s ``where`` says all it asks of a row (:func:`bamboo.codemap.sql.statement.reads_whole`):
-    nothing is left out, which is not that one term is all it asks.  Raises :class:`WhereNotKept` on another keys
-    schema's *fragment*, whose trees leave parts out and do not say so."""
+    nothing is left out, which is not that one term is all it asks.  A True rests on filled-part-stays-in-place
+    (assumed) where the text has a part the code fills (:func:`filled_at_all`).  Raises :class:`WhereNotKept` on another
+    keys schema's *fragment*, whose trees leave parts out and do not say so."""
     version = getattr(fragment, "keys_schema", None)
     if version not in WHERE_KEYS:
         raise WhereNotKept(f"keys schema {version!r} does not say what a statement's where leaves out ({WHERE_KEYS})")

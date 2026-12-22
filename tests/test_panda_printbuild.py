@@ -25,8 +25,11 @@ PACKAGE = "pkg"
 MODULE = Module(FIXTURE, f"{PACKAGE}/m.py")
 
 _SOURCE = """\
+import argparse
 import logging
+import socket
 import sys
+from typing import Any
 from pandacommon.pandalogger.PandaLogger import PandaLogger
 from pandacommon.pandalogger.LogWrapper import LogWrapper
 
@@ -83,6 +86,59 @@ def flowing(job, items):
     _logger.info(tail)
 
 
+HEAD = "/* the module's */"
+
+
+def summed(job, items, flag):
+    comment = " /* Proxy.summed */"
+    sql = "SELECT a FROM t "
+    sql += "WHERE b=:b "
+    twice = "one"
+    if flag:
+        twice = "two"
+    late = job
+    if flag:
+        late = " /* late */"
+    _logger.debug(sql + comment + str(items))
+    _logger.debug(comment + twice)
+    _logger.debug(comment + late)
+    _logger.debug(HEAD + comment)
+    _logger.debug(job.text + str(items))
+    _logger.debug(job + flag + 1)
+    whole = sql + comment
+    _logger.debug(whole + job.text)
+    _logger.debug(job.text + (comment + job.more))
+    grown = "A"
+    for one in items:
+        grown += "B"
+        each = "C"
+        each += " "
+        _logger.debug(each + comment)
+    _logger.debug(grown + comment)
+    turn = "F"
+    for one in items:
+        _logger.debug(turn + comment)
+        turn = "G"
+    while flag:
+        loose += "H"
+        _logger.debug(loose + comment)
+    tried = "D"
+    try:
+        job.run()
+        tried += "E"
+        job.run()
+    except ValueError:
+        _logger.debug(tried + comment)
+
+
+def no_loggers(parser: argparse.ArgumentParser, held: Any, log: logging.Logger | None):
+    parser.error("no logger's")
+    socket.error("a module's")
+    held.error("of any class")
+    log.error("a logger's")
+    logging.error("logging's own")
+
+
 def printed(job, rest):
     print("a", job, file=sys.stderr)
     print("a", job, sep="-")
@@ -123,7 +179,7 @@ def built(tmp_path_factory: pytest.TempPathFactory):
     walk = LB.WrapsWalk(flow, sites, lambda cls: (cls,))
     loggers = LB.LoggerBuilder(flow, sites, walk).build()
     noted: dict[str, int] = {}
-    found = PB.build(flow, sites, walk, loggers, noted)
+    found = PB.build(flow, sites, walk, loggers, noted, (), calls.typed)
     return flow, found, {one.key: one for one in loggers}, noted
 
 
@@ -248,7 +304,7 @@ def test_the_counts_name_the_shapes_a_capture_may_not_be_sole_in(built):
     _flow, found, _loggers, noted = built
     said = PB.counts(found, noted)
     assert said["records"] == len(found) and said["sites"] <= said["records"]
-    assert said["logger parameter"] == 2 and said["level print"] == 5
+    assert said["logger parameter"] == 4 and said["level print"] == 5
     assert said["noted pair: LogWrapper has no exception"] == 1  # the builder's notes, beside
     assert said.get("R484 adjacent holes", 0) >= 0 and said["R484 an any-text hole before a literal"] >= 1
 
@@ -267,3 +323,32 @@ def test_a_print_name_an_inner_scope_binds_is_no_builtin_print(built) -> None:
     comprehension's target named print is no stream print."""
     _flow, found, _loggers, _noted = built
     assert _at(found, 'print("not the builtin")') == []
+
+
+@pytest.mark.parametrize(("text", "said"), [
+    ("sql + comment + str(items)", ["SELECT a FROM t WHERE b=:b  /* Proxy.summed */", "hole"]),
+    # bound twice, or in one arm over an earlier value: a hole; so is a module's name, an attribute and a call
+    ("comment + twice", [" /* Proxy.summed */", "hole"]), ("comment + late", [" /* Proxy.summed */", "hole"]),
+    ("HEAD + comment", ["hole", " /* Proxy.summed */"]),
+    ("job.text + str(items)", ["hole"]), ("job + flag + 1", ["hole"]),  # no part surely a string: one hole, as before
+    ("whole + job.text", ["SELECT a FROM t WHERE b=:b  /* Proxy.summed */", "hole"]),  # a name of names
+    ("grown + comment", ["hole", " /* Proxy.summed */"]),  # a step each turn of a loop
+    ("tried + comment", ["hole", " /* Proxy.summed */"]),  # a step a raise may leave out
+    ("each + comment", ["C  /* Proxy.summed */"]),  # both steps in one turn
+    ("turn + comment", ["hole", " /* Proxy.summed */"]),  # an earlier turn's
+    ("loose + comment", ["hole", " /* Proxy.summed */"]),  # a step on nothing before it
+    ("job.text + (comment + job.more)", ["hole", " /* Proxy.summed */", "hole"]),
+])  # fmt: skip
+def test_a_part_of_a_sum_that_is_surely_one_string_is_a_literal(built, text: str, said: list) -> None:
+    """The querier's 3.15.125: the def's own comment in a message of SQL tells its line from the def's others."""
+    _flow, found, _loggers, _noted = built
+    (one,) = _at(found, f"_logger.debug({text})")
+    assert [part if isinstance(part, str) else "hole" for part in _parts(one.template.parts)] == said
+
+
+def test_a_call_whose_receiver_mypy_types_as_no_logger_is_no_print(built) -> None:
+    """R1774: argparse's parser.error and the exception socket.error(..), prints by the method's name alone."""
+    _flow, found, _loggers, noted = built
+    assert [bool(_at(found, text)) for text in ("no logger's", "a module's", "of any class", "a logger's",
+                                                  "logging's own")] == [False, False, True, True, True]  # fmt: skip
+    assert noted["site: its receiver's class is no logger's"] == 2

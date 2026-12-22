@@ -5574,7 +5574,11 @@ DUMP_FORMAT_PUTS = 2
 #: 0.45.35: Statement.where holds what its reading left out (a part the code fills, a join of two tables, ROWNUM, an OR
 #: with such a branch; sql.text.left_out), and a leaf's place is its own term's, not the first with its words.  No form
 #: moves.  Readers: panda.view.whole_where, which refuses the older versions, and chain_truth.
-KEYS_SCHEMA = "0.45.35"
+#: 0.45.36: which loggers a print may write through, read forward from where each logger comes (M1c,
+#: panda.loggerreach; design_forward): MapFragment.logger_reach, the stamp's census logger-sources and its premise
+#: loggers-followed; and a part of a ``+`` message that is surely one string, a literal of its PrintSite's template.
+#: Readers: panda.view's logger_names_of, log_files_of, unread_writers_of.
+KEYS_SCHEMA = "0.45.36"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7902,6 +7906,9 @@ class MapFragment(BaseModel):
     #: copies of an object mypy gives no class.  As JSON (bamboo.codemap.panda.changedsets).
     changed_sets: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     copies_unread: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: Where every logger goes, read forward from the expression it comes from, for the prints the walk backward does
+    #: not read whole.  As JSON (bamboo.codemap.panda.loggerreach.reading_json).
+    logger_reach: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
     #: The Logger records (spec 11.1 Logger, v0.44.4; M1 step 2c): one per call of a logger maker, as JSON; read
     #: through bamboo.codemap.panda.loggers (logger_from_json, logger_names).
     loggers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)

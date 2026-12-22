@@ -58,9 +58,10 @@ WRITE_PREMISES = "write-premises"
 #: M1b (design_m1b): every setting of a logging object -- its handlers, level, filters, propagation -- in the code
 #: (panda.handlerbuild), whose unread hits leave the loggers they may reach answering partly.
 LOGGER_HANDLERS = "logger-handlers"
+LOGGER_SOURCES = "logger-sources"
 NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS,
          UNHELD_REFERENCES, NESTED_NONLOCAL_STORES, LEVEL_NAMES, INSTANCE_STORES, WRITE_PREMISES,
-         LOGGER_HANDLERS)  # fmt: skip
+         LOGGER_HANDLERS, LOGGER_SOURCES)  # fmt: skip
 
 #: Which files a census reads.
 OVER_CORPUS_AND_PAST = "corpus and walked past"
@@ -71,7 +72,7 @@ OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_A
         UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST, UNHELD_REFERENCES: OVER_CORPUS_AND_PAST,
         NESTED_NONLOCAL_STORES: OVER_CORPUS_AND_PAST, LEVEL_NAMES: OVER_CORPUS_AND_PAST,
         INSTANCE_STORES: OVER_CORPUS, WRITE_PREMISES: OVER_CORPUS_AND_PAST,
-        LOGGER_HANDLERS: OVER_CORPUS_AND_PAST}  # fmt: skip
+        LOGGER_HANDLERS: OVER_CORPUS_AND_PAST, LOGGER_SOURCES: OVER_CORPUS_AND_PAST}  # fmt: skip
 
 #: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
 #: panda.loggers takes its key and its text from here (core cannot import panda; R543).
@@ -97,6 +98,7 @@ NO_WALKED_PAST_SQL = "no-walked-past-sql"
 PLUGIN_INTERFACE = "plugin-interface"
 #: M1b: the logger-handlers census's, in place of the first part of the assumed handlers-read (R1728).
 HANDLER_SETTINGS_READ = "handler-settings-read"
+LOGGERS_FOLLOWED = "loggers-followed"
 WRITE_PREMISE_KEYS = (NO_WALKED_PAST_STORES, NO_WALKED_PAST_SQL, PLUGIN_INTERFACE)
 #: The table makers' facts a name set rests on (the wrapper's lines carry the wrapped logger's name; handed None it
 #: prints nothing), by the maker: checked premises since step 5a (R570 2).
@@ -143,6 +145,8 @@ PREMISE_TEXTS: dict[str, str] = {
     HANDLER_SETTINGS_READ: "every setting of a logging object's handlers, level, filters and propagation in the corpus "
                            "and the files it walks past is one the logger-handlers census reads, or one it counts, "
                            "and then the loggers it may reach answer partly",
+    LOGGERS_FOLLOWED: "every logger is followed from the expression it comes from, over uses of a closed list, and one "
+                      "a use outside the list loses is among the loggers of every print not read otherwise",
     **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
        for kind in TABLE_WRAPPERS},
     **{f"{kind}:none-prints-nothing": f"panda-common's {kind}: handed None as its logger, it prints nothing"
@@ -155,7 +159,7 @@ RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFF
             INSTANCE_STORES_SEEN: INSTANCE_STORES,
             STANDARD_LEVEL_NAMES: LEVEL_NAMES,
             **dict.fromkeys(WRITE_PREMISE_KEYS, WRITE_PREMISES),
-            HANDLER_SETTINGS_READ: LOGGER_HANDLERS,
+            HANDLER_SETTINGS_READ: LOGGER_HANDLERS, LOGGERS_FOLLOWED: LOGGER_SOURCES,
             **{key: TABLE_FACTS for key in PREMISE_TEXTS
                if key in (PANDALOGGER_FILE_RULE, PANDALOGGER_LINE_FORM, PANDALOGGER_LOGGER_NAMES)
                or ":" in key}}  # fmt: skip
@@ -165,6 +169,12 @@ VERDICTS = (HOLDS, BROKEN, ASSUMED)
 
 #: What a census cannot see, by key (closed): rendered at read time, named with the census's forms and the stamp.
 BOUNDARY_TEXTS: dict[str, str] = {
+    "untyped-outside-loggers": "a logger a library outside the files gives with no type, which a caller nobody sees "
+                               "hands in: one outside the files, a call of a value, which may be of any class, or a "
+                               "call that spreads what it hands",
+    "library-own-attributes": "what a module outside the files binds itself, read off it by a name not constant, taken "
+                              "for no object of a class of the files: no file stores into that library, which the "
+                              "build looks for",
     "unbound-module-objects": "a module object no import binds (importlib.import_module, a parameter, "
                               "sys.modules.get)",
     "computed-names": "a name computed at run time -- getattr / setattr with a name that is not constant -- on a "
@@ -214,6 +224,7 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     INSTANCE_STORES: ("walked-past-stores", "computed-store-functions", "exec-eval", *_EVERY),
     WRITE_PREMISES: ("exec-eval", *_EVERY, "assembled-sql-texts"),
     LOGGER_HANDLERS: ("computed-names", "exec-eval", *_EVERY),
+    LOGGER_SOURCES: ("untyped-outside-loggers", "library-own-attributes", "computed-names", "exec-eval", *_EVERY),
 }
 
 

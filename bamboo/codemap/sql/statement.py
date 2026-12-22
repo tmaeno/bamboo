@@ -475,10 +475,15 @@ def filled_where(statement: Statement) -> bool:
     false of the statement.  ``AND`` binds tighter than ``OR``, and ``a=:a AND {}`` filled with ``b=1 OR c=2`` takes
     rows with another ``a``.
 
-    What :func:`reads_whole` and this rest on, and nothing checks: a part filled elsewhere stays in its place -- a
-    schema's name is a name, what a ``SET`` is given ends no ``SET``."""
+    What this and :func:`reads_whole` rest on where the text has a part filled at all (:func:`filled_at_all`), and
+    nothing checks: it stays in its place -- a schema's name is a name, what a ``SET`` is given ends no ``SET``."""
     first = re.search(r"(?i)\bwhere\b", statement.text)
     return first is not None and _FILLED.search(statement.text, first.end()) is not None
+
+
+def filled_at_all(statement: Statement) -> bool:
+    """Whether the code fills any part of the text, a schema's name among them."""
+    return re.search(r"\{\d*\}", statement.text) is not None
 
 
 def entry_text(condition: sqltext.Condition) -> str:

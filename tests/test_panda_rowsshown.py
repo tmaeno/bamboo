@@ -45,7 +45,7 @@ FLAG = "flag = False\n" + COUNT + "if n > 0:\n    flag = True\n"
     (COUNT + "if n != 1:\n    return\nself.record()\n", [(5, "orelse")], []),
     (COUNT + "if given and n:\n    self.record()\n", [(5, "body")], []),
     (RUN + "if self.cur.rowcount > 0:\n    self.record()\n", [(4, "body")], []),
-    (RUN + "log.debug(f'done {len(keys)}')\nif self.cur.rowcount > 0:\n    self.record()\n", [(5, "body")], []),
+    (RUN + "said = str(len(keys))\nif self.cur.rowcount > 0:\n    self.record()\n", [(5, "body")], []),
     # nearer than an outer test that says the same
     (COUNT + "if n > 0:\n    if n >= 1:\n        self.record()\n", [(6, "body")], []),
     # a flag set under such a test, or bound to it
@@ -86,6 +86,9 @@ ONE_TURN = ("flag = False\nonce = 1\nfor i in range(once):\n    self.cur.execute
     RUN + "self.cur.execute(other)\nn = self.cur.rowcount\nif n > 0:\n    self.record()\n",
     RUN + "self.helper()\nn = self.cur.rowcount\nif n > 0:\n    self.record()\n",
     RUN + "if given:\n    self.helper()\nif self.cur.rowcount > 0:\n    self.record()\n",
+    # a method by a print's name on what no one says is a logger, and a builtin's name bound here (R1790)
+    RUN + "log.debug('done')\nif self.cur.rowcount > 0:\n    self.record()\n",
+    "str = keys.get\n" + RUN + "said = str('k')\nif self.cur.rowcount > 0:\n    self.record()\n",
     # a way past every run
     "n = 1\nif given:\n    self.cur.execute(S)\n    n = self.cur.rowcount\nif n > 0:\n    self.record()\n",
     "try:\n    self.cur.execute(S)\n    n = self.cur.rowcount\n    if n == 0:\n        return\n"

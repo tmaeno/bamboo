@@ -71,7 +71,7 @@ PREMISE_TEXTS = {
 
 #: The keys-schema versions whose fragments carry the HistoryOf records in this meaning.
 HISTORY_KEYS = ("0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30", "0.45.31", "0.45.32",
-                "0.45.33", "0.45.34", "0.45.35")  # fmt: skip
+                "0.45.33", "0.45.34", "0.45.35", "0.45.36")  # fmt: skip
 
 
 @dataclass(frozen=True)

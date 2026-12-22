@@ -40,13 +40,15 @@ it unknown -- applied here, by the view.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any, Iterable, Optional
 
 from bamboo.codemap.core import census, store
 from bamboo.codemap.core import prints as P
 from bamboo.codemap.core import texts as core_texts
-from bamboo.codemap.core.keys import DefKey, Module, SiteKey
+from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span
+from bamboo.codemap.panda import loggerreach
 from bamboo.codemap.panda import loggers as L
 
 FOLLOWED, STREAM, PARTLY, MODULE, UNKNOWN = "followed", "stream", "partly", "module", "unknown"
@@ -76,6 +78,8 @@ ASSUMED_TEXTS = {
                     "stdout / stderr are that template's stream files)",
 }  # fmt: skip
 ASSUMED = "assumed"
+#: What the forward reading of the loggers rests on: its own census, and the two its steps read by.
+_FORWARD_RESTS = frozenset({census.LOGGERS_FOLLOWED, census.CALLERS_SEEN, census.MODULE_STORES_SEEN})
 #: Every premise key an answer may name: the census keys, then the assumed ones.
 PREMISE_KEYS = (*census.PREMISE_KEYS, *ASSUMED_TEXTS)
 #: Why an answer is module, partly or unknown (closed; the auditor's R590): the walk's reasons a Logger's wraps carry,
@@ -109,11 +113,14 @@ class LogFile:
 @dataclass(frozen=True)
 class LogFiles:
     """log_files_of's answer: *files* (none: unknown), the *premises* it rests on as (key, verdict) -- holds for a
-    census key, assumed for an assumed one --, and the *reasons* a record's answer is partly, module or unknown."""
+    census key, assumed for an assumed one --, and the *reasons* a record's answer is partly, module or unknown.
+    *unfiled*: the names of loggers the print may write through that have no file read here (a standard-library
+    logger), as their lines show them: a line through one is in none of *files*."""
 
     files: tuple[LogFile, ...]
     premises: tuple[tuple[str, str], ...]
     reasons: tuple[str, ...] = ()
+    unfiled: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if list(self.reasons) != [one for one in REASONS if one in self.reasons]:
@@ -130,13 +137,25 @@ class LogFiles:
     @property
     def surely_in(self) -> Optional[dict[str, tuple[str, ...]]]:
         """The files the print's line is surely in once the call ran, by the registry name of the logger it went
-        through: every name it may have, each with one file at least; None where one name has none, or not every name is
-        read.  Which name it was is the run's: a line not seen is no line only over the files of every name, or of the
-        one the run's process gives."""
+        through: every name it may have, each with one file at least; None where one name has none (*unfiled*), or not
+        every name is read.  Which name it was is the run's: a line not seen is no line only over the files of every
+        name, or of the one the run's process gives."""
         names = {two for one in self.files for two in one.names}
         found = {name: tuple(one.file for one in self.files if name in one.names and one.landing is not None)
                  for name in sorted(names)}  # fmt: skip
-        return found if found and all(found.values()) and all(one.names for one in self.files) else None
+        whole = not self.unfiled and all(found.values()) and all(one.names for one in self.files)
+        return found if found and whole else None
+
+
+@dataclass(frozen=True)
+class LoggerHeld:
+    """What logger_held says of a print: the *attribute* of its method's own object its logger is, and the value the
+    attribute's one store gives it (*store*).  Two prints with one *store*, in methods run on one object, write through
+    one logger."""
+
+    attribute: str
+    store: Span
+    premises: tuple[tuple[str, str], ...]
 
 
 @dataclass
@@ -148,11 +167,30 @@ class _Answer:
     names: dict[str, set[str]] = field(default_factory=dict)
     #: the files a line through a logger of their names surely reaches where the deployment's level lets it through
     lands: set[str] = field(default_factory=set)
+    #: the names of the loggers with no file
+    unfiled: set[str] = field(default_factory=set)
+
+
+def _without(fragment: Any, part: str) -> Any:
+    """*fragment* with *part* empty, its other parts the same objects."""
+    held = {name: getattr(fragment, name, None) for name in ("loggers", "print_sites", "handed_loggers", "censuses",
+                                                             "stream_redirects", "keys_schema")}  # fmt: skip
+    return SimpleNamespace(**held, **{part: None})
 
 
 def log_files_of(fragment: Any, site: SiteKey) -> Optional[LogFiles]:
     """The files the print at *site* may land in; None where the site holds no PrintSite record."""
     return LogFilesReader(fragment).of(site)
+
+
+def logger_names_of(fragment: Any, site: SiteKey) -> Optional[loggerreach.LoggerNames]:
+    """:meth:`LogFilesReader.logger_names_of` over *fragment*, for one print."""
+    return LogFilesReader(fragment).logger_names_of(site)
+
+
+def logger_held(fragment: Any, site: SiteKey) -> Optional[LoggerHeld]:
+    """:meth:`LogFilesReader.logger_held` over *fragment*, for one print."""
+    return LogFilesReader(fragment).logger_held(site)
 
 
 class LogFilesReader:
@@ -172,6 +210,10 @@ class LogFilesReader:
         self.settled = settings is not None
         self._settings_rest = {str(key) for one in (settings.hits or () if settings is not None else ())
                                for key in one.get("premises", ())}  # fmt: skip
+        #: the forward reading of the loggers, None on a dump from before it; and this reader without it
+        carried = getattr(fragment, "logger_reach", None)
+        self.reach = loggerreach.of_fragment(fragment) if carried else None
+        self.backward = self if self.reach is None else LogFilesReader(_without(fragment, "logger_reach"))
         self._verdicts: dict[str, Optional[str]] = {}
         self._declared: dict[str, Optional[_Answer]] = {}
         self._openers: dict[str, list[L.Logger]] = {}
@@ -188,12 +230,63 @@ class LogFilesReader:
         records = self.records.get(site)
         if not records:
             return None
-        answers = [self._checked(self._record(one)) for one in records]
+        found = self._joined([self._checked(self._record(one)) for one in records])
+        if found.how in (FOLLOWED, STREAM) or self.reach is None:
+            return found
+        return self._forward(site, records) or found
+
+    def logger_held(self, site: SiteKey) -> Optional[LoggerHeld]:
+        """The attribute of its method's own object the print at *site* writes through, and its one store
+        (panda.loggerheld); None where that is not shown, or the dump carries no such reading."""
+        held = self.reach.held.get(site) if self.reach is not None else None
+        if held is None or self._verdict(census.INSTANCE_STORES_SEEN) != census.HOLDS:
+            return None
+        return LoggerHeld(held.attribute, held.store, ((census.INSTANCE_STORES_SEEN, census.HOLDS),))
+
+    def logger_names_of(self, site: SiteKey) -> Optional[loggerreach.LoggerNames]:
+        """The names the logger of the print at *site* may have: the walk backward's where it reads them whole, else the
+        forward reading's; None where the site holds no record, or the dump no such reading and that walk is not
+        whole."""
+        records = self.records.get(site)
+        whole = loggerreach.names_read(self.backward, site) if records else None
+        if whole is not None:
+            found = self.backward.of(site)
+            return loggerreach.LoggerNames.of_names(tuple(sorted(whole)), found.premises if found is not None else ())
+        if not records or self.reach is None:
+            return None
+        said = self.reach.of(site)
+        keys = [key for key in census.PREMISE_KEYS if key in _FORWARD_RESTS]
+        if any(self._verdict(key) != census.HOLDS for key in keys):
+            return replace(said, names=None, whole=False)
+        return replace(said, premises=tuple((key, census.HOLDS) for key in keys))
+
+    def _forward(self, site: SiteKey, records: list[P.PrintSite]) -> Optional[LogFiles]:
+        """The answer by the forward reading (panda.loggerreach): the files of every logger that may come to the print,
+        each as that logger's own print would have them; None where its list is not whole, or a record goes through no
+        logger."""
+        assert self.reach is not None
+        said = self.reach.of(site)
+        levels = {one.level for one in records}
+        if said.names is None or "print" in levels:
+            return None
+        answers = []
+        for source in said.may:
+            for level in sorted(levels):
+                answers.append(self._logger(source.site, source.site.span.module, level))
+                if source.site not in self.loggers:  # made in a file walked past: named, and no file of it is read
+                    answers[-1].unfiled |= set(source.names or ())
+        for one in answers:
+            one.premises |= {*_FORWARD_RESTS, *(key for record in records for key in record.premises)}
+        found = self._joined([self._checked(one) for one in answers])
+        return found if found.files else None
+
+    def _joined(self, answers: list[_Answer]) -> LogFiles:
         held = {reason for one in answers for reason in one.reasons}
         reasons = tuple(one for one in REASONS if one in held)
         with_files = [one for one in answers if one.files]
+        unfiled = tuple(sorted({name for one in answers for name in one.unfiled}))
         if not with_files:
-            return LogFiles((), (), reasons)
+            return LogFiles((), (), reasons, unfiled)
         floor = PARTLY if len(with_files) != len(answers) else FOLLOWED  # D1: a fileless record makes the rest partly
         hows: dict[str, str] = {}
         for answer in with_files:
@@ -204,7 +297,7 @@ class LogFilesReader:
                          for key in PREMISE_KEYS if key in keys)  # fmt: skip
         files = tuple(LogFile(name, hows[name], *self._written(name, hows[name], with_files)) for name in sorted(hows))
         weakest = max((one.how for one in files), key=HOWS.index)
-        return LogFiles(files, premises, reasons if weakest in (PARTLY, MODULE, UNKNOWN) else ())
+        return LogFiles(files, premises, reasons if weakest in (PARTLY, MODULE, UNKNOWN) else (), unfiled)
 
     @staticmethod
     def _written(name: str, how: str, answers: list[_Answer]) -> tuple[tuple[str, ...], Any]:
@@ -241,7 +334,9 @@ class LogFilesReader:
             if one.name is None:
                 continue
             if one.kind == L.KIND_STDLIB:
-                return _Answer(UNKNOWN, reasons=["standard-library logger"])
+                said = L.line_names_of_logger(key, self.loggers)
+                return _Answer(UNKNOWN, reasons=["standard-library logger"],
+                               unfiled=set(said.names) if said is not None else set())  # fmt: skip
             facts = L.MAKERS.get(one.kind)
             if facts is None or not facts.opens:
                 return self._module(module, "no PandaLogger file")
@@ -330,10 +425,12 @@ class LogFilesReader:
         # a caller whose logger's settings are not all read hands the files it names all the same
         followed = [one for one in answers if one.how == FOLLOWED or (one.how == PARTLY and one.files)]
         reasons = [*fills, *(reason for one in answers if one.how != FOLLOWED for reason in one.reasons)]
+        unfiled = {name for one in answers for name in one.unfiled}
         if not followed:
             # every caller listed hands no logger (None) where nothing else says why (R593 1)
             answer = self._module(module, reasons[0] if reasons else "no logger handed")
             answer.reasons = list(dict.fromkeys([*reasons, *answer.reasons]))
+            answer.unfiled = unfiled
             return answer
         premises = {census.CALLERS_SEEN, *(key for one in followed for key in one.premises)}
         whole = not fills and all(one.how == FOLLOWED for one in answers)
@@ -342,7 +439,7 @@ class LogFilesReader:
         by = {name: {two for one in followed for two in one.names.get(name, ())}
               if all(one.names.get(name) for one in followed if name in one.files) else set() for name in files}
         lands = {name for name in files if all(name in one.lands for one in followed if name in one.files)}
-        return _Answer(how, files, premises, reasons, by, lands)
+        return _Answer(how, files, premises, reasons, by, lands, unfiled)
 
     def _module(self, module: Module, reason: str) -> _Answer:
         """A logger not known: the module's declared file (its first PandaLogger file, a stand-in), else unknown."""
@@ -371,7 +468,7 @@ class LogFilesReader:
                 continue
             verdict = self._verdict(key)
             if verdict != census.HOLDS:
-                return _Answer(UNKNOWN, reasons=[*answer.reasons, "premise not holding"])
+                return _Answer(UNKNOWN, reasons=[*answer.reasons, "premise not holding"], unfiled=answer.unfiled)
         return answer
 
     def _verdict(self, key: str) -> Optional[str]:

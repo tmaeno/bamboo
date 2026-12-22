@@ -446,6 +446,10 @@ def test_a_level_handed_to_a_walked_past_file_s_maker_counts(tmp_path: Path, cal
     ("import pkg.past as p\nvars(p)[anything] = 1\n", _ALL), ("import pkg.past as p\nsetattr(p, anything, 1)\n", _ALL),
     ("import sys\nsys.modules['pkg.past'].__dict__.update(anything)\n", _ALL),
     ("import pkg.other as p\nvars(p)[anything] = 1\n", _NONE), ("import pkg.past as p\nprint(vars(p))\n", _NONE),
+    # a name bound to two modules, or a choice of them: each may be the one (R1774 2)
+    ("import pkg.m as a\nimport pkg.past as b\nm = a\nm = b\nm.__dict__.update(x=1)\n", _ALL),
+    ("import pkg.m as a\nimport pkg.past as b\nm = b\nm = a\nm.__dict__.update(x=1)\n", _ALL),
+    ("import pkg.m as a\nimport pkg.past as b\nm = made()\nm = b if a else a\nvars(m)[anything] = 1\n", _ALL),
 ])  # fmt: skip
 def test_a_store_into_the_file_s_namespace_from_another_file_counts(tmp_path: Path, other: str,
                                                                     changed: tuple) -> None:  # fmt: skip

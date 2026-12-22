@@ -46,6 +46,7 @@ from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import census as core_census
 from bamboo.codemap.core import declared as declared_mod
 from bamboo.codemap.core import deployment as core_deployment
+from bamboo.codemap.core import forward as core_forward
 from bamboo.codemap.core import prints as core_prints
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.base import CodeMapPlugin
@@ -114,6 +115,8 @@ from bamboo.codemap.panda import (
     lift,
     logfiles,
     loggerbuild,
+    loggerheld,
+    loggerreach,
     messages,
     moves,
     mustprints,
@@ -1068,7 +1071,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # same walk, the print's own function stopping it at its parameters.
             print_notes: dict[str, int] = {}
             made_prints = printbuild.build(flow_view, view.of(fragment).sites, wraps_walk, made_loggers, print_notes,
-                                           logger_builder.carried)  # fmt: skip
+                                           logger_builder.carried, self._calls.typed)  # fmt: skip
             fragment.print_sites.extend(core_prints.print_site_json(one) for one in made_prints)
             logger.info("PandaCodeMapPlugin: %d print site(s); %s", len(made_prints),
                         printbuild.counts(made_prints, print_notes))  # fmt: skip
@@ -1104,6 +1107,26 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         [(one.module.path, one.line, one.form, one.receiver) for one in handler_hits
                          if not one.read])  # fmt: skip
             fragment.loggers.extend(panda_loggers.logger_json(one) for one in made_loggers)
+            # where every logger goes, read forward from the expression it comes from (M1c, panda.loggerreach): the
+            # names of a print's logger where the walk backward ends at a caller nobody sees
+            began = time.perf_counter()
+            reach_files = core_forward.Files(index.trees.items(), past_trees)
+            follower = core_forward.Follower(reach_files, flow_view, view.of(fragment).sites, self._calls.typed,
+                                             self._bases, loggerreach.own_rule(reach_files),
+                                             loggerreach.wrap_rule(reach_files), censusbuild.FACT_SOURCES,
+                                             loggerreach.logs)  # fmt: skip
+            logger_reading = loggerreach.read(reach_files, follower, panda_loggers.by_key(made_loggers),
+                                              censusbuild.FACT_SOURCES)  # fmt: skip
+            logger.info("PandaCodeMapPlugin: loggers followed from %d source(s) (%.1f s); lost: %s; of no listed form: "
+                        "%s; prints a value from outside may come to: %s", len(logger_reading.reaches),
+                        time.perf_counter() - began,
+                        [(one.source.site.span.module.path, one.source.site.span.line,
+                          [(step.module.path, step.line, step.use) for step in one.lost][:5])
+                         for one in logger_reading.reaches if one.lost],
+                        [(one.source.site.span.module.path, one.source.site.span.line)
+                         for one in logger_reading.reaches if one.source.names is None and not one.source.prefix],
+                        [(site.span.module.path, site.span.line, end.module.path, end.line)
+                         for site, end in logger_reading.opened])  # fmt: skip
             logger.info("PandaCodeMapPlugin: the callers guard over the tie / print / handed / unread builds (%.1f s): "
                         "%d callers read(s) of %d definition(s), every one named", time.perf_counter() - started,
                         len(callers_watch.reads), len(set(callers_watch.reads)))  # fmt: skip
@@ -1116,7 +1139,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
                 module_stores, made_unread, self._table_hits, unheld_hits, nonlocal_stores=nonlocal_stores,
                 level_names=censusbuild.level_name_hits(read_trees), instances=instances,
-                write_premises=write_premises, handlers=handlerbuild.stamp(handler_hits))]  # fmt: skip
+                write_premises=write_premises, handlers=handlerbuild.stamp(handler_hits),
+                sources=loggerreach.stamp(logger_reading))]  # fmt: skip
+            # after the stamp, whose verdicts the walk backward's answers rest on: the reading is kept for the prints
+            # that walk does not read whole, and has to hold what it says of the others
+            backward = logfiles.LogFilesReader(fragment)
+            loggerreach.refuse_disagreement(logger_reading, backward)
+            kept_by = loggerheld.HeldReading(flow_view, view.of(fragment).sites, wraps_walk, follower.every).of(
+                backward.sites())  # fmt: skip
+            logger.info("PandaCodeMapPlugin: prints through an attribute of their own object, stored once: %s",
+                        [(one.store.module.path, one.store.line, one.attribute, len(one.prints)) for one in kept_by])
+            fragment.logger_reach = loggerreach.reading_json(logger_reading, loggerreach.asked_here(backward), kept_by)
             # the fills (E6, M2b step 9, design_e6 d4; R1500 / R1508 - R1513, R1518, R1524): each spec object filled
             # from a fetched row, with the read site it comes from, how the row is picked, whether its attributes pair
             # with the select's columns (no instance store shadowing the attribute list, by the instance-stores census)
@@ -2170,6 +2203,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._module_stores = rebound.module_stores(
             [*index.trees.items(), *declared_mod.walked_past(self._calls.types)], [m.path for m in index.trees],
             list(index.trees))  # fmt: skip
+        rebound.refuse_builtins(self._module_stores)
         self._calls.set_rebound(self._module_stores)
         logger.info("PandaCodeMapPlugin: module globals stored elsewhere: %s",
                     [(one.module.path, one.line, one.form, one.target, one.name, one.value is not None)

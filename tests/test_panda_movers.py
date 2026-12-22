@@ -228,7 +228,11 @@ def test_a_part_the_code_fills_in_the_where_leaves_a_false_term_undecided():
         got = _verdict(_TABLE + where, "running")
         assert got.value is None and any(MV.FILLED in one for one in got.reasons), where
     where = "jobStatus='sent' AND a IN (SELECT a FROM {}.JEDI_Tasks WHERE b=:b)"
-    assert _verdict(_TABLE + where, "running").value is False  # a schema's name
+    got = _verdict(_TABLE + where, "running")
+    assert got.value is False and got.premises == ((MV.FILLED_STAYS, ASSUMED),)  # a schema's name
+    set_ = _statement("UPDATE ATLAS_PANDA.jobsActive4 SET {}=:x WHERE jobStatus='sent'")
+    assert MV.chain_truth(set_, _env(set_, "running")).premises == ((MV.FILLED_STAYS, ASSUMED),)
+    assert _verdict(_TABLE + "jobStatus='sent'", "running").premises == ()  # nothing filled
 
 
 def test_a_part_left_out_never_reads_true():
