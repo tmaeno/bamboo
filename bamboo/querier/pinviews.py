@@ -164,6 +164,11 @@ class PinViews:
         return _kept(self.logs.of)
 
     @cached_property
+    def logger_names_of(self) -> Callable[[Any], Any]:
+        """The names the logger of the print at a site may have, and which it surely has not; None where not read."""
+        return _kept(self.logs.logger_names_of)
+
+    @cached_property
     def line_names(self) -> Callable[[Any], Any]:
         return _kept(lambda key: PV.line_names(key, self.logs.loggers))
 

@@ -717,7 +717,7 @@ class Tie:
     verdicts: tuple[tuple[str, str], ...] = ()
 
 
-def _printed(value: Any) -> str | None:
+def printed_text(value: Any) -> str | None:
     """The text a print shows for a laid identity value: an int's (not a bool's) or a str's; None for another type."""
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         return None
@@ -752,7 +752,7 @@ def tie(rec: Record, placements: Sequence[Placed], identity: Sequence[Any], laid
         got = laid.value(column)
         if got is None:
             return no(NOT_LAID)
-        text = _printed(got.value)
+        text = printed_text(got.value)
         if text is None:
             return no(UNPRINTABLE)
         texts[column] = text
