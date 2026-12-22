@@ -16,18 +16,22 @@ then call the same function.  It reads only placed records and what the asks sea
 - came and reached hold over W only (``scope`` "W", R1573 2): the run may have come outside a sub-span, so no reader
   may take them for one (``in_sub_span`` refuses).  Only not-seen carries over to a sub-span;
 - ``not-seen`` (R1573 3): in the span no record of a before-print is placed, or every placed one is tied to another
-  row; and for every before-print, every file of its files answer was found ``followed``, or ``stream`` with files
-  (their premises named, B.11 (iii)), was asked, and on every machine RECORDS' coverage() gives searched stretches
-  covering the span with no unsearched part touching it (a machine's list cut or failed, a file not answered, a
-  truncated read, a clock not known all show there as unsearched, in record.py's words).  A machine holding no such
-  log is no gap.  The print's line must also be one its logger and handler write, by its level (3.15.108, B.7 F01,
-  B.11 (iii)): the files answer's ``landing`` says what that rests on.  An answer that does not say (a dump before the
-  field), or names a key that does not hold (an assumed one included, until it is settled), gives no not-seen
-  (unknown, ``LEVEL_UNKNOWN``);
-- a record the asks fetched in the span that PLACE placed at no site, or placed run-ambiguous among sites that include
-  a before or reached_by print (R1578), holds one of the asked strings and may be this print's record for this row:
-  it blocks not-seen (unknown, ``UNPLACED_IN_SPAN``).  A record placed at another def's print is that print's and
-  blocks nothing;
+  row.  A run may print it before the span and write inside it, so all this is read from ``since`` (3.15.111), the
+  earliest time a run on this row could have started, to the span's end: a before-print tied to the row in [since, the
+  span's start) gives unknown (``RUN_BEFORE_SPAN``).  That time is the identity's first birth, never the insert into
+  the row's present table (``Since``); a run that creates the row starts before it, so a target whose def may do that
+  gives unknown (``RUN_MAY_CREATE``).  And for every before-print, every file of its files answer was
+  found ``followed``, or ``stream`` with files (their premises named, B.11 (iii)), was asked, and on every machine
+  RECORDS' coverage() gives searched stretches covering [since, the span's end] with no unsearched part touching it (a
+  machine's list cut or failed, a file not answered, a truncated read, a clock not known all show there as unsearched,
+  in record.py's words).  A machine holding no such log is no gap.  The print's line must also be one its logger and
+  handler write, by its level (3.15.108, B.7 F01, B.11 (iii)): the files answer's ``landing`` says what that rests on.
+  An answer that does not say (a dump before the field), or names a key that does not hold (an assumed one included,
+  until it is settled), gives no not-seen (unknown, ``LEVEL_UNKNOWN``);
+- a record the asks fetched in [since, the span's end] that PLACE placed at no site, or placed run-ambiguous among
+  sites that include a before or reached_by print (R1578), holds one of the asked strings and may be this print's
+  record for this row: it blocks not-seen (unknown, ``UNPLACED_IN_SPAN``).  A record placed at another def's print is
+  that print's and blocks nothing;
 - ``unknown``: anything else, with its reasons.
 
 A reached answer carries ``write`` (B.11's Out; design 3.15.103, R1596 2 / R1599 / R1603): ``persisted`` where a
@@ -63,11 +67,29 @@ PERSISTED, WRITE_UNKNOWN = "persisted", "unknown"
 ROWS_MATCHED_UNKNOWN = "rows matched unknown"
 NO_COMMITTED, COMMITTED_NOT_PLACED = "no committed print", "no committed print placed in the span"
 UNPLACED_IN_SPAN = "a record of the asked strings in the span not placed"
+RUN_BEFORE_SPAN = "a run came before the span and may write in it"
+RUN_MAY_CREATE = "the target's def may create the row, so its run may start before the row's birth"
 LEVEL_UNKNOWN = "the print's level not known to be logged"
 #: the one verdict of a landing key a not-seen may rest on
 HOLDS = "holds"
 
 Span = tuple[datetime.datetime, datetime.datetime]
+
+
+@dataclass(frozen=True)
+class Since:
+    """From when a run on the asked row is looked for (3.15.112).  *born* is the identity's first birth, the creation of
+    the object (JobSpec.creationTime, JediTaskSpec.creationDate), never the insert into the row's present table: a job's
+    row moves between tables, and its run may start while it stands in an earlier one.  *at* is no later than that,
+    unless *shown* names what shows that no run from before *at* is still in flight."""
+
+    at: datetime.datetime
+    born: datetime.datetime
+    shown: Optional[Any] = None
+
+    def __post_init__(self) -> None:
+        if self.at > self.born and self.shown is None:
+            raise ValueError(f"looked for from {self.at}, after the identity's birth {self.born}, with nothing shown")
 
 
 class CoverageLike(Protocol):
@@ -210,13 +232,20 @@ def _write(inside: Sequence[Placement], committed: Sequence[Any]) -> tuple[str, 
     return WRITE_UNKNOWN, (COMMITTED_NOT_PLACED,), ()
 
 
-def ran(span: Span, *, before: Sequence[Any], reached_by: Sequence[Any], placed: Sequence[Placement],
-        unplaced: Sequence[Unplaced], expected: Mapping[Any, Expected], committed: Sequence[Any] = ()) -> SpanAnswer:
+def ran(span: Span, *, since: Since, may_create: bool, before: Sequence[Any], reached_by: Sequence[Any],
+        placed: Sequence[Placement], unplaced: Sequence[Unplaced], expected: Mapping[Any, Expected],
+        committed: Sequence[Any] = ()) -> SpanAnswer:
     """RAN-a's answer over *span* (module docstring): *before* and *reached_by* the target's print sites, *placed* the
     def's placed records, *unplaced* the asks' records PLACE did not place (R1578; keyword-only with no default, so a
     caller that forgets them fails instead of reading not-seen past them), *expected* each before-print's files and
-    what the asks searched."""
+    what the asks searched.  *since* (3.15.111): no run on this row started before it -- the identity's first birth
+    across the tables it stands in, never the insert into the present one, unless something later is shown; *placed* and
+    *unplaced* hold the records from there on.  *may_create* (3.15.112): the target's def may insert the identity's
+    first row, itself or through what it calls."""
     lo, hi = span
+    first = since.at
+    if first > lo:
+        raise ValueError(f"looked for from {first}, after the span's start {lo}")
     inside = [one for one in placed if lo <= one.at <= hi]
     mine = [one for one in inside if one.row == THIS_ROW]
     reached = [one.evidence for one in mine if one.site in reached_by]
@@ -227,17 +256,23 @@ def ran(span: Span, *, before: Sequence[Any], reached_by: Sequence[Any], placed:
     came = [one.evidence for one in mine if one.site in before]
     if came:
         return SpanAnswer(span, CAME, SCOPE_W, tuple(came))
-    doubtful = [one for one in inside if one.site in (*before, *reached_by) and one.row not in (THIS_ROW, OTHER_ROW)]
+    region = [one for one in placed if first <= one.at <= hi]
+    doubtful = [one for one in region if one.site in (*before, *reached_by) and one.row not in (THIS_ROW, OTHER_ROW)]
     if doubtful:
         return SpanAnswer(span, UNKNOWN, None, tuple(one.evidence for one in doubtful),
                           reasons=tuple(dict.fromkeys(one.row for one in doubtful)))
-    loose = [one.evidence for one in unplaced if lo <= one.at <= hi]
+    earlier = [one.evidence for one in region if one.at < lo and one.row == THIS_ROW and one.site in before]
+    if earlier:
+        return SpanAnswer(span, UNKNOWN, None, tuple(earlier), reasons=(RUN_BEFORE_SPAN,))
+    loose = [one.evidence for one in unplaced if first <= one.at <= hi]
     if loose:
         return SpanAnswer(span, UNKNOWN, None, tuple(loose), reasons=(UNPLACED_IN_SPAN,))
     if not before:
         return SpanAnswer(span, UNKNOWN, None, reasons=(NO_BEFORE_PRINT,))
+    if may_create:
+        return SpanAnswer(span, UNKNOWN, None, reasons=(RUN_MAY_CREATE,))
     reasons: list[str] = []
-    premises: list[Any] = []
+    premises: list[Any] = [] if since.shown is None else [since.shown]
     for site in before:
         one = expected.get(site)
         if one is None or one.not_asked is not None:
@@ -261,7 +296,7 @@ def ran(span: Span, *, before: Sequence[Any], reached_by: Sequence[Any], placed:
             if file.coverage is None:
                 reasons.append(f"{NOT_ASKED}: {file.file}")
                 continue
-            gaps, held = _gaps(span, file.coverage)
+            gaps, held = _gaps((first, hi), file.coverage)
             reasons.extend(f"{file.file}: {gap}" for gap in gaps)
             premises.extend(held)
     if reasons:
