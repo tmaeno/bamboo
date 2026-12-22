@@ -208,6 +208,11 @@ class PinViews:
         return Path(self.flow, PV.StandIn.of_fragment(self.flow, self.fragment), self.sites)
 
     @cached_property
+    def fills_of(self) -> Callable[[Any, str], PV.Fills]:
+        """What may stand under a bind of a statement when it runs."""
+        return PV.BindFills.of_fragment(self.fragment, self.sites).of
+
+    @cached_property
     def origin(self) -> Origin:
         return Origin(Entry(self.flow, self.sites))
 
