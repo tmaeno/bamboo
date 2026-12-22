@@ -111,12 +111,13 @@ def test_a_step_id_moves_with_its_about_and_not_with_other_fields():
 
 
 def test_another_revision_is_refused():
-    """v0.10.9 (R1703): this module writes and reads "0.10.9"; a "0.10.8" result names a row in the old form, a
-    "0.10.6" one lists other keys (3.15.91) and a "0.9" one (the form of v0.9 .. v0.10.5) is read by that form's
-    reader, so all three are refused."""
-    assert C.CONTRACT == "0.10.9"
-    C.check_contract({"version": 5, "contract": "0.10.9"})
-    for bad in ({"version": 4, "contract": "0.10.9"}, {"version": 5, "contract": "0.10.8"},
+    """v0.10.10 (R1744): this module writes and reads "0.10.10"; a "0.10.9" result has no stop of a claim withheld, a
+    "0.10.8" one names a row in the old form, a "0.10.6" one lists other keys (3.15.91) and a "0.9" one (the form of
+    v0.9 .. v0.10.5) is read by that form's reader, so all four are refused."""
+    assert C.CONTRACT == "0.10.10"
+    C.check_contract({"version": 5, "contract": "0.10.10"})
+    for bad in ({"version": 4, "contract": "0.10.10"}, {"version": 5, "contract": "0.10.9"},
+                {"version": 5, "contract": "0.10.8"},
                 {"version": 5, "contract": "0.10.6"}, {"version": 5, "contract": "0.9"},
                 {"version": 5, "contract": "0.8"}, {"version": 5}):
         with pytest.raises(C.ContractMismatch):
@@ -355,3 +356,49 @@ def test_a_stated_fact_item_must_carry_the_stamps_entry_for_a_listed_held_key():
         except C.StatedFactMismatch:
             continue
         pytest.fail(f"not refused: {name}")
+
+
+# v0.10.10 (3): the causes of a claim withheld
+
+
+def _stopped(form: str, reason: str, *causes: tuple[str, list[str]]) -> dict:
+    unknown: dict = {"asks": [], "stop": {"part": "WRITES", "form": form, "reason": reason}}
+    if causes:
+        unknown["causes"] = [{"form": one, "names": names} for one, names in causes]
+    return {"steps": [{"unknown": None}, {"unknown": unknown}]}
+
+
+def test_the_causes_are_the_stops_own_in_the_contracts_order():
+    opened, held, listed = C.CAUSED_FORMS
+    C.check_causes(_stopped(opened, "open-sql-write", (opened, ["open-sql-write", "open-store"]), (held, ["a", "b"]),
+                            (listed, ["c"])))  # fmt: skip
+    C.check_causes(_stopped("no-writer-fits", ""))
+    bad = {
+        "no causes": _stopped(opened, "open-store"),
+        "causes on another form": _stopped("no-writer-fits", "", (held, ["a"])),
+        "forms out of order": _stopped(listed, "c", (listed, ["c"]), (held, ["a"])),
+        "a form twice": _stopped(held, "a", (held, ["a"]), (held, ["b"])),
+        "the closed list out of order": _stopped(opened, "open-store", (opened, ["open-store", "open-sql-write"])),
+        "a name outside it": _stopped(opened, "sql-not-read", (opened, ["sql-not-read"])),
+        "keys out of order": _stopped(held, "b", (held, ["b", "a"])),
+        "a key twice": _stopped(held, "a", (held, ["a", "a"])),
+        "no names": _stopped(held, "a", (held, [])),
+        "a write premise under a premise form": _stopped(held, "plugin-interface", (held, ["plugin-interface"])),
+        "another reason": _stopped(held, "b", (held, ["a", "b"])),
+        "another form": _stopped(held, "a", (listed, ["a"])),
+    }
+    for name, result in bad.items():
+        with pytest.raises(C.CausesMismatch):
+            C.check_causes(result)
+            raise AssertionError(name)
+
+
+def test_a_step_shows_every_cause_where_it_has_more_than_one():
+    step = {"id": "s1", "question": "q0", "claim": "WROTE", "mark": "read", "about": {}}
+    opened, held, _ = C.CAUSED_FORMS
+    one = _stopped(opened, "open-store", (opened, ["open-store"]))["steps"][1]
+    assert C.step_text({**step, **one}) == "s1 [q0] WROTE (read) -- waits: WRITES/writers-open (open-store)"
+    names = _stopped(held, "a", (held, ["a", "b"]))["steps"][1]
+    assert C.step_text({**step, **names}).endswith("premise-not-held (a); all: premise-not-held a, b")
+    two = _stopped(opened, "open-store", (opened, ["open-store"]), (held, ["a", "b"]))["steps"][1]
+    assert C.step_text({**step, **two}).endswith("(open-store); all: writers-open open-store; premise-not-held a, b")

@@ -1,41 +1,61 @@
-"""DRIVER's positive list (the querier's designs 3.15.81 and 3.15.85; the output contract v0.10.6, T3): the keys an
-END may stand on, per declared contract version, and the one rule that lets a claim stand, names what it rests on,
-or withholds it.
+"""DRIVER's positive list (the querier's designs 3.15.81 and 3.15.85; the output contract v0.10.6, T3, and v0.10.10
+(2)): the keys an END may stand on, per declared contract version, the one rule that lets a claim stand, names what it
+rests on, or withholds it, and the stop of a step whose claim is withheld.
 
-A claim stands only where every key it rests on is one of:
+A claim stands only where every key it rests on does.  Which list the declared version holds the key in is read first,
+its verdict after (v0.10.10 (2)):
 
-* a census or fact key whose verdict is holds (core.census's verdicts, the table-facts census's keys among them);
-* an assumed key the declared version lists (T3's ``assumed`` item): the END names it ``closed-by-assumption``;
-* a premise_facts key the declared version lists, whose status is held (the dump's ``hand_ins.premise_status``) and
-  which covers the claim's window: the END names it ``stated-fact`` with the stamp's source, as_of and answers
-  (T3 (a), the querier's and the harness's form 7d908200).  T (tmaeno's word) covers every window while held.  A (a
-  W3 read) covers only the window design 3.15.86 reads from its answers; until that reading is built here, an A key
-  withholds (fail-closed; v0.10.6 lists no A key).
+* a premise_facts key it lists: where the dump holds it (its status in ``hand_ins.premise_status``) and it covers what
+  the claim reads.  The END names it ``stated-fact`` with the stamp's source, as_of and answers (T3 (a), the querier's
+  and the harness's form 7d908200).  T (tmaeno's word) covers every time while held, or, listed with a start, every time
+  from it on: *read_from* gives per key the earliest time the claim reads under it (for a fact about log lines the log
+  times read, never the subject's birth).  A (a W3 read) covers only the window design 3.15.86 reads from its answers;
+  until that reading is built here, an A key withholds (fail-closed; no version lists one);
+* an assumed key it lists: on the verdict holds, or assumed, and then the END names it ``closed-by-assumption``;
+* a key it lists nowhere: on a census's verdict holds alone.  A key the dump has as a fact is read as one, whatever
+  verdict it is handed: its truth is tmaeno's word, never a producer's (R1747).
 
-Any other key withholds the claim: a key with no verdict (one DRIVER has never seen, or a premise_facts key the dump
-does not hold), a broken one, an assumed key the version does not list, a premise_facts key not listed or not held.
-The reason is kept per key for the measure.  The listed keys are data keyed by contract version, written from each
-fixed contract's T3 and checked against it by hand, as the KEYS check is (3.15.81); there is no per-key code, and a
-declared version with no entry is refused.  The readers -- census verdicts, the stamp's premise_facts entries and
-their status -- are the map's views, handed in by DRIVER.
+Any other key withholds the claim, and why is kept per key.  ``stop`` makes the step's stop of them: premise-not-listed
+where listing the key would lift it (an assumed key, or a fact the dump holds, not listed), else premise-not-held.
+
+The listed keys are data keyed by contract version, written from each fixed contract's T3 and checked against it by
+hand, as the KEYS check is (3.15.81); there is no per-key code, and a declared version with no entry is refused.  The
+readers -- census verdicts, the stamp's premise_facts entries and their status -- are the map's views, handed in by
+DRIVER.
 """
 
 from __future__ import annotations
 
+import datetime
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Protocol, Sequence
 
 from bamboo.codemap.core.view import CENSUS_ASSUMED, CENSUS_BROKEN, CENSUS_HOLDS, HELD
-from bamboo.querier.contract import CONTRACT
+from bamboo.querier.contract import (
+    CONTRACT,
+    OPEN_REASONS,
+    PREMISE_NOT_HELD,
+    PREMISE_NOT_LISTED,
+    PREMISE_PARTS,
+    WRITE_PREMISES,
+    WRITERS_OPEN,
+    UnknownCause,
+)
 
 
 @dataclass(frozen=True)
 class Listed:
     """A contract version's listed keys: the assumed keys (T3's ``assumed`` item) and the premise_facts keys (T3's
-    third kind)."""
+    third kind), with from when a fact holds where the version says so (*starts*, UTC)."""
 
     assumed: frozenset[str]
     facts: frozenset[str] = field(default_factory=frozenset)
+    starts: Mapping[str, datetime.datetime] = field(default_factory=dict)
+
+
+#: v0.10.10 (5)'s one start: tmaeno's "from long ago", read as before this day
+_LOG_FACTS_START = datetime.datetime(2026, 9, 28)
+_LOG_FACTS = ("log-times-utc", "log-level-debug", "logging-set-by-code-only", "log-dir-no-links")
 
 
 #: The listed keys per contract version, each written from that version's T3 and checked against it by hand.  Only
@@ -65,6 +85,17 @@ LISTED: Mapping[str, Listed] = {
                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
                                 "bind-runner-reads-only"}),
                      frozenset({"mcp-dated", "archive-as-stamped-ddl", "archive-copies-keep-values"})),
+    # v0.10.10 (live 2026-12-22 10:17Z, R1744; tmaeno's answers to eae417ad, 08:43:22Z, and 1ce3083c, 09:43:10Z): three
+    # more assumed keys and the four facts about log lines, from their start on.  log-level-debug speaks of three
+    # services' processes: which service a print's process is of is asked with the map's ``landing`` (M1b), not here.
+    # status-log-records-commits is named there and not listed
+    "0.10.10": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                 "schema-is-stamped-ddl", "identity-names-one-object",
+                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
+                                 "bind-runner-reads-only", "rows-written-by-corpus", "store-object-as-typed",
+                                 "host-clocks-in-step"}),
+                      frozenset({"mcp-dated", "archive-as-stamped-ddl", "archive-copies-keep-values", *_LOG_FACTS}),
+                      dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START)),
 }
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.
@@ -73,6 +104,9 @@ DECLARED = CONTRACT
 #: Why a key withholds its claim (kept for the measure).
 NO_VERDICT, BROKEN, UNLISTED_ASSUMED = "no verdict", "broken", "assumed key not listed"
 UNLISTED_FACT, NOT_HELD, A_NOT_READ = "fact not listed", "fact not held", "A coverage not read"
+BEFORE_START, NO_WINDOW = "read before the fact's start", "what the claim reads under the fact is not given"
+#: the whys a key would no longer give once it is listed; every other is premise-not-held
+_LIFTED_BY_LISTING = frozenset({UNLISTED_ASSUMED, UNLISTED_FACT})
 
 
 class UnknownVersion(ValueError):
@@ -119,37 +153,68 @@ def stated_fact_item(key: str, fact: Fact, covers: Optional[Mapping[str, str]] =
 
 
 def stand(premises: Sequence[tuple[str, Optional[str]]], facts: Optional[Mapping[str, Fact]],
-          status: Mapping[str, str], version: str = DECLARED) -> Standing:
+          status: Mapping[str, str], version: str = DECLARED, *,
+          read_from: Optional[Mapping[str, datetime.datetime]] = None) -> Standing:
     """Whether a claim resting on *premises* -- (key, verdict) pairs, the verdict None where none is known -- stands
-    under *version*'s listed keys.  *facts* is the stamp's premise_facts entries (None: the dump holds none) and
-    *status* each premise key's build status (held or not).  A premise_facts key is read by its entry, whatever
-    verdict it is handed; every other key by its verdict."""
+    under *version*'s listed keys (module docstring).  *facts* is the stamp's premise_facts entries (None: the dump
+    holds none), *status* each premise key's build status (held or not) and *read_from* the earliest time (UTC) the
+    claim reads under a key listed with a start; one not given withholds."""
     entry = listed(version)
     assumed: list[str] = []
     items: list[Mapping[str, Any]] = []
     withheld: list[tuple[str, str]] = []
     for key, verdict in dict.fromkeys((str(k), v) for k, v in premises):
-        if facts is not None and key in facts:
-            fact = facts[key]
-            if key not in entry.facts:
-                withheld.append((key, UNLISTED_FACT))
-            elif status.get(key) != HELD:
-                withheld.append((key, NOT_HELD))
+        fact = None if facts is None or status.get(key) != HELD else facts.get(key)
+        why: Optional[str] = None
+        if key in entry.facts:
+            start, read = entry.starts.get(key), (read_from or {}).get(key)
+            if fact is None:
+                why = NOT_HELD
             elif fact.source != "T":
-                withheld.append((key, A_NOT_READ))
+                why = A_NOT_READ
+            elif start is not None and read is None:
+                why = NO_WINDOW
+            elif start is not None and read is not None and read < start:
+                why = BEFORE_START
             elif not any(item["key"]["fact"] == key for item in items):
                 items.append(stated_fact_item(key, fact))
+        elif facts is not None and key in facts:
+            why = NOT_HELD if fact is None else UNLISTED_FACT
         elif verdict == CENSUS_HOLDS:
             continue
-        elif verdict == CENSUS_ASSUMED:
-            if key in entry.assumed:
-                if key not in assumed:
-                    assumed.append(key)
-            else:
-                withheld.append((key, UNLISTED_ASSUMED))
-        elif verdict == CENSUS_BROKEN:
-            withheld.append((key, BROKEN))
+        elif verdict == CENSUS_ASSUMED and key in entry.assumed:
+            assumed.append(key)
         else:
-            withheld.append((key, NO_VERDICT))
-    withheld = list(dict.fromkeys(withheld))
-    return Standing(not withheld, tuple(assumed), tuple(items), tuple(withheld))
+            why = {CENSUS_ASSUMED: UNLISTED_ASSUMED, CENSUS_BROKEN: BROKEN}.get(verdict or "", NO_VERDICT)
+        if why is not None:
+            withheld.append((key, why))
+    return Standing(not withheld, tuple(dict.fromkeys(assumed)), tuple(items), tuple(dict.fromkeys(withheld)))
+
+
+def stop(part: str, opened: Sequence[str], withheld: Sequence[tuple[str, str]],
+         asks: Sequence[str] = ()) -> Optional[dict[str, Any]]:
+    """The ``unknown`` of the step the outcome names (contract v0.10.10 (1) - (3)), None where nothing stops it.
+    *opened* is why the writers list the claim reads is not whole, by the map's names: writers-open, WRITES' wherever
+    the list is read.  *withheld* is ``stand``'s, and *part* the withheld claim's.  The first form that applies is the
+    stop, with its first name; the causes hold every one.  A cause the contract does not name raises: that run
+    writes no result ((6)).  A write premise is writers-open's cause and never a premise form's: one withheld while the
+    list is whole is a fault of what was handed in."""
+    unknown = [one for one in opened if one not in OPEN_REASONS]
+    if unknown:
+        raise UnknownCause(f"writers-open names no cause {', '.join(unknown)}")
+    if not opened and any(key in WRITE_PREMISES for key, _ in withheld):
+        raise ValueError("a write premise is withheld and the list of writers is whole")
+    lifted = {key for key, why in withheld if why in _LIFTED_BY_LISTING}
+    names = {
+        WRITERS_OPEN: [one for one in OPEN_REASONS if one in opened],
+        PREMISE_NOT_HELD: sorted({key for key, _ in withheld} - lifted - set(WRITE_PREMISES)),
+        PREMISE_NOT_LISTED: sorted(lifted - set(WRITE_PREMISES)),
+    }
+    causes = [{"form": form, "names": held} for form, held in names.items() if held]
+    if not causes:
+        return None
+    form, first = causes[0]["form"], causes[0]["names"][0]
+    if form != WRITERS_OPEN and part not in PREMISE_PARTS:
+        raise ValueError(f"{part} holds no {form}")
+    code = {"part": "WRITES" if form == WRITERS_OPEN else part, "form": form, "reason": first}
+    return {"asks": list(asks), "stop": code, "causes": causes}

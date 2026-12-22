@@ -26,6 +26,7 @@ from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.panda import writesreader as WR
 from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import read_statement, statement_json
+from bamboo.querier import contract as CT
 from bamboo.querier import writes as W
 
 A = "assumed"
@@ -225,6 +226,16 @@ def test_not_out_takes_the_movers_as_given_and_rules_out_those_that_cannot_run()
     # an empty condition list says "none" only where the map read the conditions
     assert got.conditions_read and not W.not_out(Movers((), conditions_read=False)).conditions_read
     assert not _into(values={}).conditions_read
+
+
+@pytest.mark.xfail(strict=True, reason="keys v0.45.32 renames walked-past-* to no-walked-past-* (the map's next build)")
+def test_the_maps_causes_are_the_contracts_closed_list_in_its_order():
+    """Contract v0.10.10 (1) names writers-open's reasons as the map's lists do, sql-not-read apart, which a reader over
+    a dump never gives.  Under the older names every open list is a contract error (positive.stop), so no result."""
+    statements = tuple(one for one in MW.STATEMENT_CAUSES if one != MW.SQL_UNREAD)
+    store = Write("w1", WriteValue("runtime"))
+    assert MW.values_open(statements, [store], MW.PREMISES) == CT.OPEN_REASONS
+    assert set(MW.PREMISES) == set(CT.WRITE_PREMISES)
 
 
 # --- through the map's reader over a dump (R1566; M3 row 2) -----------------------------------------------------------

@@ -207,7 +207,7 @@ def test_a_run_seen_never_makes_the_claim_weaker():
     """R1691 1 / 2: the claim rests on the list and on what set the others aside.  What was seen of the one left is said
     only where its own premises stand; where they do not, the claim stands by elimination, as with nothing seen."""
     def stands(premises):
-        return positive.stand(premises, None, {}).stands
+        return positive.stand(premises, None, {}, "0.10.9").stands  # which lists no clock key; v0.10.10 does
 
     fits, out = D.statements(WritesAnswer(INTO, (Candidate(_write("s1"), (), VALUES_KEY),), (),
                                           (Candidate(_write("s2"), ("another value",), VALUES_KEY),), True, (), (), (),
@@ -216,7 +216,7 @@ def test_a_run_seen_never_makes_the_claim_weaker():
     assert seen.way == D.SEEN and seen.way_premises == (("values-key", "holds"), *CLOCKS)
     assert ("host-clocks-in-step", "assumed") not in seen.premises
     assert seen.said(stands) == D.ELIMINATION  # host-clocks-in-step is not listed
-    assert seen.said(lambda premises: True) == D.SEEN
+    assert seen.said(lambda premises: positive.stand(premises, None, {}, "0.10.10").stands) == D.SEEN
     # another candidate set aside by its absence: the claim itself rests on the clocks, and does not stand
     absent = D.statements(_answer(unknown=[_write("s3")]), flushed=())[0]
     told = D.Looked(_seen(R.NOT_SEEN))
