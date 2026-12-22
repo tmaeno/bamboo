@@ -536,7 +536,7 @@ def test_the_census_stamp_and_its_premise(tmp_path: Path) -> None:
     instances = _forms(tmp_path)
     assert C.INSTANCE_STORES_SEEN in C.PREMISE_KEYS and C.RESTS_ON[C.INSTANCE_STORES_SEEN] == C.INSTANCE_STORES
     stamps = censusbuild.stamps((), (), True, (), (), (), (), (), None, (), nonlocal_stores=(), level_names=(),
-                                instances=instances, write_premises=())  # fmt: skip
+                                instances=instances, write_premises=(), handlers=None)  # fmt: skip
     stamp = next(one for one in stamps if one.name == C.INSTANCE_STORES)
     assert stamp.count == len(instances.hits) > 0 and {hit["form"] for hit in instances.hits} <= set(I.FORMS)
     fragment = MapFragment(map_id="panda", derived_from="source-root:/pin",

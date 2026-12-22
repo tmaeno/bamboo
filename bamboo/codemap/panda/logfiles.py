@@ -6,7 +6,11 @@ redirects.
 An answer (:class:`LogFiles`) names each file with how it was found:
 
 - ``followed``: a PandaLogger file a maker names -- ``panda-<name>.log`` for each name the Logger's set holds
-  (:func:`~bamboo.codemap.panda.loggers.logger_names`), on pandalogger-file-rule and the assumed handlers-read;
+  (:func:`~bamboo.codemap.panda.loggers.logger_names`) -- or the file of a handler the code adds to that maker's logger,
+  where its level lets the print through; on pandalogger-file-rule, on the census of the handler settings in the code
+  (handler-settings-read) and on two facts of the deployment: nothing outside the code sets the logging, and no link in
+  the log directory lays one file over another (M1b; before it, all three were the one assumed handlers-read, which a
+  dump without that census still names);
 - ``stream``: a file a service template sends a process's stdout / stderr to (a ``print`` to a stream), on the
   assumed stream-process -- every template's, until step 5b ties a print to its process;
 - ``partly``: a parameter's files from the callers that resolve, where another may not (a null entry, an incomplete
@@ -19,6 +23,15 @@ An answer (:class:`LogFiles`) names each file with how it was found:
 records takes their union (D1), each file with the weakest how among the records naming it; where some record names
 no file, the site is ``partly`` -- the other records' files, with the fileless records' reasons -- and ``unknown``
 only where no record names one (the auditor's R595).
+
+**Whether a line lands** (:attr:`LogFile.landing`, M1b) is another question than which files it may: *files* and
+*premises* narrow -- a line in no other file --; *landing* is what "the call ran, and through a logger of one of
+:attr:`LogFile.names`, so its line is in this file" rests on besides.  None: not known, so no absence stands on the
+file.  A print's logger may have one of several names -- a module's own or ``__main__``, a caller's or another's --, and
+its line is then in the files of ONE of them: :attr:`LogFiles.surely_in` gives the files by name, for every name or not
+at all, and an absence is read from it alone.  What landing never covers, the reader's to show: that every way up to the
+print starts in a service log-level-debug speaks for, the window's end, a rotation, what was fetched, two processes
+writing one file, a disk that was full.
 
 The premises an answer rests on come with their verdicts (R574): a census key's by :func:`core.census.premise_of`,
 an assumed key's ``assumed``.  A census key that does not hold, or has no census recorded, makes the reading resting on
@@ -42,8 +55,23 @@ HOWS = (FOLLOWED, STREAM, PARTLY, MODULE, UNKNOWN)
 #: The assumed premises (no census decides them in 5a), each with its one text.
 HANDLERS_READ = "handlers-read"
 STREAM_PROCESS = "stream-process"
+#: The deployment's facts on its logging (the output contract's v0.10.10 lists them, each a word of the owner's; M1b):
+#: assumed here, as the archive's keys are, and decided where the premise facts hold them.
+LOGGING_SET_BY_CODE_ONLY = "logging-set-by-code-only"
+LOG_DIR_NO_LINKS = "log-dir-no-links"
+LOG_LEVEL_DEBUG = "log-level-debug"
+#: The lines' times are UTC: a reader's of the lines, which no answer of the map rests on.
+LOG_TIMES_UTC = "log-times-utc"
+#: The facts whose status the build takes from the premise-facts input (panda.dispatch.pinned_status).
+FACT_KEYS = (LOG_TIMES_UTC, LOG_LEVEL_DEBUG, LOGGING_SET_BY_CODE_ONLY, LOG_DIR_NO_LINKS)
 ASSUMED_TEXTS = {
     HANDLERS_READ: "the handlers the map reads are the logger's handlers (step 5b makes it a census)",
+    LOGGING_SET_BY_CODE_ONLY: "nothing but the code of PanDA and pandacommon adds a handler or a filter to the logging "
+                              "of the processes of panda_httpd.service, panda_daemon.service and panda_jedi.service, "
+                              "or changes a level there",
+    LOG_DIR_NO_LINKS: "no file or directory under /var/log/panda is a symbolic link, the directory itself included",
+    LOG_LEVEL_DEBUG: "log_level in [logger] of panda_common.cfg is absent or DEBUG in every process of "
+                     "panda_httpd.service, panda_daemon.service and panda_jedi.service",
     STREAM_PROCESS: "every process that writes to a stream file is one a template or the deployment starts (its "
                     "stdout / stderr are that template's stream files)",
 }  # fmt: skip
@@ -58,7 +86,7 @@ PREMISE_KEYS = (*census.PREMISE_KEYS, *ASSUMED_TEXTS)
 REASONS = (*L.UNREAD["wraps"], *(one for one in L.UNREAD["name"] if one != "through wraps"), "no argument",
            "unknown record", "standard-library logger", "no PandaLogger file", "names not read", "logger not held",
            "no handed record", "callers incomplete", "no logger handed", "no stream file",
-           "premise not holding")  # fmt: skip
+           "premise not holding", *L.UNREAD["handlers"])  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -67,6 +95,15 @@ class LogFile:
 
     file: str
     how: str
+    #: The registry names of the loggers whose lines the print writes there, as the lines show them; () where not read,
+    #: or not of every record naming the file.
+    names: tuple[str, ...] = ()
+    #: What the line's being there rests on, once the call ran through a logger of one of *names*, besides the answer's
+    #: premises: (key, verdict) pairs.  None: not known -- a dump without the handler settings' census, a print() or a
+    #: stream file (a killed process loses a buffered line), a file not followed, the file of a handler the code adds
+    #: (whether the add ran before the call is not read), a level that may stand above the print's.  Never () by not
+    #: knowing.
+    landing: Optional[tuple[tuple[str, str], ...]] = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +127,17 @@ class LogFiles:
         """The answer's weakest how: unknown where it names no file."""
         return max((one.how for one in self.files), key=HOWS.index) if self.files else UNKNOWN
 
+    @property
+    def surely_in(self) -> Optional[dict[str, tuple[str, ...]]]:
+        """The files the print's line is surely in once the call ran, by the registry name of the logger it went
+        through: every name it may have, each with one file at least; None where one name has none, or not every name is
+        read.  Which name it was is the run's: a line not seen is no line only over the files of every name, or of the
+        one the run's process gives."""
+        names = {two for one in self.files for two in one.names}
+        found = {name: tuple(one.file for one in self.files if name in one.names and one.landing is not None)
+                 for name in sorted(names)}  # fmt: skip
+        return found if found and all(found.values()) and all(one.names for one in self.files) else None
+
 
 @dataclass
 class _Answer:
@@ -97,6 +145,9 @@ class _Answer:
     files: frozenset[str] = frozenset()
     premises: set[str] = field(default_factory=set)
     reasons: list[str] = field(default_factory=list)
+    names: dict[str, set[str]] = field(default_factory=dict)
+    #: the files a line through a logger of their names surely reaches where the deployment's level lets it through
+    lands: set[str] = field(default_factory=set)
 
 
 def log_files_of(fragment: Any, site: SiteKey) -> Optional[LogFiles]:
@@ -116,6 +167,11 @@ class LogFilesReader:
             one = P.print_site_from_json(row)
             self.records.setdefault(one.key.site, []).append(one)
         self.streams = frozenset(_field(one, "file") for one in getattr(fragment, "stream_redirects", None) or [])
+        settings = census.census_of(fragment, census.LOGGER_HANDLERS)
+        #: whether the build read the handler settings in the code, and what that census's walks rest on
+        self.settled = settings is not None
+        self._settings_rest = {str(key) for one in (settings.hits or () if settings is not None else ())
+                               for key in one.get("premises", ())}  # fmt: skip
         self._verdicts: dict[str, Optional[str]] = {}
         self._declared: dict[str, Optional[_Answer]] = {}
         self._openers: dict[str, list[L.Logger]] = {}
@@ -146,9 +202,18 @@ class LogFilesReader:
         keys = {key for one in with_files if one.how != MODULE for key in one.premises}
         premises = tuple((key, ASSUMED if key in ASSUMED_TEXTS else census.HOLDS)
                          for key in PREMISE_KEYS if key in keys)  # fmt: skip
-        files = tuple(LogFile(name, hows[name]) for name in sorted(hows))
+        files = tuple(LogFile(name, hows[name], *self._written(name, hows[name], with_files)) for name in sorted(hows))
         weakest = max((one.how for one in files), key=HOWS.index)
         return LogFiles(files, premises, reasons if weakest in (PARTLY, MODULE, UNKNOWN) else ())
+
+    @staticmethod
+    def _written(name: str, how: str, answers: list[_Answer]) -> tuple[tuple[str, ...], Any]:
+        """The logger names writing *name*, and what a line's being there rests on."""
+        naming = [one for one in answers if name in one.files]
+        read = all(one.names.get(name) for one in naming)
+        names = tuple(sorted({two for one in naming for two in one.names.get(name, ())})) if read else ()
+        lands = how == FOLLOWED and all(name in one.lands for one in naming)
+        return names, ((LOG_LEVEL_DEBUG, ASSUMED),) if lands else None
 
     # --- one record ---
 
@@ -159,7 +224,7 @@ class LogFilesReader:
             answer = _Answer(STREAM, self.streams, {STREAM_PROCESS}) if self.streams else _Answer(
                 UNKNOWN, reasons=["no stream file"])  # fmt: skip
         elif isinstance(held, SiteKey):
-            answer = self._logger(held, module)
+            answer = self._logger(held, module, record.level)
         elif isinstance(held, int):
             answer = self._parameter(record, held, module)
         else:
@@ -167,7 +232,8 @@ class LogFilesReader:
         answer.premises |= set(record.premises)
         return answer
 
-    def _logger(self, key: SiteKey, module: Module) -> _Answer:
+    def _logger(self, key: SiteKey, module: Module, level: Optional[str] = None) -> _Answer:
+        """The files of the logger of *key*, for a line of *level* (None: any)."""
         chain, why = self._chain(key)
         if chain is None:
             return self._module(module, why)
@@ -182,9 +248,38 @@ class LogFilesReader:
         names = L.logger_names(key, self.loggers)
         if names is None:
             return self._module(module, "names not read")
-        premises = {*names.premises, census.PANDALOGGER_FILE_RULE, HANDLERS_READ}
+        premises = {*names.premises, census.PANDALOGGER_FILE_RULE}
         premises |= {premise for one in chain for premise in one.premises}
-        return _Answer(FOLLOWED, frozenset(f"panda-{name}.log" for name in names.names), premises)
+        if not self.settled:  # a dump from before the handler settings' census: the one assumed key, and nothing lands
+            return _Answer(FOLLOWED, frozenset(f"panda-{name}.log" for name in names.names),
+                           {*premises, HANDLERS_READ})  # fmt: skip
+        premises |= {census.HANDLER_SETTINGS_READ, LOGGING_SET_BY_CODE_ONLY, LOG_DIR_NO_LINKS, *self._settings_rest}
+        written: dict[str, set[str]] = {}
+        missed: set[str] = set()
+        changed = False
+        for one in chain:
+            if one.name is None:
+                continue
+            own = L.logger_names(one.key, self.loggers)
+            changed = changed or one.why("handlers") is not None or own is None
+            #: (the file, the names writing it, the levels the code may set on the way; None: it may not be written --
+            #: a stream's, or a handler's the code adds: no order of the add and the call is read)
+            reached: list[tuple[str, tuple[str, ...], Optional[tuple[str, ...]]]] = [
+                (f"panda-{name}.log", (f"{L.LINE_PREFIXES[one.kind]}{name}",), (*one.levels, *one.own_levels))
+                for name in (own.names if own is not None else ())
+            ]
+            for entry in one.handlers:
+                if entry.stream is not None:
+                    reached.extend((name, entry.names, None) for name in self.streams)
+                    premises.add(STREAM_PROCESS)
+                elif entry.file is not None and not all(_above(two, level) for two in entry.levels):
+                    reached.append((entry.file, entry.names, None))
+            for file, by, levels in reached:
+                written.setdefault(file, set()).update(by)
+                if levels is None or level not in L.LEVEL_NAMES or any(_above(two, level) for two in levels):
+                    missed.add(file)
+        return _Answer(PARTLY if changed else FOLLOWED, frozenset(written), premises,
+                       list(L.UNREAD["handlers"]) if changed else [], written, set(written) - missed)  # fmt: skip
 
     def _chain(self, key: SiteKey, depth: int = 0) -> tuple[Optional[list[L.Logger]], str]:
         """The Loggers a print's Logger reaches through its wraps, itself first; None with the reason where a link
@@ -227,12 +322,13 @@ class LogFilesReader:
                 fills.extend(entry.reasons)
                 continue
             for key in entry.loggers:
-                answer = self._checked(self._logger(key, key.span.module))
+                answer = self._checked(self._logger(key, key.span.module, record.level))
                 answer.premises |= set(entry.premises)
                 answers.append(answer)
         if not handed.complete:
             fills.append("callers incomplete")
-        followed = [one for one in answers if one.how == FOLLOWED]
+        # a caller whose logger's settings are not all read hands the files it names all the same
+        followed = [one for one in answers if one.how == FOLLOWED or (one.how == PARTLY and one.files)]
         reasons = [*fills, *(reason for one in answers if one.how != FOLLOWED for reason in one.reasons)]
         if not followed:
             # every caller listed hands no logger (None) where nothing else says why (R593 1)
@@ -240,8 +336,13 @@ class LogFilesReader:
             answer.reasons = list(dict.fromkeys([*reasons, *answer.reasons]))
             return answer
         premises = {census.CALLERS_SEEN, *(key for one in followed for key in one.premises)}
-        how = PARTLY if fills or len(followed) != len(answers) else FOLLOWED
-        return _Answer(how, frozenset().union(*(one.files for one in followed)), premises, reasons)
+        whole = not fills and all(one.how == FOLLOWED for one in answers)
+        how = FOLLOWED if whole else PARTLY
+        files = frozenset().union(*(one.files for one in followed))
+        by = {name: {two for one in followed for two in one.names.get(name, ())}
+              if all(one.names.get(name) for one in followed if name in one.files) else set() for name in files}
+        lands = {name for name in files if all(name in one.lands for one in followed if name in one.files)}
+        return _Answer(how, files, premises, reasons, by, lands)
 
     def _module(self, module: Module, reason: str) -> _Answer:
         """A logger not known: the module's declared file (its first PandaLogger file, a stand-in), else unknown."""
@@ -277,6 +378,12 @@ class LogFilesReader:
         if key not in self._verdicts:
             self._verdicts[key] = census.premise_of(self.fragment, key) if key in census.PREMISE_KEYS else None
         return self._verdicts[key]
+
+
+def _above(one: str, level: Optional[str]) -> bool:
+    """Whether the level *one* surely hides a line of *level*; of a line of no known level it is not known: False."""
+    known = L.LEVEL_NAMES
+    return level in known and known.index(one) > known.index(str(level))
 
 
 def _field(value: Any, name: str) -> str:
@@ -323,7 +430,7 @@ _STREAMS = ("sys.stdout", "sys.stderr", "sys.__stdout__", "sys.__stderr__")
 class UnreadEntry:
     """The unread writers of one *form* counted for a file for one reason (*why*, :data:`WHY`'s order; empty: the
     writer names this file itself): their *sites* and *count*, and *files*, the files a followed or stream writer's own
-    reading names -- what step 5b-2 narrows a followed writer to once handlers-read is a census."""
+    reading names: on a dump with the handler settings' census a followed writer counts for these alone."""
 
     form: str
     why: tuple[str, ...]
@@ -376,6 +483,8 @@ class UnreadWritersReader:
         grouped: dict[tuple[str, tuple[str, ...], tuple[str, ...]], list[Any]] = {}
         premises: set[str] = set(_BASE_PREMISES)
         for writer, names, why, own, rests in self.read:
+            if self.logs.settled:
+                premises |= rests  # that a writer is left out rests on what reads its files, as its being counted does
             if names is not None and file not in names:
                 continue
             grouped.setdefault((writer.form, why, own), []).append(writer.site)
@@ -405,6 +514,11 @@ class UnreadWritersReader:
                 return writer, None, (FILES_NOT_KNOWN,), (), rests  # no tie, a stopped tie, a parameter's tie
             module = writer.logger.span.module
             answer = self.logs._checked(self.logs._logger(writer.logger, module))
+            if answer.how == FOLLOWED and self.logs.settled:
+                own, rests = tuple(sorted(answer.files)), rests | answer.premises
+                if STREAM_PROCESS in answer.premises:
+                    return writer, None, (f"assumed:{STREAM_PROCESS}",), own, rests
+                return writer, answer.files, (), own, rests
             if answer.how == FOLLOWED:
                 rests |= {one for one in answer.premises if one not in ASSUMED_TEXTS}
                 return writer, None, (f"assumed:{HANDLERS_READ}",), tuple(sorted(answer.files)), rests | {HANDLERS_READ}
@@ -428,7 +542,9 @@ class UnreadWritersReader:
         name = _last_component(writer.target) if writer.target_kind == "file-path" else None
         if name is None:
             return writer, None, (PATH_UNKNOWN,), (), rests
-        return writer, frozenset({name}) & (self.table or frozenset()), (), (), rests
+        # a link in the log directory could lay the table's file over the one named
+        return writer, frozenset({name}) & (self.table or frozenset()), (), (), rests | (
+            {LOG_DIR_NO_LINKS} if self.logs.settled else set())  # fmt: skip
 
 
 def _stream_target(target: Optional[Any]) -> bool:

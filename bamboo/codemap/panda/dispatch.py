@@ -298,16 +298,17 @@ def is_mcp_stop(stop: str) -> bool:
     return stop.startswith(MCP_STOP)
 
 
-def mcp_status(facts: Any, source_root: Optional[Path]) -> str:
-    """The build's status for the dated MCP premise (s7 ask 1; the querier's 2a / 2b, the auditor's R1011), which the
+def pinned_status(facts: Any, key: str, source_root: Optional[Path]) -> str:
+    """The build's status for the premise *key* whose pins are files of the source (the dated MCP premise, s7 ask 1, the
+    querier's 2a / 2b, the auditor's R1011; the deployment's facts on its logging, panda.logfiles.FACT_KEYS), which the
     dump records in hand_ins.premise_status and the build logs: ``held`` where the premise-facts input (*facts*,
-    core.bounds.PremiseFacts) names ``mcp-dated`` and every file it is pinned to has its recorded sha256 under
+    core.bounds.PremiseFacts) names *key* and every file it is pinned to has its recorded sha256 under
     *source_root*; else ``not given``, ``pin changed: no pin read`` (the premise has no pins, or the build no source
     root) or ``pin changed: <path>`` (that file missing or of another sha256), each of which drops nothing.  No stop
     drops at build time (design hand-ins d2): a reader applies :func:`is_mcp_stop` where this is held."""
     import hashlib
 
-    premise = facts.premises.get(MCP_DATED) if facts is not None else None
+    premise = facts.premises.get(key) if facts is not None else None
     if premise is None:
         return "not given"
     if not premise.pins or source_root is None:
@@ -317,6 +318,11 @@ def mcp_status(facts: Any, source_root: Optional[Path]) -> str:
         if not held.is_file() or hashlib.sha256(held.read_bytes()).hexdigest() != sha:
             return f"pin changed: {path}"
     return HELD
+
+
+def mcp_status(facts: Any, source_root: Optional[Path]) -> str:
+    """:func:`pinned_status` of :data:`MCP_DATED`."""
+    return pinned_status(facts, MCP_DATED, source_root)
 
 
 def mcp_defs(unnamed: Mapping[DefKey, Sequence[str]]) -> int:

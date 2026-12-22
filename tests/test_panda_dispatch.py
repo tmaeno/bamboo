@@ -248,6 +248,30 @@ def _facts(pins):
     return bounds.PremiseFacts("facts.json", "1" * 64, {"mcp-dated": premise})
 
 
+def test_a_fact_is_held_only_where_the_files_it_is_pinned_to_are_the_source_s(tmp_path):
+    """M1b: each fact on the deployment's logging by its own pins, as mcp-dated's."""
+    import hashlib
+
+    from bamboo.codemap.core import bounds
+    from bamboo.codemap.panda import logfiles
+
+    path = "pandacommon/pandalogger/PandaLogger.py"
+    (tmp_path / path).parent.mkdir(parents=True)
+    (tmp_path / path).write_text("x")
+    good = hashlib.sha256(b"x").hexdigest()
+
+    def facts(key, *pins):
+        made = bounds.Premise(key, "T", "2026-12-22T09:43:10Z", (), (("relayed", "0" * 64),), (), (), pins)
+        return bounds.PremiseFacts("facts.json", "1" * 64, {key: made})
+
+    for key in logfiles.FACT_KEYS:
+        assert dispatch.pinned_status(facts(key, (path, good)), key, tmp_path) == "held"
+        assert dispatch.pinned_status(facts(key, (path, "0" * 64)), key, tmp_path) == f"pin changed: {path}"
+        assert dispatch.pinned_status(facts(key), key, tmp_path) == "pin changed: no pin read"
+        assert dispatch.pinned_status(facts("another", (path, good)), key, tmp_path) == "not given"
+    assert len(set(logfiles.FACT_KEYS)) == 4 and set(logfiles.FACT_KEYS[1:]) <= set(logfiles.ASSUMED_TEXTS)
+
+
 def test_the_dated_mcp_premise_applies_only_on_a_dump_made_view_where_held(tmp_path, monkeypatch):
     """s7 ask 1 as design hand-ins d2 places it (R1032 / R1035): the build drops nothing -- its view keeps MCP's
     request stops, so no record rests on the premise -- and records mcp-dated's status (its pins checked) in hand_ins.

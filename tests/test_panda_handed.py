@@ -640,7 +640,7 @@ def test_the_stamp_holds_the_hits_on_walked_definitions_with_callers_seen(built)
     hits, walk = built[0], built[4]
     walked = [one for one in hits if one.def_ in walk.read_callers]
     stamps = CB.stamps((), (), True, (), (), (), (), (), [], walked, nonlocal_stores=(), level_names=(),
-                       instances=NO_INSTANCES, write_premises=())
+                       instances=NO_INSTANCES, write_premises=(), handlers=None)
     fragment = MapFragment(map_id="panda", derived_from="source-root:/pin",
                            censuses=[C.census_json(one) for one in stamps])  # fmt: skip
     census = C.census_of(fragment, C.UNHELD_REFERENCES)
@@ -893,7 +893,7 @@ def test_the_stamp_s_forms_read_back(built):  # type: ignore[no-untyped-def]
 
     hits = built[0]
     stamps = CB.stamps((), (), True, (), (), (), (), (), [], hits, nonlocal_stores=(), level_names=(),
-                       instances=NO_INSTANCES, write_premises=())
+                       instances=NO_INSTANCES, write_premises=(), handlers=None)
     fragment = MapFragment(map_id="panda", derived_from="source-root:/pin",
                            censuses=[C.census_json(one) for one in stamps])  # fmt: skip
     assert U.forms_of(fragment) == U.by_def(hits)

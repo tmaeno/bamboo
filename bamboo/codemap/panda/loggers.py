@@ -185,6 +185,9 @@ UNREAD: dict[str, tuple[str, ...]] = {
     "wraps": ("depth", "caller unresolved", "walked past", "outside", "no caller", "rebound elsewhere",
               "scope not read", *instancestores.REASONS),
     "suffix": ("seeMem not constant", "memory profiling may be on", "wraps a stand-in", "not one form"),
+    # step 5b-2: a logger-handlers hit that reaches the logger is not read (a removal, a level from a parameter, a
+    # filter, an unknown receiver's hit): its handlers are a stand-in (log_files_of's partly)
+    "handlers": ("handlers changed",),
 }
 if (*UNREAD["wraps"], "no argument") != core_prints.HANDED_REASONS:
     raise RuntimeError("a caller entry's reasons (core.prints.HANDED_REASONS) are not the walk's plus no argument")
@@ -194,7 +197,47 @@ if (*UNREAD["wraps"], "no argument") != core_prints.HANDED_REASONS:
 SUFFIX_MAYBE = ("seeMem not constant", "memory profiling may be on", "wraps a stand-in")
 SUFFIX_NOT_ONE = "not one form"
 _FIELDS = {"key", "kind", "name", "prefix", "wraps", "unread"}
-_OPTIONAL = {"suffix", "premises"}
+_OPTIONAL = {"suffix", "premises", "handlers", "levels", "own_levels"}
+
+#: The levels a handler entry or a Logger may hold, lowest first: the standard library's names.
+LEVEL_NAMES = ("NOTSET", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+#: The base makers (a logging.Logger by its registry name) and the prefix their name takes in the registry
+#: (PandaLogger.getLogger(n) is ``panda.log.<n>``; setup_logger is PandaLogger's getLogger).
+REGISTRY_PREFIX = {"getLogger": "panda.log.", "setup_logger": "panda.log.", KIND_STDLIB: ""}
+
+
+@dataclass(frozen=True)
+class HandlerEntry:
+    """A handler the logger-handlers census adds to a base maker's logger (M1b): the *file* it writes (a path's last
+    component) or the *stream* (stdout / stderr), the *levels* the code may leave it at (:data:`LEVEL_NAMES`), the
+    hit's *module* and *line*, and the registry *names* whose chains write it -- the receiving logger's (R641)."""
+
+    file: Optional[str]
+    stream: Optional[str]
+    levels: tuple[str, ...]
+    module: str
+    line: int
+    names: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (self.file is None) == (self.stream is None) or self.stream not in (None, "stdout", "stderr"):
+            raise ValueError("a handler entry writes a file or a stream (stdout / stderr), exactly one")
+        if not self.levels or list(self.levels) != [one for one in LEVEL_NAMES if one in self.levels]:
+            raise ValueError(f"a handler's levels are of {LEVEL_NAMES}, one at least, each once: {self.levels!r}")
+        if list(self.names) != sorted(set(self.names)):
+            raise ValueError("a handler entry's names are sorted, each once")
+
+
+def handler_entry_json(entry: HandlerEntry) -> dict[str, Any]:
+    return {"file": entry.file, "stream": entry.stream, "levels": list(entry.levels), "module": entry.module,
+            "line": entry.line, "names": list(entry.names)}  # fmt: skip
+
+
+def handler_entry_from_json(value: Any) -> HandlerEntry:
+    if not isinstance(value, dict) or set(value) != {"file", "stream", "levels", "module", "line", "names"}:
+        raise ValueError(f"not a handler entry: {value!r}")
+    return HandlerEntry(value["file"], value["stream"], tuple(value["levels"]), value["module"], value["line"],
+                        tuple(value["names"]))  # fmt: skip
 
 #: LogWrapper's memory figure, written after the message where its seeMem is true (panda-common 41295a0 and
 #: d02ea2d: ``msg += self.getMemoryUsage()``, ``" (mem usage {0} MB)".format(ru_maxrss // 1024)``) -- a table fact,
@@ -234,6 +277,13 @@ class Logger:
     #: The record premises its reading rests on (core.census keys; M1 step 5a): module-stores-seen where its wraps were
     #: read through a module global.  Written only where some.
     premises: tuple[str, ...] = ()
+    #: M1b, on a base maker's record of a build that ran the logger-handlers census: the *handlers* its hits add, the
+    #: *levels* the code may set on the logger or on one above it in the registry, and those it may set on its own
+    #: handler (*own_levels*), each written where some.  The deployment's level is no record's: every PandaLogger chain
+    #: has it (the table facts).
+    handlers: tuple[HandlerEntry, ...] = ()
+    levels: tuple[str, ...] = ()
+    own_levels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -256,6 +306,11 @@ class Logger:
         if not all(isinstance(one, str) for one in self.premises) or not set(self.premises) <= set(
                 census.PREMISE_KEYS) or len(set(self.premises)) != len(self.premises):  # fmt: skip
             raise ValueError(f"a Logger's premises are census premise keys, each once: {self.premises!r}")
+        for held in (self.levels, self.own_levels):
+            if list(held) != [one for one in LEVEL_NAMES if one in held]:
+                raise ValueError(f"a Logger's levels are {LEVEL_NAMES}, each once, in order: {held!r}")
+        if (self.handlers or self.levels or self.own_levels) and self.kind not in REGISTRY_PREFIX:
+            raise ValueError("handlers and levels are a base maker's")
         object.__setattr__(self, "unread", tuple(sorted(said.items())))  # one order, so equal records compare equal
 
     def why(self, field: str) -> Optional[str]:
@@ -285,6 +340,9 @@ def logger_json(logger: Logger) -> dict[str, Any]:
         **({} if logger.suffix is not None and not logger.suffix.parts else
            {"suffix": None if logger.suffix is None else E.to_json(logger.suffix)}),
         **({"premises": list(logger.premises)} if logger.premises else {}),
+        **({"handlers": [handler_entry_json(one) for one in logger.handlers]} if logger.handlers else {}),
+        **({"levels": list(logger.levels)} if logger.levels else {}),
+        **({"own_levels": list(logger.own_levels)} if logger.own_levels else {}),
     }
 
 
@@ -318,7 +376,12 @@ def logger_from_json(value: Any) -> Logger:
     premises = value.get("premises", [])
     if not isinstance(premises, list) or not premises and "premises" in value:
         raise ValueError("a Logger's premises are a list, written only where some")
-    return Logger(key, value["kind"], name, prefix, tuple(wraps), tuple(unread.items()), suffix, tuple(premises))
+    handlers = value.get("handlers", [])
+    if not isinstance(handlers, list) or not handlers and "handlers" in value:
+        raise ValueError("a Logger's handlers are a list, written only where some")
+    return Logger(key, value["kind"], name, prefix, tuple(wraps), tuple(unread.items()), suffix, tuple(premises),
+                  tuple(handler_entry_from_json(one) for one in handlers), tuple(value.get("levels", ())),
+                  tuple(value.get("own_levels", ())))
 
 
 #: How many wrappers deep :func:`logger_names` reads a chain (today's ``_WRAP_DEPTH``); past it, unknown.
@@ -460,6 +523,30 @@ def _names(key: SiteKey, loggers: Mapping[SiteKey, Logger], depth: int, reading:
             return None
         found |= names
     return frozenset(found)
+
+
+def registry_names(key: SiteKey, loggers: Mapping[SiteKey, Logger]) -> Optional[frozenset[tuple[str, Optional[str]]]]:
+    """A base maker's names in the logging registry (step 5b-2; R637 1): each of its :func:`logger_names` with its
+    kind's prefix (:data:`REGISTRY_PREFIX`), paired with the module whose ``__name__`` gave it where it came from the
+    ``__main__`` / ``__mp_main__`` reading -- one module per process runs as each, so such a name is another maker's
+    only in the same module (the same-module rule, R640 Q1) -- else None.  None where the names are not read or the
+    Logger is no base maker."""
+    logger = loggers.get(key)
+    if logger is None or logger.kind not in REGISTRY_PREFIX:
+        return None
+    names = logger_names(key, loggers)
+    if names is None:
+        return None
+    prefix = REGISTRY_PREFIX[logger.kind]
+    alternatives: set[str] = set()
+    named = logger.name
+    if named is not None and _reads_module_name(named):
+        for candidate in _MODULE_NAMES:
+            value = evaluate(_with_module_name(named, candidate), Env()).value
+            if isinstance(value, str):
+                alternatives.add(value)
+    module = key.span.module.path
+    return frozenset((prefix + one, module if one in alternatives else None) for one in names.names)
 
 
 def _named(logger: Logger, premises: set[str]) -> Optional[frozenset[str]]:

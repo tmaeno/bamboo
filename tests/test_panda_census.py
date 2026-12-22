@@ -18,6 +18,7 @@ from bamboo.codemap.core.keys import Module, SiteKey, Span
 from bamboo.codemap.core.models import MapFragment
 from bamboo.codemap.core.rebound import ModuleStore
 from bamboo.codemap.panda import censusbuild as CB
+from bamboo.codemap.panda import handlerbuild as HB
 from bamboo.codemap.panda import premises as WP
 from tests.codemap_roots import FIXTURE
 
@@ -34,6 +35,7 @@ def _stamped(**given) -> MapFragment:  # type: ignore[no-untyped-def]
     inputs = {"profile_turns": (), "suffix_hits": (), "suffix_makers_read": True, "corpus_loads": (),
               "past_loads": (), "wsgi": (), "module_stores": (), "writers": (), "table_hits": (), "unheld": (),
               "nonlocal_stores": (), "level_names": (), "instances": NO_INSTANCES, "write_premises": HELD,
+              "handlers": HB.stamp(()),
               **given}  # fmt: skip
     stamps = CB.stamps(**inputs)
     assert [one.name for one in stamps] == list(C.NAMES)
@@ -220,8 +222,9 @@ def test_the_table_facts_hold_on_their_own_files_and_break_on_another(tmp_path: 
     nothing = CB.table_fact_hits(None, corpus)
     assert nothing is None
     stamped = CB.stamps((), (), True, (), (), (), (), (), nothing, (), nonlocal_stores=(), level_names=(),
-                        instances=NO_INSTANCES, write_premises=())
-    assert [one.name for one in stamped] == [name for name in C.NAMES if name not in (C.TABLE_FACTS, C.WRITE_PREMISES)]
+                        instances=NO_INSTANCES, write_premises=(), handlers=None)
+    left_out = (C.TABLE_FACTS, C.WRITE_PREMISES, C.LOGGER_HANDLERS)
+    assert [one.name for one in stamped] == [name for name in C.NAMES if name not in left_out]
     held = MapFragment(map_id="panda", derived_from="source-root:/pin",
                        censuses=[C.census_json(one) for one in stamped])  # fmt: skip
     assert C.census_of(held, C.TABLE_FACTS) is None and C.premise_of(held, "LogWrapper:wrapped-name") is None
@@ -403,7 +406,8 @@ def test_the_nonlocal_census_is_stamped_with_no_premise_and_refuses_any_hit():
 
     hits = declared.nested_nonlocal_stores(_trees(_NONLOCAL))
     stamp = next(one for one in CB.stamps((), (), True, (), (), (), (), (), (), (), nonlocal_stores=hits,
-                                                  level_names=(), instances=NO_INSTANCES, write_premises=())
+                                                  level_names=(), instances=NO_INSTANCES, write_premises=(),
+                                                  handlers=None)
                  if one.name == C.NESTED_NONLOCAL_STORES)  # fmt: skip
     assert (stamp.over, stamp.count, stamp.premises) == (C.OVER_CORPUS_AND_PAST, 1, ())
     assert stamp.boundary == ("computed-names", "exec-eval", "outside-the-pin", "test-modules")

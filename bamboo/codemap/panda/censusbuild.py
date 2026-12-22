@@ -208,7 +208,8 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
            table_hits: Optional[Sequence[Hit]], unheld: Sequence[U.Unheld], *,
            nonlocal_stores: Sequence[Hit], level_names: Sequence[Hit],
            instances: InstanceStores,
-           write_premises: Sequence[premises_mod.Premise]) -> list[C.CensusStamp]:  # fmt: skip
+           write_premises: Sequence[premises_mod.Premise],
+           handlers: Optional[C.CensusStamp]) -> list[C.CensusStamp]:  # fmt: skip
     """The censuses of one build, in :data:`core.census.NAMES`' order.
 
     - memory-profile-turns (P: memory-profiling-off, broken by any hit);
@@ -237,7 +238,8 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
       instance-stores-seen: holds where the census ran -- a hit already stops every attribute step it may reach (the
       attribute stop), and what the census cannot see is its boundary; *instances* is required alike;
     - write-premises (v0.45.32, :func:`write_premises_stamp`): the premises writers_of rests on, *write_premises*,
-      required alike; left out where the build checked none (its premises then unknown)."""
+      required alike; left out where the build checked none (its premises then unknown);
+    - logger-handlers (M1b, panda.handlerbuild.stamp): *handlers*, required alike, None where it did not run."""
     loads = [*corpus_loads, *past_loads]
     stores = tuple({"module": one.module.path, "line": one.line, "form": one.form, "target": one.target,
                     "name": one.name, "value_read": one.value is not None} for one in module_stores)  # fmt: skip
@@ -275,6 +277,8 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
     made.append(instance_stores_stamp(instances))
     if write_premises:
         made.append(write_premises_stamp(write_premises))
+    if handlers is not None:
+        made.append(handlers)
     return made
 
 

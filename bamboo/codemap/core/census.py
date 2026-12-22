@@ -55,8 +55,12 @@ INSTANCE_STORES = "instance-stores"
 #: v0.45.32 (R1622, R1627 4; output contract v0.10.9): the stores and table writes writers_of's records do not hold --
 #: the walked-past files' and the plugin factory's (panda.premises, whose hits stay in MapFragment.write_premises).
 WRITE_PREMISES = "write-premises"
+#: M1b (design_m1b): every setting of a logging object -- its handlers, level, filters, propagation -- in the code
+#: (panda.handlerbuild), whose unread hits leave the loggers they may reach answering partly.
+LOGGER_HANDLERS = "logger-handlers"
 NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS,
-         UNHELD_REFERENCES, NESTED_NONLOCAL_STORES, LEVEL_NAMES, INSTANCE_STORES, WRITE_PREMISES)  # fmt: skip
+         UNHELD_REFERENCES, NESTED_NONLOCAL_STORES, LEVEL_NAMES, INSTANCE_STORES, WRITE_PREMISES,
+         LOGGER_HANDLERS)  # fmt: skip
 
 #: Which files a census reads.
 OVER_CORPUS_AND_PAST = "corpus and walked past"
@@ -66,7 +70,8 @@ OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_A
         CHOSEN_NAME_LOADS: OVER_CORPUS_AND_PAST, MODULE_STORES: OVER_CORPUS_AND_PAST,
         UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST, UNHELD_REFERENCES: OVER_CORPUS_AND_PAST,
         NESTED_NONLOCAL_STORES: OVER_CORPUS_AND_PAST, LEVEL_NAMES: OVER_CORPUS_AND_PAST,
-        INSTANCE_STORES: OVER_CORPUS, WRITE_PREMISES: OVER_CORPUS_AND_PAST}  # fmt: skip
+        INSTANCE_STORES: OVER_CORPUS, WRITE_PREMISES: OVER_CORPUS_AND_PAST,
+        LOGGER_HANDLERS: OVER_CORPUS_AND_PAST}  # fmt: skip
 
 #: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
 #: panda.loggers takes its key and its text from here (core cannot import panda; R543).
@@ -90,6 +95,8 @@ PANDALOGGER_LOGGER_NAMES = "pandalogger-logger-names"
 NO_WALKED_PAST_STORES = "no-walked-past-stores"
 NO_WALKED_PAST_SQL = "no-walked-past-sql"
 PLUGIN_INTERFACE = "plugin-interface"
+#: M1b: the logger-handlers census's, in place of the first part of the assumed handlers-read (R1728).
+HANDLER_SETTINGS_READ = "handler-settings-read"
 WRITE_PREMISE_KEYS = (NO_WALKED_PAST_STORES, NO_WALKED_PAST_SQL, PLUGIN_INTERFACE)
 #: The table makers' facts a name set rests on (the wrapper's lines carry the wrapped logger's name; handed None it
 #: prints nothing), by the maker: checked premises since step 5a (R570 2).
@@ -133,6 +140,9 @@ PREMISE_TEXTS: dict[str, str] = {
     PLUGIN_INTERFACE: "PluginFactory.get_plugin sets attributes only on instances of classes the message-processor "
                       "agent can run (initialize, process and terminate by their MRO), not seeing a configured class "
                       "outside the corpus that subclasses a corpus class",
+    HANDLER_SETTINGS_READ: "every setting of a logging object's handlers, level, filters and propagation in the corpus "
+                           "and the files it walks past is one the logger-handlers census reads, or one it counts, "
+                           "and then the loggers it may reach answer partly",
     **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
        for kind in TABLE_WRAPPERS},
     **{f"{kind}:none-prints-nothing": f"panda-common's {kind}: handed None as its logger, it prints nothing"
@@ -145,6 +155,7 @@ RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFF
             INSTANCE_STORES_SEEN: INSTANCE_STORES,
             STANDARD_LEVEL_NAMES: LEVEL_NAMES,
             **dict.fromkeys(WRITE_PREMISE_KEYS, WRITE_PREMISES),
+            HANDLER_SETTINGS_READ: LOGGER_HANDLERS,
             **{key: TABLE_FACTS for key in PREMISE_TEXTS
                if key in (PANDALOGGER_FILE_RULE, PANDALOGGER_LINE_FORM, PANDALOGGER_LOGGER_NAMES)
                or ":" in key}}  # fmt: skip
@@ -202,6 +213,7 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     LEVEL_NAMES: ("computed-names", "exec-eval", "bound-log-aliases", *_EVERY),
     INSTANCE_STORES: ("walked-past-stores", "computed-store-functions", "exec-eval", *_EVERY),
     WRITE_PREMISES: ("exec-eval", *_EVERY, "assembled-sql-texts"),
+    LOGGER_HANDLERS: ("computed-names", "exec-eval", *_EVERY),
 }
 
 

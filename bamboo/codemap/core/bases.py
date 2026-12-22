@@ -167,6 +167,35 @@ class ClassBases:
         named, _sure = self._named(module, expr, self._scopes_of(module, expr), ())
         return frozenset(one.name for one in named if isinstance(one, _Outside))
 
+    def scopes_of(self, module: Module, node: ast.AST) -> tuple[ast.AST, ...]:
+        """The scopes a name at *node* is looked up in before the module's, innermost first."""
+        return self._scopes_of(module, node)
+
+    def outside_above(self, cls: DefKey) -> tuple[frozenset[str], bool]:
+        """The classes outside the pin's files *cls* may be below, by name, and whether a clause on the way may be any
+        class; a class of no statement of the corpus may be."""
+        held = self._node_of.get(cls)
+        if held is None:
+            return frozenset(), True
+        _surely, possibly, unread = self._line(held, ())
+        lines = [held, *possibly.values()]
+        return frozenset(named.name for one in lines for clause in self._clauses_of(one) for named in clause.named
+                         if isinstance(named, _Outside)), unread  # fmt: skip
+
+    def binds_below(self, node: ast.ClassDef, names: Iterable[str]) -> Optional[bool]:
+        """Whether a class an object of the class statement *node* may be of binds one of *names* in its body, itself or
+        by a base; None where one of those classes, or its order, is not known."""
+        key = self._keys.get(id(node))
+        if key is None:
+            return None
+        below, maybe = self.below(key)
+        orders = [self.order(one) for one in below]
+        if maybe or any(one is None for one in orders):
+            return None
+        line = {one for order in orders for one in order or ()}
+        return any(name in self._bindings(self._node_of[one].module, self._node_of[one].node)
+                   for one in line for name in names)  # fmt: skip
+
     # --- a class's line ---
 
     def _order(self, one: _Class, seen: tuple[int, ...]) -> Optional[list[_Class]]:

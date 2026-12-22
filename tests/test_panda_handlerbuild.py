@@ -1,0 +1,503 @@
+"""panda.handlerbuild (M1b, design_m1b d2; the auditor's R637 - R651, R1728): the census logger-handlers on a fixture
+corpus -- a hit's receiver by registry name, a handler moved from another logger with the level its loop sets, a removal
+unread, the same-module rule for ``__main__`` names, the levels the code may set, a literal dictConfig, basicConfig on
+root --, and every use of no known form an unread hit."""
+
+from __future__ import annotations
+
+import ast
+import textwrap
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import census as C
+from bamboo.codemap.core import view
+from bamboo.codemap.core.bases import ClassBases
+from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.keys import Module
+from bamboo.codemap.panda import handlerbuild as HB
+from bamboo.codemap.panda import loggerbuild as LB
+from bamboo.codemap.panda import loggers as L
+from tests.codemap_roots import FIXTURE, fixture_roots
+
+PACKAGE = "pkg"
+_M = """\
+import logging
+import logging.config
+import sys
+
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+_logger = PandaLogger().getLogger("DBProxy")
+_loggerFiltered = PandaLogger().getLogger("DBProxyFiltered")
+for handler in _loggerFiltered.handlers:
+    handler.setLevel(logging.INFO)
+    _logger.addHandler(handler)
+    _loggerFiltered.removeHandler(handler)
+
+_main = PandaLogger().getLogger(__name__.split(".")[-1])
+_main.addHandler(logging.FileHandler("/var/log/panda/extra.log"))
+_quiet = PandaLogger().getLogger("quiet")
+_quiet.setLevel(logging.ERROR)
+_shared = PandaLogger().getLogger("shared")
+_shared.removeHandler(None)
+_varied = PandaLogger().getLogger("varied")
+
+
+class Config:
+    _config = {"version": 1, "disable_existing_loggers": False,
+               "handlers": {"console": {"class": "logging.StreamHandler", "level": "DEBUG"}},
+               "loggers": {"elsewhere": {"handlers": ["console"], "level": "INFO"}}}
+
+    def __init__(self):
+        logging.config.dictConfig(self._config)
+
+
+def basic():
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+
+
+def by_parameter(level):
+    _varied.setLevel(level)
+"""
+_N = """\
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+_shared = PandaLogger().getLogger("shared")
+_mine = PandaLogger().getLogger(__name__.split(".")[-1])
+"""
+_U = """\
+import logging
+
+
+def anywhere(x):
+    x.addHandler(logging.StreamHandler())
+"""
+
+
+def _build(root: Path, files: dict[str, str], past: str = ""):  # type: ignore[no-untyped-def]
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    for name, source in files.items():
+        (root / name).write_text(textwrap.dedent(source))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+    sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
+    flow = view.FlowView(calls.index)
+    walk = LB.WrapsWalk(flow, sites, lambda cls: (cls,))
+    loggers = LB.LoggerBuilder(flow, sites, walk).build()
+    walked = [(Module(FIXTURE, f"{PACKAGE}/past.py"), ast.parse(past))] if past else []
+    hits = HB.hits(flow, sites, walk, loggers, calls.typed, ClassBases(calls.index, walked), walked)
+    return hits, {(one.key.span.module.path, one.key.span.line): one for one in HB.apply(hits, loggers)}
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
+    return _build(tmp_path_factory.mktemp("handlers") / PACKAGE, {"m.py": _M, "n.py": _N})
+
+
+def _line(source: str, text: str) -> int:
+    return next(i for i, one in enumerate(source.splitlines(), start=1) if text in one)
+
+
+def _logger(built, source: str, text: str, module: str = "pkg/m.py"):  # type: ignore[no-untyped-def]
+    return built[1][(module, _line(source, text))]
+
+
+def test_every_hit_is_counted_with_its_receiver_and_reading(built) -> None:  # type: ignore[no-untyped-def]
+    got = sorted((one.module.path, one.line, one.form, one.receiver, one.read) for one in built[0])
+    m = "pkg/m.py"
+    assert got == sorted([
+        (m, _line(_M, "handler.setLevel(logging.INFO)"), "set-level", "handler", True),
+        (m, _line(_M, "_logger.addHandler(handler)"), "add-handler", "loggers", True),
+        (m, _line(_M, "_loggerFiltered.removeHandler(handler)"), "remove-handler", "loggers", False),
+        (m, _line(_M, "_main.addHandler("), "add-handler", "loggers", True),
+        (m, _line(_M, "_quiet.setLevel(logging.ERROR)"), "set-level", "loggers", True),
+        (m, _line(_M, "_shared.removeHandler(None)"), "remove-handler", "loggers", False),
+        (m, _line(_M, "logging.config.dictConfig(self._config)"), "dict-config", "names", True),
+        (m, _line(_M, "logging.basicConfig("), "basic-config", "root", True),
+        (m, _line(_M, "_varied.setLevel(level)"), "set-level", "loggers", False),
+    ])  # fmt: skip
+
+
+def test_a_moved_handler_lands_on_the_receiver_with_its_loop_s_level(built) -> None:  # type: ignore[no-untyped-def]
+    db = _logger(built, _M, '_logger = PandaLogger().getLogger("DBProxy")')
+    assert db.handlers == (L.HandlerEntry("panda-DBProxyFiltered.log", None, ("INFO",), "pkg/m.py",
+                                          _line(_M, "_logger.addHandler(handler)"), ("panda.log.DBProxy",)),)
+    assert db.levels == () and db.why("handlers") is None
+    filtered = _logger(built, _M, '_loggerFiltered = PandaLogger().getLogger("DBProxyFiltered")')
+    assert filtered.why("handlers") == "handlers changed"  # its removal is not read
+    assert filtered.levels == () and filtered.own_levels == ("INFO",)  # the level is set on its own handler
+    assert db.own_levels == ()  # not on the receiver's
+
+
+def test_a_hit_reaches_by_registry_name_a_main_name_in_its_module(built) -> None:  # type: ignore[no-untyped-def]
+    main = _logger(built, _M, "_main = PandaLogger()")
+    (entry,) = main.handlers
+    assert (entry.file, entry.levels) == ("extra.log", ("NOTSET",))
+    assert entry.names == ("panda.log.__main__", "panda.log.__mp_main__", "panda.log.m")
+    mine = _logger(built, _N, "_mine = PandaLogger()", "pkg/n.py")
+    assert mine.handlers == () and mine.why("handlers") is None  # __main__ read in m is not n's
+    for module, source in (("pkg/m.py", _M), ("pkg/n.py", _N)):
+        shared = _logger(built, source, '_shared = PandaLogger().getLogger("shared")', module)
+        assert shared.why("handlers") == "handlers changed", module  # one registry name, one logger
+
+
+def test_a_code_level_is_the_logger_s_and_a_parameter_s_is_not_read(built) -> None:  # type: ignore[no-untyped-def]
+    assert _logger(built, _M, '_quiet = PandaLogger().getLogger("quiet")').levels == ("ERROR",)
+    varied = _logger(built, _M, '_varied = PandaLogger().getLogger("varied")')
+    assert varied.why("handlers") == "handlers changed" and varied.levels == ()
+
+
+def test_an_unknown_receiver_reaches_every_base_maker(tmp_path: Path) -> None:
+    hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _N, "u.py": _U})
+    assert [(one.form, one.receiver, one.read) for one in hits] == [("add-handler", "unknown", False)]
+    assert loggers and all(one.why("handlers") == "handlers changed" for one in loggers.values())
+
+
+def test_the_census_stamp_names_its_forms_boundary_and_premise(built) -> None:  # type: ignore[no-untyped-def]
+    stamp = HB.stamp(built[0])
+    assert stamp.name == C.LOGGER_HANDLERS and stamp.count == len(built[0]) == 9
+    assert stamp.boundary == ("computed-names", "exec-eval", "outside-the-pin", "test-modules")
+    assert [(one.key, one.verdict) for one in stamp.premises] == [("handler-settings-read", C.HOLDS)]
+    assert stamp.hits is not None and {one["form"] for one in stamp.hits} <= set(HB.FORMS)
+
+
+_PAST = """\
+import logging
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+from pandacommon.pandalogger.logger_utils import setup_logger
+"""
+_P = """\
+import logging
+import logging.config
+import logging.handlers
+from logging import disable as off
+from typing import Any
+
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+_a = PandaLogger().getLogger("a")
+_b = PandaLogger().getLogger("b")
+_std = logging.getLogger("other")
+
+
+class Sub(logging.Logger):
+    pass
+
+
+class Mine:
+    level = 0
+
+    def setLevel(self, level: int) -> None:
+        self.level = level
+
+
+def run(sub: Sub, mine: Mine, anything: Any, h: logging.Handler, level: int) -> None:
+    {use}
+"""
+_ALL, _ONE, _NONE = ("a", "b"), ("a",), ()
+
+
+@pytest.mark.parametrize(("use", "forms", "changed"), [
+    # read, or harmless: nothing changed
+    ("_a.setLevel(logging.ERROR)", ["set-level"], _NONE), ("_a.propagate = False", ["propagate-store"], _NONE),
+    ("_a.info(str(len(_a.handlers)))", [], _NONE), ("_a.error(logging.getLevelName(logging.INFO))", [], _NONE),
+    ("mine.setLevel(3)", [], _NONE), ("logging.root.setLevel(logging.ERROR)", ["set-level"], _NONE),
+    ("logging.getLogger().addHandler(logging.StreamHandler())", ["add-handler"], _NONE),
+    ("held = logging.FileHandler('x.log'); held.setFormatter(logging.Formatter('%(message)s'))", ["formatter"], _NONE),
+    ("_std.setLevel(level)", ["set-level"], _NONE),  # another logger's
+    ("held = logging.handlers.RotatingFileHandler('x.log')", [], _NONE),  # a module, no logger's list
+    # unread, on the logger it names
+    ("_a.setLevel(level)", ["set-level"], _ONE), ("_a.level = level", ["set-level"], _ONE),
+    ("add = _a.addHandler", ["add-handler"], _ONE), ("getattr(_a, 'addHandler')(h)", ["add-handler"], _ONE),
+    ("setattr(_a, 'propagate', True)", ["propagate-store"], _ONE), ("_a.propagate = True", ["propagate-store"], _ONE),
+    ("_a.handlers.clear()", ["handlers-store"], _ONE), ("held = _a.handlers", ["handlers-store"], _ONE),
+    ("_a.handlers = []", ["handlers-store"], _ONE), ("_a.handlers[:] = []", ["handlers-store"], _ONE),
+    ("_a.disabled = True", ["disabled-store"], _ONE), ("_a.addFilter(print)", ["add-filter"], _ONE),
+    ("_a.filters.append(print)", ["add-filter"], _ONE), ("_a.parent = _std", ["other"], _ONE),
+    ("_a.setLevel(*[level])", ["set-level"], _ONE), ("_a.addHandler(h)", ["add-handler"], _ONE),
+    ("[one.setFormatter(logging.Formatter('x')) for one in _a.handlers]", ["formatter"], _ALL),  # a comprehension's
+    # unread, on a logger not known: any
+    ("_a.handlers[0].setLevel(logging.ERROR)", ["set-level"], _ALL), ("sub.setLevel(level)", ["set-level"], _ALL),
+    ("anything.addHandler(h)", ["add-handler"], _ALL), ("off(50)", ["disable"], _ALL),
+    ("logging.captureWarnings(True)", ["other"], _ALL), ("held = logging.basicConfig", ["basic-config"], _ALL),
+    ("logging.config.dictConfig(anything)", ["dict-config"], _ALL), ("held = logging", ["other"], _ALL),
+    ("logging.Logger.manager.disable = 50", ["other"], _ALL), ("held = logging.getLogger", ["other"], _ALL),
+])  # fmt: skip
+def test_a_use_is_a_known_one_or_an_unread_hit(tmp_path: Path, use: str, forms: list[str], changed: tuple) -> None:
+    hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _P.replace("{use}", use)})
+    assert [one.form for one in hits] == forms
+    named = {name: _of(loggers, f'_{name} = PandaLogger()') for name in _ALL}
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+def _of(loggers, text: str):  # type: ignore[no-untyped-def]
+    return loggers[("pkg/m.py", _line(_P, text))]
+
+
+@pytest.mark.parametrize(("use", "a", "b"), [
+    ("_a.setLevel(logging.ERROR); _a.setLevel('INFO')", ("INFO", "ERROR"), ()),  # each may be the last that ran
+    ("logging.getLogger('panda').setLevel(logging.ERROR)", ("ERROR",), ("ERROR",)),  # above both in the registry
+    ("logging.getLogger('panda.log.b').setLevel(40)", (), ("ERROR",)),
+    ("logging.getLogger('pan').setLevel(40)", (), ()), ("logging.root.setLevel(40)", (), ()),
+])  # fmt: skip
+def test_the_levels_the_code_may_set(tmp_path: Path, use: str, a: tuple, b: tuple) -> None:
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _P.replace("{use}", use)})
+    held = [_of(loggers, f"_{name} = PandaLogger()") for name in _ALL]
+    assert [one.levels for one in held] == [a, b] and not any(one.why("handlers") for one in held)
+    assert all(L.logger_from_json(L.logger_json(one)) == one for one in loggers.values())
+
+
+_K = """\
+import logging
+from typing import Any
+
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+_a = PandaLogger().getLogger("a")
+_b = PandaLogger().getLogger("b")
+
+
+class Keeper:
+    def __init__(self, level: int, handed: Any) -> None:
+        if handed:
+            self._log = handed
+        else:
+            {first}
+"""
+
+
+@pytest.mark.parametrize(("first", "changed"), [
+    ("self._log = _a\n            if level:\n                self._log.setLevel(level)", _ONE),
+    ("self._log = _a\n            self._log.setLevel(level)", _ONE),
+    ("self._log = _a\n            print(level)\n            self._log.setLevel(level)", _ALL),  # something ran between
+    ("self._log = _a\n            if print(level):\n                self._log.setLevel(level)", _ALL),
+    ("self._log.setLevel(level)", _ALL),
+    # past an if to what stands before it, never into its other arm (R1756 1)
+    ("self._log = _a\n            if level:\n                self._log = _b\n            elif handed:\n"
+     "                self._log.setLevel(level)", _ONE),
+    ("self._log = _a\n            if level:\n                self._log = _b\n            else:\n"
+     "                self._log.setLevel(level)", _ONE),
+    # a test that runs no code of the corpus (R1756 3)
+    ("self._log = _a\n            if not level and handed is not None:\n"
+     "                self._log.setLevel(level)", _ONE),
+    *((f"self._log = _a\n            if {test}:\n                self._log.setLevel(level)", _ALL)
+      for test in ("level > 3", "handed.level", "handed[0]", "level == 3", "level in ()", "(level := 3)")),
+])  # fmt: skip
+def test_a_receiver_bound_right_before_is_what_it_is_bound_to(tmp_path: Path, first: str, changed: tuple) -> None:
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _K.replace("{first}", first)})
+    named = {name: loggers[("pkg/m.py", _line(_K, f"_{name} = PandaLogger()"))] for name in _ALL}
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+@pytest.mark.parametrize(("maker", "levels", "changed"), [
+    ("PandaLogger().getLogger('a')", ("ERROR",), _NONE), ("setup_logger('a')", ("ERROR",), _NONE),
+    ("PandaLogger().getLogger('else')", (), _NONE), ("PandaLogger().getLogger(name)", (), _ALL), ("made()", (), _ALL),
+])  # fmt: skip
+def test_a_walked_past_file_s_loop_over_handlers_is_read_by_constant_names(tmp_path: Path, maker: str, levels: tuple,
+                                                                         changed: tuple) -> None:  # fmt: skip
+    past = f"{_PAST}held = {maker}\nfor one in held.handlers.copy():\n    one.setLevel(logging.ERROR)\n"
+    hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _P.replace("{use}", "pass")}, past)
+    assert [(one.form, one.receiver) for one in hits] == [("set-level", "unknown" if changed else "handler")]
+    named = {name: _of(loggers, f"_{name} = PandaLogger()") for name in _ALL}
+    assert named["a"].own_levels == levels and named["b"].own_levels == ()
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+@pytest.mark.parametrize(("below", "changed"), [
+    ("class Low(Keeper):\n    other = 1", _ONE), ("class Low(Keeper):\n    __slots__ = ('_log',)", _ONE),
+    ("class Low(Keeper):\n    _log: Any", _ONE),
+    ("class Low(Keeper):\n    @property\n    def _log(self) -> Any:\n        return _b", _ALL),
+    ("class Low(Keeper):\n    def __setattr__(self, name: str, value: Any) -> None:\n        pass", _ALL),
+    ("class Low(Keeper):\n    def __getattribute__(self, name: str) -> Any:\n        return _b", _ALL),
+    ("class Low(Keeper):\n    _log = made()", _ALL),  # a descriptor, for all that is known
+    ("class Low(made(Keeper)):\n    pass", _ALL),  # it may be below, and may define any
+])  # fmt: skip
+def test_an_attribute_is_what_was_stored_only_where_no_class_below_says_otherwise(tmp_path: Path, below: str,
+                                                                                changed: tuple) -> None:  # fmt: skip
+    """R1756 2: what self.<n> gives back is the runtime class's to decide."""
+    source = _K.replace("{first}", "self._log = _a\n            self._log.setLevel(level)")
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": f"{source}\n\n{below}\n"})
+    named = {name: loggers[("pkg/m.py", _line(_K, f"_{name} = PandaLogger()"))] for name in _ALL}
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+@pytest.mark.parametrize(("more", "changed"), [
+    ("", _NONE), ("def later():\n    global held\n    held = made()\n", _ALL), ("del held\n", _ALL),
+    ("for held in made():\n    pass\n", _ALL), ("other.held = made()\n", _ALL),  # whatever other is
+    ("setattr(other, 'held', made())\n", _ALL), ("from pkg.m import *\n", _ALL),
+    # as an item of a namespace (R1765 1): the file's own, a module's, any object's by a constant name
+    ("globals()['held'] = made()\n", _ALL), ("vars()['held'] = made()\n", _ALL), ("globals()[name] = 1\n", _ALL),
+    ("globals().update(held=made())\n", _ALL), ("globals().update(more)\n", _ALL), ("keep = globals()\n", _ALL),
+    ("import sys\nsys.modules[__name__].__dict__['held'] = made()\n", _ALL),
+    ("import sys\nme = sys.modules[__name__]\nme.__dict__[name] = made()\n", _ALL),
+    ("import sys\nsetattr(sys.modules[__name__], name, made())\n", _ALL),
+    ("import sys\nsys.modules[__name__].__setattr__('held', made())\n", _ALL),
+    ("made.__globals__['held'] = made()\n", _ALL),
+    # what stores no name of this file, or another one
+    ("globals()['other'] = made()\n", _NONE), ("print(globals()['held'], len(vars()))\n", _NONE),
+    ("thing.__dict__[name] = made()\n", _NONE), ("thing.__dict__.update(more)\n", _NONE),
+    ("for key in globals():\n    pass\n", _NONE), ("exec(text, globals())\n", _NONE),  # exec-eval: the boundary's
+])  # fmt: skip
+def test_every_binding_of_the_name_counts_from_elsewhere_too(tmp_path: Path, more: str, changed: tuple) -> None:
+    """R1756 4."""
+    past = f"{_PAST}held = PandaLogger().getLogger('a')\nfor one in held.handlers:\n    one.setLevel(40)\n{more}"
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _P.replace("{use}", "pass")}, past)
+    named = {name: _of(loggers, f"_{name} = PandaLogger()") for name in _ALL}
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+_MOVE = "for one in _a.handlers:\n        _b.addHandler(one)\n"
+_SET = "    for one in {0}.handlers:\n        one.setLevel(logging.ERROR)"
+
+
+@pytest.mark.parametrize(("use", "a", "b", "entry", "changed"), [
+    # a level on a handler is on it wherever it sits (R1756 5)
+    (_MOVE + _SET.format("_a"), ("ERROR",), (), ("DEBUG", "ERROR"), _NONE),
+    (_MOVE + _SET.format("_b"), ("ERROR",), ("ERROR",), ("DEBUG", "ERROR"), _NONE),
+    ("_b.addHandler(h)\n" + _SET.format("_b"), (), (), None, _ALL),  # which handler _b holds is not known: any's
+    (_MOVE + "    for one in _b.handlers:\n        _std.addHandler(one)", (), (), ("DEBUG",), _NONE),
+])  # fmt: skip
+def test_a_level_on_a_handler_reaches_every_logger_holding_it(tmp_path: Path, use: str, a: tuple, b: tuple,
+                                                              entry: Any, changed: tuple) -> None:  # fmt: skip
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _P.replace("{use}", use)})
+    named = {name: _of(loggers, f"_{name} = PandaLogger()") for name in _ALL}
+    assert (named["a"].own_levels, named["b"].own_levels) == (a, b)
+    assert [one.levels for one in named["b"].handlers] == ([entry] if entry is not None else [])
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+@pytest.mark.parametrize(("body", "levels"), [
+    ("one.setLevel(logging.INFO)\n        _b.addHandler(one)", ("INFO",)),  # surely set before it is added
+    ("_b.addHandler(one)\n        one.setLevel(logging.INFO)", ("DEBUG", "INFO")),
+    ("if level:\n            one.setLevel(logging.INFO)\n        _b.addHandler(one)", ("DEBUG", "INFO")),
+    ("one.setLevel(logging.INFO)\n        one.setLevel(logging.ERROR)\n        _b.addHandler(one)", ("INFO", "ERROR")),
+    ("one.setLevel(level)\n        _b.addHandler(one)", None), ("print(one)\n        _b.addHandler(one)", None),
+    ("keep = one\n        _b.addHandler(one)", None),
+])  # fmt: skip
+def test_a_moved_handler_keeps_every_level_it_may_be_left_at(tmp_path: Path, body: str, levels: Any) -> None:
+    _hits, loggers = _build(tmp_path / PACKAGE, {
+        "m.py": _P.replace("{use}", f"for one in _a.handlers:\n        {body}")})  # fmt: skip
+    b = _of(loggers, "_b = PandaLogger()")
+    assert [one.levels for one in b.handlers] == ([levels] if levels is not None else [])
+    assert (b.why("handlers") == "handlers changed") is (levels is None)
+
+
+_D = """\
+import logging.config
+
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+_a = PandaLogger().getLogger("a")
+_b = PandaLogger().getLogger("b")
+HELD = {"version": 1, "disable_existing_loggers": False, "loggers": {"elsewhere": {"level": "INFO"}}}
+
+
+class Config:
+    held = {"version": 1, "disable_existing_loggers": False, "loggers": {"panda.log.a": {"level": "INFO"}}}
+
+    def __init__(self, given):
+        {use}
+"""
+_LITERAL = "{'version': 1, 'disable_existing_loggers': False, 'loggers': {'panda.log.b': {'level': 'INFO'}}}"
+
+
+@pytest.mark.parametrize(("use", "other", "changed"), [
+    ("logging.config.dictConfig(self.held)", "", ("a",)), ("logging.config.dictConfig(HELD)", "", _NONE),
+    (f"own = {_LITERAL}; logging.config.dictConfig(own)", "own = 1", ("b",)),  # a function's own name
+    # a second use may change what the literal says
+    ("self.held['loggers']['panda'] = {}; logging.config.dictConfig(self.held)", "", _ALL),
+    ("HELD.update(given); logging.config.dictConfig(HELD)", "", _ALL),
+    (f"own = {_LITERAL}; own.update(given); logging.config.dictConfig(own)", "", _ALL),
+    ("logging.config.dictConfig(HELD)", "from pkg.m import HELD\nHELD.clear()", _ALL),
+    ("logging.config.dictConfig(HELD)", "import pkg.m\npkg.m.HELD.clear()", _ALL),
+    ("logging.config.dictConfig(self.held)", "import pkg.m\nsetattr(pkg.m.Config, 'held', {})", _ALL),
+    ("logging.config.dictConfig(self.held)", "import pkg.m\nclass Sub(pkg.m.Config):\n    held = {}\n", _ALL),
+    ("logging.config.dictConfig(self.held)",
+     "import pkg.m\nclass Sub(pkg.m.Config):\n    def __getattribute__(self, name):\n        return {}\n", _ALL),
+])  # fmt: skip
+def test_a_named_config_is_read_only_where_nothing_else_uses_the_name(tmp_path: Path, use: str, other: str,
+                                                                      changed: tuple) -> None:  # fmt: skip
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _D.replace("{use}", use), "o.py": other})
+    named = {name: loggers[("pkg/m.py", _line(_D, f"_{name} = PandaLogger()"))] for name in _ALL}
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+@pytest.mark.parametrize(("call", "levels", "changed"), [
+    ("PandaLogger().getLogger('a', 'ERROR')", ("ERROR",), _NONE), ("PandaLogger().getLogger('a')", (), _NONE),
+    ("setup_logger('a', log_level='INFO')", ("INFO",), _NONE), ("setup_logger('a', log_level=None)", (), _NONE),
+    ("PandaLogger().getLogger('a', given)", (), ("a",)), ("PandaLogger().getLogger(given, 'INFO')", (), _ALL),
+    ("PandaLogger().getLogger('a', **given)", (), _ALL), ("PandaLogger().getLogger(*given)", (), _ALL),
+])  # fmt: skip
+def test_a_level_handed_to_a_walked_past_file_s_maker_counts(tmp_path: Path, call: str, levels: tuple,
+                                                             changed: tuple) -> None:  # fmt: skip
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _P.replace("{use}", "pass")},
+                            f"{_PAST}held = {call}\n")  # fmt: skip
+    named = {name: _of(loggers, f"_{name} = PandaLogger()") for name in _ALL}
+    assert named["a"].levels == levels and named["b"].levels == ()
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+@pytest.mark.parametrize(("other", "changed"), [
+    ("import pkg.past\npkg.past.__dict__['held'] = 1\n", _ALL), ("import pkg.past as p\nvars(p)['held'] = 1\n", _ALL),
+    ("import pkg.past as p\nvars(p)[anything] = 1\n", _ALL), ("import pkg.past as p\nsetattr(p, anything, 1)\n", _ALL),
+    ("import sys\nsys.modules['pkg.past'].__dict__.update(anything)\n", _ALL),
+    ("import pkg.other as p\nvars(p)[anything] = 1\n", _NONE), ("import pkg.past as p\nprint(vars(p))\n", _NONE),
+])  # fmt: skip
+def test_a_store_into_the_file_s_namespace_from_another_file_counts(tmp_path: Path, other: str,
+                                                                    changed: tuple) -> None:  # fmt: skip
+    """R1765 1."""
+    past = f"{_PAST}held = PandaLogger().getLogger('a')\nfor one in held.handlers:\n    one.setLevel(40)\n"
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _P.replace("{use}", "pass"), "o.py": other}, past)
+    named = {name: _of(loggers, f"_{name} = PandaLogger()") for name in _ALL}
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+@pytest.mark.parametrize(("made", "a", "changed"), [
+    # what a maker's receiver is bound to decides the registry name, not how it is spelled (R1765 2)
+    ("pl = PandaLogger()\nheld = pl.getLogger('a')", ("ERROR",), _NONE),
+    ("import logging as lg\nheld = lg.getLogger('panda.log.a')", ("ERROR",), _NONE),
+    ("from logging import getLogger\nheld = getLogger('panda.log.a')", ("ERROR",), _NONE),
+    ("pl = logging\nheld = pl.getLogger('panda.log.a')", (), _ALL),  # a name bound otherwise: not read
+    ("held = logging.getLogger('a')", (), _NONE),  # another logger: root's child "a"
+    ("held = other.getLogger('a')", (), _ALL), ("held = PandaLogger.getLogger(me, 'a')", (), _ALL),
+    ("pl = PandaLogger()\npl = made()\nheld = pl.getLogger('a')", (), _ALL),
+    ("def logger():\n    pass\nlogging = logger()\nheld = logging.getLogger('panda.log.a')", (), _ALL),
+    ("from pandacommon.pandalogger import PandaLogger as p\nheld = p.getLoggerWrapper('panda.log.a')", ("ERROR",),
+     _NONE),
+    ("from elsewhere import setup_logger\nheld = setup_logger('a')", (), _ALL),
+    ("held = PandaLogger().getHttpLogger('a')", (), _NONE),  # panda.mon.a
+])  # fmt: skip
+def test_a_walked_past_maker_is_told_by_what_its_name_is_bound_to(tmp_path: Path, made: str, a: tuple,
+                                                                  changed: tuple) -> None:  # fmt: skip
+    past = f"{_PAST}{made}\nheld.setLevel(40)\n"
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": _P.replace("{use}", "pass")}, past)
+    named = {name: _of(loggers, f"_{name} = PandaLogger()") for name in _ALL}
+    assert named["a"].levels == a and named["b"].levels == ()
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+@pytest.mark.parametrize(("use", "changed"), [
+    ("_a.setLevel(lg.ERROR)", _NONE), ("_a.setLevel(ERROR)", _NONE), ("_a.setLevel(mine.ERROR)", _ONE),
+    ("_a.addHandler(lg.FileHandler('x.log'))", _NONE), ("_a.addHandler(FileHandler('x.log'))", _ONE),
+    ("_a.addHandler(lg.StreamHandler(sys.stdout))", _NONE), ("_a.addHandler(lg.StreamHandler(mine.stdout))", _ONE),
+])  # fmt: skip
+def test_logging_s_own_names_are_read_by_their_imports(tmp_path: Path, use: str, changed: tuple) -> None:
+    source = _P.replace("{use}", use) + textwrap.dedent("""
+
+        import logging as lg
+        import sys
+        from logging import ERROR
+
+        import mine
+
+
+        class FileHandler(logging.Handler):
+            pass
+    """)
+    _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": source})
+    named = {name: _of(loggers, f"_{name} = PandaLogger()") for name in _ALL}
+    assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed

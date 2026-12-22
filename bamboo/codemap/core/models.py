@@ -5564,7 +5564,11 @@ DUMP_FORMAT_PUTS = 2
 #: is a boundary's name) -- in MapFragment.write_premises, and their verdicts in the stamp's new census write-premises,
 #: with its boundary assembled-sql-texts (output contract v0.10.9); hand_ins.premise_status gains archive-as-stamped-ddl
 #: and archive-copies-keep-values.  WritesReader refuses the older versions' premises.
-KEYS_SCHEMA = "0.45.32"
+#: 0.45.33: where a line lands (M1b, panda.handlerbuild; design_m1b): the stamp's census logger-handlers and its premise
+#: handler-settings-read; on a base maker's Logger record the handlers the code adds, the levels it may set and the
+#: unread reason ``handlers changed``; hand_ins.premise_status gains the four facts on the deployment's logging.
+#: Readers: log_files_of (LogFile.names, LogFile.landing, LogFiles.surely_in), unread_writers_of.
+KEYS_SCHEMA = "0.45.33"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

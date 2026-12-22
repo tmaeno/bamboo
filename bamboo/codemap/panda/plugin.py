@@ -104,6 +104,7 @@ from bamboo.codemap.panda import (
     flow,
     handedbuild,
     handedguards,
+    handlerbuild,
     handlermarks,
     heldfrom,
     histories,
@@ -111,6 +112,7 @@ from bamboo.codemap.panda import (
     keptrecorders,
     keptsorts,
     lift,
+    logfiles,
     loggerbuild,
     messages,
     moves,
@@ -807,8 +809,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             archive_status = {key: archive.premise_status(getattr(self, "_premise_facts_read", None), key,
                                                           getattr(self, "_archive", None))
                               for key in archive.PREMISE_TEXTS}  # fmt: skip
-            logger.info("PandaCodeMapPlugin: archive premises %s", archive_status)
-            fragment.hand_ins = view.hand_ins_json(sites_view, {dispatch.MCP_DATED: mcp_status, **archive_status})
+            logging_status = {key: dispatch.pinned_status(getattr(self, "_premise_facts_read", None), key, pin_root)
+                              for key in logfiles.FACT_KEYS}  # fmt: skip
+            logger.info("PandaCodeMapPlugin: archive premises %s; logging facts %s", archive_status, logging_status)
+            fragment.hand_ins = view.hand_ins_json(sites_view, {dispatch.MCP_DATED: mcp_status, **archive_status,
+                                                                **logging_status})  # fmt: skip
             if getattr(self, "_lift_premises", False):
                 # the dynamic-lookup stop's lift, switched on (design d2 sections 5-7): set before any callers_of reader
                 lifted, lift_report = lift.build_lift(index, past_trees, self._calls.typed, sites_view,
@@ -1042,7 +1047,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             made_loggers = logger_builder.build()
             # a build that read no pandacommon holds no Logger resting on its code unchecked (R578 (a))
             censusbuild.refuse_unchecked_kinds(self._table_hits, made_loggers)
-            fragment.loggers.extend(panda_loggers.logger_json(one) for one in made_loggers)
             fragment.carried_suffixes = core_prints.carried_json(logger_builder.carried)
             logger.info("PandaCodeMapPlugin: %d logger(s); %s; carried suffixes %s", len(made_loggers),
                         loggerbuild.counts(made_loggers), fragment.carried_suffixes)  # fmt: skip
@@ -1081,6 +1085,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             callers_watch.check_attributed(range(len(callers_watch.reads)), "the tie / print / handed / unread builds")
             callers_watch.check_census(walked, "the tie / print / handed / unread builds")
             callers_watch.uninstall()
+            # every setting of a logging object's handlers, level, filters and propagation (M1b, panda.handlerbuild),
+            # applied to the base makers' records.  After the guard: what the walk of a hit's receiver rests on goes
+            # into the census (Hit.premises), not into one record
+            handler_hits = handlerbuild.hits(flow_view, view.of(fragment).sites, wraps_walk, made_loggers,
+                                             self._calls.typed, self._bases, past_trees,
+                                             censusbuild.FACT_SOURCES)  # fmt: skip
+            made_loggers = handlerbuild.apply(handler_hits, made_loggers)
+            logger.info("PandaCodeMapPlugin: logger settings %s; not read: %s", handlerbuild.counts(handler_hits),
+                        [(one.module.path, one.line, one.form, one.receiver) for one in handler_hits
+                         if not one.read])  # fmt: skip
+            fragment.loggers.extend(panda_loggers.logger_json(one) for one in made_loggers)
             logger.info("PandaCodeMapPlugin: the callers guard over the tie / print / handed / unread builds (%.1f s): "
                         "%d callers read(s) of %d definition(s), every one named", time.perf_counter() - started,
                         len(callers_watch.reads), len(set(callers_watch.reads)))  # fmt: skip
@@ -1093,7 +1108,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
                 module_stores, made_unread, self._table_hits, unheld_hits, nonlocal_stores=nonlocal_stores,
                 level_names=censusbuild.level_name_hits(read_trees), instances=instances,
-                write_premises=write_premises)]  # fmt: skip
+                write_premises=write_premises, handlers=handlerbuild.stamp(handler_hits))]  # fmt: skip
             # the fills (E6, M2b step 9, design_e6 d4; R1500 / R1508 - R1513, R1518, R1524): each spec object filled
             # from a fetched row, with the read site it comes from, how the row is picked, whether its attributes pair
             # with the select's columns (no instance store shadowing the attribute list, by the instance-stores census)
