@@ -1,7 +1,8 @@
 """Reading PanDA's schema: the Oracle DDL under panda-database's ``schema/oracle``.
 
 The tables and their columns, keys, dated columns, defaults, partitions, declaring owners and foreign keys, read from
-the ``CREATE TABLE`` and ``ALTER TABLE`` statements one DDL file per schema owner holds.  What is read here is handed to
+the ``CREATE TABLE`` and ``ALTER TABLE`` statements one DDL file per schema owner holds; and the functions a statement
+can call, by whether they may write.  What is read here is handed to
 the sql layer by :func:`bamboo.codemap.sql.text.with_schema`, which reads statements against it; the sql layer names
 no dialect and no PanDA name, so the DDL's own spelling (``"ATLAS_PANDA"."JEDI_TASKS"``) is read here.
 
@@ -238,6 +239,72 @@ def read_references(directory: Path) -> dict[str, list[Reference]]:
                 (columns(match.group(3)), match.group(5).lower(), columns(match.group(6)))
             )
     return {table: sorted(references) for table, references in found.items()}
+
+
+#: What a statement can call: a function, one of a package; a type's methods are such too.
+_CREATE_FUNCTION = re.compile(
+    r'^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(FUNCTION|PACKAGE(?:\s+BODY)?|TYPE\s+BODY)\s+'
+    r'(?:"?\w+"?\s*\.\s*)?"?(\w+)"?', re.IGNORECASE | re.MULTILINE)  # fmt: skip
+_ENDS = re.compile(r"^\s*/\s*$", re.MULTILINE)
+#: A body's tokens: a comment, a text, a number, a name with the ones it is read off, or one character.  Together, as a
+#: text may hold what starts a comment and the other way round.
+_TOKEN = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\d+(?:\.\d+)?|\"?\w+\"?(?:\s*\.\s*\"?\w+\"?)*|\S", re.DOTALL)
+_TYPES = frozenset({"number", "natural", "integer", "pls_integer", "binary_integer", "positive", "varchar2", "char",
+                    "date", "timestamp", "boolean", "raw"})  # fmt: skip
+#: The words a body that only computes is made of: blocks, tests, an assignment, what it gives back.
+_COMPUTES = frozenset({"as", "is", "begin", "end", "return", "if", "then", "elsif", "else", "loop", "while", "case",
+                       "when", "exit", "null", "and", "or", "not", "between", "true", "false", "in", "constant",
+                       "default", "deterministic"})  # fmt: skip
+#: Oracle's packages whose functions only compute.
+_COMPUTING = frozenset({"utl_raw"})
+
+
+def read_functions(directory: Path) -> dict[str, tuple[str, ...]]:
+    """``{function, package or type: what its body holds that may write}``, lowered and sorted, from the DDL
+    :func:`read_schema` reads; empty where the body only computes, so a statement that calls it writes nothing by it.
+
+    A body only computes where every word of it is of a closed list: the words of :data:`_COMPUTES` and
+    :data:`_TYPES`, a text, a number, a name it declares, a call of a package of :data:`_COMPUTING`, or a call of a
+    function here that only computes.  **Any other word may write** and is given: a statement on a table, a SELECT
+    among them, ``EXECUTE``, ``PRAGMA``, a cursor, a procedure, another schema's or package's name.  A comment is not
+    read; a text (``'DELETE ..'``) does nothing but in a statement made at run time, which is not of the list.  A
+    package that declares a function may write: what it gives out is read nowhere else.
+    """
+    held: dict[str, set[str]] = {}
+    bodies: dict[str, list[str]] = {}
+    for path in sorted(Path(directory).glob("*.sql")):
+        text = path.read_text()
+        for match in _CREATE_FUNCTION.finditer(text):
+            end = _ENDS.search(text, match.end())
+            body = text[match.end() : end.start() if end is not None else len(text)]
+            bodies.setdefault(match.group(2).lower(), []).append(body)
+    for name, texts in bodies.items():
+        held[name] = set().union(*(_not_computing(text, name, _COMPUTING - set(bodies)) for text in texts))
+    while True:  # a call of a function here is that function's: from every one may write, to those that cannot
+        computing = {name for name, words in held.items() if not words}
+        now = {name: {one for one in words if one not in computing} for name, words in held.items()}
+        if now == held:
+            return {name: tuple(sorted(words)) for name, words in held.items()}
+        held = now
+
+
+def _not_computing(body: str, name: str, packages: frozenset[str]) -> set[str]:
+    """The names in *body*, the code of *name*, that are not of the closed list; *packages*: those that only compute.
+    A name is declared before the first ``BEGIN`` alone; one in quotes is a name, never a word of the language."""
+    tokens = [re.sub(r"\s", "", one).lower() for one in _TOKEN.findall(body) if one[:2] not in ("--", "/*")]
+    after = [(*tokens[i + 1 : i + 3], "", "")[:2] for i in range(len(tokens))]
+    head = tokens.index("begin") if "begin" in tokens else len(tokens)
+    declared = {name} | {one for one, (first, second) in zip(tokens[:head], after, strict=False) if first in _TYPES or (
+        first in ("in", "constant") and second in _TYPES)}  # fmt: skip
+    found = set()
+    for one, (first, _second) in zip(tokens, after, strict=True):
+        if not (one[0].isalpha() or one[0] in '_"') or one in _COMPUTES or one in _TYPES:
+            continue
+        if first == "(" and one.rpartition(".")[0] in packages:
+            continue
+        if first == "(" or one not in declared:
+            found.add(one)
+    return found
 
 
 def _top_level_parts(text: str, start: int) -> list[str]:

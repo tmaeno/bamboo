@@ -27,10 +27,10 @@ MiscStandaloneModule.async_update_datasets, topic ``async_dataset_update``.
   - a topic with no runner, or with more than one;
   - every call where another SQL text names SQL_QUEUE off the writers and the runners (another writer or reader).
 
-:func:`refuse_unread_runs` (R1471 2, R1474): a run with no statement, or one read in part, is either tied by a rule
-(runs_deferred, runs_queued) or on :data:`REVIEWED` -- by module, function and the call as written, each with why it
-writes nothing a reader misses.  Any other one stops the build (:class:`UnreadRunRefused`), as
-refuse_nested_nonlocal_stores does: such a run was how the queue's writes went unseen.
+:func:`refuse_unread_runs` (R1471 2, R1474, R1827): a run with no statement, or one read in part, is tied by a rule
+(runs_deferred, runs_queued), or every text it may run is read to start with SELECT (panda.leads).  Any other one stops
+the build (:class:`UnreadRunRefused`), as refuse_nested_nonlocal_stores does: such a run was how the queue's writes went
+unseen.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
 from bamboo.codemap.core.keys import DefKey, SiteKey
+from bamboo.codemap.panda.leads import Leads
 
 logger = logging.getLogger(__name__)
 
@@ -50,34 +51,6 @@ _INSERT = re.compile(r"insert\s+into\s+\S*\bsql_queue\b", re.I)
 _SELECT_DATA = re.compile(r"select\s+data\s+from\s+\S*\bsql_queue\b", re.I)
 _NAMED = re.compile(r"\bsql_queue\b", re.I)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
-
-#: The runs with no statement, or read in part, read and found to write nothing a reader misses (R1471 2, R1474): by
-#: module path, the function's qualified name and the call as written (``ast.unparse``) -- so a pin whose lines move
-#: keeps them, and a changed call is read again -- with the reason.  The two runs the ties read (the bulk tie's
-#: executemany, the queue runner) are not here: their rules say what they run.
-REVIEWED: dict[tuple[str, str, str], str] = {
-    ("pandaserver/asyncprocess/db_read_handlers.py", "_Batch.answer",
-     "self.round_trip(statement.sql, statement.binds)"):
-        "the read handler runs the SELECTs compose_statement makes from a query plan: a read, no write",
-    ("pandaserver/taskbuffer/db_proxy_mods/job_complex_module.py",
-     "JobComplexModule.get_job_statistics_per_site_label_resource", "self.cur.execute(sql_tmp, var_map)"):
-        "a loop over four (text, map) pairs whose texts are statistics SELECTs (jobsDefined4, jobsActive4, "
-        "JOBS_SHARE_STATS, jobsArchived4): reads, no write",
-    ("pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py", "TaskComplexModule._read_unprocessed_inputs",
-     "self.cur.execute(sql_read_files_co_jumbo_ignore_ram.format(order_by_policy, num_files_to_read_for_the_chunk - "
-     "tmp_num_already_read_files) + comment, var_map)"):
-        "read in part: its four texts read are SELECTs of JEDI_Dataset_Contents; the format holes are an ORDER BY "
-        "and a row count, not a verb",
-    ("pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py", "TaskComplexModule._read_unprocessed_inputs",
-     "self.cur.execute(sql_read_files_co_jumbo.format(order_by_policy, num_files_to_read_for_the_chunk - "
-     "tmp_num_already_read_files + safety_margin) + comment, var_map)"):
-        "read in part, as the call above: SELECTs, the holes an ORDER BY and a row count",
-    ("pandaserver/taskbuffer/db_proxy_mods/task_complex_module.py", "TaskComplexModule._read_unprocessed_inputs",
-     "self.cur.execute(sql_read_files_co_jumbo_empty_ram.format(order_by_policy, num_files_to_read_for_the_chunk - "
-     "tmp_num_already_read_files + safety_margin) + comment, var_map)"):
-        "read in part, as the calls above: SELECTs, the holes an ORDER BY and a row count",
-}
-
 
 @dataclass(frozen=True)
 class Writer:
@@ -519,13 +492,14 @@ def with_runs_at(writes: list[Any], found: Census) -> list[Any]:
 
 
 class UnreadRunRefused(RuntimeError):
-    """A run with no statement, or one read in part, that no tie reads and :data:`REVIEWED` does not list."""
+    """A run with no statement, or one read in part, that no tie reads and whose texts are not all SELECTs that write
+    nothing."""
 
     def __init__(self, sites: list[str]) -> None:
         self.sites = sites
         super().__init__(
-            "a run with no statement, or a partly read run, not on the reviewed list: read it, then list it or give "
-            "it a rule (panda.sqlqueue.REVIEWED): " + "; ".join(sites)
+            "a run with no statement, or read in part, that may write what no record says: give its texts a form "
+            "panda.leads reads, or the run a rule: " + "; ".join(sites)
         )
 
 
@@ -606,15 +580,18 @@ def refuse_unread_writer_calls(found: Census) -> None:
 
 
 def refuse_unread_runs(runs: Iterable[Any], run_list: Iterable[tuple[Any, Any, Any]], index: Any,
-                       span_of: Callable[[Any, ast.AST], Any]) -> list[str]:  # fmt: skip
+                       span_of: Callable[[Any, ast.AST], Any],
+                       leads: Callable[[SiteKey], Leads]) -> list[str]:  # fmt: skip
     """Raise :class:`UnreadRunRefused` for every run (statement_runs) with no statement, or ``rendered incomplete``,
-    that neither tie reads (no ``runs_deferred``, no ``runs_queued``) and :data:`REVIEWED` does not list; else the
-    reviewed ones seen (``path:line function``), for the build's log."""
-    where: dict[SiteKey, tuple[str, str, str]] = {}
+    that neither tie reads (no ``runs_deferred``, no ``runs_queued``), but for one whose every text starts with SELECT
+    (*leads*, :mod:`panda.leads`): it writes nothing, as no function the database defines may write
+    (``ddlwriters.refuse_writing_functions``).  Else the runs let by (``path:line function: SELECT``), for the build's
+    log."""
+    where: dict[SiteKey, tuple[str, str]] = {}
     for func, call, module in run_list:
         record = index.record_of(func)
         qualname = getattr(getattr(record, "key", None), "qualname", "") if record is not None else ""
-        where[SiteKey(span_of(module, call), "call")] = (getattr(module, "path", ""), qualname, ast.unparse(call))
+        where[SiteKey(span_of(module, call), "call")] = (qualname, ast.unparse(call))
     refused: list[str] = []
     seen: list[str] = []
     for run in runs:
@@ -622,12 +599,15 @@ def refuse_unread_runs(runs: Iterable[Any], run_list: Iterable[tuple[Any, Any, A
             continue
         if getattr(run, "runs_deferred", ()) or getattr(run, "runs_queued", ()):
             continue
-        path, qualname, text = where.get(run.site, ("", "", ""))
+        qualname, text = where.get(run.site, ("", ""))
         label = f"{run.site.span.module.path}:{run.site.span.line} {qualname or '?'}"
-        if (path, qualname, text) in REVIEWED:
-            seen.append(label)
+        found = leads(run.site)
+        if found.only_select:
+            seen.append(f"{label}: {', '.join(found.words)}")
             continue
-        refused.append(f"{label} ({'no statement' if not run.statements else 'read in part'}: {text[:120]})")
+        why = [f"its texts start with {', '.join(found.words) or 'no word read'}", *found.unread]
+        refused.append(f"{label} ({'no statement' if not run.statements else 'read in part'}; {'; '.join(why)}: "
+                       f"{text[:120]})")  # fmt: skip
     if refused:
         raise UnreadRunRefused(refused)
     return seen

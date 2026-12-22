@@ -112,6 +112,7 @@ from bamboo.codemap.panda import (
     jobfiles,
     keptrecorders,
     keptsorts,
+    leads,
     lift,
     logfiles,
     loggerbuild,
@@ -408,6 +409,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._partitions = ddl.read_partitions(schema_root)
             self._declaring = ddl.read_declaring(schema_root)
             self._references = ddl.read_references(schema_root)
+            self._functions = ddl.read_functions(schema_root)
             self._defaults = ddl.read_defaults(schema_root)
             self._types = ddl.read_types(schema_root)
             self._not_null = ddl.read_not_null(schema_root)
@@ -884,7 +886,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         self._bulk.stops)  # fmt: skip
             # the SQL queue tie (M2b step 8, panda.sqlqueue; design_c2 d1): each enqueue call's statements run at its
             # topic's runner (Statement.queued, runs_queued, and below Write.runs_at); then every run with no
-            # statement, or read in part, is tied, reviewed, or the build stops (R1471 2, R1474)
+            # statement, or read in part, is tied, only reads by its texts' first word, or the build stops (R1471 2,
+            # R1474, R1827)
             self._queue = sqlqueue.census(getattr(self, "_queue_found", ([], [], {}, [])), run_list, index,
                                           view.of(fragment).sites.callers_of, corpus_span_of)  # fmt: skip
             statements = sqlqueue.with_queued(statements, self._queue)
@@ -900,11 +903,14 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         self._queue_found[3] if hasattr(self, "_queue_found") else [])  # fmt: skip
             # a writer call the reading did not take would write unseen: the build stops (R1491 1)
             sqlqueue.refuse_unread_writer_calls(self._queue)
-            reviewed = sqlqueue.refuse_unread_runs(statement_runs, run_list, index, corpus_span_of)
+            leading = leads.LeadingWords(flow_view, view.of(fragment).sites)
+            only_read = sqlqueue.refuse_unread_runs(statement_runs, run_list, index, corpus_span_of, leading.of)
+            held_to = leading.held_to(leads.verbs_of(statements, statement_runs))
             # a fetch in the region of a put or a queued call would be read as the stored statement's rows (R1488 1)
             later_functions = sqlqueue.refuse_fetch_in_later_regions(run_list)
-            logger.info("PandaCodeMapPlugin: SQL queue: reviewed runs with no statement or read in part: %s; "
-                        "functions with a run stored to run later read for a fetch in its region: %d", reviewed,
+            logger.info("PandaCodeMapPlugin: SQL queue: runs with no statement or read in part, by their texts' first "
+                        "word: %s (held to the runs whose statements are read: %s); functions with a run stored to run "
+                        "later read for a fetch in its region: %d", only_read, dict(held_to),
                         later_functions)  # fmt: skip
             # a table no statement names holds no rows of a class the corpus knows (R1718 2): no subject moves by it
             in_ddl = len(self._spec_columns.records)
@@ -912,6 +918,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 self._spec_columns.records, (used.table.name for one in statements for used in one.tables),
                 getattr(self, "_archive", None)))  # fmt: skip
             ddlwriters.refuse_triggered(getattr(self, "_ddl_writers", None), self._spec_columns)
+            ddlwriters.refuse_writing_functions(getattr(self, "_functions", {}))
             fragment.spec_columns = [speccolumns.spec_column_json(one) for one in self._spec_columns.records]
             spec_roles = Counter(one.role for one in self._spec_columns.records)
             logger.info("PandaCodeMapPlugin: spec columns: %d record(s), %d by their names alone left out, by role "

@@ -109,6 +109,20 @@ def refuse_triggered(stamp: Optional[Mapping[str, Any]], columns: Any) -> None:
         raise TriggeredColumns(f"spec columns a trigger of the database sets, which no Write shows: {found}")
 
 
+class WritingFunction(ValueError):
+    """The database defines a function that may write, so that a SELECT which calls it may."""
+
+
+def refuse_writing_functions(functions: Mapping[str, tuple[str, ...]]) -> None:
+    """Refuse the build where one of *functions* (``ddl.read_functions``) may write (R1841, R1846): every SELECT is
+    read as one that writes nothing, a run whose texts are not read among them, and the name of the function may stand
+    in a part of a text the code fills.  None on the DDL the facts were read off, which the build holds to its files;
+    one of another DDL needs its own writer or cause first, as a trigger does (:func:`refuse_triggered`)."""
+    found = {name: words for name, words in functions.items() if words}
+    if found:
+        raise WritingFunction(f"functions of the database that may write, by what their bodies hold: {found}")
+
+
 @dataclass(frozen=True)
 class Outside:
     """The tables (bare, lowered) keeping a class's rows whose rows the corpus does not make: *tables*, written from

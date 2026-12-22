@@ -1,7 +1,7 @@
 """The SQL queue tie (panda/sqlqueue.py; M2b step 8, design_c2 d1, the auditor's R1469 / R1471 / R1474): a call of
 the queue writer is a run of the statement it hands over, at the call, with its topic; its Writes run at the topic's
 runner; every shape not read whole opens the call; and a run with no statement, or read in part, that no tie reads and
-the reviewed list does not hold, stops the build."""
+whose texts are not all SELECTs stops the build."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from bamboo.codemap.panda import sql as panda_sql
 from bamboo.codemap.panda import sqleval, sqlruns, transactions
 from bamboo.codemap.panda import sqlqueue as Q
 from bamboo.codemap.panda import writes as W
+from bamboo.codemap.panda.leads import Leads
 from bamboo.codemap.panda.recognizers import sqlwrite
 from bamboo.codemap.sql import keys as K
 from bamboo.codemap.sql.statement import (
@@ -375,36 +376,33 @@ def _unread_runs(source: str, *, partly: bool = False, queued: bool = False) -> 
     return runs, run_list, index
 
 
+def _said(*words: str, unread: tuple[str, ...] = ()) -> Any:
+    return lambda _site: Leads(words, unread)
+
+
 @pytest.mark.parametrize("partly", [False, True])
-def test_a_run_with_no_statement_or_read_in_part_off_the_reviewed_list_stops_the_build(partly):
-    """R1471 2 / R1474: one of each kind planted; the refusal names the site, the function and the call."""
+@pytest.mark.parametrize("found", [_said("UPDATE"), _said("SELECT", "UPDATE"), _said("SELECT", unread=("a hole",)),
+                                   _said(), _said("WITH")])  # fmt: skip
+def test_a_run_with_no_statement_or_read_in_part_that_may_write_stops_the_build(partly, found):
+    """R1471 2 / R1474 / R1827: one of each kind planted; the refusal names the site, the function, the words and the
+    call."""
     runs, run_list, index = _unread_runs(_UNREAD, partly=partly)
     with pytest.raises(Q.UnreadRunRefused) as raised:
-        Q.refuse_unread_runs(runs, run_list, index, _span_of)
+        Q.refuse_unread_runs(runs, run_list, index, _span_of, found)
     kind = "read in part" if partly else "no statement"
-    assert len(raised.value.sites) == 2 and all(kind in one for one in raised.value.sites)
+    words = ", ".join(found(None).words) or "no word read"
+    assert len(raised.value.sites) == 2 and all(kind in one and words in one for one in raised.value.sites)
     assert any("Stats.statistics" in one and "self.cur.execute(sql_tmp, var_map)" in one for one in raised.value.sites)
+    assert all(f"its texts start with {words}" in one and all(why in one for why in found(None).unread)
+               for one in raised.value.sites)  # fmt: skip
 
 
-def test_a_run_a_tie_reads_or_the_reviewed_list_holds_passes(monkeypatch):
+def test_a_run_a_tie_reads_or_that_only_reads_passes():
     runs, run_list, index = _unread_runs(_UNREAD, queued=True)
-    assert Q.refuse_unread_runs(runs, run_list, index, _span_of) == []
+    assert Q.refuse_unread_runs(runs, run_list, index, _span_of, _said("UPDATE")) == []
     runs, run_list, index = _unread_runs(_UNREAD)
-    monkeypatch.setattr(Q, "REVIEWED", {
-        (_M.path, "Stats.statistics", "self.cur.execute(sql_tmp, var_map)"): "planted reason",
-        (_M.path, "Stats.counted", "self.cur.execute(sql.format(1) + comment, var_map)"): "planted reason",
-    })  # fmt: skip
-    assert len(Q.refuse_unread_runs(runs, run_list, index, _span_of)) == 2
-    monkeypatch.setattr(Q, "REVIEWED", {(_M.path, "Stats.statistics", "self.cur.execute(sql_tmp, other)"): "x"})
-    with pytest.raises(Q.UnreadRunRefused):  # a changed call text is read again (R1474)
-        Q.refuse_unread_runs(runs, run_list, index, _span_of)
-
-
-def test_the_reviewed_list_holds_today_s_five_runs_with_their_reasons():
-    assert len(Q.REVIEWED) == 5 and all(reason for reason in Q.REVIEWED.values())
-    assert {qualname for _path, qualname, _call in Q.REVIEWED} == {
-        "_Batch.answer", "JobComplexModule.get_job_statistics_per_site_label_resource",
-        "TaskComplexModule._read_unprocessed_inputs"}  # fmt: skip
+    seen = Q.refuse_unread_runs(runs, run_list, index, _span_of, _said("SELECT"))
+    assert [one.rsplit(" ", 2)[1:] for one in seen] == [["Stats.statistics:", "SELECT"], ["Stats.counted:", "SELECT"]]
 
 
 def _records(tmp_path: Any, source: str) -> tuple[list[Any], dict[int, Any], Q.Census]:
