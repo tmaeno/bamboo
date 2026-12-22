@@ -56,15 +56,17 @@ def value_of(expr: Any) -> Optional[Value]:
 
 
 class TargetHolds:
-    """place.tie()'s ``holds`` for one *target* statement and the *value* it takes the row by (module docstring)."""
+    """place.tie()'s ``holds`` for one *target* statement and the *value* it takes the row by (module docstring).
+    *only*: whether the target takes every row by that value; where it may take one by another, as by a constant that is
+    stored over it on some way, a line that names the value may name a row it did not take."""
 
-    def __init__(self, view: FlowView, target: StmtKey, value: Value) -> None:
+    def __init__(self, view: FlowView, target: StmtKey, value: Value, *, only: bool) -> None:
         self.view = view
         self.target = target
         self.value = value
         self.def_ = view.function_of(target)
         #: whether a line that names the value surely names the target's row (module docstring)
-        self.sure = value.attribute is None
+        self.sure = only and value.attribute is None
 
     def __call__(self, placed: Placed, hole: Any, column: Any, /) -> Optional[tuple[PremisePair, ...]]:
         if self.def_ is None or value_of(hole_expr(placed, hole)) != self.value:
