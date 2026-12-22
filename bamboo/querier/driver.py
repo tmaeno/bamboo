@@ -12,7 +12,10 @@ The asks, the placed records and RAN's answers are made by the wiring around it.
 - A copy (kind ``copy``) carries a value from another row.  It is neither ruled out nor the answer here (step 3).
 - A run tied to the row wrote between its last before-print and its reached_by line (3.15.111).  It ran in the window
   only where that whole interval is inside it; one across an edge may have.  Log times and the database's differ by up
-  to ``skew``: an interval is inside only with that much to spare, and across with that much more.
+  to ``skew``: an interval is inside only with that much to spare, and across with that much more.  Its line shows that
+  the statement ran, not that the write stands: a run counts as this candidate's only where its transaction is shown to
+  have committed (RAN's write ``persisted``), else it may be (3.15.117).  Committed says nothing of the rows matched: an
+  UPDATE that compares the status first may have matched none.
 - Not-seen rules a candidate out; RAN gives it only with every print searched and its level known.
 - The outcome is SETTLED where one candidate is left and the list of statements is whole; ``way`` says on what: its run
   was seen, a run that may be it was seen, or nothing was seen of it (elimination).  The claim is the statement, not a
@@ -49,6 +52,7 @@ COPY = "a copy carries a value from another row"
 #: two ways it is set aside
 RAN, MAY, UNTOLD, BY_VALUE, BY_ABSENCE = "ran", "may have run", "cannot be told", "by value", "by absence"
 ACROSS = "a run across the window's edge"
+NOT_COMMITTED = "a run whose commit is not shown"
 CAME_ONLY = "a run came and its write is not seen"
 NAMES_NO_ROW = "a run that names no row"
 ELSEWHERE = "its runs seen stand outside the window"
@@ -56,6 +60,7 @@ NOT_LOOKED = "no run looked for"
 #: the outcomes (step 6) and, of a settled one, what it stands on
 SETTLED, POSSIBILITIES, WRITERS_OPEN, NONE_LEFT, CARRIER = ("settled", "possibilities", "writers open", "none left",
                                                             "a copy left")
+#: SEEN is a committed run of the statement, its rows matched not known, never "the row's write seen"
 SEEN, SEEN_UNNAMED, ELIMINATION = "its run seen", "a run that may be it seen", "elimination, no run seen"
 
 
@@ -87,10 +92,11 @@ class Statement:
 @dataclass(frozen=True)
 class Run:
     """A run of the candidate's function tied to the row that reached the write: it wrote between its last before-print
-    and its reached_by line."""
+    and its reached_by line.  *persisted*: a committed print of the same run shows that its transaction committed."""
 
     after: datetime.datetime
     by: datetime.datetime
+    persisted: bool
     evidence: Any = None
 
 
@@ -212,11 +218,15 @@ def told(statement: Statement, span: Span, looked: Optional[Looked], *, born: da
     lo, hi = span
     seen = named([*statement.premises, *clocks])
     inside = tuple(one for one in looked.runs if lo + skew <= one.after and one.by <= hi - skew)
-    if inside:
-        return Told(statement, RAN, statement.reasons, seen, inside, looked.asks)
-    across = tuple(one for one in looked.runs if one.after <= hi + skew and one.by >= lo - skew)
-    if across:
-        return Told(statement, MAY, (*statement.reasons, ACROSS), seen, across, looked.asks)
+    stands = tuple(one for one in inside if one.persisted)
+    if stands:
+        return Told(statement, RAN, statement.reasons, seen, stands, looked.asks)
+    # every run that may be the one, with each reason it is not known to be
+    across = tuple(one for one in looked.runs
+                   if one not in inside and one.after <= hi + skew and one.by >= lo - skew)  # fmt: skip
+    if inside or across:
+        why = (*((NOT_COMMITTED,) if inside else ()), *((ACROSS,) if across else ()))
+        return Told(statement, MAY, (*statement.reasons, *why), seen, (*inside, *across), looked.asks)
     answer = looked.answer
     if answer.answer == R.NOT_SEEN:
         if answer.span[0] > born - skew or answer.span[1] < hi + skew:
