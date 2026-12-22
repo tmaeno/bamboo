@@ -804,7 +804,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             sites_view.unnamed = merged
             sites_view.relays, sites_view.relayed_sites = relays.rules, relays.sites
             # what the build hands its view, for a dump's reader to read back (KEYS_SCHEMA 0.45.10; R1033)
-            fragment.hand_ins = view.hand_ins_json(sites_view, {dispatch.MCP_DATED: mcp_status})
+            archive_status = {key: archive.premise_status(getattr(self, "_premise_facts_read", None), key,
+                                                          getattr(self, "_archive", None))
+                              for key in archive.PREMISE_TEXTS}  # fmt: skip
+            logger.info("PandaCodeMapPlugin: archive premises %s", archive_status)
+            fragment.hand_ins = view.hand_ins_json(sites_view, {dispatch.MCP_DATED: mcp_status, **archive_status})
             if getattr(self, "_lift_premises", False):
                 # the dynamic-lookup stop's lift, switched on (design d2 sections 5-7): set before any callers_of reader
                 lifted, lift_report = lift.build_lift(index, past_trees, self._calls.typed, sites_view,
@@ -1088,7 +1092,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.censuses = [core_census.census_json(one) for one in censusbuild.stamps(
                 profile_turns, suffix_hits, logger_builder.suffix_makers_read, corpus_loads, past_loads, wsgi,
                 module_stores, made_unread, self._table_hits, unheld_hits, nonlocal_stores=nonlocal_stores,
-                level_names=censusbuild.level_name_hits(read_trees), instances=instances)]  # fmt: skip
+                level_names=censusbuild.level_name_hits(read_trees), instances=instances,
+                write_premises=write_premises)]  # fmt: skip
             # the fills (E6, M2b step 9, design_e6 d4; R1500 / R1508 - R1513, R1518, R1524): each spec object filled
             # from a fetched row, with the read site it comes from, how the row is picked, whether its attributes pair
             # with the select's columns (no instance store shadowing the attribute list, by the instance-stores census)

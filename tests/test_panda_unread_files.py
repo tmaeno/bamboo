@@ -106,7 +106,7 @@ def fragment(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     prints = PB.build(flow, sites, walk, loggers)
     writers = UB.build(flow, sites, walk, loggers)
     stamps = CB.stamps((), (), True, (), (), (), (), writers, [], [], nonlocal_stores=(), level_names=(),
-                       instances=NO_INSTANCES)
+                       instances=NO_INSTANCES, write_premises=())
     return SimpleNamespace(
         loggers=[L.logger_json(one) for one in loggers], print_sites=[P.print_site_json(one) for one in prints],
         handed_loggers=[], unread_writers=[P.unread_writer_json(one) for one in writers],

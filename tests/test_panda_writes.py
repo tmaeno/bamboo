@@ -21,12 +21,15 @@ from bamboo.codemap.core.classes import SELF_IS_ITS_CLASS, SUBCLASSES_IN_CORPUS
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.keys import AttributeKey, DefKey, Module
 from bamboo.codemap.panda import columnmethods as CM
+from bamboo.codemap.panda import premises as WP
 from bamboo.codemap.panda import writes as W
 from bamboo.codemap.panda.renderedtexts import classes_by_name
 from tests.codemap_roots import FIXTURE, fixture_roots
 
 PACKAGE = "wpkg"
 MODULE = Module(FIXTURE, f"{PACKAGE}/m.py")
+#: The write premises of a build that found nothing against them.
+NOTHING_FOUND = tuple(WP.Premise(key, "holds", 0) for key in W.PREMISES)
 
 _SOURCE = '''
 import datetime
@@ -352,7 +355,8 @@ class _Built:
         return [one for one in self.writes if one.scope == DefKey(MODULE, qualname)]
 
     def of(self, cls: str, name: str) -> W.Writers:
-        return W.writers_of(self.writes, AttributeKey(DefKey(MODULE, cls), name), self.mro, self.builder.runs_as, [])
+        return W.writers_of(self.writes, AttributeKey(DefKey(MODULE, cls), name), self.mro, self.builder.runs_as,
+                            NOTHING_FOUND)  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -417,10 +421,11 @@ def test_a_nested_class_s_stores_are_found_through_the_family(tmp_path: Path) ->
     """)
     base = DefKey(MODULE, "Thread")
     nested = [DefKey(MODULE, "main.<locals>.Adder", i) for i in (0, 1)]
-    answer = W.writers_of(built.writes, AttributeKey(base, "state"), built.mro, built.builder.runs_as, [])
+    answer = W.writers_of(built.writes, AttributeKey(base, "state"), built.mro, built.builder.runs_as, NOTHING_FOUND)
     owners = [one.attribute.owner for one in answer.writes if one.attribute is not None]
     assert owners == [base, *nested] and answer.unresolved == ()
-    (own,) = W.writers_of(built.writes, AttributeKey(nested[1], "own"), built.mro, built.builder.runs_as, []).writes
+    (own,) = W.writers_of(built.writes, AttributeKey(nested[1], "own"), built.mro, built.builder.runs_as,
+                          NOTHING_FOUND).writes  # fmt: skip
     assert own.attribute == AttributeKey(nested[1], "own")
 
 
@@ -447,7 +452,7 @@ def test_an_answer_names_what_it_assumes_of_the_stores_it_leaves_out(tmp_path: P
 
     def assumed(writes: list[W.Write], name: str) -> tuple[tuple[str, str], ...]:
         attribute = AttributeKey(DefKey(MODULE, "A"), name)
-        return W.writers_of(writes, attribute, built.mro, built.builder.runs_as, []).assumed
+        return W.writers_of(writes, attribute, built.mro, built.builder.runs_as, NOTHING_FOUND).assumed
 
     assert assumed(built.writes, "status") == (below, on_self, typed)  # B's self.status is left out
     assert assumed(built.writes, "own") == (below, on_self, typed)  # setattr(b, name, 1), a computed name
@@ -505,7 +510,7 @@ def test_a_store_on_an_object_whose_type_names_no_class_opens_the_name(tmp_path:
     assert (stamp.attribute, stamp.name) == (None, "status")
     for name, complete in (("status", False), ("own", True)):
         attribute = AttributeKey(DefKey(MODULE, "A"), name)
-        answer = W.writers_of(built.writes, attribute, built.mro, built.builder.runs_as, [])
+        answer = W.writers_of(built.writes, attribute, built.mro, built.builder.runs_as, NOTHING_FOUND)
         assert answer.complete is complete and answer.open_writes == (() if complete else (stamp,))
     (known,) = [one for one in built.writes if one.scope == DefKey(MODULE, "known")]
     assert known.attribute == AttributeKey(DefKey(MODULE, "A"), "status")
@@ -680,9 +685,10 @@ def test_writers_of_takes_the_classes_below_and_their_bases(built: _Built) -> No
     found = built.of("Root", "r")
     assert found.complete
     assert {one.attribute.owner.qualname for one in found.writes} == {"Mixin", "Leaf"}
-    without = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, lambda c: ([c], []), [])
+    without = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, lambda c: ([c], []),
+                           NOTHING_FOUND)  # fmt: skip
     assert without.writes == () and without.complete  # the old family, Root's MRO alone, missed both
-    blind = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, premises=[])
+    blind = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, premises=NOTHING_FOUND)
     assert not blind.complete  # R744 1: no runs_as, the classes below not known -- never complete
 
 
@@ -693,7 +699,8 @@ def test_an_open_store_on_a_class_below_opens_the_class_above(built: _Built) -> 
 
 def test_a_class_below_whose_mro_is_not_resolved_leaves_writers_of_open(built: _Built) -> None:
     assert not built.of("Root3", "q").complete  # Leaf3(Root3, JSONDecoder): its MRO is not read
-    assert W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root3"), "q"), built.mro, lambda c: ([c], []), []).complete
+    assert W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root3"), "q"), built.mro, lambda c: ([c], []),
+                        NOTHING_FOUND).complete  # fmt: skip
     # R755 4: the cause is in the answer
     assert built.of("Root3", "q").unresolved == (DefKey(MODULE, "Leaf3"),)
     assert built.of("Root", "r").unresolved == ()
@@ -775,6 +782,12 @@ def test_writers_of_without_the_premises_census_is_never_complete(built: _Built)
     found = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Req"), "x"), built.mro, built.builder.runs_as)
     assert not found.complete and found.opened == (W.NOT_CHECKED,)
     assert built.of("Req", "x").complete and built.of("Req", "x").opened == ()
+    # one left out, or all three, is no "it holds": nothing checked it (R1700; the per-attribute verdict of v0.10.9)
+    for given in ((), *(NOTHING_FOUND[:i] + NOTHING_FOUND[i + 1 :] for i in range(3))):
+        found = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Req"), "x"), built.mro, built.builder.runs_as,
+                             given)  # fmt: skip
+        assert not found.complete and found.opened == (W.NOT_CHECKED,)
+        assert found.statements_open == found.values_open == (W.NO_WALKED_PAST_SQL,)
 
 
 def test_a_store_through_its_class_setattr_carries_the_side_writes_as_co_writes(built: _Built) -> None:
@@ -808,5 +821,5 @@ def test_a_write_with_side_writes_is_json_and_round_trips(built: _Built) -> None
 
 def test_without_runs_as_the_owner_is_the_cause(built: _Built) -> None:
     # R756
-    found = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, premises=[])
+    found = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Root"), "r"), built.mro, premises=NOTHING_FOUND)
     assert not found.complete and found.unresolved == (DefKey(MODULE, "Root"),)

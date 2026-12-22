@@ -417,7 +417,8 @@ def _key_order(key: Any) -> str:
 def hand_ins_json(sites: "Sites", status: Mapping[str, str]) -> dict[str, Any]:
     """What a build hands its view, as the dump's ``hand_ins`` part holds it (design hand-ins d2 section 1): the
     unnamed stops before any premise is applied, the relay marks by rule and by site, and *status* -- each premise
-    key with a rule and the build's status for it (held / pin changed: ... / not given).  Every list sorted."""
+    key the build checks the pins of, with a rule or none, and its status (held / pin changed: ... / not given).  Every
+    list sorted."""
     return {
         "unnamed": [{"def": K.to_json(key), "stops": list(sites.unnamed[key])}
                     for key in sorted(sites.unnamed, key=_key_order)],

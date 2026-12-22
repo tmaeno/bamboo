@@ -829,7 +829,7 @@ class Writers:
             SQL_UNREAD: SQL_NOT_READ in self.opened,
             OPEN_SQL_WRITE: any(one.statement is not None for one in self.open_writes),
             UNRESOLVED_CLASS: bool(self.unresolved),
-            WALKED_PAST_SQL: WALKED_PAST_SQL in self.opened or NOT_CHECKED in self.opened,
+            NO_WALKED_PAST_SQL: NO_WALKED_PAST_SQL in self.opened or NOT_CHECKED in self.opened,
         }  # fmt: skip
         return tuple(one for one in STATEMENT_CAUSES if said[one])
 
@@ -853,8 +853,7 @@ class Writers:
 #: The pack bodies the census has read (pins s and j: M2 walk 16 / 18), by body hash.
 PACK_HASHES = frozenset({"a9ecdf61", "1c3b866d", "f5d55181", "4c63b926", "f6dfc2ae", "98cdf1f4"})
 
-#: The premises writers_of rests on, checked by the build's census (panda/premises.py; named until the contract
-#: revision gives them PremiseKeys).
+#: The premises writers_of rests on, checked by the build's census (panda/premises.py; the stamp's write-premises).
 PREMISES = tuple(premises_mod.TEXTS)
 
 #: The assumed key a store left out of writers_of's answer rests on (R1658): its object is of the class mypy gives it.
@@ -870,7 +869,7 @@ ASSUMED_TEXTS = {
 #: The assumed keys that speak of a store's object: a claim of where a value came from rests on them, one of which
 #: statement wrote the row does not.
 STORE_KEYS = (SELF_IS_ITS_CLASS, STORE_OBJECT_AS_TYPED)
-#: writers_of's cause where it is not given the census's premises: nothing checked them.
+#: writers_of's cause where it is not given every one of the census's premises: nothing checked the one left out.
 NOT_CHECKED = "premises not checked"
 #: writers_of's cause where SQL Writes are there but it is not given the tables to read them by (M2 step 3).
 SQL_NOT_READ = "sql writes not read"
@@ -881,9 +880,10 @@ OUTSIDE_NOT_READ = "tables written from outside not read"
 #: archive facts, so that it is not known whether the archive's jobs or some other client make its rows; no SQL Write
 #: read; an SQL Write of a table or a column not read; a class that may be of the family; a walked-past file's text, by
 #: its premise's own key.
-WRITTEN_OUTSIDE, OUTSIDE_UNKNOWN, SQL_UNREAD, OPEN_SQL_WRITE, UNRESOLVED_CLASS, WALKED_PAST_SQL = STATEMENT_CAUSES = (
+NO_WALKED_PAST_SQL = premises_mod.NO_WALKED_PAST_SQL
+WRITTEN_OUTSIDE, OUTSIDE_UNKNOWN, SQL_UNREAD, OPEN_SQL_WRITE, UNRESOLVED_CLASS, _ = STATEMENT_CAUSES = (
     "written-outside", "outside-not-read", "sql-not-read", "open-sql-write", "unresolved-class",
-    premises_mod.WALKED_PAST_SQL)  # fmt: skip
+    NO_WALKED_PAST_SQL)  # fmt: skip
 #: What more keeps the values open (Writers.values_open): a store of a name on an object of no known class, of a
 #: computed name, or of a form not read; then the key of each write premise found broken for the attribute.
 OPEN_STORE = "open-store"
@@ -895,7 +895,7 @@ def values_open(statements_open: Iterable[str], open_writes: Iterable[Write], op
     a value came from reads (R1693, R1694)."""
     stores = [OPEN_STORE] if any(one.statement is None for one in open_writes) else []
     found = set(opened)
-    return (*statements_open, *stores, *(key for key in PREMISES if key in found and key != WALKED_PAST_SQL))
+    return (*statements_open, *stores, *(key for key in PREMISES if key in found and key != NO_WALKED_PAST_SQL))
 
 
 #: The SQL Write kinds that write rows (spec 11.1): exit keeps' writers read them (M2 item 87).
@@ -932,9 +932,10 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
     other columns are its own row's, and its key names the class's row (panda.speccolumns): no writers of A. A
     DELETE is moving_off's, not a writer (R760 8). Without *columns* the SQL Writes are not read: not complete, "sql
     writes not read" in ``opened``. *premises*: the build's census (panda/premises.py); a premise whose hit may
-    write the attribute makes it not complete, and is named in ``opened``; without them nothing checked the
-    premises: not complete (step 2b). A ``setattr-impl`` / ``pickle-load`` / ``fill`` Write is none of them; birth
-    and listed Writes come in by their attribute, or by their name where their class is not known.  *outside*
+    write the attribute makes it not complete, and is named in ``opened``; without them, or without one of the three,
+    nothing checked it: not complete, "premises not checked" in ``opened`` (step 2b, v0.45.32). A ``setattr-impl`` /
+    ``pickle-load`` / ``fill`` Write is none of them; birth and listed Writes come in by their attribute, or by their
+    name where their class is not known.  *outside*
     (ddlwriters.written_outside): the tables whose rows some other client writes; where one of them holds A the Writes
     are not all.  Where it is not known of a table of A -- the fragment holds no archive facts, or *outside* is not
     given -- not complete either, "tables written from outside not read" in ``opened``."""
@@ -999,10 +1000,10 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
                 open_writes.append(one)
             else:
                 left_out = True
-    if premises is None:
-        opened: tuple[str, ...] = (NOT_CHECKED,)
-    else:
-        opened = tuple(premises_mod.opening(premises, attribute.name, owner, family))
+    checked = tuple(premises or ())
+    opened = tuple(premises_mod.opening(checked, attribute.name, owner, family))
+    if not {one.premise for one in checked} >= set(PREMISES):
+        opened = (*opened, NOT_CHECKED)
     if sql_unread:
         opened = (*opened, SQL_NOT_READ)
     if tables and (outside is None or tables & outside.unknown):

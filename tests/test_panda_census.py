@@ -18,9 +18,12 @@ from bamboo.codemap.core.keys import Module, SiteKey, Span
 from bamboo.codemap.core.models import MapFragment
 from bamboo.codemap.core.rebound import ModuleStore
 from bamboo.codemap.panda import censusbuild as CB
+from bamboo.codemap.panda import premises as WP
 from tests.codemap_roots import FIXTURE
 
 M = Module(FIXTURE, "pkg/m.py")
+#: The write premises of a build that found nothing against them.
+HELD = tuple(WP.Premise(key, "holds", 0) for key in C.WRITE_PREMISE_KEYS)
 
 
 def _span(line: int) -> Span:
@@ -30,7 +33,8 @@ def _span(line: int) -> Span:
 def _stamped(**given) -> MapFragment:  # type: ignore[no-untyped-def]
     inputs = {"profile_turns": (), "suffix_hits": (), "suffix_makers_read": True, "corpus_loads": (),
               "past_loads": (), "wsgi": (), "module_stores": (), "writers": (), "table_hits": (), "unheld": (),
-              "nonlocal_stores": (), "level_names": (), "instances": NO_INSTANCES, **given}  # fmt: skip
+              "nonlocal_stores": (), "level_names": (), "instances": NO_INSTANCES, "write_premises": HELD,
+              **given}  # fmt: skip
     stamps = CB.stamps(**inputs)
     assert [one.name for one in stamps] == list(C.NAMES)
     return MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[C.census_json(one) for one in stamps])
@@ -216,17 +220,34 @@ def test_the_table_facts_hold_on_their_own_files_and_break_on_another(tmp_path: 
     nothing = CB.table_fact_hits(None, corpus)
     assert nothing is None
     stamped = CB.stamps((), (), True, (), (), (), (), (), nothing, (), nonlocal_stores=(), level_names=(),
-                        instances=NO_INSTANCES)
-    assert [one.name for one in stamped] == [name for name in C.NAMES if name != C.TABLE_FACTS]
+                        instances=NO_INSTANCES, write_premises=())
+    assert [one.name for one in stamped] == [name for name in C.NAMES if name not in (C.TABLE_FACTS, C.WRITE_PREMISES)]
     held = MapFragment(map_id="panda", derived_from="source-root:/pin",
                        censuses=[C.census_json(one) for one in stamped])  # fmt: skip
     assert C.census_of(held, C.TABLE_FACTS) is None and C.premise_of(held, "LogWrapper:wrapped-name") is None
+    # a build that checked no write premise records no such census: unknown, never held
+    assert C.census_of(held, C.WRITE_PREMISES) is None and C.premise_of(held, C.NO_WALKED_PAST_SQL) is None
     # R575 (A): a hit of either form refuses the pin; none, or a census that did not run, passes
     for hits in (changed, gone):
         with pytest.raises(CB.TableFactsBroken, match=hits[0][0].path):
             CB.refuse_broken_facts(hits)
     CB.refuse_broken_facts(same)
     CB.refuse_broken_facts(nothing)
+
+
+def test_the_write_premises_census_says_the_verdicts_and_counts_the_hits_by_form():
+    """v0.45.32 (R1622, R1627 4): fails is broken, holds holds -- with its one site too --, the hits counted by the
+    premise's form and left in write_premises; the boundary names what a rule over single texts cannot see."""
+    store, plugin = (WP.Hit("p.py", 3, "assign", "w", "any", "x"), WP.Hit("f.py", 9, "setattr", "a plugin", "class"))
+    held = _stamped(write_premises=(WP.Premise(C.NO_WALKED_PAST_STORES, "fails", 2, (store, store)), HELD[1],
+                                    WP.Premise(C.PLUGIN_INTERFACE, "holds", 1, (plugin,))))  # fmt: skip
+    found = C.census_of(held, C.WRITE_PREMISES)
+    assert found is not None and found.hits is None and found.count == 3
+    assert found.by_form == {"walked-past-store": 2, "plugin-factory-site": 1}
+    assert [C.premise_of(held, key) for key in C.WRITE_PREMISE_KEYS] == [C.BROKEN, C.HOLDS, C.HOLDS]
+    assert C.boundary_of(held, C.PLUGIN_INTERFACE) == ("exec-eval", "outside-the-pin", "test-modules",
+                                                       "assembled-sql-texts")  # fmt: skip
+    assert {C.PREMISE_TEXTS[key] for key in C.WRITE_PREMISE_KEYS} == set(WP.TEXTS.values())
 
 
 def test_a_build_refuses_a_pin_whose_pandacommon_breaks_a_table_fact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -382,7 +403,7 @@ def test_the_nonlocal_census_is_stamped_with_no_premise_and_refuses_any_hit():
 
     hits = declared.nested_nonlocal_stores(_trees(_NONLOCAL))
     stamp = next(one for one in CB.stamps((), (), True, (), (), (), (), (), (), (), nonlocal_stores=hits,
-                                                  level_names=(), instances=NO_INSTANCES)
+                                                  level_names=(), instances=NO_INSTANCES, write_premises=())
                  if one.name == C.NESTED_NONLOCAL_STORES)  # fmt: skip
     assert (stamp.over, stamp.count, stamp.premises) == (C.OVER_CORPUS_AND_PAST, 1, ())
     assert stamp.boundary == ("computed-names", "exec-eval", "outside-the-pin", "test-modules")

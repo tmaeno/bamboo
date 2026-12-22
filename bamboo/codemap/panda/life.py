@@ -16,7 +16,7 @@ The parts, each with the premises it rests on (R1546 1: a reader of one part nev
   delays in days, lower bounds only (a reader may say both copies exist at least until the copy plus the drop delay,
   never that the live copy is gone by then) -- and the columns a corpus UPDATE sets on it, may-set (a run-time SET
   counts every column it may name), the partition key flagged; on archive-as-stamped-ddl and, for the overlap,
-  identity-names-one-object.
+  identity-names-one-object, and, for a value read in a row left in the archive, archive-copies-keep-values too.
 
 ``sources`` / ``targets`` / ``tables`` of more than one table mean one of them per run, never all (R1564 2).  The
 read covers every DELETE and INSERT run the build attributed to a family table; a run whose table the build did not
@@ -25,6 +25,7 @@ read is in no part, and ``unattributed`` counts those over the corpus (they cann
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -41,11 +42,14 @@ from bamboo.codemap.panda.movers import (
 )
 
 #: The keys-schema versions whose fragments carry the moves and archive records in this meaning.
-LIFE_KEYS = ("0.45.25", "0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30", "0.45.31")
+LIFE_KEYS = ("0.45.25", "0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30", "0.45.31",
+             "0.45.32")  # fmt: skip
 #: What births and deletions rest on: the DDL's tables, the runs read on them.
 RUN_PREMISES = ((SCHEMA_IS_STAMPED_DDL, ASSUMED),)
 #: What the archive part rests on: the copy and drop as the DDL defines them, and a copy being the same object.
 ARCHIVE_PREMISES = ((archive_mod.ARCHIVE_AS_STAMPED_DDL, ASSUMED), (IDENTITY_NAMES_ONE_OBJECT, ASSUMED))
+#: What a value read across the copy rests on besides (v0.45.32); when a row is copied rests on the ones above alone.
+ARCHIVE_VALUES_PREMISES = ((archive_mod.ARCHIVE_COPIES_KEEP_VALUES, ASSUMED),)
 #: The reason an open record of a stray DELETE run gives.
 STRAY = "on a path to a family INSERT, identity not matched"
 _UPDATES = ("update", "merge")
@@ -118,6 +122,9 @@ class ArchiveCopy:
     drop_days_at_least: int
     updated_after_copy: tuple[str, ...]
     partition_key_updated: bool
+    #: the UPDATE and MERGE Writes that may set any column of the table: those on it with no column read, and those with
+    #: no table read.  Not 0: :attr:`updated_after_copy` is not every one, and no value is read across the copy
+    updates_unread: int = 0
 
 
 @dataclass(frozen=True)
@@ -141,6 +148,9 @@ class Life:
     #: the windows of the class's tables (ddlwriters.Window, each with its premises): a deletion no corpus run makes.
     #: None: the fragment holds no such facts, never "no window"
     windows: Optional[tuple[ddlwriters.Window, ...]] = None
+    #: what a value read in a row left in the archive rests on besides :attr:`archive_premises`; a column of the copy's
+    #: ``updated_after_copy`` is not read so at all
+    archive_values_premises: tuple[tuple[str, str], ...] = ARCHIVE_VALUES_PREMISES
 
 
 def _key(site: SiteKey) -> tuple[str, int, int]:
@@ -178,7 +188,19 @@ def _columns_set(writes: Iterable[Mapping[str, Any]]) -> tuple[dict[tuple[str, i
     return by_run, updated, unattributed
 
 
-def _archive(stamp: Mapping[str, Any], family: Iterable[str], updated: Mapping[str, set[str]]) -> list[ArchiveCopy]:
+def _updates_unread(writes: Iterable[Mapping[str, Any]]) -> Counter[str]:
+    """The UPDATE and MERGE Writes with no column read, by table (lowered); by "" those with no table read."""
+    found: Counter[str] = Counter()
+    for one in writes:
+        if str(one.get("kind")) in _UPDATES:
+            table = str((one.get("table") or {}).get("name") or "").lower()
+            if not table or not one.get("columns"):
+                found[table] += 1
+    return found
+
+
+def _archive(stamp: Mapping[str, Any], family: Iterable[str], updated: Mapping[str, set[str]],
+             unread: Mapping[str, int]) -> list[ArchiveCopy]:  # fmt: skip
     out = []
     copy, drop = stamp.get("copy") or {}, stamp.get("drop") or {}
     for name in family:
@@ -195,6 +217,7 @@ def _archive(stamp: Mapping[str, Any], family: Iterable[str], updated: Mapping[s
             drop_job=str((drop.get("job") or {}).get("name", "")),
             drop_days_at_least=int(held.get("drop_days_at_least", 0)),
             updated_after_copy=columns, partition_key_updated=bool(key) and key in columns,
+            updates_unread=unread.get(name, 0) + unread.get("", 0),
         ))  # fmt: skip
     return out
 
@@ -248,7 +271,7 @@ def life_of(fragment: Any, cls: str) -> Life:
         cls=cls, tables=tables, births=births, births_premises=RUN_PREMISES,
         moves=tuple(one for one in candidates if one.closed), open=tuple(opened),
         deletions=deletions, deletions_premises=RUN_PREMISES,
-        archive=tuple(_archive(stamp_held, family, updated)) if stamp_held else (),
+        archive=tuple(_archive(stamp_held, family, updated, _updates_unread(fragment.writes))) if stamp_held else (),
         archive_premises=ARCHIVE_PREMISES, archive_read=bool(stamp_held), unattributed=unattributed,
         windows=ddlwriters.windows_of(facts, family) if facts else None,
     )  # fmt: skip

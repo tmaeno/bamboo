@@ -23,7 +23,7 @@ from bamboo.codemap.panda import histories as H
 from bamboo.codemap.panda import movers as MV
 from bamboo.codemap.panda import premises as P
 from bamboo.codemap.panda import writes as W
-from bamboo.codemap.panda.speccolumns import KEY, ROW, SpecColumn, SpecColumns
+from bamboo.codemap.panda.speccolumns import KEY, ROW, SIDE, SpecColumn, SpecColumns
 from bamboo.codemap.sql.keys import ColumnKey, StatementKey, TableKey
 from tests.codemap_roots import FIXTURE
 
@@ -102,6 +102,8 @@ def _statement(*tables: str) -> Any:
 
 
 _ARCHIVED = {"tables": [{"target": "ARCH.Kept"}]}
+#: The write premises of a build that found nothing against them.
+_HELD = tuple(P.Premise(key, "holds", 0) for key in W.PREMISES)
 
 
 def _outside(*tables: str) -> D.Outside:
@@ -119,6 +121,9 @@ def test_a_table_is_written_from_outside_where_the_corpus_reads_it_and_nothing_k
     assert D.written_outside([_insert(None)], read, columns, _ARCHIVED) == _outside("shares", "jobs")  # not read: none
     assert D.written_outside([], read, columns, {"tables": [{"target": "ARCH.Jobs"}]}) == _outside("shares")
     assert D.written_outside([], [_statement("x")], columns, _ARCHIVED) == _outside()  # JOBSWAITING4: nothing names it
+    beside, use = _columns(("jobs", ROW), ("notes", SIDE)), [_statement("notes")]  # it keeps an attribute's value too
+    assert D.written_outside([_insert("jobs")], use, beside, _ARCHIVED) == _outside("notes")
+    assert D.written_outside([_insert("jobs"), _insert("notes")], use, beside, _ARCHIVED) == _outside()
 
 
 def test_without_the_archive_facts_it_is_not_known_who_makes_a_table_s_rows() -> None:
@@ -134,7 +139,7 @@ def test_without_the_archive_facts_it_is_not_known_who_makes_a_table_s_rows() ->
 
 def _answer(outside: Optional[D.Outside], *more: W.Write, unresolved: bool = False) -> W.Writers:
     below = [_OWNER], [_OWNER] if unresolved else []
-    return W.writers_of(more, AttributeKey(_OWNER, "a"), lambda one: [one], lambda one: below, (),
+    return W.writers_of(more, AttributeKey(_OWNER, "a"), lambda one: [one], lambda one: below, _HELD,
                         _columns(("jobs", ROW)), outside)  # fmt: skip
 
 
@@ -153,9 +158,9 @@ def test_the_statement_list_says_by_itself_whether_it_is_whole() -> None:
     assert outside.written_outside == ("jobs",) and not outside.complete
     assert outside.statements_open == (W.WRITTEN_OUTSIDE, W.OPEN_SQL_WRITE, W.UNRESOLVED_CLASS)
     blind = W.writers_of((sql,), AttributeKey(_OWNER, "a"), lambda one: [one])
-    assert set(blind.statements_open) == {W.SQL_UNREAD, W.UNRESOLVED_CLASS, W.WALKED_PAST_SQL}
+    assert set(blind.statements_open) == {W.SQL_UNREAD, W.UNRESOLVED_CLASS, W.NO_WALKED_PAST_SQL}
     assert set(W.STATEMENT_CAUSES) == {W.WRITTEN_OUTSIDE, W.OUTSIDE_UNKNOWN, W.SQL_UNREAD, W.OPEN_SQL_WRITE,
-                                       W.UNRESOLVED_CLASS, W.WALKED_PAST_SQL}  # fmt: skip
+                                       W.UNRESOLVED_CLASS, W.NO_WALKED_PAST_SQL}  # fmt: skip
 
 
 def test_the_causes_of_an_open_answer_are_one_list_and_empty_exactly_where_it_is_complete() -> None:
@@ -172,9 +177,9 @@ def test_the_causes_of_an_open_answer_are_one_list_and_empty_exactly_where_it_is
         (_answer(_outside("jobs"), name, unresolved=True), (W.WRITTEN_OUTSIDE, W.UNRESOLVED_CLASS, W.OPEN_STORE)),
         (W.writers_of((name,), AttributeKey(_OWNER, "a"), lambda one: [one], lambda one: ([one], []), broken,
                       _columns(("jobs", ROW)), _outside()),
-         (W.WALKED_PAST_SQL, W.OPEN_STORE, *(key for key in W.PREMISES if key != W.WALKED_PAST_SQL))),
+         (W.NO_WALKED_PAST_SQL, W.OPEN_STORE, *(key for key in W.PREMISES if key != W.NO_WALKED_PAST_SQL))),
         (W.writers_of((), AttributeKey(_OWNER, "a"), lambda one: [one], lambda one: ([one], []), None,
-                      _columns(("jobs", ROW)), _outside()), (W.WALKED_PAST_SQL,)),
+                      _columns(("jobs", ROW)), _outside()), (W.NO_WALKED_PAST_SQL,)),
     ]  # fmt: skip
     for answer, causes in cases:
         assert answer.values_open == causes and answer.complete == (not causes)

@@ -120,10 +120,11 @@ class Outside:
 
 def written_outside(writes: Iterable[Any], statements: Iterable[Any], columns: Any,
                     archived: Optional[Mapping[str, Any]]) -> Outside:  # fmt: skip
-    """The tables keeping a class's rows that no SQL Write of *writes* inserts into, that no archive fact of *archived*
+    """The tables keeping a class's rows, or one of its attributes' values in rows of their own (a side table; not one
+    that holds the class's key alone), that no SQL Write of *writes* inserts into, that no archive fact of *archived*
     copies into, and that a Statement of *statements* names (:class:`Outside`).  An INSERT whose table is not read
     counts for none."""
-    rows = {_bare(one.column.table.name) for one in columns.records if one.role == "row"}
+    rows = {_bare(one.column.table.name) for one in columns.records if one.role != "key"}
     made = {_bare(one.table.name) for one in writes
             if one.statement is not None and one.kind in _INSERTS and getattr(one.table, "name", None)}  # fmt: skip
     made |= {_bare(str(one["target"])) for one in (archived or {}).get("tables", ())}

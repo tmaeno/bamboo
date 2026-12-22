@@ -365,7 +365,7 @@ def test_a_false_names_only_the_premises_of_the_terms_deciding_it():
     binds = {":s": W.BindValues((E.Constant("running", "str"),), True)}
     got = _verdict(_TABLE + "computingSite=:s AND jobStatus='sent'", "running", binds)
     assert got.value is False and got.premises == ()
-    assert MV.PREMISE_TEXTS[MV.RUNNER_READS_ONLY].startswith("a DB runner")
+    assert MV.PREMISE_TEXTS[MV.RUNNER_READS_ONLY].startswith("the driver, handed the bind dict")
 
 
 def test_an_identity_is_unique_only_where_the_key_is_the_identity():

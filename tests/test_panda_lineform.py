@@ -159,8 +159,8 @@ def _fragment(table_hits=(), level_names=(), censuses=True):  # type: ignore[no-
     if not censuses:
         return MapFragment(map_id="panda", derived_from="source-root:/pin")
     stamps = CB.stamps((), (), True, (), (), (), (), (), table_hits, (), nonlocal_stores=(), level_names=level_names,
-                       instances=NO_INSTANCES)
-    assert [one.name for one in stamps] == list(C.NAMES)
+                       instances=NO_INSTANCES, write_premises=())
+    assert [one.name for one in stamps] == [name for name in C.NAMES if name != C.WRITE_PREMISES]
     return MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[C.census_json(one) for one in stamps])
 
 

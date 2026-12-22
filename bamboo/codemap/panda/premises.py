@@ -3,7 +3,7 @@
 Three premises, each a record of its state and of its hits -- what a hit may write is what writers_of then cannot
 call complete (panda/writes.py):
 
-- ``walked-past-stores``: the walked-past files (core.declared.walked_past: the rest of a package the corpus reads in
+- ``no-walked-past-stores``: the walked-past files (core.declared.walked_past: the rest of a package the corpus reads in
   part) store no attribute on an object of a corpus class.  Every store of theirs, read and unread forms (the shared
   reader, panda/stores.py), is a hit unless its object is known not to be one:
   - an own-self store in a walked-past class W: a hit on the corpus classes W is below (by name, through walked-past
@@ -16,8 +16,8 @@ call complete (panda/writes.py):
     a corpus or walked-past file stores into ``sys.modules`` itself, then a hit on every attribute (R754 C);
   - any other receiver: a hit by the stored name on every class and module, or on every attribute for a computed
     name or a form not read.
-- ``walked-past-sql``: the walked-past files write no table: each UPDATE / INSERT / DELETE / MERGE text in them is a hit
-  (on every column of a class with columns: the table is named but not yet tied to its classes, M3).
+- ``no-walked-past-sql``: the walked-past files write no table: each UPDATE / INSERT / DELETE / MERGE text in them is a
+  hit (on every column of a class with columns: the table is named but not yet tied to its classes, M3).
 - ``plugin-interface``: PluginFactory.get_plugin's setattr (pandacommon's plugin_factory) sets attributes only on an
   instance of a class the deployment's message-processor agent can run -- one whose MRO has ``initialize``,
   ``process`` and ``terminate``, which the agent calls on it, ``initialize`` first and unguarded -- or whose MRO is
@@ -33,23 +33,15 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Optional, cast
 
+from bamboo.codemap.core import census
 from bamboo.codemap.core.keys import DefKey, KeyFormError, Module, from_json, to_json
 from bamboo.codemap.panda import stores
 
-WALKED_PAST_STORES = "walked-past-stores"
-WALKED_PAST_SQL = "walked-past-sql"
-PLUGIN_INTERFACE = "plugin-interface"
-
-#: Each premise's text (the contract revision gives them PremiseKeys).
-TEXTS = {
-    WALKED_PAST_STORES: "the walked-past files store no attribute on an object of a corpus class",
-    WALKED_PAST_SQL: "the walked-past files write no table",
-    PLUGIN_INTERFACE: (
-        "PluginFactory.get_plugin sets attributes only on instances of classes the message-processor agent can run "
-        "(initialize, process and terminate by their MRO), not seeing a configured class outside the corpus that "
-        "subclasses a corpus class"
-    ),
-}
+#: The keys and their texts are core.census's (v0.45.32): the stamp's census write-premises gives their verdicts.
+NO_WALKED_PAST_STORES, NO_WALKED_PAST_SQL, PLUGIN_INTERFACE = census.WRITE_PREMISE_KEYS
+TEXTS = {key: census.PREMISE_TEXTS[key] for key in census.WRITE_PREMISE_KEYS}
+#: The census's forms, one per premise in its order.
+STORE_FORM, SQL_FORM, PLUGIN_FORM = FORMS = ("walked-past-store", "walked-past-sql-text", "plugin-factory-site")
 
 #: The plugin factory's store (pandacommon/pandautils/plugin_factory.py) and the one caller its premise rests on.
 PLUGIN_FILE = "pandacommon/pandautils/plugin_factory.py"
@@ -126,7 +118,7 @@ class Census:
     def premises(self) -> list[Premise]:
         return [self._stores(), self._sql(), self._plugin()]
 
-    # --- walked-past-stores ---
+    # --- no-walked-past-stores ---
 
     def _stores(self) -> Premise:
         hits: list[Hit] = []
@@ -142,7 +134,7 @@ class Census:
                 hit = self._hit(path, site, func, cls, parents, imports)
                 if hit is not None:
                     hits.append(hit)
-        return Premise(WALKED_PAST_STORES, "fails" if hits else "holds", len(self.past), tuple(hits))
+        return Premise(NO_WALKED_PAST_STORES, "fails" if hits else "holds", len(self.past), tuple(hits))
 
     def _hit(self, path: str, site: stores.StoreSite, func: Optional[ast.AST], cls: Optional[ast.ClassDef],
              parents: dict[int, ast.AST], imports: dict[str, str]) -> Optional[Hit]:  # fmt: skip
@@ -234,7 +226,7 @@ class Census:
         """Whether *dotted* (a module, or a name in one) is one of *modules*."""
         return any(dotted == one or dotted.startswith(one + ".") for one in modules)
 
-    # --- walked-past-sql ---
+    # --- no-walked-past-sql ---
 
     def _sql(self) -> Premise:
         hits: list[Hit] = []
@@ -250,7 +242,7 @@ class Census:
                     if fragment is not None and not SQL_WRITE.search(node.value):
                         hits.append(Hit(path, node.lineno, fragment.group(1).split()[0].upper(),
                                         "a text ending in a table write's keyword (joined to another)", "column"))  # fmt: skip
-        return Premise(WALKED_PAST_SQL, "fails" if hits else "holds", len(self.past), tuple(hits))
+        return Premise(NO_WALKED_PAST_SQL, "fails" if hits else "holds", len(self.past), tuple(hits))
 
     # --- plugin-interface ---
 

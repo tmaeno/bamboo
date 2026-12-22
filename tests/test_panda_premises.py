@@ -82,7 +82,7 @@ class _Census:
         census = P.Census(self.corpus, self.past, self.mro, self.runs_as)
         self.premises = {one.premise: one for one in census.premises()}
 
-    def hits(self, premise: str = P.WALKED_PAST_STORES) -> list[P.Hit]:
+    def hits(self, premise: str = P.NO_WALKED_PAST_STORES) -> list[P.Hit]:
         return list(self.premises[premise].hits)
 
     def opened(self, cls: str, name: str) -> list[str]:
@@ -96,7 +96,7 @@ def _key(name: str) -> DefKey:
     return DefKey(CORE, name)
 
 
-# --- walked-past-stores: own self ---
+# --- no-walked-past-stores: own self ---
 
 
 def test_a_walked_past_class_below_a_corpus_class_and_its_chain_are_hits_on_it() -> None:
@@ -116,7 +116,7 @@ class Base2(Base1):
 """})
     by_name = {hit.name: hit for hit in c.hits()}
     assert _key("GenericThread") in by_name["x1"].classes and _key("GenericThread") in by_name["x2"].classes
-    assert c.opened("GenericThread", "x2") == [P.WALKED_PAST_STORES]
+    assert c.opened("GenericThread", "x2") == [P.NO_WALKED_PAST_STORES]
     assert c.opened("JobSpec", "x2") == []
 
 
@@ -124,7 +124,7 @@ def test_a_corpus_class_below_a_walked_past_class_is_a_hit_on_it() -> None:
     c = _Census({"pandacommon/pandamsgbkr/msg_processor.py": _AGENT})
     (hit,) = [one for one in c.hits() if one.name == "y"]
     assert _key("Agent") in hit.objects and hit.classes == ()
-    assert c.opened("Agent", "y") == [P.WALKED_PAST_STORES]
+    assert c.opened("Agent", "y") == [P.NO_WALKED_PAST_STORES]
 
 
 def test_an_own_self_store_in_a_walked_past_class_with_no_corpus_class_is_no_hit() -> None:
@@ -133,10 +133,10 @@ class Lonely(object):
     def __init__(self):
         self.name = "n"
 """})
-    assert c.hits() == [] and c.premises[P.WALKED_PAST_STORES].state == "holds"
+    assert c.hits() == [] and c.premises[P.NO_WALKED_PAST_STORES].state == "holds"
 
 
-# --- walked-past-stores: other receivers ---
+# --- no-walked-past-stores: other receivers ---
 
 
 def test_a_receiver_annotated_from_outside_is_no_hit_and_from_the_corpus_is() -> None:
@@ -154,7 +154,7 @@ def inside(job: JobSpec):
 """})
     (hit,) = c.hits()
     assert hit.name == "jobStatus" and hit.on == "class" and _key("JobSpec") in hit.objects
-    assert c.opened("JobSpec", "jobStatus") == [P.WALKED_PAST_STORES]
+    assert c.opened("JobSpec", "jobStatus") == [P.NO_WALKED_PAST_STORES]
     assert c.opened("JobSpec", "PandaID") == []
 
 
@@ -163,12 +163,12 @@ def test_an_unknown_receiver_opens_its_name_or_every_attribute() -> None:
 def named(obj):
     obj.propagate = False
 """})
-    assert c.opened("JobSpec", "propagate") == [P.WALKED_PAST_STORES] and c.opened("JobSpec", "jobStatus") == []
+    assert c.opened("JobSpec", "propagate") == [P.NO_WALKED_PAST_STORES] and c.opened("JobSpec", "jobStatus") == []
     c = _Census({"pandacommon/x/loose.py": """
 def computed(obj, k):
     setattr(obj, k, 1)
 """})
-    assert c.opened("JobSpec", "jobStatus") == [P.WALKED_PAST_STORES]
+    assert c.opened("JobSpec", "jobStatus") == [P.NO_WALKED_PAST_STORES]
 
 
 def test_a_name_bound_once_to_sys_modules_is_a_module_object() -> None:
@@ -215,7 +215,7 @@ def test_another_caller_of_get_plugin_opens_every_class() -> None:
     assert c.opened("JobSpec", "jobStatus") == [P.PLUGIN_INTERFACE]
 
 
-# --- walked-past-sql ---
+# --- no-walked-past-sql ---
 
 
 def test_a_table_write_text_opens_class_attributes() -> None:
@@ -223,9 +223,9 @@ def test_a_table_write_text_opens_class_attributes() -> None:
 def touch():
     return "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:s WHERE PandaID=:p"
 """})
-    sql = c.premises[P.WALKED_PAST_SQL]
+    sql = c.premises[P.NO_WALKED_PAST_SQL]
     assert sql.state == "fails" and sql.hits[0].table == "ATLAS_PANDA.jobsActive4"
-    assert c.opened("JobSpec", "jobStatus") == [P.WALKED_PAST_SQL]
+    assert c.opened("JobSpec", "jobStatus") == [P.NO_WALKED_PAST_SQL]
 
 
 def test_no_walked_past_file_holds_every_premise() -> None:
@@ -296,7 +296,7 @@ def joined(t):
 def prose():
     """delete matching messages"""
 '''})
-    sql = c.premises[P.WALKED_PAST_SQL]
+    sql = c.premises[P.NO_WALKED_PAST_SQL]
     assert sql.state == "fails" and len(sql.hits) == 2
     assert {hit.why for hit in sql.hits} == {"a table write's text", "a text ending in a table write's keyword (joined to another)"}
 

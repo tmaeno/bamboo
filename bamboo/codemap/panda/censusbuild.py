@@ -21,6 +21,7 @@ from bamboo.codemap.core.instancestores import InstanceStores
 from bamboo.codemap.core.keys import Corpus, Module
 from bamboo.codemap.core.rebound import MODULE_STORE_FORMS, ModuleStore
 from bamboo.codemap.panda import loggers as L
+from bamboo.codemap.panda import premises as premises_mod
 from bamboo.codemap.panda.loggerbuild import (
     CHOSEN_NAME_ALL_FORMS,
     PROFILE_FORMS,
@@ -47,6 +48,8 @@ FACT_FILES: dict[str, tuple[str, ...]] = {
        for fact in ("wrapped-name", "none-prints-nothing")},
 }  # fmt: skip
 TABLE_FACT_FORMS = ("blob differs", "file missing")
+#: The write-premises census's forms (panda.premises), one per premise.
+WRITE_FORMS = premises_mod.FORMS
 #: The level-names census's forms (v0.45.13, R1117 6): an addLevelName call; a ``.log(`` call whose level is not one of
 #: logging's constants (``logging.INFO`` or a bare ``INFO``) -- math's, cmath's and numpy's log are not a logger's.
 LEVEL_NAME_FORMS = ("addLevelName", "log at an unnamed level", "level table store")
@@ -204,7 +207,8 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
            module_stores: Sequence[ModuleStore], writers: Sequence[P.UnreadWriter],
            table_hits: Optional[Sequence[Hit]], unheld: Sequence[U.Unheld], *,
            nonlocal_stores: Sequence[Hit], level_names: Sequence[Hit],
-           instances: InstanceStores) -> list[C.CensusStamp]:  # fmt: skip
+           instances: InstanceStores,
+           write_premises: Sequence[premises_mod.Premise]) -> list[C.CensusStamp]:  # fmt: skip
     """The censuses of one build, in :data:`core.census.NAMES`' order.
 
     - memory-profile-turns (P: memory-profiling-off, broken by any hit);
@@ -231,7 +235,9 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
       level hole is then open (logfiles.line_form_of); *level_names* is required alike;
     - instance-stores (design_iss d4, core.instancestores): every hit with its marks, and the record premise
       instance-stores-seen: holds where the census ran -- a hit already stops every attribute step it may reach (the
-      attribute stop), and what the census cannot see is its boundary; *instances* is required alike."""
+      attribute stop), and what the census cannot see is its boundary; *instances* is required alike;
+    - write-premises (v0.45.32, :func:`write_premises_stamp`): the premises writers_of rests on, *write_premises*,
+      required alike; left out where the build checked none (its premises then unknown)."""
     loads = [*corpus_loads, *past_loads]
     stores = tuple({"module": one.module.path, "line": one.line, "form": one.form, "target": one.target,
                     "name": one.name, "value_read": one.value is not None} for one in module_stores)  # fmt: skip
@@ -267,6 +273,8 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
                               len(level_names), _hits(level_names),
                               premises=(_verdict(C.STANDARD_LEVEL_NAMES, bool(level_names)),)))  # fmt: skip
     made.append(instance_stores_stamp(instances))
+    if write_premises:
+        made.append(write_premises_stamp(write_premises))
     return made
 
 
@@ -276,3 +284,16 @@ def instance_stores_stamp(instances: InstanceStores) -> C.CensusStamp:
     return C.CensusStamp(C.INSTANCE_STORES, C.OVER[C.INSTANCE_STORES], INSTANCE_STORE_FORMS,
                          C.BOUNDARIES[C.INSTANCE_STORES], len(instances.hits), tuple(instances.hits),
                          premises=(C.Verdict(C.INSTANCE_STORES_SEEN, C.HOLDS),))  # fmt: skip
+
+
+def write_premises_stamp(premises: Sequence[premises_mod.Premise]) -> C.CensusStamp:
+    """The write-premises census as the stamp records it (v0.45.32; R1622, R1627 4), made from the same records as
+    MapFragment.write_premises, which keep the hits: each premise's verdict, and its hits' count by the premise's form.
+    The count is no count of breaches: plugin-interface holds with its one site.  A broken verdict widens no record:
+    writers_of says of each attribute what the hits may write."""
+    held = {one.premise: one for one in premises}
+    by_form = {form: len(held[key].hits) for key, form in zip(C.WRITE_PREMISE_KEYS, WRITE_FORMS, strict=True)}
+    return C.CensusStamp(C.WRITE_PREMISES, C.OVER[C.WRITE_PREMISES], WRITE_FORMS, C.BOUNDARIES[C.WRITE_PREMISES],
+                         sum(by_form.values()), by_form={form: n for form, n in by_form.items() if n},
+                         premises=tuple(_verdict(key, held[key].state != "holds")
+                                        for key in C.WRITE_PREMISE_KEYS))  # fmt: skip

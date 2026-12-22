@@ -14,7 +14,7 @@ import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.keys import AttributeKey, Corpus, DefKey, Module, SiteKey, Span
-from bamboo.codemap.panda import movers
+from bamboo.codemap.panda import movers, premises
 from bamboo.codemap.panda import sqlwrites as S
 from bamboo.codemap.panda import writes as W
 from bamboo.codemap.panda.ddlwriters import Outside
@@ -35,6 +35,8 @@ _FUNC = DefKey(_M, "JobModule.update")
 _RECORDER = DefKey(_M, "JobModule.record_job_status_change")
 _HELPER = DefKey(_M, "JobModule.helper")
 _JOBSPEC = DefKey(Module(Corpus("panda", "panda-server"), "pandaserver/taskbuffer/JobSpec.py"), "JobSpec")
+#: The write premises of a build that found nothing against them.
+_HELD = tuple(premises.Premise(key, "holds", 0) for key in W.PREMISES)
 _OPEN = sqltext.REPEAT_OPEN
 _CLOSE = sqltext.REPEAT_CLOSE
 
@@ -193,15 +195,15 @@ def test_writers_of_reads_sql_writes_by_table_and_column_and_leaves_deletes_out(
         12: "UPDATE ATLAS_PANDA.jobsDefined4 SET lockedBy=:lockedBy WHERE PandaID=:PandaID",
     })
     columns = _columns("jobsactive4", "jobsdefined4")
-    status = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [],
+    status = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), _HELD,
                           columns, Outside())  # fmt: skip
     assert status.complete and [one.site.span.line for one in status.writes] == [10]  # the delete is moving_off's
-    told = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [], columns)
+    told = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), _HELD, columns)
     assert not told.complete and told.opened == (W.OUTSIDE_NOT_READ,)
-    blind = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [])
+    blind = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), _HELD)
     assert not blind.complete and W.SQL_NOT_READ in blind.opened
     holed, _ = _build({10: "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus,{}=:{} WHERE PandaID=:PandaID"})
-    opened = W.writers_of(holed, AttributeKey(_JOBSPEC, "lockedBy"), lambda c: [c], lambda c: ([c], []), [],
+    opened = W.writers_of(holed, AttributeKey(_JOBSPEC, "lockedBy"), lambda c: [c], lambda c: ([c], []), _HELD,
                           columns)  # fmt: skip
     assert not opened.complete and [one.role for one in opened.writes] == ["open"]
 
@@ -229,15 +231,15 @@ def test_a_write_whose_table_is_not_read_opens_every_class() -> None:
     # the querier's step 3 note: insertDataset's `INSERT INTO {tablename} (...)` was dropped by writers_of
     writes, _ = _build({10: "INSERT INTO {} (vuid, name) VALUES (:vuid, :name)"})
     assert [(one.role, one.table) for one in writes] == [("open", None)]
-    found = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [],
+    found = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), _HELD,
                          _columns("jobsactive4"))  # fmt: skip
     assert not found.complete and [one.role for one in found.writes] == ["open"]
     # a DELETE whose table is not read is no writer of A, and a DELETE on every table for moving_off (R770 3)
     (delete,), _ = _build({20: "DELETE FROM {} WHERE vuid=:vuid"})
     assert delete.table is None and W.on_tables(delete, {"jobsactive4"}) is None
     assert W.on_tables(writes[0], set()) is None
-    found = W.writers_of([*writes, delete], AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [],
-                         _columns("jobsactive4"))  # fmt: skip
+    found = W.writers_of([*writes, delete], AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []),
+                         _HELD, _columns("jobsactive4"))  # fmt: skip
     assert [one.kind for one in found.writes] == ["insert"]
     assert S.tableless_sites([*writes, delete]) == [f"{_M.path}:10", f"{_M.path}:20"]
 

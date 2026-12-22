@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 import pytest
 
-from bamboo.codemap.core import pathcond
+from bamboo.codemap.core import bounds, pathcond
 from bamboo.codemap.core.models import TableRecord
 from bamboo.codemap.core.reaching import reaching_end
 from bamboo.codemap.panda import archive, life, moves
@@ -789,6 +789,13 @@ def test_the_archive_part_gives_its_delays_and_the_columns_an_update_may_set_aft
     assert (copy.copy_job, copy.copy_age_days_at_least, copy.drop_job, copy.drop_days_at_least) == \
         ("COPY_JOB", 1, "DROP_JOB", 2)  # fmt: skip
     assert copy.updated_after_copy == ("jobstatus",) and copy.partition_key_updated is False
+    assert copy.updates_unread == 0
+    # an UPDATE with no column read, or with no table read, may set any column: counted, never left unsaid
+    for blind, count in (({**update, "columns": []}, 1), ({**update, "table": None, "columns": []}, 1),
+                         ({**update, "table": {"name": "jobsactive4"}, "columns": []}, 0)):  # fmt: skip
+        (copy,) = life.life_of(_fragment(_OWNED, stamped=stamped, extra=(update, blind)), "JobSpec").archive
+        assert copy.updates_unread == count and copy.updated_after_copy == ("jobstatus",)
+    assert answer.archive_values_premises == ((archive.ARCHIVE_COPIES_KEEP_VALUES, "assumed"),)  # apart (R1700)
     assert answer.archive_premises == ((archive.ARCHIVE_AS_STAMPED_DDL, "assumed"), (IDENTITY_NAMES_ONE_OBJECT,
                                                                                      "assumed"))  # fmt: skip
 
@@ -810,6 +817,28 @@ def test_the_archive_facts_are_held_to_the_schema_by_the_sha256_of_the_files_the
     (schema / "b.sql").write_bytes(b"z")
     with pytest.raises(archive.ArchiveFactsError):
         archive.check(schema, facts)
+
+
+def test_the_archive_premises_are_held_by_a_word_pinned_to_the_ddl_the_facts_cite():
+    """v0.45.32 (R1622, R1700 3): the premise facts name each key by itself, each pinned to the very files the archive
+    facts cite; another file, another hash, no pin or no archive facts read is not held."""
+    held = archive.facts()
+    files = tuple(sorted(held["files"].items()))
+
+    def facts(pins, key=archive.ARCHIVE_COPIES_KEEP_VALUES):
+        made = bounds.Premise(key, "T", "2026-12-22T08:14:03Z", (), (("relayed", "0" * 64),), (), (), pins)
+        return bounds.PremiseFacts("facts.json", "1" * 64, {key: made})
+
+    keys = archive.ARCHIVE_COPIES_KEEP_VALUES, archive.ARCHIVE_AS_STAMPED_DDL
+    assert set(keys) == set(archive.PREMISE_TEXTS)
+    assert [archive.premise_status(facts(files), key, held) for key in keys] == ["held", "not given"]
+    assert archive.premise_status(None, keys[0], held) == "not given"
+    (first, digest), (second, _) = files
+    for pins, archived, expected in (((), held, "pin changed: no pin read"), (files, None, "pin changed: no pin read"),
+                                     (((first, digest),), held, f"pin changed: {second}"),
+                                     (((first, "0" * 64), files[1]), held, f"pin changed: {first}"),
+                                     ((*files, ("other.sql", digest)), held, "pin changed: other.sql")):  # fmt: skip
+        assert archive.premise_status(facts(pins), keys[0], archived) == expected
 
 
 def test_the_stated_archive_facts_parse_and_cite_the_stamped_ddl_files():

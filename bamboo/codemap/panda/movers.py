@@ -41,13 +41,15 @@ RUNNER_READS_ONLY = "bind-runner-reads-only"
 SCHEMA_IS_STAMPED_DDL = "schema-is-stamped-ddl"
 IDENTITY_NAMES_ONE_OBJECT = "identity-names-one-object"
 PREMISE_TEXTS = {
-    RUNNER_READS_ONLY: "a DB runner (execute / executemany / executemanySQL) handed the bind dict reads it and changes "
-                       "none of its values (assumed: the closed bind lists rest on it)",
+    RUNNER_READS_ONLY: "the driver, handed the bind dict, reads it and changes none of its values (assumed).  PanDA's "
+                       "own runners pass it on unchanged on Oracle and build a new list on Postgres (read); on MySQL a "
+                       "RETURNING INTO run rewrites the returned column's key and the INTO keys, so a closed list on "
+                       "such a key does not rest on this there",
     SCHEMA_IS_STAMPED_DDL: "the deployed database schema is the panda-database DDL at the build's stamped schema "
                            "commit, so a table's key and identity columns are the deployed ones (assumed)",
     IDENTITY_NAMES_ONE_OBJECT: "a row's identity names one logical object (one job) across its table family -- a "
                                "table with no family is its own family -- and rows sharing it at one time are copies "
-                               "of that object holding the same values (assumed)",
+                               "of that object (assumed)",
 }  # fmt: skip
 #: The verbs a mover is read by (R1126 1), from the Write's kind.
 VERBS = {"assign": "store", "setattr": "store", "insert": "insert", "update": "update", "delete": "delete",

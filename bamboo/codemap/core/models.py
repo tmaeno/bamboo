@@ -5560,7 +5560,11 @@ DUMP_FORMAT_PUTS = 2
 #: true where the object's own changed set names the column; MapFragment.changed_sets, one per class whose objects keep
 #: one -- what copy.copy does with it, the names forced into it, the copies that share it -- and copies_unread.  Reader:
 #: panda.view.ChangedSets.
-KEYS_SCHEMA = "0.45.31"
+#: 0.45.32: the write premises by their claims -- no-walked-past-stores, no-walked-past-sql (R1622: walked-past-stores
+#: is a boundary's name) -- in MapFragment.write_premises, and their verdicts in the stamp's new census write-premises,
+#: with its boundary assembled-sql-texts (output contract v0.10.9); hand_ins.premise_status gains archive-as-stamped-ddl
+#: and archive-copies-keep-values.  WritesReader refuses the older versions' premises.
+KEYS_SCHEMA = "0.45.32"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7813,8 +7817,9 @@ class MapFragment(BaseModel):
     #: The premise facts the build was handed (spec 11.3; M2a premise work, design d2 section 4): the input's file
     #: name and sha256, and per key its source, ``as_of`` (the time of the word or the read), ``agrees_with``, the
     #: answers it rests on (name and sha256) and the files it is pinned to; ``None`` without the input -- no premise
-    #: of that kind is used.  Today the key read is ``mcp-dated`` (s7 ask 1: a dump's reader drops MCP's request
-    #: stops where the build's status for it, hand_ins.premise_status, is held).
+    #: of that kind is used.  The keys the build checks, their status in hand_ins.premise_status: ``mcp-dated`` (s7
+    #: ask 1: a dump's reader drops MCP's request stops where it is held), ``archive-as-stamped-ddl`` and
+    #: ``archive-copies-keep-values`` (panda.archive; v0.45.32).
     premise_facts: Optional[dict[str, Any]] = Field(default=None, exclude_if=lambda value: value is None)
     #: What the build hands its CallSite view beyond the records (design hand-ins d2; KEYS_SCHEMA 0.45.10): the
     #: unnamed stops by definition before any premise is applied (R860's dispatch, R864's by-name), the relay marks

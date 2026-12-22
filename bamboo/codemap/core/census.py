@@ -52,8 +52,11 @@ LEVEL_NAMES = "level-names"
 #: by a computed name, through the class's own attribute code, or where the walk does not read -- whose hits stop the
 #: steps they may reach (core.instancestores, the attribute stop).
 INSTANCE_STORES = "instance-stores"
+#: v0.45.32 (R1622, R1627 4; output contract v0.10.9): the stores and table writes writers_of's records do not hold --
+#: the walked-past files' and the plugin factory's (panda.premises, whose hits stay in MapFragment.write_premises).
+WRITE_PREMISES = "write-premises"
 NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS,
-         UNHELD_REFERENCES, NESTED_NONLOCAL_STORES, LEVEL_NAMES, INSTANCE_STORES)  # fmt: skip
+         UNHELD_REFERENCES, NESTED_NONLOCAL_STORES, LEVEL_NAMES, INSTANCE_STORES, WRITE_PREMISES)  # fmt: skip
 
 #: Which files a census reads.
 OVER_CORPUS_AND_PAST = "corpus and walked past"
@@ -63,7 +66,7 @@ OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_A
         CHOSEN_NAME_LOADS: OVER_CORPUS_AND_PAST, MODULE_STORES: OVER_CORPUS_AND_PAST,
         UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST, UNHELD_REFERENCES: OVER_CORPUS_AND_PAST,
         NESTED_NONLOCAL_STORES: OVER_CORPUS_AND_PAST, LEVEL_NAMES: OVER_CORPUS_AND_PAST,
-        INSTANCE_STORES: OVER_CORPUS}  # fmt: skip
+        INSTANCE_STORES: OVER_CORPUS, WRITE_PREMISES: OVER_CORPUS_AND_PAST}  # fmt: skip
 
 #: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
 #: panda.loggers takes its key and its text from here (core cannot import panda; R543).
@@ -80,6 +83,14 @@ PANDALOGGER_LINE_FORM = "pandalogger-line-form"
 STANDARD_LEVEL_NAMES = "standard-level-names"
 #: v0.45.15 (line_names, R1164 - R1166 / R1180): the names a PandaLogger logger's lines carry, a table fact.
 PANDALOGGER_LOGGER_NAMES = "pandalogger-logger-names"
+#: v0.45.32: the write premises (panda.premises).  Their verdicts here speak of every attribute at once, for a reader to
+#: name; no record is widened by a broken one.  What a claim on one attribute rests on is writers_of's own answer: a
+#: premise that holds here may still be named in its ``opened`` (plugin-interface: the classes the agent can run), and
+#: one broken here may touch no attribute of it.
+NO_WALKED_PAST_STORES = "no-walked-past-stores"
+NO_WALKED_PAST_SQL = "no-walked-past-sql"
+PLUGIN_INTERFACE = "plugin-interface"
+WRITE_PREMISE_KEYS = (NO_WALKED_PAST_STORES, NO_WALKED_PAST_SQL, PLUGIN_INTERFACE)
 #: The table makers' facts a name set rests on (the wrapper's lines carry the wrapped logger's name; handed None it
 #: prints nothing), by the maker: checked premises since step 5a (R570 2).
 TABLE_WRAPPERS = ("LogWrapper", "make_logger")
@@ -117,6 +128,11 @@ PREMISE_TEXTS: dict[str, str] = {
     STANDARD_LEVEL_NAMES: "every level a line's level name shows is one of logging's (DEBUG, INFO, WARNING, ERROR, "
                           "CRITICAL) or 'Level <n>': no code the census reads adds a level name or logs at a level "
                           "it does not name",
+    NO_WALKED_PAST_STORES: "the walked-past files store no attribute on an object of a corpus class",
+    NO_WALKED_PAST_SQL: "the walked-past files write no table",
+    PLUGIN_INTERFACE: "PluginFactory.get_plugin sets attributes only on instances of classes the message-processor "
+                      "agent can run (initialize, process and terminate by their MRO), not seeing a configured class "
+                      "outside the corpus that subclasses a corpus class",
     **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
        for kind in TABLE_WRAPPERS},
     **{f"{kind}:none-prints-nothing": f"panda-common's {kind}: handed None as its logger, it prints nothing"
@@ -128,6 +144,7 @@ RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFF
             MODULE_NAME: CHOSEN_NAME_LOADS, MODULE_STORES_SEEN: MODULE_STORES, CALLERS_SEEN: UNHELD_REFERENCES,
             INSTANCE_STORES_SEEN: INSTANCE_STORES,
             STANDARD_LEVEL_NAMES: LEVEL_NAMES,
+            **dict.fromkeys(WRITE_PREMISE_KEYS, WRITE_PREMISES),
             **{key: TABLE_FACTS for key in PREMISE_TEXTS
                if key in (PANDALOGGER_FILE_RULE, PANDALOGGER_LINE_FORM, PANDALOGGER_LOGGER_NAMES)
                or ":" in key}}  # fmt: skip
@@ -168,6 +185,8 @@ BOUNDARY_TEXTS: dict[str, str] = {
     "bound-log-aliases": "a logger's log method called through another name (log = logger.log; log(n, ...)) -- the "
                          "form 'log at an unnamed level' by another spelling: the census reads `.log(` calls only "
                          "(R1129)",
+    "assembled-sql-texts": "a table write's text put together from pieces, none of which holds the write or ends in "
+                           "its keyword",
 }  # fmt: skip
 _EVERY = ("outside-the-pin", "test-modules")
 BOUNDARIES: dict[str, tuple[str, ...]] = {
@@ -182,6 +201,7 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     NESTED_NONLOCAL_STORES: ("computed-names", "exec-eval", *_EVERY),
     LEVEL_NAMES: ("computed-names", "exec-eval", "bound-log-aliases", *_EVERY),
     INSTANCE_STORES: ("walked-past-stores", "computed-store-functions", "exec-eval", *_EVERY),
+    WRITE_PREMISES: ("exec-eval", *_EVERY, "assembled-sql-texts"),
 }
 
 
@@ -207,8 +227,8 @@ class Verdict:
 class CensusStamp:
     """One census as the stamp records it: *name*, *over*, its closed *forms* and *boundary* keys, its *count* of
     hits, the *hits* (each {module, line, form}, a store's {target, name, value_read} besides) -- None for
-    unread-writers, whose hits are the dump's unread_writers records, counted *by_form* instead --, *named* files (the
-    module-name premise's WSGI scripts) and the *premises* resting on it."""
+    unread-writers and write-premises, whose hits are the dump's unread_writers and write_premises records, counted
+    *by_form* instead --, *named* files (the module-name premise's WSGI scripts) and the *premises* resting on it."""
 
     name: str
     over: str
@@ -242,7 +262,7 @@ class CensusStamp:
 
 def census_json(census: CensusStamp) -> dict[str, Any]:
     """*census* as the dump's ``censuses`` holds it: ``hits`` always written where the census has hits (``[]`` for
-    none), ``by_form`` instead for unread-writers."""
+    none), ``by_form`` instead for unread-writers and write-premises."""
     out: dict[str, Any] = {"name": census.name, "over": census.over, "forms": list(census.forms),
                            "boundary": list(census.boundary), "count": census.count}  # fmt: skip
     if census.hits is not None:

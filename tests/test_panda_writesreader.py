@@ -109,8 +109,10 @@ class _Built:
             sql.append(W.Write(site, DefKey(MODULE, "anywhere"), None, None, kind, W.WriteValue("runtime", bind=":s"),
                                columns=columns, table=_TABLE, statement=read.key, persisted_open=()))  # fmt: skip
         self.writes = [*self.builder.writes(), *sql]
-        self.premises = [P.Premise(P.WALKED_PAST_STORES, "fails", 1, (P.Hit("p.py", 3, "assign", "w", "class", "status",
-                                   (_SPEC,)),)), P.Premise(P.WALKED_PAST_SQL, "holds", 1)]  # fmt: skip
+        hit = P.Hit("p.py", 3, "assign", "w", "class", "status", (_SPEC,))
+        self.premises = [P.Premise(P.NO_WALKED_PAST_STORES, "fails", 1, (hit,)),
+                         P.Premise(P.NO_WALKED_PAST_SQL, "holds", 1),
+                         P.Premise(P.PLUGIN_INTERFACE, "holds", 0)]  # fmt: skip
         self.columns = SC.SpecColumns([SC.SpecColumn(_STATUS, K.ColumnKey(_TABLE, "status"), SC.ROW)])
         self.asked = [one.attribute.owner for one in self.writes if one.attribute is not None]
         self.families = R.families(self.asked, self.builder.mro, self.builder.runs_as)
@@ -166,7 +168,7 @@ def test_the_answers_off_a_dump_are_the_builds_whole(built: _Built) -> None:
             want = MV.moving_off(theirs, built.writes, attribute, value, statements, built.flow)
             assert reader.moving_off(attribute, value) == want and want.conditions_read
     status = reader.writers_of(_STATUS)
-    assert any(one.statement is not None for one in status.writes) and status.opened == (P.WALKED_PAST_STORES,)
+    assert any(one.statement is not None for one in status.writes) and status.opened == (P.NO_WALKED_PAST_STORES,)
     assert status.unresolved == (DefKey(MODULE, "Below"),)  # its order is not read, and a base's name leads to Spec
     assert reader.writers_of(_STATUS) is status  # read once
 
@@ -183,9 +185,9 @@ def test_a_list_not_complete_names_each_write_that_makes_it_so(built: _Built) ->
     known = [one for one in built.writes if one.attribute is not None or one.columns]
     own, mro = AttributeKey(_CHILD, "status"), built.builder.mro
     assert mro is not None
+    held = [P.Premise(key, "holds", 0) for key in W.PREMISES]
     for more in ((), (a_table_not_read,), (no_column,), (name_only,), (computed_name,), (another_table,)):
-        got = W.writers_of([*known, *more], own, mro, lambda cls: ([cls], []), built.premises[1:], built.columns,
-                           D.Outside())  # fmt: skip
+        got = W.writers_of([*known, *more], own, mro, lambda cls: ([cls], []), held, built.columns, D.Outside())
         assert got.open_writes == (more if more != (another_table,) else ())
         assert all(one in got.writes for one in got.open_writes) and got.complete == (not got.open_writes)
     reader = view.WritesReader.of_fragment(built.fragment(), built.flow)
@@ -310,7 +312,7 @@ def test_the_build_writes_the_families_its_views_are_handed(tmp_path: Path, monk
     fragment = type(built := plugin.run()).model_validate_json(built.model_dump_json())
     premises = [P.premise_from_json(one) for one in built.write_premises]
     reader = R.WritesReader.of_fragment(fragment)
-    assert list(reader.writes) == held["writes"] and {one.premise for one in premises} >= {P.WALKED_PAST_STORES}
+    assert list(reader.writes) == held["writes"] and {one.premise for one in premises} >= {P.NO_WALKED_PAST_STORES}
     asked = {one.attribute for one in held["writes"] if one.attribute is not None}
     status = next(one for one in asked if one.owner.qualname == "Spec" and one.name == "status")
     for attribute in asked:
