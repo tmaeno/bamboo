@@ -114,7 +114,7 @@ class OriginLike(Protocol):
     def sources_of_name(self, name: str, at: Any) -> Any: ...
 
 
-def _hole_expr(placed: Placed, hole: Any) -> Any:
+def hole_expr(placed: Placed, hole: Any) -> Any:
     """The value of the template's hole *hole* names (its region's top-level holes, counted from 0), or None."""
     template = placed.template
     region = (getattr(template, "prefix", ()) if hole.in_prefix else
@@ -160,7 +160,7 @@ class TieHolds:
             return NotHeld(None, NO_TABLE)
         if self.class_names.get(table.rows_of, 0) != 1:
             return NotHeld(None, NOT_UNIQUE, table.rows_of)
-        value = _hole_expr(placed, hole)
+        value = hole_expr(placed, hole)
         if isinstance(value, E.Attribute) and isinstance(value.value, E.Name):
             first = self.classes.of(value.value)
             if isinstance(first, ClassAnswer):

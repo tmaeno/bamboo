@@ -1,0 +1,239 @@
+"""Rule (i) (bamboo.querier.targetholds; designs 3.15.123 and 3.15.126): a hole holds the row's identity for one target
+only where it holds the very value the target takes the row by.  The FlowView is the map's, over a module made here."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any, Optional
+
+import pytest
+
+from bamboo.codemap.core import calls
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.keys import Module, SiteKey, Span
+from bamboo.codemap.core.texts import HoleKey
+from bamboo.codemap.core.view import FlowView
+from bamboo.codemap.sql.keys import ColumnKey, TableKey
+from bamboo.querier import place as P
+from bamboo.querier import targetholds as T
+from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
+from tests.codemap_roots import FIXTURE, fixture_roots
+
+FILE = "pkg/m.py"
+M = Module(FIXTURE, FILE)
+COLUMN = ColumnKey(TableKey("things"), "id")
+_SOURCE = """\
+def plain(log, tid, other):
+    mark = make(tid)
+    log.info(tid)
+    log.info(other)
+    log.info(int(tid))
+    record(tid)
+    log.info(tid, "after")
+
+
+def rebound(log, tid):
+    log.info(tid, "first")
+    tid = tid + 1
+    log.info(tid, "second")
+    record(tid)
+    tid = None
+    log.info(tid, "third")
+
+
+def armed(log, tid, c):
+    log.info(tid, "armed")
+    if c:
+        tid = 1
+    record(tid)
+
+
+def loop(log, rows):
+    for tid in rows:
+        log.info(tid, "turn")
+        record(tid)
+
+
+def late(log, rows, tid):
+    while rows:
+        log.info(tid, "late")
+        record(tid)
+        tid = rows.pop()
+
+
+def between(log, rows, tid):
+    while rows:
+        log.info(tid, "top")
+        if rows[0]:
+            tid = rows.pop()
+        record(tid)
+
+
+def below(log, rows, tid):
+    while rows:
+        record(tid)
+        if rows[0]:
+            tid = rows.pop()
+        log.info(tid, "bottom")
+
+
+def attribute(log, spec, other):
+    log.info(spec.tid)
+    log.info(spec.name)
+    log.info(other.tid)
+    record(spec.tid)
+"""
+
+
+@pytest.fixture(scope="module")
+def view(tmp_path_factory: Any) -> FlowView:
+    root = tmp_path_factory.mktemp("fixture") / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(_SOURCE)
+    return FlowView(calls.Calls(calls.Types(fixture_roots({"pkg": root}), {})).index)
+
+
+def _call(view: FlowView, def_: str, marker: str, name: str) -> tuple[Any, Span]:
+    """The first argument of the call at the first line of *def_* that holds *marker*, as an Expr, and its statement;
+    *name* the argument's text there."""
+    lines = _SOURCE.splitlines()
+    first = next(n for n, text in enumerate(lines) if f"def {def_}(" in text)
+    line = next(n for n, text in enumerate(lines[first:], first + 1) if marker in text)
+    text = lines[line - 1]
+    at = text.index("(" + name) + 1
+    span = Span(M, line, at, line, at + len(name))
+    return view.expr_of(span), view.statement_of(span)
+
+
+@dataclass(frozen=True)
+class Print:
+    key: Any
+
+
+@dataclass(frozen=True)
+class Line:
+    """A placed line whose one hole is *value*, read at *at*: in the message, or in the mark made there."""
+
+    template: Any
+    print: Print
+    handed: Any = None
+
+
+def _placed(value: Any, at: Span, prefix: bool = False, parameter: bool = False) -> Any:
+    """*at*: where the hole is read, the print's place or, for a mark's, its maker's (the print then stands nowhere)."""
+    hole, site = E.Hole(value), SiteKey(at, "call")
+    template = E.Template("mark" if prefix else "fstring", () if prefix else (hole,), None, (hole,) if prefix else ())
+    logger = 0 if parameter else site if prefix else None
+    stands = SiteKey(Span(M, 1, 0, 1, 1), "call") if prefix else site
+    return Line(template, Print(SimpleNamespace(site=stands, logger=logger)), site if parameter else None)
+
+
+def _holds(view: FlowView, def_: str, marker: str, name: str, target: str = "record(", takes: Optional[str] = None,
+           **more: Any) -> bool:  # fmt: skip
+    """Whether the hole at *marker*, holding *name*, holds the value the call at *target* takes the row by."""
+    takes = takes or "tid"
+    value, at = _call(view, def_, marker, name)
+    want, where = _call(view, def_, target, takes)
+    held = T.value_of(want)
+    assert held is not None
+    holds = T.TargetHolds(view, where, held)
+    got = holds(_placed(value, at, **more), HoleKey(None, bool(more.get("prefix")), 0, False), COLUMN)
+    assert got in (None, ())
+    return got == ()
+
+
+def test_the_same_name_with_the_same_bindings_holds_before_and_after_the_target(view: FlowView) -> None:
+    assert _holds(view, "plain", "log.info(tid)", "tid")
+    assert _holds(view, "plain", '"after"', "tid")
+    assert not _holds(view, "plain", "log.info(other)", "other")
+    assert not _holds(view, "plain", "int(tid)", "int(tid)")  # another form of the value is not the value
+
+
+def test_a_mark_is_read_where_its_logger_was_made(view: FlowView) -> None:
+    assert _holds(view, "plain", "make(tid)", "tid", prefix=True)
+    assert _holds(view, "plain", "make(tid)", "tid", prefix=True, parameter=True)  # the Logger a caller hands
+    value, _ = _call(view, "plain", "log.info(tid)", "tid")
+    _, elsewhere = _call(view, "loop", "log.info(tid", "tid")
+    want, where = _call(view, "plain", "record(", "tid")
+    held = T.value_of(want)
+    assert held is not None
+    line = _placed(value, elsewhere, prefix=True)  # made in another def: its name is that def's
+    assert T.TargetHolds(view, where, held)(line, HoleKey(None, True, 0, False), COLUMN) is None
+
+
+def test_a_name_bound_again_between_is_another_value(view: FlowView) -> None:
+    assert not _holds(view, "rebound", '"first"', "tid")
+    assert _holds(view, "rebound", '"second"', "tid")
+    assert not _holds(view, "rebound", '"third"', "tid")
+    assert not _holds(view, "armed", '"armed"', "tid")  # on one way only
+
+
+def test_within_a_loop_one_turn_is_read(view: FlowView) -> None:
+    assert _holds(view, "loop", '"turn"', "tid")
+    assert _holds(view, "late", '"late"', "tid")  # bound at the turn's end, for the next
+
+
+def test_the_same_bindings_do_not_do_where_one_runs_between(view: FlowView) -> None:
+    """Both reads see the parameter and the binding of an earlier turn, and the binding runs between the two."""
+    for def_, marker in (("between", '"top"'), ("below", '"bottom"')):
+        value, _ = _call(view, def_, marker, "tid")
+        want, _ = _call(view, def_, "record(", "tid")
+        one, two = T.value_of(value), T.value_of(want)
+        assert one is not None and one == two
+        assert not _holds(view, def_, marker, "tid")
+
+
+def test_an_attribute_names_its_own_objects_and_never_surely(view: FlowView) -> None:
+    """R1775: something the def runs in between may store it; that is not looked for, so the line only may name the
+    row."""
+    assert _holds(view, "attribute", "log.info(spec.tid)", "spec.tid", takes="spec.tid")
+    assert not _holds(view, "attribute", "log.info(spec.name)", "spec.name", takes="spec.tid")
+    assert not _holds(view, "attribute", "log.info(other.tid)", "other.tid", takes="spec.tid")
+    for takes, sure in (("spec.tid", False), ("tid", True)):
+        value, where = _call(view, "attribute" if "." in takes else "plain", "record(", takes)
+        held = T.value_of(value)
+        assert held is not None and T.TargetHolds(view, where, held).sure == sure
+
+
+def test_a_form_that_is_no_name_is_no_value() -> None:
+    for expr in (E.Constant(1, "int"), E.Name("free"), E.Attribute(E.Constant(1, "int"), "a"), None):
+        assert T.value_of(expr) is None
+
+
+def test_a_line_another_print_may_have_written_may_be_the_rows(view: FlowView) -> None:
+    value, at = _call(view, "plain", "log.info(tid)", "tid")
+    want, where = _call(view, "plain", "record(", "tid")
+    held = T.value_of(want)
+    assert held is not None
+    holds, hole = T.TargetHolds(view, where, held), HoleKey(None, False, 0, False)
+    relay, elsewhere = _call(view, "loop", "log.info(tid", "tid")
+
+    def line(value: Any, at: Span, text: str = "7") -> Any:
+        made = _placed(value, at)
+        return P.Placed(made.print, None, {hole: text}, 0, "as built", None, None, made.template, frozenset({hole}),
+                        ("a-premise",))  # fmt: skip
+
+    laid = SimpleNamespace(value=lambda column: SimpleNamespace(value=7) if column == COLUMN else None)
+    rec: Any = SimpleNamespace(token=None)
+
+    def said(*placed: Any) -> str:
+        own = {SiteKey(at, "call")}
+        row, tie = T.row_said(rec, placed, own, [COLUMN], laid, holds, key_premises=())
+        assert tie.tied == (row in (THIS_ROW, MAY_BE_THIS_ROW)) and "a-premise" in tie.premises
+        return row
+
+    mine, other = line(value, at), line(relay, elsewhere)
+    assert said(mine) == THIS_ROW
+    assert said(mine, other) == said(other, mine) == MAY_BE_THIS_ROW
+    assert said(other) == P.NOT_COVERED  # none of the target's own prints
+    after = _call(view, "plain", '"after"', "tid")
+    assert said(line(*after), other) == P.NOT_COVERED  # names the value, and is no print looked for
+    assert said(line(value, at, "8")) == said(line(value, at, "8"), other) == P.NOT_COVERED  # another row's id
+    want, where = _call(view, "attribute", "record(", "spec.tid")
+    value, at = _call(view, "attribute", "log.info(spec.tid)", "spec.tid")
+    held = T.value_of(want)
+    assert held is not None
+    holds = T.TargetHolds(view, where, held)
+    assert said(line(value, at)) == MAY_BE_THIS_ROW  # every print names it, and x.a is never sure

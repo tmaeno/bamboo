@@ -130,6 +130,15 @@ class _Def:
         ]
 
 
+def leads(view: FlowView, start: StmtKey, to: StmtKey, turn: Optional[StmtKey]) -> bool:
+    """Whether some way leads from *start*, once it ran, to *to*; with *turn*, a loop that holds both, without another
+    turn of it.  The flow view does not hold a *start* it is given to one turn by the region, so the loop's header is
+    asked for as passed."""
+    if view.cannot_pass([to], to, start=start, to_ran=True):
+        return False
+    return turn is None or not view.must_pass([turn], to=to, start=start)
+
+
 def _inside(key: Span, outer: Span) -> bool:
     return (outer.line, outer.col) <= (key.line, key.col) and (
         key.end_line,
@@ -247,6 +256,44 @@ class Path:
                         break
                 except ViewError:
                     continue
+        return tuple(found)
+
+    def last_before(self, target: StmtKey, statements: Sequence[StmtKey],
+                    ends: Sequence[StmtKey]) -> tuple[StmtKey, ...]:
+        """Those of *statements* that may be the last of them to run before *target* in its transaction (design
+        3.15.121): some way from the statement, once it ran, reaches *target* and passes no other of them and none of
+        *ends* (the def's commits and rollbacks, the map's transactions record, by called name).  Within one turn of
+        the innermost loop that holds both, else the def: a loop's next turn is another row's.  All are statements of
+        *target*'s def.  Whether every way to *target* passes one is not said."""
+        def_ = self._def_of(target)
+        held = self._def(def_)
+        around = held.loops.get(target) or []
+        found = []
+        for one in statements:
+            shared = [loop for loop in around if loop in (held.loops.get(one) or [])]
+            region: Body = shared[-1] if shared else def_
+            if self.view.cannot_pass([one], target, region=region):
+                continue
+            # a start inside a loop is not held to one turn by the region, so the loop's header counts as passed
+            others = [stmt for stmt in (*statements, *ends, *shared[-1:]) if stmt not in (one, target)]
+            if not self.view.must_pass(others, to=target, region=region, start=one):
+                found.append(one)
+        return tuple(found)
+
+    def past(self, target: StmtKey) -> tuple[SiteKey, ...]:
+        """The print sites of *target*'s def after which *target* cannot run any more in the pass (design 3.15.123): no
+        way leads from the print to it, within the turn of its innermost loop where the print is in that turn too.
+        Such a line ends a pass whether *target* ran in it or not.  It never shows that *target* ran: that is
+        :meth:`reached_by`'s."""
+        def_ = self._def_of(target)
+        held = self._def(def_)
+        around = held.loops.get(target) or []
+        found = []
+        for site in self.stand_in.prints_of(def_):
+            stmt = self._statement(site)
+            inner = around[-1] if around and around[-1] in (held.loops.get(stmt) or []) else None
+            if self._reached(def_, stmt) and not leads(self.view, stmt, target, inner):
+                found.append(site)
         return tuple(found)
 
     def must_prints(
