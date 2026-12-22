@@ -96,6 +96,19 @@ def triggered(stamp: Optional[Mapping[str, Any]], columns: Any) -> list[str]:
     return sorted(".".join(one) for one in kept & held)
 
 
+class TriggeredColumns(ValueError):
+    """A trigger of the database sets a column a spec attribute lives in: a writer no Write shows."""
+
+
+def refuse_triggered(stamp: Optional[Mapping[str, Any]], columns: Any) -> None:
+    """Refuse the build where :func:`triggered` names a column (R1718 1): writers_of would call such an attribute's
+    writers complete without the trigger.  None on the DDL the facts were read off; one of another DDL needs its own
+    Write or cause first."""
+    found = triggered(stamp, columns)
+    if found:
+        raise TriggeredColumns(f"spec columns a trigger of the database sets, which no Write shows: {found}")
+
+
 @dataclass(frozen=True)
 class Outside:
     """The tables (bare, lowered) keeping a class's rows whose rows the corpus does not make: *tables*, written from

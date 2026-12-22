@@ -272,7 +272,8 @@ class ClassBases:
     def _of_file(self, dotted: str, name: str, seen: tuple[tuple[int, str], ...]) -> tuple[tuple[_Named, ...], bool]:
         """What *name* is in the module *dotted* names: a name of its file, or a module of the package."""
         module = self._module(dotted)
-        if module is not None and (self._bindings(module, self._trees[module]).get(name) or self._stores(module, name)):
+        if module is not None and (self._stores(module, name) or
+                                   any(self._bindings(module, self._trees[module]).get(one) for one in (name, "*"))):
             return self._global(module, name, seen)
         inner = f"{dotted}.{name}"
         folder = inner.replace(".", "/") + "/"
@@ -283,17 +284,20 @@ class ClassBases:
         return (_Outside(inner),), True
 
     def _global(self, module: Module, name: str, seen: tuple[tuple[int, str], ...]) -> tuple[tuple[_Named, ...], bool]:
-        """What the name *name* is at *module*'s level: its bindings and the stores from elsewhere, else a builtin."""
+        """What the name *name* is at *module*'s level: its bindings and the stores from elsewhere, else a builtin.  An
+        import * of the module's may bind any name, and one bound beside it again (R1711 1): the order of the statements
+        is not read, so that makes it any class whichever comes first."""
         tree = self._trees[module]
         table = self._bindings(module, tree)
+        starred = (_Unread(f"{name}, by an import * in {module.path}"),) if "*" in table else ()
         bound = [*table.get(name, []), *self._stores(module, name)]
         if bound:
             found, sure = self._bound(module, tree, name, bound, (), seen)
             if hasattr(builtins, name) and not any(one.always for one in bound):
-                return tuple(dict.fromkeys((*found, _Outside(f"builtins.{name}")))), False
-            return found, sure
-        if "*" in table:
-            return (_Unread(f"{name}, by an import * in {module.path}"),), False
+                found, sure = (*found, _Outside(f"builtins.{name}")), False
+            return tuple(dict.fromkeys((*found, *starred))), sure and not starred
+        if starred:
+            return starred, False
         if hasattr(builtins, name):
             return (_Outside(f"builtins.{name}"),), True
         return (_Unread(f"{name} is not bound in {module.path}"),), False

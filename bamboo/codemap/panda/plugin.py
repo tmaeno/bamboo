@@ -840,6 +840,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 {cls: attributor.declared_attributes(cls) for cls in sorted(attributor.declared_classes())},
                 class_defs, self._schema or {}, attributor.tables_of, sqltext.table_identity, overridden,
             ))  # fmt: skip
+            ddlwriters.refuse_triggered(getattr(self, "_ddl_writers", None), self._spec_columns)
             fragment.spec_columns = [speccolumns.spec_column_json(one) for one in self._spec_columns.records]
             spec_roles = Counter(one.role for one in self._spec_columns.records)
             logger.info("PandaCodeMapPlugin: spec columns: %d record(s) by role %s; not a row's: %s",
@@ -1588,10 +1589,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         len(built_moves), sum(one.closed for one in built_moves), len(built_strays))  # fmt: skip
         fragment.archive = self._archive or {}
         fragment.ddl_writers = self._ddl_writers or {}
-        if getattr(self, "_spec_columns", None) is not None:
-            triggered = ddlwriters.triggered(self._ddl_writers, self._spec_columns)
-            if triggered:  # none on the pins the facts were read for: a class's column has a writer no Write shows
-                logger.warning("PandaCodeMapPlugin: spec columns a trigger of the database sets: %s", triggered)
         lap("moves")
         # The tables keeping an attribute's past values (spec 1.4 HistoryOf; M3 row 1, panda.histories): found by the
         # SQL Writes, the SpecColumn records and the TableRecords above, each value traced to the attribute in its

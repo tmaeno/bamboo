@@ -123,6 +123,10 @@ def test_one_binding_under_a_condition_is_not_sure(text):
 @pytest.mark.parametrize("text", [
     "from pkg.base import Root\n\nP = make(Root)\n\nclass Kid(P): pass",  # a call's value
     "from pkg.base import *\n\nclass Kid(Root): pass",
+    # beside a binding of the name it may bind it again, whichever comes first (R1711 1)
+    "from pkg.base import Root\nfrom pkg.gone import *\n\nclass Kid(Root): pass",
+    "from pkg.gone import *\nfrom pkg.base import Root\n\nclass Kid(Root): pass",
+    "from pkg.gone import *\n\nclass Root: pass\n\nclass Kid(Root): pass",
     "from pkg.base import Root\n\nfor P in (Root,):\n    pass\n\nclass Kid(P): pass",
     "from pkg.base import Root\n\n\ndef f(P):\n    class Kid(P): pass",
     "class Kid(*BASES): pass",
@@ -135,6 +139,20 @@ def test_a_clause_not_followed_may_be_any_class(text):
     assert held.order(kid) is None
     assert held.below(ROOT) == ([ROOT], [kid]) and held.below(OTHER) == ([OTHER], [kid])
     assert len(held.not_sure()) == 1
+
+
+def test_a_name_by_way_of_a_module_with_an_import_star_may_be_any_class():
+    """R1711 1: the star of the module on the way may bind the name again, or bind one the module does not name; so
+    may a package's own over the module of that name in it."""
+    kid = "from pkg.hop import Root\n\nclass Kid(Root): pass"
+    star, name = "from pkg.gone import *", "from pkg.base import Root"
+    for hop in (f"{name}\n{star}", f"{star}\n{name}", star):
+        held = _kid(kid, hop=hop)
+        assert held.order(KID) is None and len(held.not_sure()) == 1
+        assert held.below(ROOT) == ([ROOT], [KID]) and held.below(OTHER) == ([OTHER], [KID])
+    files = {"pkg/__init__.py": "from pkg.gone import *", "pkg/base.py": _BASE,
+             "pkg/kid.py": "from pkg import base\n\nclass Kid(base.Root): pass"}  # fmt: skip
+    assert _bases(files).order(KID) is None and _bases({**files, "pkg/__init__.py": ""}).order(KID) == [KID, ROOT]
 
 
 def test_what_a_class_is_built_on_is_never_below_it():

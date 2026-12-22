@@ -232,6 +232,13 @@ def test_life_of_and_the_histories_name_the_windows_of_their_tables() -> None:
     assert blind.window_of(record) is None and not blind.windows_read
 
 
-def test_a_spec_column_a_trigger_sets_is_named() -> None:
+def test_a_build_refuses_a_spec_column_a_trigger_sets() -> None:
+    """R1718 1: no Write shows the trigger, so the attribute's writers would be called complete without it."""
     columns = SpecColumns([SpecColumn(AttributeKey(_OWNER, "a"), ColumnKey(TableKey("jedi_tasks"), "amiflag"), ROW)])
     assert D.triggered(_FACTS, columns) == ["jedi_tasks.amiflag"] and D.triggered(_FACTS, _columns(("jobs", ROW))) == []
+    with pytest.raises(D.TriggeredColumns, match="jedi_tasks.amiflag"):
+        D.refuse_triggered(_FACTS, columns)
+    D.refuse_triggered(_FACTS, _columns(("jobs", ROW)))
+    D.refuse_triggered(None, columns)  # no DDL read: no trigger known, and every window answer says not read
+    off = {"triggers": [{**one, "enabled": False} for one in _FACTS["triggers"]]}
+    D.refuse_triggered(off, columns)
