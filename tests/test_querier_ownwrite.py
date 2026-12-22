@@ -1,0 +1,185 @@
+"""What a statement is shown to have written (designs 3.15.129 / 3.15.130): on the map's real Statement and Write
+records, and its rows_shown over a flow view of real code."""
+
+from __future__ import annotations
+
+import ast
+import datetime
+import textwrap
+from dataclasses import replace
+from typing import Optional
+
+import pytest
+
+from bamboo.codemap.core.corpus import read_modules
+from bamboo.codemap.core.flowview import FlowView
+from bamboo.codemap.core.keys import Module, ModuleBody, SiteKey, Span
+from bamboo.codemap.panda import view as PV
+from bamboo.codemap.panda import writes as MW
+from bamboo.codemap.sql import keys as SK
+from bamboo.codemap.sql.statement import Deferred, Statement, read_statement
+from bamboo.querier import ownwrite as W
+from bamboo.querier.stays import Call, Pass, Recorded
+from tests.codemap_roots import FIXTURE
+
+M = Module(FIXTURE, "pkg/m.py")
+_TABLE = SK.TableKey("tasks")
+_ID, _STATUS = SK.ColumnKey(_TABLE, "id"), SK.ColumnKey(_TABLE, "status")
+BY_ID = "UPDATE tasks SET status=:status WHERE id=:id"
+
+
+def _site(line: int) -> SiteKey:
+    return SiteKey(Span(M, line, 0, line, 9), "call")
+
+
+def _statement(text: str, line: int = 1) -> Statement:
+    return read_statement(SK.StatementKey(_site(line), SK.digest(text)), text, (), lambda column: None)
+
+
+def _write(statement: Optional[Statement], if_changed: bool = False) -> MW.Write:
+    key = statement.key if statement is not None else None
+    return MW.Write(key.site if key is not None else _site(99).span, ModuleBody(M), None, None, "update",
+                    MW.WriteValue("runtime"), columns=(_STATUS,), table=_TABLE, statement=key,
+                    if_changed=if_changed)  # fmt: skip
+
+
+# --- C: it set the attribute ------------------------------------------------------------------------------------------
+
+
+def _surely(*held: tuple[Statement, Optional[bool]]) -> list[int]:
+    """The lines of the calls that surely set the attribute, of statements each with its Write's if_changed (None: it
+    has no Write of the attribute)."""
+    writes = [_write(one, changed) for one, changed in held if changed is not None]
+    got = W.surely_set([*writes, _write(None)], {one.key: one for one, _changed in held}, [_STATUS])
+    return sorted(site.span.line for site in got)
+
+
+def test_a_call_surely_sets_the_attribute_where_every_text_it_may_run_does():
+    one, other = _statement(BY_ID, 1), _statement(BY_ID + " AND status=:old", 1)
+    without, next_ = _statement("UPDATE tasks SET modtime=:t WHERE id=:id", 1), _statement(BY_ID, 2)
+    assert _surely((one, False)) == [1] == _surely((one, False), (other, False))
+    assert _surely((one, False), (without, None), (next_, False)) == [2]  # updateTaskModTimeJEDI: a text without it
+    assert _surely((one, False), (other, True), (next_, False)) == [2]  # changed columns: it may be left out
+    assert _surely((one, None)) == [] == _surely((one, True))
+    # a text put aside runs at another place, or none
+    for later in ({"deferred": Deferred("sqls", "job")}, {"queued": "topic"}):
+        assert _surely((replace(one, **later), False), (next_, False)) == [2]
+
+
+def test_only_a_write_that_names_the_column_hides_what_was_before_it():
+    """R1792 2: writers_of's list also holds what may write the attribute with no column named."""
+    one = _statement(BY_ID)
+    named, statements = _write(one), {one.key: one}
+    assert W.surely_set([named], statements, [_STATUS]) == W.surely_set([replace(named, kind="insert")], statements,
+                                                                      [_STATUS]) == {one.key.site}  # fmt: skip
+    for other in (replace(named, columns=()), replace(named, columns=(_ID,)), replace(named, kind="merge"),
+                  replace(named, kind="delete"), replace(named, role="birth"), replace(named, statement=None)):
+        assert W.surely_set([other], statements, [_STATUS]) == frozenset()
+    assert W.surely_set([named], statements, []) == frozenset()
+
+
+# --- A: it matched a row ----------------------------------------------------------------------------------------------
+
+
+def _matched(body: str, *texts: str, copied_by: Optional[SK.ColumnKey] = _ID) -> Optional[str]:
+    """matched() of the ``self.cur.execute(S)`` of a method with *body*, at its ``self.record()``."""
+    text = "class P:\n    def f(self, rows):\n" + textwrap.indent(textwrap.dedent(body), "        ")
+    view = FlowView(read_modules([(M, text.encode())]))
+    at = {}
+    for node in ast.walk(view.index.trees[M]):
+        if isinstance(node, ast.stmt) and not hasattr(node, "body"):
+            for name in ("self.cur.execute(S)", "self.record()"):
+                if name in ast.unparse(node):
+                    at[name] = Span(M, node.lineno, node.col_offset, node.end_lineno or 0, node.end_col_offset or 0)
+    return W.matched(view, at["self.cur.execute(S)"], at["self.record()"], [_statement(one) for one in texts],
+                     copied_by=copied_by)  # fmt: skip
+
+
+COUNTED = "self.cur.execute(S)\nn = self.cur.rowcount\nif n > 0:\n    self.record()\n"
+STRAIGHT = "self.cur.execute(S)\nself.record()\n"
+
+
+def test_a_count_tested_on_every_way_shows_a_row_whatever_the_condition():
+    guarded = BY_ID + " AND status=:old"
+    assert _matched(COUNTED, guarded) == W.COUNTED == _matched(COUNTED, guarded, copied_by=None)
+    assert _matched(COUNTED) == W.COUNTED
+    assert _matched("self.cur.execute(S)\nn = self.cur.rowcount\nself.record()\n", guarded) is None
+    # registerTaskInOneShot_JEDI: the test only logs
+    logs = "self.cur.execute(S)\nn = self.cur.rowcount\nif n != 1:\n    log.error('no row')\nself.record()\n"
+    assert _matched(logs, guarded) is None
+
+
+def test_the_identity_alone_shows_a_row_where_the_recorder_copies_it():
+    assert _matched(STRAIGHT, BY_ID) == W.BY_IDENTITY
+    assert _matched(STRAIGHT, BY_ID, "UPDATE tasks SET status=:s,reason=:r WHERE id=:id") == W.BY_IDENTITY
+    assert _matched(STRAIGHT, BY_ID, copied_by=None) is None  # the value is handed over: nothing says the row is there
+    assert _matched(STRAIGHT) is None
+    assert _matched(STRAIGHT, BY_ID, copied_by=SK.ColumnKey(_TABLE, "name")) is None
+    assert _matched(STRAIGHT, "UPDATE {}.tasks t SET status=:s WHERE t.id=:id /* DBProxy.f */") == W.BY_IDENTITY
+
+
+def test_the_copy_says_nothing_of_a_row_in_another_table():
+    """R1792 1: the attribute lives in two tables.  The UPDATE of one may match no row while the recorder copies the
+    other's, which a statement before it changed."""
+    archive = SK.ColumnKey(SK.TableKey("tasks_archived"), "id")
+    there = "UPDATE tasks_archived SET status=:status WHERE id=:id"
+    assert _matched(STRAIGHT, there, copied_by=archive) == W.BY_IDENTITY
+    assert _matched(STRAIGHT, there) is None and _matched(STRAIGHT, BY_ID, copied_by=archive) is None
+    assert _matched(STRAIGHT, BY_ID, there) is None
+
+
+@pytest.mark.parametrize("text", [
+    BY_ID + " AND status=:old",
+    BY_ID + " AND lockedBy IS NULL",
+    BY_ID + " OR id=:other",
+    BY_ID + " AND EXISTS (SELECT 1 FROM locks)",
+    # what the code fills is in no node of the tree: the condition is not the whole WHERE
+    BY_ID + " {}",
+    BY_ID + " AND {}=:x",
+    "UPDATE tasks SET status=:status WHERE {} AND id=:id",
+    BY_ID + " AND rownum<2",
+    "UPDATE tasks SET status=:status WHERE id IN (:id)",
+    "UPDATE tasks SET status=:status WHERE id=:id+1",
+    "UPDATE tasks SET status=:status WHERE NOT id=:id",
+    "UPDATE tasks SET status=:status WHERE id=1",
+    "UPDATE tasks SET status=:status WHERE {}",
+    "UPDATE tasks SET status=:status",
+    "DELETE FROM tasks WHERE id=:id",
+    "INSERT INTO tasks (id,status) VALUES (:id,:status)",
+])  # fmt: skip
+def test_any_other_condition_may_match_no_row(text: str):
+    assert _matched(STRAIGHT, text) is None
+    assert _matched(STRAIGHT, BY_ID, text) is None  # one text of the call is enough
+
+
+def test_a_text_put_aside_is_no_run_by_the_identity():
+    one = _statement(BY_ID)
+    assert W._by_identity(one, _ID)
+    assert not W._by_identity(replace(one, deferred=Deferred("sqls", "job")), _ID)
+    assert not W._by_identity(replace(one, queued="topic"), _ID)
+
+
+# --- locks: what is not read yet --------------------------------------------------------------------------------------
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="nothing compares the row a statement took with the row "
+                                                             "the call records (design 3.15.129 B)")
+def test_a_statement_that_wrote_another_row_is_not_named():
+    """The def updates one row and records another: what the call recorded was written elsewhere."""
+    body = "self.cur.execute(S)\nif self.cur.rowcount > 0:\n    self.record()\n"  # S by rows[0], record(rows[1])
+    seen = Pass("a pass", datetime.datetime(2026, 12, 1), None)
+    assert Recorded((Call("the recorder's call", ("S",), (seen,), (), _matched(body, BY_ID)),), True).one is None
+
+
+@pytest.mark.xfail(strict=True, raises=AttributeError, reason="the map has no view for it yet (design 3.15.130 C 2, "
+                                                             "the auditor's R1791)")
+def test_a_print_of_the_very_text_a_run_executes_says_what_it_set():
+    """updateTask_JEDI prints its UPDATE just before running it, so the pass's own line shows whether status was in its
+    SET list.  When this turns: tie the line to the pass, and read its SET list by the map's statement reading."""
+    assert callable(PV.prints_text_of)
+
+
+@pytest.mark.xfail(strict=True, raises=AttributeError, reason="a Statement does not say whether an INSERT puts in one "
+                                                             "row or raises (design 3.15.130, way 2 of A)")
+def test_an_insert_of_one_row_matched():
+    assert callable(PV.puts_one_row)

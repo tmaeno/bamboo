@@ -47,10 +47,13 @@ nothing of the row is not absent.  A call carries the statements of its def whos
 R begins a stay, so in its transaction something changed the attribute before it was written.  That need not be a
 statement of the def that calls the recorder: a def it calls may have written the row, or a caller, or a run that left
 its transaction open on the connection.  A call is *alone* where only its own statements may be the last
-(PATH.alone).  So one statement over the calls kept is the one, if it matched the row, where every call kept is alone
-and was seen, and the recorder has no other caller.  That holds under rows-written-by-corpus, and as long as one run
-at a time uses a connection.  A call that carries none records a value its def did not write, and leaves the statement
-open.  A def's pass with no line past its call is kept however long ago it began.
+(PATH.alone), and those that count set the attribute whenever they run (ownwrite.surely_set, 3.15.130).  A statement
+that matched no row wrote nothing either, so each call also says how its statement is shown to have matched one
+(ownwrite.matched, 3.15.129).  So one statement over the calls kept is the one, if it took the asked row, where every
+call kept is alone, matched and was seen, and there is no other: no caller of the recorder and no statement that
+writes the attribute is missing.  That holds under rows-written-by-corpus, and as long as one run at a time uses a
+connection.  A call that carries none records a value its def did not write, and leaves the statement open.  A def's
+pass with no line past its call is kept however long ago it began.
 
 - With the recorder's own pass matched, a def's pass is set against that pass: it must hold it.  Both are log lines of
   one host, so there is no skew.  In one file the file's order decides; in two, equal times set nothing aside.
@@ -249,7 +252,9 @@ class Call:
     (PATH.last_before) and the *passes* of its def on R's host, cut at it.
 
     *alone*: the assumptions under which no other def's statement may be the last before it (PATH.alone, and PATH.quiet
-    of the recorder's INSERT), () for none; None where one may be, or where it was not asked.  *absent*: it is shown
+    of the recorder's INSERT), () for none; None where one may be, or where it was not asked.  *matched*: how its one
+    statement is shown to have matched a row (ownwrite.matched); None where it is not, where it was not asked, and
+    where the call carries more than one, of which nothing says which was the last.  *absent*: it is shown
     that no pass of its def made it write R (RAN's not-seen over the recorder's file, 3.15.125); a call merely not
     seen is not absent.  The line not seen must be one that surely names the row (TargetHolds.sure): a pass on it may
     have printed another value of ``x.a``."""
@@ -258,13 +263,15 @@ class Call:
     statements: tuple[Any, ...]
     passes: tuple[Pass, ...]
     alone: Optional[tuple[str, ...]]
+    matched: Optional[str]
     absent: bool = False
 
 
 @dataclass(frozen=True)
 class Recorded:
     """The *calls* that may have recorded R: each with the passes that may have made it, or with none where it was not
-    seen and is not shown absent.  *whole*: the recorder has no other caller."""
+    seen and is not shown absent.  *whole*: the recorder has no other caller, and the attribute no other statement that
+    writes it (Writers.statements_complete)."""
 
     calls: tuple[Call, ...]
     whole: bool
@@ -276,22 +283,25 @@ class Recorded:
 
     @property
     def one(self) -> Optional[Any]:
-        """The one statement left, if it matched the row; None where there are more, a call that carries none, a call
-        whose row another def may have written last, a call not seen and not shown absent, or a caller not known."""
+        """The one statement left, if the row it took is the asked one; None where there are more, a call that carries
+        none, a call whose row another def may have written last, one whose statement may have matched no row, a call
+        not seen and not shown absent, or a caller or a statement not known."""
         found = self.seen
         left = self.whole and len(found) == 1 and all(
-            call.passes and call.statements and call.alone is not None for call in self.calls)  # fmt: skip
+            call.passes and call.statements and call.alone is not None and call.matched is not None
+            for call in self.calls)  # fmt: skip
         return found[0] if left else None
 
 
 def recorded(begins: Beginning, calls: Sequence[Call], skew: datetime.timedelta, own: Optional[Pass], *,
              whole: bool) -> Recorded:
     """The calls that may have recorded R (module docstring); *own* is the recorder's pass matched with R, None where it
-    prints nothing around its INSERT or none is matched; *whole* whether *calls* are every one (callers_of)."""
+    prints nothing around its INSERT or none is matched; *whole* whether *calls* are every one (callers_of) and their
+    statements too (Writers.statements_complete)."""
     kept = []
     for call in calls:
         may = holding(begins, call.passes, skew) if own is None else tuple(
             one for one in call.passes if one.may_hold(own))  # fmt: skip
         if may or not call.absent:
-            kept.append(Call(call.site, call.statements, may, call.alone))
+            kept.append(Call(call.site, call.statements, may, call.alone, call.matched))
     return Recorded(tuple(kept), whole)
