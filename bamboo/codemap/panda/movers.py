@@ -44,7 +44,7 @@ PREMISE_TEXTS = {
     RUNNER_READS_ONLY: "the driver, handed the bind dict, reads it and changes none of its values (assumed).  PanDA's "
                        "own runners pass it on unchanged on Oracle and build a new list on Postgres (read); on MySQL a "
                        "RETURNING INTO run rewrites the returned column's key and the INTO keys, so a closed list on "
-                       "such a key does not rest on this there",
+                       "such a key does not rest on this there; the deployed dialect is Oracle",
     SCHEMA_IS_STAMPED_DDL: "the deployed database schema is the panda-database DDL at the build's stamped schema "
                            "commit, so a table's key and identity columns are the deployed ones (assumed)",
     IDENTITY_NAMES_ONE_OBJECT: "a row's identity names one logical object (one job) across its table family -- a "
@@ -429,6 +429,8 @@ class Movers:
     #: why the statements among *movers* are not surely every one that takes A off V or the row away: writers_of's
     #: (Writers.statements_open), and a DELETE on a table not read
     statements_open: tuple[str, ...] = ()
+    #: writers_of's: the write premises nothing checked
+    unchecked: tuple[str, ...] = ()
 
     @property
     def statements_complete(self) -> bool:
@@ -444,7 +446,7 @@ class Movers:
     def values_open(self) -> tuple[str, ...]:
         """Why *movers* are not surely every Write that may take A off V, stores among them (writes.values_open); empty
         exactly where *complete*."""
-        return W.values_open(self.statements_open, self.open_writes, self.opened)
+        return W.values_open(self.statements_open, self.open_writes, (*self.opened, *self.unchecked))
 
 
 def _conditions(write: W.Write, statement: Any, view: Any, column: str) -> tuple[Condition, ...]:
@@ -507,4 +509,5 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
                   tuple(dict.fromkeys(assumed)), tuple(writers.written_outside),
                   ddlwriters.windows_of(facts, tables) if facts else None,
                   tuple(one for one in W.STATEMENT_CAUSES
-                        if one in writers.statements_open or (unread and one == W.OPEN_SQL_WRITE)))  # fmt: skip
+                        if one in writers.statements_open or (unread and one == W.OPEN_SQL_WRITE)),
+                  writers.unchecked)  # fmt: skip

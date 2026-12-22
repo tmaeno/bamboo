@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:bamboo:codemap:spec-keys-callsite",
- "title": "Keys, CallSite, expressions and the evaluator's entry of the rebuilt code map (draft v0.45.28, auditor 2026-12-05)",
+ "title": "Keys, CallSite, expressions and the evaluator's entry of the rebuilt code map (draft v0.45.32, auditor 2026-12-05)",
  "description": "Keys are JSON objects; readers turn them into frozen, hashable values with core's keys module and never parse display() or node_id() strings. Positions: line 1-based; col / end_col 0-based UTF-8 byte offsets as Python's ast gives them (end exclusive). A dump may write a Module as an index into its modules table; core expands it before readers see it. v0.3: readers read the dump and the map's published views only (spec 0.7); what is added to the boundary names a basis element (spec 0.8). v0.4: Corpus has no version (the dump's stamp holds it); SQL keys are statement-based. v0.5: views are computed at read time; the dump holds the resolved table.",
  "$defs": {
   "Corpus": {
@@ -2416,7 +2416,7 @@
      }
     },
     "premise_facts": {
-     "description": "v0.45.9: the premise facts the build was handed (--premise-facts; core.bounds), after deployment; absent without the input (no premise given). file is a name, not a path; source A (a W3 read) or T (the owner's word, no person named). pins are read only by the build's mcp-dated status check (v0.45.10: panda.dispatch.mcp_status, recorded in hand_ins.premise_status): held only where every pinned file has its sha256 under the pin root, else a closed status, an mcp-dated with no pins included; the lift's bind (off by default) reads no pins. answers' and pins' sha256 are 64 lowercase hex, and the reader refuses any other form. Not compared by diff (a build input).",
+     "description": "v0.45.9: the premise facts the build was handed (--premise-facts; core.bounds), after deployment; absent without the input (no premise given). file is a name, not a path; source A (a W3 read) or T (the owner's word, no person named). pins are read only by the build's mcp-dated status check (v0.45.10: panda.dispatch.mcp_status, recorded in hand_ins.premise_status): held only where every pinned file has its sha256 under the pin root, else a closed status, an mcp-dated with no pins included; the lift's bind (off by default) reads no pins. answers' and pins' sha256 are 64 lowercase hex, and the reader refuses any other form. Not compared by diff (a build input).; v0.45.32: pins are read too by the archive keys' status check (panda.archive.premise_status), against the files the archive facts cite",
      "type": "object",
      "required": [
       "file",
@@ -2554,7 +2554,7 @@
      }
     },
     "hand_ins": {
-     "description": "v0.45.10: what the build hands its CallSite view beyond the records, after premise_facts; always written by a 0.45.10 PanDA build (absent: an older dump, or another plugin's build, whose dump-made views stop every list on hand-ins:not-in-dump). unnamed: each definition's stops before any premise is applied; relays / relayed_sites: relay marks by rule and by site; premise_status: the build's status per premise key with a rule (held, pin changed: no pin read, pin changed: <path>, not given). Read back by core.view.sites_from_dump(hand_ins=...); a held premise's registered rule applies only there and in core.view.handed_loggers_of, never in a record. Not compared by diff.",
+     "description": "v0.45.10: what the build hands its CallSite view beyond the records, after premise_facts; always written by a 0.45.10 PanDA build (absent: an older dump, or another plugin's build, whose dump-made views stop every list on hand-ins:not-in-dump). unnamed: each definition's stops before any premise is applied; relays / relayed_sites: relay marks by rule and by site; premise_status: the build's status per premise key with a rule (held, pin changed: no pin read, pin changed: <path>, not given). Read back by core.view.sites_from_dump(hand_ins=...); a held premise's registered rule applies only there and in core.view.handed_loggers_of, never in a record. Not compared by diff.; v0.45.32: premise_status gains archive-as-stamped-ddl and archive-copies-keep-values (panda.archive.premise_status): held only where the premise facts name the key with pins equal, by path and sha256, to the files archive_facts.json cites; their pins' paths are under the schema root",
      "type": "object",
      "additionalProperties": false,
      "required": [
@@ -2649,9 +2649,9 @@
      "type": "string",
      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
      "examples": [
-      "0.45.28"
+      "0.45.32"
      ],
-     "description": "v0.45.8: the keys-schema version the build's records follow (MapFragment.keys_schema, the repo's models.KEYS_SCHEMA, written at every build; before any record list, within the first 4,096 bytes). A reader refuses a version it does not declare, an absent one included; fragments merge only under one version. The driver's built_from.keys_schema is provenance and must be equal where present; v0.45.18: moved to 0.45.18 (0.45.16 and 0.45.17 skipped: the keys version names the spec version that moves it) -- ExitKeeps.arms keeps its form and means the lines where the function writes a row, and two record lists are added (function_arms, exit_keeps_stops); v0.45.21: moved to 0.45.21 (0.45.19 and 0.45.20 skipped) -- the stamp's censuses gain instance-stores, PremiseKey gains instance-stores-seen, and the walk's stop reasons gain four; a dump from the step 1 or step 2 commit is not 0.45.21-complete; v0.45.22: moved to 0.45.22 -- Statement.queued and StatementRun.runs_queued are added, Write.runs_at is also set on a tied queued statement's SQL Writes, and KeyFrom.deferred / RowSave.deferred take the queue label SQL_QUEUE[<topic as written>]; v0.45.23: moved to 0.45.23 -- the fragment gains the fills list (E6's fill record: site, object, class, pick, index, read, attributes, store, premises), written only where non-empty; v0.45.24: moved to 0.45.24 -- the key premises schema-is-stamped-ddl and identity-names-one-object (identity_unique_answer), and the fill record's premises as (key, verdict) pairs; v0.45.25: moved to 0.45.25 -- life_of's build records MapFragment.moves, move_strays and archive, and the premise key archive-as-stamped-ddl; v0.45.26: moved to 0.45.26 -- the fragment gains spec_columns and histories (spec 1.4), Statement.sets name a side table's own or key column as the column, and PremiseKey gains status-log-records-commits; v0.45.27: moved to 0.45.27 -- the fragment gains class_families (spec 11.1 ClassFamily), the class orders writers_of walks, so a dump's reader gives the build's answers; v0.45.28: moved to 0.45.28 -- a new Target rule name, python:built-into-what-runs-it (spec 2.2), and the records' content of M3 row 3 (the computed SET columns' Writes, the by-name census's handed hits); no form moves"
+     "description": "v0.45.8: the keys-schema version the build's records follow (MapFragment.keys_schema, the repo's models.KEYS_SCHEMA, written at every build; before any record list, within the first 4,096 bytes). A reader refuses a version it does not declare, an absent one included; fragments merge only under one version. The driver's built_from.keys_schema is provenance and must be equal where present; v0.45.18: moved to 0.45.18 (0.45.16 and 0.45.17 skipped: the keys version names the spec version that moves it) -- ExitKeeps.arms keeps its form and means the lines where the function writes a row, and two record lists are added (function_arms, exit_keeps_stops); v0.45.21: moved to 0.45.21 (0.45.19 and 0.45.20 skipped) -- the stamp's censuses gain instance-stores, PremiseKey gains instance-stores-seen, and the walk's stop reasons gain four; a dump from the step 1 or step 2 commit is not 0.45.21-complete; v0.45.22: moved to 0.45.22 -- Statement.queued and StatementRun.runs_queued are added, Write.runs_at is also set on a tied queued statement's SQL Writes, and KeyFrom.deferred / RowSave.deferred take the queue label SQL_QUEUE[<topic as written>]; v0.45.23: moved to 0.45.23 -- the fragment gains the fills list (E6's fill record: site, object, class, pick, index, read, attributes, store, premises), written only where non-empty; v0.45.24: moved to 0.45.24 -- the key premises schema-is-stamped-ddl and identity-names-one-object (identity_unique_answer), and the fill record's premises as (key, verdict) pairs; v0.45.25: moved to 0.45.25 -- life_of's build records MapFragment.moves, move_strays and archive, and the premise key archive-as-stamped-ddl; v0.45.26: moved to 0.45.26 -- the fragment gains spec_columns and histories (spec 1.4), Statement.sets name a side table's own or key column as the column, and PremiseKey gains status-log-records-commits; v0.45.27: moved to 0.45.27 -- the fragment gains class_families (spec 11.1 ClassFamily), the class orders writers_of walks, so a dump's reader gives the build's answers; v0.45.28: moved to 0.45.28 -- a new Target rule name, python:built-into-what-runs-it (spec 2.2), and the records' content of M3 row 3 (the computed SET columns' Writes, the by-name census's handed hits); no form moves; v0.45.29: moved to 0.45.29 (no dump carries it) -- ClassFamily's mro, below and unresolved are read by what binds each base's name when Python runs the corpus (core.bases), in place of the bases' last names; no form moves; v0.45.30: moved to 0.45.30 -- the fragment gains ddl_writers (spec 11.1 DdlWriters), what the database itself does to rows, held to the stamped DDL; PremiseKey gains rows-written-by-corpus and store-object-as-typed; v0.45.31: moved to 0.45.31 (no dump carries it) -- Write gains changed_set, the fragment gains changed_sets and copies_unread (spec 11.1 ChangedSet, Copied); v0.45.32: moved to 0.45.32 -- WritePremise's premise names no-walked-past-stores and no-walked-past-sql, the stamp's census write-premises, hand_ins.premise_status's archive keys; PremiseKey gains no-walked-past-stores, no-walked-past-sql, plugin-interface and archive-copies-keep-values"
     }
    },
    "additionalProperties": false
@@ -2979,7 +2979,7 @@
    "additionalProperties": false
   },
   "PremiseKey": {
-   "description": "a premise a reading rests on, by its name (1.1 v0.44.10; R600): a census premise key, an assumed key log_files_of names, or a deployment premise (11.3's closed lists); the output contract's closed-by-assumption entry names one; v0.45.13: pandalogger-line-form and standard-level-names (line_form_of, 11.3); v0.45.14: bind-runner-reads-only (moving_off / values_of / chain_truth, a view-only premise: KEYS_SCHEMA does not move, R1150); v0.45.15: pandalogger-logger-names (line_names, a table-facts premise the stamp carries: KEYS_SCHEMA 0.45.15); v0.45.16: frame-code-on-disk and cpython311-frame-form (FrameIndex.place, view-only premises: KEYS_SCHEMA does not move); v0.45.17: annotation-holds, self-is-its-class and subclasses-in-corpus (class_of, view-only premises: KEYS_SCHEMA does not move); v0.45.19: outside-calls-back-only-handed (CallSite's assumption outside_calls_back_only_handed, 2.2: the querier's per-key 'did not move' claim from exit_keeps and PATH's callees in a function holding a call closed outside the corpus; named only by the querier: KEYS_SCHEMA does not move); v0.45.21: instance-stores-seen (the instance-stores census's premise, named on a record whose walk bound a <self> attribute step to its stores: KEYS_SCHEMA 0.45.21); v0.45.24: schema-is-stamped-ddl and identity-names-one-object (identity_unique_answer, 11.3: assumed keys; KEYS_SCHEMA 0.45.24 with Fill.premises' pairs); v0.45.25: archive-as-stamped-ddl (ArchiveFacts and life_of's archive part: an assumed key; KEYS_SCHEMA 0.45.25 with the moves records); v0.45.26: status-log-records-commits (HistoryOf.followed: an assumed key, listed by no output contract yet; KEYS_SCHEMA 0.45.26 with the spec_columns and histories records)",
+   "description": "a premise a reading rests on, by its name (1.1 v0.44.10; R600): a census premise key, an assumed key log_files_of names, or a deployment premise (11.3's closed lists); the output contract's closed-by-assumption entry names one; v0.45.13: pandalogger-line-form and standard-level-names (line_form_of, 11.3); v0.45.14: bind-runner-reads-only (moving_off / values_of / chain_truth, a view-only premise: KEYS_SCHEMA does not move, R1150); v0.45.15: pandalogger-logger-names (line_names, a table-facts premise the stamp carries: KEYS_SCHEMA 0.45.15); v0.45.16: frame-code-on-disk and cpython311-frame-form (FrameIndex.place, view-only premises: KEYS_SCHEMA does not move); v0.45.17: annotation-holds, self-is-its-class and subclasses-in-corpus (class_of, view-only premises: KEYS_SCHEMA does not move); v0.45.19: outside-calls-back-only-handed (CallSite's assumption outside_calls_back_only_handed, 2.2: the querier's per-key 'did not move' claim from exit_keeps and PATH's callees in a function holding a call closed outside the corpus; named only by the querier: KEYS_SCHEMA does not move); v0.45.21: instance-stores-seen (the instance-stores census's premise, named on a record whose walk bound a <self> attribute step to its stores: KEYS_SCHEMA 0.45.21); v0.45.24: schema-is-stamped-ddl and identity-names-one-object (identity_unique_answer, 11.3: assumed keys; KEYS_SCHEMA 0.45.24 with Fill.premises' pairs); v0.45.25: archive-as-stamped-ddl (ArchiveFacts and life_of's archive part: an assumed key; KEYS_SCHEMA 0.45.25 with the moves records); v0.45.26: status-log-records-commits (HistoryOf.followed: an assumed key, listed by no output contract yet; KEYS_SCHEMA 0.45.26 with the spec_columns and histories records); v0.45.30: rows-written-by-corpus (writers_of / moving_off's assumed and statements_assumed, a Window's premises: an assumed key) and store-object-as-typed (writers_of / moving_off's assumed: an assumed key), both listed by no output contract before v0.10.10; KEYS_SCHEMA 0.45.30 with the ddl_writers part; v0.45.32: no-walked-past-stores, no-walked-past-sql and plugin-interface (census write-premises' keys, writers_of's premises / opened / statements_open / values_open) and archive-copies-keep-values (life_of's archive_values_premises, assumed; a T fact in premise_facts with its status in hand_ins.premise_status); KEYS_SCHEMA 0.45.32",
    "type": "object",
    "required": [
     "premise"
@@ -3014,7 +3014,13 @@
       "schema-is-stamped-ddl",
       "identity-names-one-object",
       "archive-as-stamped-ddl",
-      "status-log-records-commits"
+      "status-log-records-commits",
+      "rows-written-by-corpus",
+      "store-object-as-typed",
+      "no-walked-past-stores",
+      "no-walked-past-sql",
+      "plugin-interface",
+      "archive-copies-keep-values"
      ]
     }
    },
@@ -3268,6 +3274,10 @@
     },
     "if_changed": {
      "const": true
+    },
+    "changed_set": {
+     "const": true,
+     "description": "v0.45.31: only on an SQL Write with if_changed, where every place its SET part names the column was written by a call that gives the object's changed columns (bindUpdateChangesExpression): it writes the value the object holds at the flush, which no store need have given; never written false"
     }
    },
    "additionalProperties": false,
@@ -3417,7 +3427,22 @@
      }
     }
    ],
-   "description": "spec 11.1 Write (v0.45; v0.45.1: name / owner / via / role, persisted_open not-read-yet). One per (site, class the stored-on object may be); several may share a site, and a reader counting writers counts sites (querier 3.15.52); v0.45.3: an SQL Write (statement, its set's column in columns and its table, or open with no column), if_changed where its set stands in a repeated part"
+   "description": "spec 11.1 Write (v0.45; v0.45.1: name / owner / via / role, persisted_open not-read-yet). One per (site, class the stored-on object may be); several may share a site, and a reader counting writers counts sites (querier 3.15.52); v0.45.3: an SQL Write (statement, its set's column in columns and its table, or open with no column), if_changed where its set stands in a repeated part",
+   "allOf": [
+    {
+     "if": {
+      "required": [
+       "changed_set"
+      ]
+     },
+     "then": {
+      "required": [
+       "if_changed",
+       "statement"
+      ]
+     }
+    }
+   ]
   },
   "WritePremiseHit": {
    "type": "object",
@@ -3523,8 +3548,8 @@
    "properties": {
     "premise": {
      "enum": [
-      "walked-past-stores",
-      "walked-past-sql",
+      "no-walked-past-stores",
+      "no-walked-past-sql",
       "plugin-interface"
      ]
     },
@@ -3603,8 +3628,8 @@
       "properties": {
        "premise": {
         "enum": [
-         "walked-past-stores",
-         "walked-past-sql"
+         "no-walked-past-stores",
+         "no-walked-past-sql"
         ]
        }
       }
@@ -3634,7 +3659,7 @@
      }
     }
    ],
-   "description": "a premise writers_of rests on, with its census's state and hits (spec v0.45.2 11.1; fragment write_premises)"
+   "description": "a premise writers_of rests on, with its census's state and hits (spec v0.45.2 11.1; fragment write_premises); v0.45.32: walked-past-stores and walked-past-sql renamed no-walked-past-stores and no-walked-past-sql (R1622), text core.census.PREMISE_TEXTS; their verdicts in the stamp's census write-premises"
   },
   "ArmEntry": {
    "description": "v0.45.18: one arm of a function -- a line in the owner's module where it writes a row, and the keys written there, sorted: table.column for an SQL Write (table.open for an open column list, the table alone for a delete), Class.attribute for a store (the class's short name); table and column names lowercased, ? for an unnamed table",
@@ -3903,7 +3928,7 @@
    "additionalProperties": false
   },
   "ClassFamily": {
-   "description": "v0.45.27 (spec 11.1, M3 row 2, panda.writesreader): one class's order over the corpus (mro, itself first; null: not read, never 'no bases'), the classes a method of it may run as (below, itself first) and those that may be below it, their order not read (unresolved)",
+   "description": "v0.45.27 (spec 11.1, M3 row 2, panda.writesreader): one class's order over the corpus (mro, itself first; null: not read, never 'no bases'), the classes a method of it may run as (below, itself first) and those that may be below it, their order not read (unresolved); v0.45.29: read by what binds each base's name when Python runs the corpus (core.bases.ClassBases): mro null where a clause of the line is not surely one class or names a class outside the corpus other than object; below holds nested classes and classes reached through a walked-past file; unresolved: those that may be below",
    "type": "object",
    "required": [
     "cls",
@@ -3942,6 +3967,82 @@
     }
    },
    "additionalProperties": false
+  },
+  "ChangedSet": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "cls",
+    "kept",
+    "forced",
+    "copies"
+   ],
+   "properties": {
+    "cls": {
+     "$ref": "#/$defs/DefKey"
+    },
+    "kept": {
+     "enum": [
+      "shared",
+      "by-state",
+      "unread"
+     ]
+    },
+    "forced": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "attribute",
+       "site"
+      ],
+      "properties": {
+       "attribute": {
+        "anyOf": [
+         {
+          "type": "string",
+          "minLength": 1
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "site": {
+        "$ref": "#/$defs/SiteKey"
+       }
+      }
+     }
+    },
+    "copies": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Copied"
+     }
+    }
+   },
+   "description": "spec v0.45.31 11.1 ChangedSet (MapFragment.changed_sets, one per class whose objects keep a changed set): kept is what copy.copy does with the set (all three count as sharing); forced the calls that put a name in with no store, attribute null where the name is not read or for a use of the set that is none of the known forms; copies the places an object of the class or of one below it is copied with the set shared"
+  },
+  "Copied": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "site",
+    "how"
+   ],
+   "properties": {
+    "site": {
+     "$ref": "#/$defs/SiteKey"
+    },
+    "how": {
+     "enum": [
+      "copy.copy",
+      "__dict__"
+     ]
+    }
+   },
+   "description": "spec v0.45.31 11.1 Copied: a copy that shares the changed set (ChangedSet.copies), or in MapFragment.copies_unread a copy of an object mypy gives no class, which may be of any class"
   }
  },
  "x-version": "0.45.8"

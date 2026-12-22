@@ -40,9 +40,10 @@ PREMISE_TEXTS = {
         "identity in it is found in the archive.  Nothing else copies or removes these rows (assumed)",
     ARCHIVE_COPIES_KEEP_VALUES:
         "nothing outside the corpus updates a row of jobsArchived4, filesTable4, metaTable or jobParamsTable after its "
-        "copy into ATLAS_PANDAARCH.  So a copy holds its source row's values, except in the columns a corpus UPDATE "
-        "can set after the copy: life_of's updated_after_copy for jobsArchived4 and filesTable4; modificationTime for "
-        "metaTable; jobParameters and modificationTime for jobParamsTable (assumed)",
+        "copy into ATLAS_PANDAARCH.  So a copy holds its source row's values, except in the columns a corpus UPDATE or "
+        "MERGE on the table may set, read from the writes: life_of's updated_after_copy for jobsArchived4 and "
+        "filesTable4, every column where its updates_unread is not 0; today modificationTime on metaTable, "
+        "jobParameters and modificationTime on jobParamsTable (assumed)",
 }  # fmt: skip
 #: The stated input: archive_input.d3 (x13_cx/p228/M2/step10, sha256 c595cf93): d2 as the auditor checked it
 #: (R1550, 07d20ad0) with its not_read line naming the premise as R1555 renamed it.

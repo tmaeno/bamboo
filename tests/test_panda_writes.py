@@ -786,8 +786,11 @@ def test_writers_of_without_the_premises_census_is_never_complete(built: _Built)
     for given in ((), *(NOTHING_FOUND[:i] + NOTHING_FOUND[i + 1 :] for i in range(3))):
         found = W.writers_of(built.writes, AttributeKey(DefKey(MODULE, "Req"), "x"), built.mro, built.builder.runs_as,
                              given)  # fmt: skip
-        assert not found.complete and found.opened == (W.NOT_CHECKED,)
-        assert found.statements_open == found.values_open == (W.NO_WALKED_PAST_SQL,)
+        left = tuple(key for key in W.PREMISES if key not in {one.premise for one in given})
+        assert not found.complete and found.opened == (W.NOT_CHECKED,) and found.unchecked == left
+        # the statements rest on the walked-past files' SQL alone, the values on all three (R1757 3)
+        assert found.statements_open == ((W.NO_WALKED_PAST_SQL,) if W.NO_WALKED_PAST_SQL in left else ())
+        assert set(found.values_open) == set(left)
 
 
 def test_a_store_through_its_class_setattr_carries_the_side_writes_as_co_writes(built: _Built) -> None:

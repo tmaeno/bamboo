@@ -818,6 +818,9 @@ class Writers:
     assumed: tuple[tuple[str, str], ...] = ()
     #: the tables among *tables* whose rows some other client writes (ddlwriters.written_outside)
     written_outside: tuple[str, ...] = ()
+    #: the write premises nothing checked: the reader was given none of them, or not this one.  ``opened`` then says
+    #: :data:`NOT_CHECKED`, never the key, which would read as a premise found broken
+    unchecked: tuple[str, ...] = ()
 
     @property
     def statements_open(self) -> tuple[str, ...]:
@@ -829,7 +832,7 @@ class Writers:
             SQL_UNREAD: SQL_NOT_READ in self.opened,
             OPEN_SQL_WRITE: any(one.statement is not None for one in self.open_writes),
             UNRESOLVED_CLASS: bool(self.unresolved),
-            NO_WALKED_PAST_SQL: NO_WALKED_PAST_SQL in self.opened or NOT_CHECKED in self.opened,
+            NO_WALKED_PAST_SQL: NO_WALKED_PAST_SQL in (*self.opened, *self.unchecked),
         }  # fmt: skip
         return tuple(one for one in STATEMENT_CAUSES if said[one])
 
@@ -847,7 +850,7 @@ class Writers:
     def values_open(self) -> tuple[str, ...]:
         """Why *writes* are not surely every Write a value of the attribute may come from (:func:`values_open`); empty
         exactly where *complete*."""
-        return values_open(self.statements_open, self.open_writes, self.opened)
+        return values_open(self.statements_open, self.open_writes, (*self.opened, *self.unchecked))
 
 
 #: The pack bodies the census has read (pins s and j: M2 walk 16 / 18), by body hash.
@@ -891,8 +894,8 @@ OPEN_STORE = "open-store"
 
 def values_open(statements_open: Iterable[str], open_writes: Iterable[Write], opened: Iterable[str]) -> tuple[str, ...]:
     """The causes of :data:`STATEMENT_CAUSES` in *statements_open*, then :data:`OPEN_STORE` where one of *open_writes*
-    is a store, then the write premises in *opened* no cause before names, in their order: the one list a claim of where
-    a value came from reads (R1693, R1694)."""
+    is a store, then the write premises in *opened* (those not checked too) no cause before names, in their order: the
+    one list a claim of where a value came from reads (R1693, R1694)."""
     stores = [OPEN_STORE] if any(one.statement is None for one in open_writes) else []
     found = set(opened)
     return (*statements_open, *stores, *(key for key in PREMISES if key in found and key != NO_WALKED_PAST_SQL))
@@ -1002,7 +1005,8 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
                 left_out = True
     checked = tuple(premises or ())
     opened = tuple(premises_mod.opening(checked, attribute.name, owner, family))
-    if not {one.premise for one in checked} >= set(PREMISES):
+    unchecked = tuple(key for key in PREMISES if key not in {one.premise for one in checked})
+    if unchecked:
         opened = (*opened, NOT_CHECKED)
     if sql_unread:
         opened = (*opened, SQL_NOT_READ)
@@ -1014,7 +1018,7 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
         [ddlwriters.ROWS_WRITTEN_BY_CORPUS] if tables else [])  # fmt: skip
     return Writers(tuple(found), not (open_writes or opened or unread or elsewhere), PREMISES, opened,
                    tuple(dict.fromkeys(unread)), frozenset(tables or ()), tuple(open_writes),
-                   tuple((key, ASSUMED) for key in assumed), elsewhere)  # fmt: skip
+                   tuple((key, ASSUMED) for key in assumed), elsewhere, unchecked)  # fmt: skip
 
 
 # --- JSON ---

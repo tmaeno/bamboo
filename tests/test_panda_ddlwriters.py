@@ -179,7 +179,8 @@ def test_the_causes_of_an_open_answer_are_one_list_and_empty_exactly_where_it_is
                       _columns(("jobs", ROW)), _outside()),
          (W.NO_WALKED_PAST_SQL, W.OPEN_STORE, *(key for key in W.PREMISES if key != W.NO_WALKED_PAST_SQL))),
         (W.writers_of((), AttributeKey(_OWNER, "a"), lambda one: [one], lambda one: ([one], []), None,
-                      _columns(("jobs", ROW)), _outside()), (W.NO_WALKED_PAST_SQL,)),
+                      _columns(("jobs", ROW)), _outside()),
+         (W.NO_WALKED_PAST_SQL, *(key for key in W.PREMISES if key != W.NO_WALKED_PAST_SQL))),  # none was checked
     ]  # fmt: skip
     for answer, causes in cases:
         assert answer.values_open == causes and answer.complete == (not causes)
