@@ -1,0 +1,325 @@
+{
+  "what": "what the database itself does to rows, besides the archive's copies and drops (design_dbwriters d2; R1666 - R1670): every partition window, every other drop and every column a trigger sets, read by hand from the stamped DDL, each with its path:line; the build checks the files' sha256 against the stamped schema and refuses on a difference",
+  "schema_commit": "cbc79221f7",
+  "files": {
+    "ATLAS_PANDA.sql": "16e0157cf8849388606abed32abfb69b46e57a383de650b397827e050781a89f",
+    "ATLAS_PANDA_JOBS.sql": "992b5dab80b6feb8043e1b0c86a509fd3f1bfe1effe2c46c710171d400d3d912"
+  },
+  "evidence": "a scan of every trigger, procedure and scheduler job the seven DDL files hold, which this reading was held to: x13_cx/p228/M3/dbwriters/ddl_writers.out, sha256 a3186fae5ebc29bd6c0dd7992b3dd6c82766fc22271a57dac3e9340db2185f78",
+  "condition": "a job drops a partition whose newest date_column is over days_at_least days old (SYSDATE less those days) and that has newer_partitions_at_least newer ones.  Both bound the drop from below only: the job may be late, and a stopped one keeps the rows.  A row's own date is no later than its partition's newest",
+  "clock": "a reading, not a fact of the DDL: SYSDATE is the database host's clock in its own zone, and the corpus writes these dates in UTC, so a drop may come up to a day before the full days in UTC",
+  "windows": [
+    {
+      "table": "ATLAS_PANDA.DATASETS",
+      "rows_of": "DatasetSpec",
+      "date_column": "MODIFICATIONDATE",
+      "days_at_least": 93,
+      "newer_partitions_at_least": 4,
+      "partition": "month",
+      "partition_at": "ATLAS_PANDA.sql:169",
+      "row_movement": true,
+      "procedure": {
+        "name": "ATLAS_PANDA.DATASETS_90DAYS_SL_WINDOW",
+        "at": "ATLAS_PANDA.sql:5239"
+      },
+      "condition_at": [
+        "ATLAS_PANDA.sql:5280",
+        "ATLAS_PANDA.sql:5263"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:5284",
+      "job": {
+        "name": "PANDA_DATASETS_90DAYS_SLWINDOW",
+        "at": "ATLAS_PANDA_JOBS.sql:74",
+        "action": "ATLAS_PANDA.DATASETS_90DAYS_SL_WINDOW",
+        "action_at": "ATLAS_PANDA_JOBS.sql:76",
+        "repeat_interval": "FREQ=MONTHLY;INTERVAL=1",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:78",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:80"
+      }
+    },
+    {
+      "table": "ATLAS_PANDA.HARVESTER_WORKERS",
+      "rows_of": "WorkerSpec",
+      "date_column": "LASTUPDATE",
+      "days_at_least": 60,
+      "newer_partitions_at_least": 3,
+      "partition": "month",
+      "partition_at": "ATLAS_PANDA.sql:539",
+      "row_movement": true,
+      "procedure": {
+        "name": "ATLAS_PANDA.HARVESTER_WORKERS_SL_WINDOW",
+        "at": "ATLAS_PANDA.sql:5433"
+      },
+      "condition_at": [
+        "ATLAS_PANDA.sql:5473",
+        "ATLAS_PANDA.sql:5457"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:5477",
+      "job": {
+        "name": "PANDA_HARVEST_WORKERS_SLWINDOW",
+        "at": "ATLAS_PANDA_JOBS.sql:117",
+        "action": "ATLAS_PANDA.HARVESTER_WORKERS_sl_window(60);",
+        "action_at": "ATLAS_PANDA_JOBS.sql:120",
+        "repeat_interval": "FREQ=WEEKLY; BYDAY=MON; BYHOUR=10; BYMINUTE=0; BYSECOND=0;",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:123",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:125"
+      }
+    },
+    {
+      "table": "ATLAS_PANDA.HARVESTER_METRICS",
+      "rows_of": "HarvesterMetricsSpec",
+      "date_column": "CREATION_TIME",
+      "days_at_least": 10,
+      "newer_partitions_at_least": 10,
+      "partition": "day",
+      "partition_at": "ATLAS_PANDA.sql:456",
+      "row_movement": false,
+      "procedure": {
+        "name": "ATLAS_PANDA.PANDA_TABLE_SL_WINDOW",
+        "at": "ATLAS_PANDA.sql:5673"
+      },
+      "condition_at": [
+        "ATLAS_PANDA.sql:5725",
+        "ATLAS_PANDA.sql:5710"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:5731",
+      "job": {
+        "name": "PANDA_HARVEST_METRICS_SLWINDOW",
+        "at": "ATLAS_PANDA_JOBS.sql:102",
+        "action": "ATLAS_PANDA.PANDA_TABLE_SL_WINDOW('HARVESTER_METRICS','CREATION_TIME', 10);",
+        "action_at": "ATLAS_PANDA_JOBS.sql:105",
+        "repeat_interval": "FREQ=WEEKLY; BYDAY=TUE; BYHOUR=10; BYMINUTE=0; BYSECOND=0;",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:108",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:110"
+      }
+    },
+    {
+      "table": "ATLAS_PANDA.JOBS_STATUSLOG",
+      "rows_of": "history of JobSpec",
+      "date_column": "MODIFICATIONTIME",
+      "days_at_least": 93,
+      "newer_partitions_at_least": 93,
+      "partition": "day",
+      "partition_at": "ATLAS_PANDA.sql:2261",
+      "row_movement": true,
+      "procedure": {
+        "name": "ATLAS_PANDA.JOBS_STATUSLOG_SL_WINDOW",
+        "at": "ATLAS_PANDA.sql:5525"
+      },
+      "condition_at": [
+        "ATLAS_PANDA.sql:5567",
+        "ATLAS_PANDA.sql:5550"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:5571",
+      "job": {
+        "name": "PANDA_JOBS_STATUSLOG_SLWINDOW",
+        "at": "ATLAS_PANDA_JOBS.sql:132",
+        "action": "ATLAS_PANDA.JOBS_STATUSLOG_SL_WINDOW(93);",
+        "action_at": "ATLAS_PANDA_JOBS.sql:135",
+        "repeat_interval": "FREQ=WEEKLY; BYDAY=MON; BYHOUR=09; BYMINUTE=0; BYSECOND=0;",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:138",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:140"
+      }
+    },
+    {
+      "table": "ATLAS_PANDA.TASKS_STATUSLOG",
+      "rows_of": "history of JediTaskSpec",
+      "date_column": "MODIFICATIONTIME",
+      "days_at_least": 93,
+      "newer_partitions_at_least": 93,
+      "partition": "day",
+      "partition_at": "ATLAS_PANDA.sql:2702",
+      "row_movement": false,
+      "procedure": {
+        "name": "ATLAS_PANDA.TASKS_STATUSLOG_SL_WINDOW",
+        "at": "ATLAS_PANDA.sql:5798"
+      },
+      "condition_at": [
+        "ATLAS_PANDA.sql:5843",
+        "ATLAS_PANDA.sql:5826"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:5847",
+      "job": {
+        "name": "PANDA_TASKS_STATUSLOG_SLWINDOW",
+        "at": "ATLAS_PANDA_JOBS.sql:178",
+        "action": "TASKS_STATUSLOG_SL_WINDOW();",
+        "action_at": "ATLAS_PANDA_JOBS.sql:180",
+        "repeat_interval": "FREQ=WEEKLY; BYDAY=MON; BYHOUR=10; BYMINUTE=0; BYSECOND=0;",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:182",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:184"
+      }
+    },
+    {
+      "table": "ATLAS_PANDA.TASK_ATTEMPTS",
+      "rows_of": null,
+      "date_column": "STARTTIME",
+      "days_at_least": 365,
+      "newer_partitions_at_least": 365,
+      "partition": "day",
+      "partition_at": "ATLAS_PANDA.sql:2721",
+      "row_movement": false,
+      "procedure": {
+        "name": "ATLAS_PANDA.PANDA_TABLE_SL_WINDOW",
+        "at": "ATLAS_PANDA.sql:5673"
+      },
+      "condition_at": [
+        "ATLAS_PANDA.sql:5725",
+        "ATLAS_PANDA.sql:5710"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:5731",
+      "job": {
+        "name": "SL_WINDOW_TASK_ATTEMPTS_1YEAR",
+        "at": "ATLAS_PANDA_JOBS.sql:61",
+        "action": "ATLAS_PANDA.PANDA_TABLE_SL_WINDOW('TASK_ATTEMPTS','STARTTIME', 365);",
+        "action_at": "ATLAS_PANDA_JOBS.sql:63",
+        "repeat_interval": "FREQ=WEEKLY; BYDAY=TUE; BYHOUR=11; BYMINUTE=0; BYSECOND=0;",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:65",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:67"
+      }
+    },
+    {
+      "table": "ATLAS_PANDA.HARVESTER_DIALOGS",
+      "rows_of": null,
+      "date_column": "CREATIONTIME",
+      "days_at_least": 10,
+      "newer_partitions_at_least": 10,
+      "partition": "day",
+      "partition_at": "ATLAS_PANDA.sql:408",
+      "row_movement": false,
+      "procedure": {
+        "name": "ATLAS_PANDA.PANDA_TABLE_SL_WINDOW",
+        "at": "ATLAS_PANDA.sql:5673"
+      },
+      "condition_at": [
+        "ATLAS_PANDA.sql:5725",
+        "ATLAS_PANDA.sql:5710"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:5731",
+      "job": {
+        "name": "PANDA_HARVEST_DIALOGS_SLWINDOW",
+        "at": "ATLAS_PANDA_JOBS.sql:87",
+        "action": "ATLAS_PANDA.PANDA_TABLE_SL_WINDOW('HARVESTER_DIALOGS','CREATIONTIME', 10);",
+        "action_at": "ATLAS_PANDA_JOBS.sql:90",
+        "repeat_interval": "FREQ=WEEKLY; BYDAY=TUE; BYHOUR=11; BYMINUTE=0; BYSECOND=0;",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:93",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:95"
+      }
+    },
+    {
+      "table": "ATLAS_PANDA.PANDALOG",
+      "rows_of": null,
+      "date_column": "BINTIME",
+      "days_at_least": 10,
+      "newer_partitions_at_least": 10,
+      "partition": "day",
+      "partition_at": "ATLAS_PANDA.sql:2410",
+      "row_movement": true,
+      "procedure": {
+        "name": "ATLAS_PANDA.PANDALOG_SL_WINDOW",
+        "at": "ATLAS_PANDA.sql:5596"
+      },
+      "condition_at": [
+        "ATLAS_PANDA.sql:5641",
+        "ATLAS_PANDA.sql:5626"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:5647",
+      "job": {
+        "name": "PANDA_PANDALOG_SLWINDOW",
+        "at": "ATLAS_PANDA_JOBS.sql:147",
+        "action": "ATLAS_PANDA.PANDALOG_SL_WINDOW('PANDALOG', 10);",
+        "action_at": "ATLAS_PANDA_JOBS.sql:149",
+        "repeat_interval": "FREQ=DAILY;INTERVAL=1",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:151",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:153"
+      }
+    },
+    {
+      "table": "ATLAS_PANDA.PILOT_ATTRIBUTES",
+      "rows_of": null,
+      "date_column": "MODIFICATION_TIME",
+      "days_at_least": 89,
+      "newer_partitions_at_least": 2,
+      "partition": "month",
+      "partition_at": "ATLAS_PANDA.sql:3142",
+      "row_movement": false,
+      "procedure": {
+        "name": "ATLAS_PANDA.PILOT_ATTRIBUTES_SL_WINDOW",
+        "at": "ATLAS_PANDA.sql:6802"
+      },
+      "condition_at": [
+        "ATLAS_PANDA.sql:6841",
+        "ATLAS_PANDA.sql:6826"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:6845",
+      "job": {
+        "name": "PANDA_PILOT_ATTRIBUTES_SLWINDOW",
+        "at": "ATLAS_PANDA_JOBS.sql:327",
+        "action": "ATLAS_PANDA.PILOT_ATTRIBUTES_SL_WINDOW(3);",
+        "action_at": "ATLAS_PANDA_JOBS.sql:329",
+        "repeat_interval": "FREQ=DAILY;INTERVAL=1",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:331",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:333"
+      }
+    }
+  ],
+  "other_drops": [
+    {
+      "table": "ATLAS_PANDA.JEDI_EVENTS",
+      "rows_of": null,
+      "procedure": {
+        "name": "ATLAS_PANDA.DELETE_JEDI_EVENTS_PROC",
+        "at": "ATLAS_PANDA.sql:5310"
+      },
+      "condition": "a partition that is not empty and whose every row joins a JEDI_TASKS row (JEDITASKID) with STATUS done, finished, aborted, failed or broken and MODIFICATIONTIME < sysdate - 30",
+      "condition_at": [
+        "ATLAS_PANDA.sql:5320",
+        "ATLAS_PANDA.sql:5326",
+        "ATLAS_PANDA.sql:5327",
+        "ATLAS_PANDA.sql:5329"
+      ],
+      "drop_at": "ATLAS_PANDA.sql:5330",
+      "job": {
+        "name": "DROP_PART_JEDI_EVENTS_JOB",
+        "at": "ATLAS_PANDA_JOBS.sql:35",
+        "action": "ATLAS_PANDA.DELETE_JEDI_EVENTS_PROC;",
+        "action_at": "ATLAS_PANDA_JOBS.sql:37",
+        "repeat_interval": "FREQ=WEEKLY; BYDAY=MON; BYHOUR=10; BYMINUTE=0; BYSECOND=0;",
+        "repeat_at": "ATLAS_PANDA_JOBS.sql:39",
+        "enabled": true,
+        "enabled_at": "ATLAS_PANDA_JOBS.sql:41"
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "table": "ATLAS_PANDA.JEDI_TASKS",
+      "column": "REALMODIFICATIONTIME",
+      "trigger": "UPDATE_REALMODIFICATIONTIME",
+      "at": "ATLAS_PANDA.sql:4401",
+      "sets_at": "ATLAS_PANDA.sql:4405",
+      "when": "BEFORE UPDATE OR INSERT OF MODIFICATIONTIME",
+      "enabled": true,
+      "enabled_at": "ATLAS_PANDA.sql:4408"
+    },
+    {
+      "table": "ATLAS_PANDA.JEDI_TASKS",
+      "column": "AMIFLAG",
+      "trigger": "UPDATE_AMIFLAG_TRIG",
+      "at": "ATLAS_PANDA.sql:4448",
+      "sets_at": "ATLAS_PANDA.sql:4458",
+      "when": "BEFORE UPDATE OF status, campaign, vo, reqid, prodsourcelabel",
+      "enabled": true,
+      "enabled_at": "ATLAS_PANDA.sql:4464"
+    }
+  ],
+  "not_here": "three disabled triggers on JEDI_TASKS.AMIFLAG (ATLAS_PANDA.sql:4469, 4489, 4509); two triggers that refuse a change of a key (4386, 4414); GLOBAL_SHARES_AUDIT_TRIGGER, which inserts into GLOBAL_SHARES_AUDIT alone (4537)"
+}

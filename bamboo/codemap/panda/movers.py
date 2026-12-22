@@ -27,6 +27,7 @@ from typing import Any, Iterable, Mapping, Optional
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.keys import AttributeKey
+from bamboo.codemap.panda import ddlwriters
 from bamboo.codemap.panda import persisted as PR
 from bamboo.codemap.panda import writes as W
 
@@ -418,6 +419,30 @@ class Movers:
     conditions_read: bool = False
     #: the assumptions, as (key, verdict) pairs: writers_of's, a dropped Write's and a False can_run's
     assumed: tuple[tuple[str, str], ...] = ()
+    #: writers_of's: the tables whose rows some other client writes
+    written_outside: tuple[str, ...] = ()
+    #: the windows of A's tables: a job of the database may take the row away.  No mover: it writes no value.  None: the
+    #: facts were not read, never "no window"
+    windows: Optional[tuple[ddlwriters.Window, ...]] = None
+    #: why the statements among *movers* are not surely every one that takes A off V or the row away: writers_of's
+    #: (Writers.statements_open), and a DELETE on a table not read
+    statements_open: tuple[str, ...] = ()
+
+    @property
+    def statements_complete(self) -> bool:
+        """Whether they are, under *assumed*; *windows* are apart from it."""
+        return not self.statements_open
+
+    @property
+    def statements_assumed(self) -> tuple[tuple[str, str], ...]:
+        """The pairs of *assumed* a claim of which statement moved the row rests on: it rests on no store."""
+        return tuple(one for one in self.assumed if one[0] not in W.STORE_KEYS)
+
+    @property
+    def values_open(self) -> tuple[str, ...]:
+        """Why *movers* are not surely every Write that may take A off V, stores among them (writes.values_open); empty
+        exactly where *complete*."""
+        return W.values_open(self.statements_open, self.open_writes, self.opened)
 
 
 def _conditions(write: W.Write, statement: Any, view: Any, column: str) -> tuple[Condition, ...]:
@@ -441,11 +466,12 @@ def _conditions(write: W.Write, statement: Any, view: Any, column: str) -> tuple
 
 
 def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: AttributeKey, value: object,
-               statements: Mapping[Any, Any], view: Any = None) -> Movers:
+               statements: Mapping[Any, Any], view: Any = None, facts: Optional[Mapping[str, Any]] = None) -> Movers:
     """The writers that may move *attribute* off *value* (spec 11.3 W8; design_step6 d3 1.3): writers_of's Writes
     (*writers*) and the DELETEs on the tables it read them on (``writers.tables``), each with its verb, its conditions
     and can_run; complete where writers_of is and no DELETE's table is unread; premises writers_of's; assumed
-    writers_of's, a drop's and a False can_run's."""
+    writers_of's, a drop's and a False can_run's; *facts*: the database's own writers (MapFragment.ddl_writers), for the
+    windows."""
     column = attribute.name.lower()
     tables = set(writers.tables)
     deletes = [one for one in writes
@@ -476,4 +502,7 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
                             can_run))  # fmt: skip
     return Movers(tuple(movers), complete, tuple(writers.premises), tuple(writers.opened), tuple(writers.unresolved),
                   tuple(dropped), (*writers.open_writes, *unread), view is not None,
-                  tuple(dict.fromkeys(assumed)))  # fmt: skip
+                  tuple(dict.fromkeys(assumed)), tuple(writers.written_outside),
+                  ddlwriters.windows_of(facts, tables) if facts else None,
+                  tuple(one for one in W.STATEMENT_CAUSES
+                        if one in writers.statements_open or (unread and one == W.OPEN_SQL_WRITE)))  # fmt: skip

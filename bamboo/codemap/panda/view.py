@@ -92,6 +92,7 @@ from bamboo.codemap.panda import (
 from bamboo.codemap.panda import dispatch as _dispatch
 from bamboo.codemap.panda import sql as _sql
 from bamboo.codemap.panda import writes as _writes
+from bamboo.codemap.panda.ddlwriters import Window as Window
 from bamboo.codemap.panda.histories import Histories as Histories
 from bamboo.codemap.panda.histories import HistoryOf as HistoryOf
 from bamboo.codemap.panda.life import Life as Life
@@ -134,6 +135,8 @@ from bamboo.codemap.panda.writesreader import WritesReader as WritesReader
 
 #: The write premises' keys, Writers.premises: which of an answer's premises are writers_of's own.
 WRITE_PREMISES = _writes.PREMISES
+#: Writers.statements_open's names, in their order.
+STATEMENT_CAUSES = _writes.STATEMENT_CAUSES
 
 # the dated MCP premise's rule: a dump's reader drops MCP's dispatch stops where the build's status for it is held
 _view.register_premise_rule(_dispatch.MCP_DATED, _dispatch.is_mcp_stop)

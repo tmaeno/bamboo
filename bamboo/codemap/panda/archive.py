@@ -41,26 +41,28 @@ def facts(path: Path = FACTS_PATH) -> dict[str, Any]:
     return held
 
 
-def check(schema_root: Optional[Path], path: Path = FACTS_PATH) -> Optional[dict[str, Any]]:
-    """The archive facts as the dump's stamp holds them, after checking each DDL file they cite against *schema_root*
-    by its sha256; None with no schema root, or one holding none of the files they cite (another experiment's schema:
-    no archive part).  Raises where it holds some of them only, or one with a different hash: the build refuses rather
-    than stamp facts its DDL does not hold."""
-    if schema_root is None:
-        return None
-    held = facts(path)
-    present = [name for name in held["files"] if (Path(schema_root) / name).is_file()]
-    if not present:
-        return None
+def check_files(schema_root: Optional[Path], held: dict[str, Any], what: str) -> bool:
+    """Whether *schema_root* holds the DDL files *held* cites, each by its sha256; False with no schema root, or one
+    holding none of them (another experiment's schema: no such facts).  Raises where it holds some of them only, or one
+    with a different hash: the build refuses rather than stamp facts its DDL does not hold.  *what*: the facts' name."""
+    if schema_root is None or not any((Path(schema_root) / name).is_file() for name in held["files"]):
+        return False
     for name, digest in held["files"].items():
         where = Path(schema_root) / name
         if not where.is_file():
-            raise ArchiveFactsError(f"{where}: the archive facts cite it, and the schema root has no such file")
+            raise ArchiveFactsError(f"{where}: the {what} facts cite it, and the schema root has no such file")
         got = hashlib.sha256(where.read_bytes()).hexdigest()
         if got != digest:
-            raise ArchiveFactsError(f"{where}: sha256 {got}, not {digest} -- the archive facts were read off another "
+            raise ArchiveFactsError(f"{where}: sha256 {got}, not {digest} -- the {what} facts were read off another "
                                     f"DDL; read them again")  # fmt: skip
-    return {**held, "premise": ARCHIVE_AS_STAMPED_DDL}
+    return True
+
+
+def check(schema_root: Optional[Path], path: Path = FACTS_PATH) -> Optional[dict[str, Any]]:
+    """The archive facts as the dump's stamp holds them, held to *schema_root*'s DDL (:func:`check_files`); None where
+    it holds none of the files they cite: no archive part."""
+    held = facts(path)
+    return {**held, "premise": ARCHIVE_AS_STAMPED_DDL} if check_files(schema_root, held, "archive") else None
 
 
 def _bare(table: str) -> str:

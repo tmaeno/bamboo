@@ -16,6 +16,7 @@ from bamboo.codemap.core.keys import AttributeKey, Corpus, DefKey, Module, SiteK
 from bamboo.codemap.panda import movers
 from bamboo.codemap.panda import sqlwrites as S
 from bamboo.codemap.panda import writes as W
+from bamboo.codemap.panda.ddlwriters import Outside
 from bamboo.codemap.panda.speccolumns import SpecColumn, SpecColumns
 from bamboo.codemap.panda.sqlruns import StatementRun
 from bamboo.codemap.sql import keys as K
@@ -169,8 +170,10 @@ def test_writers_of_reads_sql_writes_by_table_and_column_and_leaves_deletes_out(
     })
     columns = _columns("jobsactive4", "jobsdefined4")
     status = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [],
-                          columns)  # fmt: skip
+                          columns, Outside())  # fmt: skip
     assert status.complete and [one.site.span.line for one in status.writes] == [10]  # the delete is moving_off's
+    told = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [], columns)
+    assert not told.complete and told.opened == (W.OUTSIDE_NOT_READ,)
     blind = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [])
     assert not blind.complete and W.SQL_NOT_READ in blind.opened
     holed, _ = _build({10: "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus,{}=:{} WHERE PandaID=:PandaID"})

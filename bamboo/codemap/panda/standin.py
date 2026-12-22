@@ -29,7 +29,7 @@ _STATEMENTS = (ast.stmt,)
 #: :meth:`StandIn.of_fragment` gives arm holders for (R1297 2).  A KEYS move adds its version here on purpose (a test
 #: holds models.KEYS_SCHEMA in it).
 ARM_HOLDERS_KEYS = ("0.45.18", "0.45.21", "0.45.22", "0.45.23", "0.45.24", "0.45.25", "0.45.26", "0.45.27",
-                    "0.45.28", "0.45.29")  # fmt: skip
+                    "0.45.28", "0.45.29", "0.45.30")  # fmt: skip
 
 
 class StandIn:

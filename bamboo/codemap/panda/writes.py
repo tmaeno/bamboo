@@ -62,8 +62,8 @@ from bamboo.codemap.core.keys import (
     from_json,
     to_json,
 )
+from bamboo.codemap.panda import ddlwriters, stores
 from bamboo.codemap.panda import premises as premises_mod
-from bamboo.codemap.panda import stores
 from bamboo.codemap.panda.speccolumns import SpecColumns
 
 NOT_READ_YET = "not-read-yet"
@@ -793,7 +793,8 @@ def _owner_class(view: Any, func: Optional[DefKey]) -> Optional[DefKey]:
 class Writers:
     """writers_of's answer: the Writes, whether they are all, the premises it rests on, and those of them whose census
     found a store or text that may write the attribute (each makes the answer not complete).  *complete* is false
-    exactly where one of :attr:`open_writes`, :attr:`opened` and :attr:`unresolved` names why."""
+    exactly where one of :attr:`open_writes`, :attr:`opened`, :attr:`unresolved` and :attr:`written_outside` names
+    why."""
 
     writes: tuple[Write, ...]
     complete: bool
@@ -810,7 +811,40 @@ class Writers:
     #: the assumptions no census checks, as (key, verdict) pairs, each assumed (core.census.ASSUMED; R1658): the
     #: classes below are all in the corpus (core.classes); and, where a store of the name was left out for its object's
     #: class, that the object is of that class -- a method's first parameter of its method's, any other as mypy types it
+    #: And that no other database client writes the rows of a table read here (panda.ddlwriters)
     assumed: tuple[tuple[str, str], ...] = ()
+    #: the tables among *tables* whose rows some other client writes (ddlwriters.written_outside)
+    written_outside: tuple[str, ...] = ()
+
+    @property
+    def statements_open(self) -> tuple[str, ...]:
+        """Why the SQL Writes among *writes* are not surely every statement that writes the row
+        (:data:`STATEMENT_CAUSES`).  A store of a name or on a class not read is no cause: a store reaches the row
+        through an SQL Write."""
+        said = {
+            WRITTEN_OUTSIDE: bool(self.written_outside), OUTSIDE_UNKNOWN: OUTSIDE_NOT_READ in self.opened,
+            SQL_UNREAD: SQL_NOT_READ in self.opened,
+            OPEN_SQL_WRITE: any(one.statement is not None for one in self.open_writes),
+            UNRESOLVED_CLASS: bool(self.unresolved),
+            WALKED_PAST_SQL: WALKED_PAST_SQL in self.opened or NOT_CHECKED in self.opened,
+        }  # fmt: skip
+        return tuple(one for one in STATEMENT_CAUSES if said[one])
+
+    @property
+    def statements_complete(self) -> bool:
+        """Whether the SQL Writes among *writes* are every statement that writes the row, under *assumed*."""
+        return not self.statements_open
+
+    @property
+    def statements_assumed(self) -> tuple[tuple[str, str], ...]:
+        """The pairs of *assumed* a claim of which statement wrote the row rests on: it rests on no store."""
+        return tuple(one for one in self.assumed if one[0] not in STORE_KEYS)
+
+    @property
+    def values_open(self) -> tuple[str, ...]:
+        """Why *writes* are not surely every Write a value of the attribute may come from (:func:`values_open`); empty
+        exactly where *complete*."""
+        return values_open(self.statements_open, self.open_writes, self.opened)
 
 
 #: The pack bodies the census has read (pins s and j: M2 walk 16 / 18), by body hash.
@@ -830,10 +864,35 @@ ASSUMED_TEXTS = {
         "none of them: a wrong annotation or stub, a cast, an Any passed on the way, a base a class has only for the "
         "type checker, or a '# type: ignore' would break it",
 }  # fmt: skip
+#: The assumed keys that speak of a store's object: a claim of where a value came from rests on them, one of which
+#: statement wrote the row does not.
+STORE_KEYS = (SELF_IS_ITS_CLASS, STORE_OBJECT_AS_TYPED)
 #: writers_of's cause where it is not given the census's premises: nothing checked them.
 NOT_CHECKED = "premises not checked"
 #: writers_of's cause where SQL Writes are there but it is not given the tables to read them by (M2 step 3).
 SQL_NOT_READ = "sql writes not read"
+#: writers_of's cause where it is not known whether some other client writes a table of A's (R1668 1, R1673 1).
+OUTSIDE_NOT_READ = "tables written from outside not read"
+#: Why the statements of an answer are not every one that writes the row (Writers.statements_open; closed, in this
+#: order): a table some other client writes; a table no corpus statement inserts into where the fragment holds no
+#: archive facts, so that it is not known whether the archive's jobs or some other client make its rows; no SQL Write
+#: read; an SQL Write of a table or a column not read; a class that may be of the family; a walked-past file's text, by
+#: its premise's own key.
+WRITTEN_OUTSIDE, OUTSIDE_UNKNOWN, SQL_UNREAD, OPEN_SQL_WRITE, UNRESOLVED_CLASS, WALKED_PAST_SQL = STATEMENT_CAUSES = (
+    "written-outside", "outside-not-read", "sql-not-read", "open-sql-write", "unresolved-class",
+    premises_mod.WALKED_PAST_SQL)  # fmt: skip
+#: What more keeps the values open (Writers.values_open): a store of a name on an object of no known class, of a
+#: computed name, or of a form not read; then the key of each write premise found broken for the attribute.
+OPEN_STORE = "open-store"
+
+
+def values_open(statements_open: Iterable[str], open_writes: Iterable[Write], opened: Iterable[str]) -> tuple[str, ...]:
+    """The causes of :data:`STATEMENT_CAUSES` in *statements_open*, then :data:`OPEN_STORE` where one of *open_writes*
+    is a store, then the write premises in *opened* no cause before names, in their order: the one list a claim of where
+    a value came from reads (R1693, R1694)."""
+    stores = [OPEN_STORE] if any(one.statement is None for one in open_writes) else []
+    found = set(opened)
+    return (*statements_open, *stores, *(key for key in PREMISES if key in found and key != WALKED_PAST_SQL))
 
 
 #: The SQL Write kinds that write rows (spec 11.1): exit keeps' writers read them (M2 item 87).
@@ -856,7 +915,8 @@ def on_tables(one: Write, tables: set[str]) -> Optional[bool]:
 def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[DefKey], Optional[list[DefKey]]],
                runs_as: Optional[Callable[[DefKey], tuple[list[DefKey], list[DefKey]]]] = None,
                premises: Optional[Iterable[premises_mod.Premise]] = None,
-               columns: Optional[SpecColumns] = None) -> Writers:  # fmt: skip
+               columns: Optional[SpecColumns] = None,
+               outside: Optional[ddlwriters.Outside] = None) -> Writers:  # fmt: skip
     """The Writes of *attribute* (v0.45 11.3; R741 2, R742 1).  An object of the attribute's class may be of a corpus
     class below it (*runs_as*: WriteBuilder.runs_as), so the classes read are the MROs of the class and of each class
     below it; then the Writes whose attribute is the name on one of them; a store of no known class with the name; an
@@ -871,7 +931,10 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
     writes not read" in ``opened``. *premises*: the build's census (panda/premises.py); a premise whose hit may
     write the attribute makes it not complete, and is named in ``opened``; without them nothing checked the
     premises: not complete (step 2b). A ``setattr-impl`` / ``pickle-load`` / ``fill`` Write is none of them; birth
-    and listed Writes come in by their attribute, or by their name where their class is not known."""
+    and listed Writes come in by their attribute, or by their name where their class is not known.  *outside*
+    (ddlwriters.written_outside): the tables whose rows some other client writes; where one of them holds A the Writes
+    are not all.  Where it is not known of a table of A -- the fragment holds no archive facts, or *outside* is not
+    given -- not complete either, "tables written from outside not read" in ``opened``."""
     owner = attribute.owner
     below: list[Any] = [owner]
     open_writes: list[Write] = []  # each may be of the attribute, or not
@@ -939,10 +1002,15 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
         opened = tuple(premises_mod.opening(premises, attribute.name, owner, family))
     if sql_unread:
         opened = (*opened, SQL_NOT_READ)
+    if tables and (outside is None or tables & outside.unknown):
+        opened = (*opened, OUTSIDE_NOT_READ)
+    elsewhere = tuple(sorted(tables & outside.tables)) if tables and outside is not None else ()
     assumed = ([SUBCLASSES_IN_CORPUS] if isinstance(owner, DefKey) else []) + (
-        [SELF_IS_ITS_CLASS, STORE_OBJECT_AS_TYPED] if left_out else [])  # fmt: skip
-    return Writers(tuple(found), not (open_writes or opened or unread), PREMISES, opened, tuple(dict.fromkeys(unread)),
-                   frozenset(tables or ()), tuple(open_writes), tuple((key, ASSUMED) for key in assumed))  # fmt: skip
+        [SELF_IS_ITS_CLASS, STORE_OBJECT_AS_TYPED] if left_out else []) + (
+        [ddlwriters.ROWS_WRITTEN_BY_CORPUS] if tables else [])  # fmt: skip
+    return Writers(tuple(found), not (open_writes or opened or unread or elsewhere), PREMISES, opened,
+                   tuple(dict.fromkeys(unread)), frozenset(tables or ()), tuple(open_writes),
+                   tuple((key, ASSUMED) for key in assumed), elsewhere)  # fmt: skip
 
 
 # --- JSON ---

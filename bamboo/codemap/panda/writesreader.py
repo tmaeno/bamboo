@@ -17,7 +17,7 @@ from typing import Any, Optional, cast
 from bamboo.codemap.core.keys import AttributeKey, DefKey, KeyFormError, ModuleTable
 from bamboo.codemap.core.keys import from_json as key_from_json
 from bamboo.codemap.core.keys import to_json as key_json
-from bamboo.codemap.panda import movers
+from bamboo.codemap.panda import ddlwriters, movers
 from bamboo.codemap.panda import writes as W
 from bamboo.codemap.panda.premises import Premise, premise_from_json
 from bamboo.codemap.panda.speccolumns import SpecColumns
@@ -26,7 +26,7 @@ from bamboo.codemap.sql.statement import Statement, statement_from_json
 
 #: The keys-schema versions whose fragments carry the class families as core.bases reads them.  0.45.27 and 0.45.28
 #: carry families read by the bases' names, which can miss a class below with nothing in *unresolved*: refused.
-FAMILY_KEYS = ("0.45.29",)
+FAMILY_KEYS = ("0.45.29", "0.45.30")
 
 
 @dataclass(frozen=True)
@@ -72,12 +72,17 @@ class WritesReader:
 
     def __init__(self, writes: Iterable[W.Write], premises: Iterable[Premise], columns: SpecColumns,
                  class_families: Iterable[ClassFamily], statements: Mapping[StatementKey, Statement],
-                 view: Any = None) -> None:  # fmt: skip
+                 view: Any = None, archived: Optional[Mapping[str, Any]] = None,
+                 facts: Optional[Mapping[str, Any]] = None) -> None:  # fmt: skip
         self.writes = tuple(writes)
+        #: the facts of the database's own writers, None where the fragment holds none
+        self.facts = facts or None
         self.premises = tuple(premises)
         self.columns = columns
         self.statements = statements
         self.view = view
+        #: the tables some other client writes, or may (ddlwriters.Outside)
+        self.written_outside = ddlwriters.written_outside(self.writes, statements.values(), columns, archived)
         self._families = {one.cls: one for one in class_families}
         self._answers: dict[AttributeKey, W.Writers] = {}
 
@@ -92,7 +97,8 @@ class WritesReader:
         return cls((W.write_from_json(one) for one in fragment.writes),
                    (premise_from_json(one) for one in fragment.write_premises), SpecColumns.of_fragment(fragment),
                    (family_from_json(one) for one in fragment.class_families),
-                   {one.key: one for one in statements}, view)  # fmt: skip
+                   {one.key: one for one in statements}, view, getattr(fragment, "archive", None),
+                   getattr(fragment, "ddl_writers", None))  # fmt: skip
 
     @property
     def conditions_read(self) -> bool:
@@ -103,12 +109,13 @@ class WritesReader:
         """:func:`bamboo.codemap.panda.writes.writers_of`'s answer for *attribute*, as the build gives it."""
         if attribute not in self._answers:
             self._answers[attribute] = W.writers_of(self.writes, attribute, self._mro, self._runs_as, self.premises,
-                                                    self.columns)  # fmt: skip
+                                                    self.columns, self.written_outside)  # fmt: skip
         return self._answers[attribute]
 
     def moving_off(self, attribute: AttributeKey, value: object) -> movers.Movers:
         """:func:`bamboo.codemap.panda.movers.moving_off`'s answer: what may move *attribute* off *value*."""
-        return movers.moving_off(self.writers_of(attribute), self.writes, attribute, value, self.statements, self.view)
+        return movers.moving_off(self.writers_of(attribute), self.writes, attribute, value, self.statements, self.view,
+                                 self.facts)  # fmt: skip
 
     def values_of(self, write: W.Write, table: Optional[str] = None) -> movers.WriteValues:
         """:func:`bamboo.codemap.panda.movers.values_of`'s answer for one of the Writes."""

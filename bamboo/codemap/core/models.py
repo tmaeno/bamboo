@@ -5553,7 +5553,10 @@ DUMP_FORMAT_PUTS = 2
 #: place of the bases' last names, which miss a nested class, a base by an alias or with a subscript, a way through a
 #: file walked past, and tell no two classes of one name apart.  ``below`` is what is below, ``unresolved`` what may be.
 #: The records' form does not move; WritesReader refuses the older versions' families.
-KEYS_SCHEMA = "0.45.29"
+#: 0.45.30: what the database itself does to rows (panda.ddlwriters; R1666 - R1670): MapFragment.ddl_writers, the facts
+#: read by hand from the stamped DDL -- the jobs that drop old partitions, the columns a trigger sets -- with the
+#: premise key they rest on.  Readers: panda.view's writers_of, moving_off, life_of and Histories.
+KEYS_SCHEMA = "0.45.30"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7873,6 +7876,9 @@ class MapFragment(BaseModel):
     #: The archive copy's facts as the build checked them against its DDL (panda.archive.check), with the premise key
     #: they rest on; empty where the build read no DDL holding them (a dict, so two fragments' merge keeps it whole).
     archive: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    #: What the database itself does to rows besides, as the build checked it against its DDL (panda.ddlwriters.check);
+    #: empty where the build read no DDL holding it.
+    ddl_writers: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
     #: The Logger records (spec 11.1 Logger, v0.44.4; M1 step 2c): one per call of a logger maker, as JSON; read
     #: through bamboo.codemap.panda.loggers (logger_from_json, logger_names).
     loggers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)

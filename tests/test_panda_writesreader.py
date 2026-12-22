@@ -27,6 +27,7 @@ from bamboo.codemap.core.keys import (
 )
 from bamboo.codemap.core.models import KEYS_SCHEMA
 from bamboo.codemap.panda import columnmethods as CM
+from bamboo.codemap.panda import ddlwriters as D
 from bamboo.codemap.panda import movers as MV
 from bamboo.codemap.panda import premises as P
 from bamboo.codemap.panda import speccolumns as SC
@@ -78,6 +79,10 @@ _STATUS = AttributeKey(_SPEC, "status")
 _TABLE = K.TableKey("specs")
 
 
+#: Archive facts that name no table of the corpus here: whether a table is written from outside is then known.
+_ARCHIVED = {"tables": [{"source": "x.live", "target": "ARCH.other"}]}
+
+
 class _Built:
     """A corpus's Writes, two SQL Writes on its rows' table, and what the build hands the views."""
 
@@ -94,12 +99,13 @@ class _Built:
                                       ClassBases(calls.index), census.constant, census.read_only)  # fmt: skip
         self.statements = []
         sql = []
-        for line, text, kind in ((90, "UPDATE specs SET status=:s WHERE status='new'", "update"),
-                                 (91, "DELETE FROM specs WHERE id=:id", "delete")):  # fmt: skip
+        for line, text, kind, names in ((89, "INSERT INTO specs (id) VALUES (:id)", "insert", ("id",)),
+                                        (90, "UPDATE specs SET status=:s WHERE status='new'", "update", ("status",)),
+                                        (91, "DELETE FROM specs WHERE id=:id", "delete", ())):  # fmt: skip
             site = SiteKey(Span(MODULE, line, 0, line, 9), "call")
             read = read_statement(K.StatementKey(site, K.digest(text)), text, (), lambda column: None)
             self.statements.append(read)
-            columns = (K.ColumnKey(_TABLE, "status"),) if kind == "update" else ()
+            columns = tuple(K.ColumnKey(_TABLE, name) for name in names)
             sql.append(W.Write(site, DefKey(MODULE, "anywhere"), None, None, kind, W.WriteValue("runtime", bind=":s"),
                                columns=columns, table=_TABLE, statement=read.key, persisted_open=()))  # fmt: skip
         self.writes = [*self.builder.writes(), *sql]
@@ -116,13 +122,15 @@ class _Built:
             "write_premises": [P.premise_json(one) for one in self.premises],
             "spec_columns": [SC.spec_column_json(one) for one in self.columns.records],
             "class_families": [R.family_json(one) for one in self.families],
-            "statements": [statement_json(one) for one in self.statements], **more,
+            "statements": [statement_json(one) for one in self.statements], "archive": _ARCHIVED, **more,
         }  # fmt: skip
         return SimpleNamespace(keys_schema=KEYS_SCHEMA, **json.loads(json.dumps(held)))
 
     def writers_of(self, attribute: AttributeKey) -> W.Writers:
         assert self.builder.mro is not None
-        return W.writers_of(self.writes, attribute, self.builder.mro, self.builder.runs_as, self.premises, self.columns)
+        outside = D.written_outside(self.writes, self.statements, self.columns, _ARCHIVED)
+        return W.writers_of(self.writes, attribute, self.builder.mro, self.builder.runs_as, self.premises, self.columns,
+                            outside)  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -176,13 +184,35 @@ def test_a_list_not_complete_names_each_write_that_makes_it_so(built: _Built) ->
     own, mro = AttributeKey(_CHILD, "status"), built.builder.mro
     assert mro is not None
     for more in ((), (a_table_not_read,), (no_column,), (name_only,), (computed_name,), (another_table,)):
-        got = W.writers_of([*known, *more], own, mro, lambda cls: ([cls], []), built.premises[1:], built.columns)
+        got = W.writers_of([*known, *more], own, mro, lambda cls: ([cls], []), built.premises[1:], built.columns,
+                           D.Outside())  # fmt: skip
         assert got.open_writes == (more if more != (another_table,) else ())
         assert all(one in got.writes for one in got.open_writes) and got.complete == (not got.open_writes)
     reader = view.WritesReader.of_fragment(built.fragment(), built.flow)
     for attribute in _attributes(built):
         for answer in (reader.writers_of(attribute), reader.moving_off(attribute, "new")):
-            assert answer.complete == (not (answer.open_writes or answer.opened or answer.unresolved))
+            causes = (answer.open_writes, answer.opened, answer.unresolved, answer.written_outside)
+            assert answer.complete == (not any(causes))
+
+
+def test_a_table_no_corpus_statement_inserts_into_is_written_from_outside(built: _Built) -> None:
+    """GLOBAL_SHARES: the corpus reads its rows and writes none, so its statements are not every writer (R1668 1)."""
+    whole = view.WritesReader.of_fragment(built.fragment())
+    assert whole.writers_of(_STATUS).written_outside == () and whole.written_outside == D.Outside()
+    writes = [W.write_json(one) for one in built.writes if one.kind != "insert"]
+    outside = view.WritesReader.of_fragment(built.fragment(writes=writes))
+    answer = outside.writers_of(_STATUS)
+    assert answer.written_outside == ("specs",) and not answer.complete
+    assert answer.statements_open[0] == W.WRITTEN_OUTSIDE and not answer.statements_complete
+    assert outside.moving_off(_STATUS, "new").written_outside == ("specs",)
+    archived = {"tables": [{"source": "x.live", "target": "ARCH.Specs"}]}
+    kept = view.WritesReader.of_fragment(built.fragment(writes=writes, archive=archived))
+    assert kept.writers_of(_STATUS).written_outside == ()  # an archive target: the stamped jobs copy into it
+    blind = view.WritesReader.of_fragment(built.fragment(writes=writes, archive={})).writers_of(_STATUS)
+    assert blind.written_outside == () and not blind.complete  # no archive facts: not known who makes its rows
+    assert blind.statements_open[0] == W.OUTSIDE_UNKNOWN and W.OUTSIDE_NOT_READ in blind.opened
+    unnamed = view.WritesReader.of_fragment(built.fragment(writes=writes, statements=[]))
+    assert unnamed.writers_of(_STATUS).written_outside == ()  # no corpus statement reads a row of it
 
 
 def test_a_planted_difference_is_seen_in_the_answer(built: _Built) -> None:

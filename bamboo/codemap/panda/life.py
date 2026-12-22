@@ -32,6 +32,7 @@ from typing import Any, Optional
 from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.keys import SiteKey
 from bamboo.codemap.panda import archive as archive_mod
+from bamboo.codemap.panda import ddlwriters
 from bamboo.codemap.panda import moves as moves_mod
 from bamboo.codemap.panda.movers import (
     IDENTITY_NAMES_ONE_OBJECT,
@@ -40,7 +41,7 @@ from bamboo.codemap.panda.movers import (
 )
 
 #: The keys-schema versions whose fragments carry the moves and archive records in this meaning.
-LIFE_KEYS = ("0.45.25", "0.45.26", "0.45.27", "0.45.28", "0.45.29")
+LIFE_KEYS = ("0.45.25", "0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30")
 #: What births and deletions rest on: the DDL's tables, the runs read on them.
 RUN_PREMISES = ((SCHEMA_IS_STAMPED_DDL, ASSUMED),)
 #: What the archive part rests on: the copy and drop as the DDL defines them, and a copy being the same object.
@@ -137,6 +138,9 @@ class Life:
     archive_premises: tuple[tuple[str, str], ...]
     archive_read: bool
     unattributed: int
+    #: the windows of the class's tables (ddlwriters.Window, each with its premises): a deletion no corpus run makes.
+    #: None: the fragment holds no such facts, never "no window"
+    windows: Optional[tuple[ddlwriters.Window, ...]] = None
 
 
 def _key(site: SiteKey) -> tuple[str, int, int]:
@@ -239,10 +243,12 @@ def life_of(fragment: Any, cls: str) -> Life:
               for one in candidates if not one.closed]  # fmt: skip
     opened.extend(OpenRuns(one.owner, (one.delete,), one.inserts, (), STRAY) for one in strays)
     stamp_held = dict(getattr(fragment, "archive", None) or {})
+    facts = getattr(fragment, "ddl_writers", None)
     return Life(
         cls=cls, tables=tables, births=births, births_premises=RUN_PREMISES,
         moves=tuple(one for one in candidates if one.closed), open=tuple(opened),
         deletions=deletions, deletions_premises=RUN_PREMISES,
         archive=tuple(_archive(stamp_held, family, updated)) if stamp_held else (),
         archive_premises=ARCHIVE_PREMISES, archive_read=bool(stamp_held), unattributed=unattributed,
+        windows=ddlwriters.windows_of(facts, family) if facts else None,
     )  # fmt: skip

@@ -89,6 +89,7 @@ from bamboo.codemap.panda import (
     censusbuild,
     corpora,
     ddl,
+    ddlwriters,
     deploy,
     deployfacts,
     dispatch,
@@ -352,6 +353,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._references: dict[str, list[ddl.Reference]] = {}
         self._defaults: Optional[dict[str, dict[str, Optional[str]]]] = None
         self._archive: Optional[dict[str, Any]] = None
+        self._ddl_writers: Optional[dict[str, Any]] = None
         self._schema_stamp = "none"
         self._recorded: Optional[calls_mod.Recorded] = None
         self._record_stamp = "none"
@@ -406,6 +408,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._schema_stamp = _schema_stamp(Path(schema_root), self._schema, self._keys)
             # the archive copy's stated facts, held to this DDL by the sha256 of the files they cite (panda.archive)
             self._archive = archive.check(Path(schema_root))
+            # what the database itself does to rows besides: its windows and triggers (panda.ddlwriters)
+            self._ddl_writers = ddlwriters.check(Path(schema_root))
         if instance_record is not None:
             self._recorded, self._record_stamp = calls_mod.read_recorded(Path(instance_record))
             self._deployment = deploy.read_deployment(Path(instance_record))
@@ -1583,6 +1587,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: moves: %d candidate(s), %d closed; %d stray DELETE run(s)",
                         len(built_moves), sum(one.closed for one in built_moves), len(built_strays))  # fmt: skip
         fragment.archive = self._archive or {}
+        fragment.ddl_writers = self._ddl_writers or {}
+        if getattr(self, "_spec_columns", None) is not None:
+            triggered = ddlwriters.triggered(self._ddl_writers, self._spec_columns)
+            if triggered:  # none on the pins the facts were read for: a class's column has a writer no Write shows
+                logger.warning("PandaCodeMapPlugin: spec columns a trigger of the database sets: %s", triggered)
         lap("moves")
         # The tables keeping an attribute's past values (spec 1.4 HistoryOf; M3 row 1, panda.histories): found by the
         # SQL Writes, the SpecColumn records and the TableRecords above, each value traced to the attribute in its

@@ -41,6 +41,7 @@ from typing import Any, NamedTuple, Optional
 from bamboo.codemap.core.keys import AttributeKey, KeyFormError, ModuleTable, SiteKey
 from bamboo.codemap.core.keys import from_json as key_from_json
 from bamboo.codemap.core.keys import to_json as key_json
+from bamboo.codemap.panda import ddlwriters
 from bamboo.codemap.panda.speccolumns import KEY, ROW, SpecColumns
 from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
@@ -69,7 +70,7 @@ PREMISE_TEXTS = {
 }
 
 #: The keys-schema versions whose fragments carry the HistoryOf records in this meaning.
-HISTORY_KEYS = ("0.45.26", "0.45.27", "0.45.28", "0.45.29")
+HISTORY_KEYS = ("0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30")
 
 
 @dataclass(frozen=True)
@@ -121,10 +122,21 @@ class HistoryNotFound(ValueError):
 
 
 class Histories:
-    """The records, read by attribute and by class."""
+    """The records, read by attribute and by class.  *facts*: what the database itself does to rows (ddl_writers)."""
 
-    def __init__(self, records: Iterable[HistoryOf]) -> None:
+    def __init__(self, records: Iterable[HistoryOf], facts: Optional[Mapping[str, Any]] = None) -> None:
         self.records: tuple[HistoryOf, ...] = tuple(records)
+        self._facts = facts or None
+
+    @property
+    def windows_read(self) -> bool:
+        """Whether the windows were read; without them :meth:`window_of`'s None says nothing."""
+        return self._facts is not None
+
+    def window_of(self, history: HistoryOf) -> Optional[ddlwriters.Window]:
+        """The window of *history*'s table: a job of the database drops its old rows, so no row older than that is no
+        "it never changed".  None: the table has none, or the facts were not read (:attr:`windows_read`)."""
+        return next(iter(ddlwriters.windows_of(self._facts, [history.table.name])), None)
 
     @classmethod
     def of_fragment(cls, fragment: Any) -> Histories:
@@ -133,7 +145,7 @@ class Histories:
         version = getattr(fragment, "keys_schema", None)
         if version not in HISTORY_KEYS:
             raise HistoriesMissing(f"keys schema {version!r} carries no HistoryOf records ({HISTORY_KEYS})")
-        return cls(history_from_json(one) for one in fragment.histories)
+        return cls((history_from_json(one) for one in fragment.histories), getattr(fragment, "ddl_writers", None))
 
     def of(self, attribute: AttributeKey) -> tuple[HistoryOf, ...]:
         """The histories of *attribute*; empty where the rule found no table (the module), never "no history"."""

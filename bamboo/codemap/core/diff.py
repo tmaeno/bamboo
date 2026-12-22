@@ -427,6 +427,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the archive facts checked against the DDL (a stated input, panda.archive): the same on every pin of one "
         "schema"
     ),
+    "ddl_writers": (
+        "what the database itself does to rows, checked against the DDL (a stated input, panda.ddlwriters): the same "
+        "on every pin of one schema"
+    ),
     "class_families": (
         "the class orders writers_of reads the Writes by, keyed by class: compared across pins with the Write records "
         "once step 9 gives them keys (read through panda.writesreader)"
