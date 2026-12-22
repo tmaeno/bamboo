@@ -8,6 +8,9 @@ transaction holds one, unless ``NOWAIT`` makes it fail at once or ``SKIP LOCKED`
 
 A statement's transaction is read in its function: the ``begin()`` calls it can run after with no commit, rollback or
 other begin between, and the commit and rollback calls it can run before with none between (:func:`flow.runs_after`).
+The begin named is the nearest one before the statement.  Whether a ``begin()`` ends a transaction still open is the
+driver's to say, and nothing here reads it: only the commits and rollbacks end one (a Postgres connection's is
+``pass``).
 A function that runs statements with none of these around them leaves the transaction to its caller --
 ``checkParentTask_JEDI(..., use_commit=False)`` inside ``reactivatePendingTasks_JEDI``'s.
 
@@ -126,8 +129,8 @@ def transactions_of(fragment: object, owner: str) -> Optional[FunctionTransactio
 
 def around(func: ast.FunctionDef | ast.AsyncFunctionDef, statement: ast.stmt) -> tuple[list[int], list[int]]:
     """The transaction *statement* of *func* runs in, as :class:`LockedRun` says a statement's: the ``begin()``
-    calls it can run after with no commit, rollback or other begin between, and the commits and rollbacks it can run
-    before with none between."""
+    calls it can run after with no commit, rollback or other begin between, the nearest ones and no proof that the
+    transaction starts there (see the module), and the commits and rollbacks it can run before with none between."""
     begins, commits, rollbacks = _ends_of(func)
     return _around(statement, begins, [*commits, *rollbacks])
 

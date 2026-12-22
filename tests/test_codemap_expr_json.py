@@ -30,10 +30,10 @@ from tests.codemap_roots import FIXTURE, fixture_roots
 PACKAGE = "pkg"
 MODULE = Module(FIXTURE, f"{PACKAGE}/m.py")
 
-#: The live keys schema, spec v0.45.32 (handoff/auditor/spec-keys-callsite.schema.json, fixed 2026-12-22): a pinned
+#: The live keys schema, spec v0.45.34 (handoff/auditor/spec-keys-callsite.schema.json, fixed 2026-12-22): a pinned
 #: copy, not a skip-if-missing (R437 7).  A new schema version replaces the file and this hash together.
 SCHEMA = Path(__file__).parent / "fixtures" / "spec-keys-callsite.schema.json"
-SCHEMA_SHA256 = "f281431aea5830b62624f511443c147e08112c7ba65b65ac3713132fa50660df"
+SCHEMA_SHA256 = "4b7e3457b7d11a639318c7fdd3c2044866f165b235a6d075e25d27de67e45b61"
 
 _SOURCE = """\
 D = 1

@@ -539,9 +539,35 @@ def _runs_once(node: ast.For | ast.AsyncFor) -> bool:
     )
 
 
+def runs_exactly_once(node: ast.AST) -> bool:
+    """Whether *node* is a loop that runs its body exactly once: over ``range(1)``, or ``range(n)`` with *n* a name its
+    scope binds only to the literal ``1`` (where a way binds it not, the loop raises) -- and ``range`` the builtin, by
+    what binds the name where the loop stands (:func:`_range_is_the_builtin`)."""
+    return isinstance(node, (ast.For, ast.AsyncFor)) and _runs_exactly_once(node)
+
+
+def _range_is_the_builtin(node: ast.AST) -> bool:
+    """Whether ``range`` read at *node* is the builtin: no def around it binds the name, nested ones counted, nor does
+    the top of its file, by a statement there, a ``global`` in any def or an ``import *``."""
+    around = [one for one in _ancestors(node) if isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module))]
+    if any(_binds(one, "range") for one in around if not isinstance(one, ast.Module)):
+        return False
+    return not any(_top_binds_range(one) for one in around if isinstance(one, ast.Module))
+
+
+def _top_binds_range(module: ast.Module) -> bool:
+    held = getattr(module, "_reaching_range", None)
+    if held is None:
+        held = any(
+            isinstance(one, ast.Global) or isinstance(_scope_of(one), (ast.Module, type(None)))
+            for one in _binders(module, "range")
+        ) or any(isinstance(one, ast.alias) and one.name == "*" for one in walk(module))
+        module._reaching_range = held  # type: ignore[attr-defined]
+    return bool(held)
+
+
 def _runs_exactly_once(node: ast.For | ast.AsyncFor) -> bool:
-    """Whether the loop runs its body exactly once: over ``range(1)``, or ``range(n)`` with *n* a name its scope
-    binds only to the literal ``1`` -- and ``range`` not one the scope binds."""
+    """:func:`runs_exactly_once`, kept on the loop."""
     held = getattr(node, "_reaching_once", None)
     if held is None:
         items = node.iter
@@ -553,7 +579,7 @@ def _runs_exactly_once(node: ast.For | ast.AsyncFor) -> bool:
             and items.func.id == "range"
             and len(items.args) == 1
             and not items.keywords
-            and not _binds(scope, "range")
+            and _range_is_the_builtin(node)
             and (
                 _is_one(items.args[0])
                 or (

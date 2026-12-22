@@ -12237,7 +12237,8 @@ class LockedRun(BaseModel):
         default_factory=list,
         description=(
             "The ``begin()`` calls of the function it can run after with no commit, rollback or other begin "
-            "between; empty where the transaction is the caller's."
+            "between, the nearest ones: whether one ends a transaction still open is the driver's to say, so an "
+            "earlier statement may be in the same transaction.  Empty where the transaction is the caller's."
         ),
     )
     ends: list[int] = Field(
