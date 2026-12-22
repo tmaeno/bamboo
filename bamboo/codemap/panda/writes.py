@@ -83,11 +83,21 @@ class BindValues:
     """What a bind may hold, as a reading other than the map's own says (spec 7.3 v0.45.4; M2 step 3b, R773): typed
     constants, *closed* where they are every value (a V outside is no value of the Write), else open (a V outside is
     unknown); *by* names the reading, "set_froms" (the old map's SetFrom sources, the stand-in until the map reads
-    binds itself)."""
+    binds itself).  A value not wrapped in its Constant is refused: a reader of :attr:`plain` would take one for the
+    other."""
 
-    values: tuple = ()
+    values: tuple[E.Constant, ...] = ()
     closed: bool = False
     by: str = "set_froms"
+
+    def __post_init__(self) -> None:
+        if not all(isinstance(one, E.Constant) for one in self.values):
+            raise TypeError(f"a bind's values are Constants: {self.values!r}")
+
+    @property
+    def plain(self) -> tuple[Any, ...]:
+        """The values themselves, each out of its Constant."""
+        return tuple(one.value for one in self.values)
 
 
 @dataclass(frozen=True)

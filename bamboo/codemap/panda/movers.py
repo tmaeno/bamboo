@@ -162,12 +162,13 @@ def values_of(write: W.Write, table: Optional[str] = None,
                 return WriteValues(tuple(dict.fromkeys(out)), False, ("a flush's value not read",))
         return WriteValues(tuple(dict.fromkeys(out)), True)
     if write.statement is not None and value.bind_values is not None:
-        listed = value.bind_values
-        if not all(isinstance(one, FIVE_TYPES) for one in listed.values):
-            return WriteValues(tuple(listed.values), False, ("a value outside the five types",))
-        if listed.closed:
-            return WriteValues(tuple(listed.values), True, (), (RUNNER_READS_ONLY,))
-        return WriteValues(tuple(listed.values), False, ("an open bind list",))
+        listed = value.bind_values.plain
+        if not all(isinstance(one, FIVE_TYPES) for one in listed):
+            return WriteValues(tuple(one for one in listed if isinstance(one, FIVE_TYPES)), False,
+                               ("a value outside the five types",))  # fmt: skip
+        if value.bind_values.closed:
+            return WriteValues(listed, True, (), (RUNNER_READS_ONLY,))
+        return WriteValues(listed, False, ("an open bind list",))
     return WriteValues((), False, (f"value {value.kind}",))
 
 
@@ -286,7 +287,9 @@ def chain_truth(statement: Any, env: Mapping[Any, object], binds: Optional[Mappi
                 if known is None or not known.closed:
                     read = False
                     continue
-                listed.extend(known.values)
+                held_values = [one for one in known.plain if isinstance(one, FIVE_TYPES)]
+                read = read and len(held_values) == len(known.plain)
+                listed.extend(held_values)
                 term_premises.append(RUNNER_READS_ONLY)
             elif pair.value is not None:
                 ok, made = _literal(statement.text[pair.value.start : pair.value.end])

@@ -12,6 +12,7 @@ import pytest
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import AttributeKey, Corpus, DefKey, Module, SiteKey, Span
+from bamboo.codemap.panda import movers
 from bamboo.codemap.panda import sqlwrites as S
 from bamboo.codemap.panda import writes as W
 from bamboo.codemap.panda.speccolumns import SpecColumn, SpecColumns
@@ -534,6 +535,10 @@ def test_bind_values_unite_typed_constants_closed_where_every_way_is_one(binds) 
     one = W.write_json(out[0])["value"]["bind_values"]
     assert one["closed"] is True and one["by"] == "set_froms" and len(one["values"]) == 3
     assert "bind_values" not in W.write_json(writes[0])["value"]
+    # what a reader is told of the build's own lists: the values out of their Constants
+    said = [movers.values_of(one) for one in out]
+    assert (said[0].values, said[0].closed, said[0].premises) == ((1, "1", None), True, (movers.RUNNER_READS_ONLY,))
+    assert (said[1].values, said[1].closed) == (("done",), False) and said[1].may_write("done") is True
 
 
 def test_a_way_not_constant_a_stop_or_no_setfrom_leaves_it_open(binds) -> None:  # type: ignore[no-untyped-def]

@@ -4,6 +4,7 @@ moving_off's candidates, verbs, drops and can_run -- each on SQL the real reader
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -90,19 +91,43 @@ def test_only_writes_is_three_valued_and_a_backend_pair_decides_nothing():
     assert MV.values_of(flag).only_writes(1) is None
 
 
+def _bound(*values, closed=True):
+    """An SQL Write of a bind with *values*, as the build makes it: its list goes through a dump and back the same."""
+    typed = tuple(E.Constant(one, "none" if one is None else type(one).__name__) for one in values)
+    listed = W.BindValues(typed, closed)
+    made = W.Write(_site(9), _JOBSPEC, None, None, "update", W.WriteValue("runtime", bind=":s", bind_values=listed),
+                   statement=K.StatementKey(_site(9), K.digest("UPDATE")))  # fmt: skip
+    written = json.loads(json.dumps(W.write_json(made)))["value"]["bind_values"]
+    assert W.BindValues(tuple(E.from_json(one) for one in written["values"]), written["closed"]) == listed
+    return made
+
+
 def test_a_bind_list_closed_rests_on_the_runner_premise_and_an_open_one_never_closes():
-    closed = W.Write(_site(9), _JOBSPEC, None, None, "update",
-                     W.WriteValue("runtime", bind=":s", bind_values=W.BindValues(("sent",), True)), statement="k")
-    held = MV.values_of(closed)
+    held = MV.values_of(_bound("sent"))
     assert held.only_writes("sent") is True and held.premises == (MV.RUNNER_READS_ONLY,)
-    opened = replace(closed, value=W.WriteValue("runtime", bind=":s", bind_values=W.BindValues(("sent",), False)))
-    assert MV.values_of(opened).only_writes("sent") is None and MV.values_of(opened).may_write("sent") is True
-    assert MV.values_of(replace(closed, value=W.WriteValue("runtime"))).only_writes("sent") is None
+    opened = MV.values_of(_bound("sent", closed=False))
+    assert opened.only_writes("sent") is None and opened.may_write("sent") is True
+    unread = replace(_bound("sent"), value=W.WriteValue("runtime"))
+    assert MV.values_of(unread).only_writes("sent") is None
+
+
+def test_a_bind_s_values_are_read_out_of_their_constants():
+    """The querier's find: the build holds each value in its Constant, and values_of tested the Constant's type."""
+    held = MV.values_of(_bound("failed", "done"))
+    assert held.values == ("failed", "done") and held.closed
+    assert held.may_write("failed") is True and held.may_write("running") is False
+    assert held.only_writes("failed") is False
+    assert MV.values_of(_bound("a", None, 0)).values == ("a", None, 0)
+    with pytest.raises(TypeError):
+        W.BindValues(("failed",), True)
 
 
 def test_the_five_type_lock_opens_a_set_holding_another_type():
     odd = W.Write(_site(9), _JOBSPEC, None, None, "update", _literal(b"x"), statement="k")
     assert not MV.values_of(odd).closed
+    listed = MV.values_of(replace(odd, value=W.WriteValue("runtime", bind=":s", bind_values=W.BindValues(
+        (E.Constant("sent", "str"), E.Constant(b"x", "bytes")), True))))  # fmt: skip
+    assert not listed.closed and listed.only_writes("sent") is None and listed.may_write("sent") is True
 
 
 # --- chain_truth ---------------------------------------------------------------------------------------------------
@@ -176,9 +201,24 @@ def test_a_backend_pair_decides_nothing():
 
 def test_a_bind_decides_only_with_its_closed_list_and_names_the_runner_premise():
     assert _verdict(_TABLE + "jobStatus=:s", "running").value is None
-    got = _verdict(_TABLE + "jobStatus=:s", "running", {":s": W.BindValues(("sent",), True)})
+    got = _verdict(_TABLE + "jobStatus=:s", "running", {":s": W.BindValues((E.Constant("sent", "str"),), True)})
     assert got.value is False and got.premises == (MV.RUNNER_READS_ONLY,)
-    assert _verdict(_TABLE + "jobStatus=:s", "running", {":s": W.BindValues(("sent",), False)}).value is None
+    opened = W.BindValues((E.Constant("sent", "str"),), False)
+    assert _verdict(_TABLE + "jobStatus=:s", "running", {":s": opened}).value is None
+    odd = W.BindValues((E.Constant("sent", "str"), E.Constant(b"x", "bytes")), True)
+    assert _verdict(_TABLE + "jobStatus=:s", "running", {":s": odd}).value is None
+
+
+def test_a_number_asked_against_a_closed_bind_list_holding_it_is_not_false():
+    """R1640: compared with the Constant itself, a number was surely none of the list, and the chain read False."""
+    statement = _statement(_TABLE + "relocationFlag=:r")
+    env = dict.fromkeys(MV.columns_of(statement, "relocationflag"), 2)
+    binds = {":r": W.BindValues((E.Constant(2, "int"),), True)}
+    assert env and MV.chain_truth(statement, env, binds).value is not False
+    alone = _statement("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus='holding' WHERE relocationFlag=:r")
+    assert MV.chain_truth(alone, env, binds).value is True
+    other = {":r": W.BindValues((E.Constant(1, "int"),), True)}
+    assert MV.chain_truth(alone, env, other).value is False
 
 
 def test_a_null_literal_never_reads_true():
@@ -301,7 +341,7 @@ def test_place_s_views_are_published_through_panda_view_alone():
 
 def test_a_false_names_only_the_premises_of_the_terms_deciding_it():
     """R1149 2: a literal deciding False beside a closed bind's term carries no runner premise."""
-    binds = {":s": W.BindValues(("running",), True)}
+    binds = {":s": W.BindValues((E.Constant("running", "str"),), True)}
     got = _verdict(_TABLE + "computingSite=:s AND jobStatus='sent'", "running", binds)
     assert got.value is False and got.premises == ()
     assert MV.PREMISE_TEXTS[MV.RUNNER_READS_ONLY].startswith("a DB runner")
