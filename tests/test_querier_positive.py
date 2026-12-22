@@ -34,7 +34,7 @@ def _stand(*premises: tuple[str, Optional[str]], facts: Optional[dict] = None, s
 def test_the_declared_version_has_an_entry_and_an_unknown_version_is_refused() -> None:
     """DECLARED is result.json's contract itself (R1429 2): the listed keys are a reading rule, so the two move
     together."""
-    assert POS.DECLARED is CT.CONTRACT == "0.10.10" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.10"]
+    assert POS.DECLARED is CT.CONTRACT == "0.10.11" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.11"]
     with pytest.raises(POS.UnknownVersion):
         POS.listed("0.10.4")
 
@@ -67,7 +67,12 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
     assert not (newest.assumed | newest.facts) & {
         "cpython311-frame-form", "frame-code-on-disk", "handler-settings-read", "sqlplus-db-is-service-db",
         "status-log-records-commits"}  # fmt: skip
-    assert not any(one.starts for version, one in POS.LISTED.items() if version != "0.10.10")
+    assert not any(one.starts for version, one in POS.LISTED.items() if version not in ("0.10.10", "0.10.11"))
+    # v0.10.11 (R1753): the status log's key, and a start for it and for the archive facts
+    last, log = POS.LISTED["0.10.11"], "status-log-records-commits"
+    assert (last.assumed, last.facts) == (newest.assumed | {log}, newest.facts)
+    archive = dict.fromkeys(("archive-as-stamped-ddl", "archive-copies-keep-values"), datetime.datetime(2026, 4, 30))
+    assert last.starts == {**newest.starts, **archive, log: datetime.datetime(2026, 11, 12, 20, 20)}
 
 
 def test_0_10_9_lets_the_archive_facts_stand_only_where_the_dump_holds_them() -> None:
@@ -76,7 +81,8 @@ def test_0_10_9_lets_the_archive_facts_stand_only_where_the_dump_holds_them() ->
     (keys v0.45.32) holds none, and the listed fact is then not held, whatever verdict it is handed (R1704 1)."""
     pairs = (("archive-as-stamped-ddl", CV.CENSUS_ASSUMED), ("bind-runner-reads-only", CV.CENSUS_ASSUMED))
     fact = MCP._replace(as_of="2026-12-22T01:34:55Z")
-    got = _stand(*pairs, facts={"archive-as-stamped-ddl": fact}, status={"archive-as-stamped-ddl": CV.HELD})
+    got = _stand(*pairs, facts={"archive-as-stamped-ddl": fact}, status={"archive-as-stamped-ddl": CV.HELD},
+                 read_from={"archive-as-stamped-ddl": datetime.datetime(2026, 4, 30)})  # its start, from v0.10.11 on
     assert got.stands and got.assumed == ("bind-runner-reads-only",)
     assert [one["key"] for one in got.facts] == [{"fact": "archive-as-stamped-ddl"}]
     assert _stand(*pairs, facts={"mcp-dated": MCP}).withheld == (("archive-as-stamped-ddl", POS.NOT_HELD),)
@@ -183,11 +189,34 @@ def test_a_fact_listed_with_a_start_covers_what_is_read_from_it_on() -> None:
         return _stand((key, None), facts={key: MCP}, status={key: CV.HELD}, read_from=read_from)
 
     assert got({key: start}).stands and [one["covers"] for one in got({key: start}).facts] == [None]
-    assert got({key: start - datetime.timedelta(seconds=1)}).withheld == ((key, POS.BEFORE_START),)
+    early = got({key: start - datetime.timedelta(seconds=1)})
+    assert early == POS.Standing(False, (), (), ((key, POS.BEFORE_START),))
     assert got(None).withheld == got({"log-level-debug": start}).withheld == ((key, POS.NO_WINDOW),)
     for one in (got(None), got({key: datetime.datetime(2026, 9, 1)})):
         found = POS.stop("RAN", (), one.withheld)
         assert found is not None and found["stop"]["form"] == CT.PREMISE_NOT_HELD
+
+
+def test_an_assumed_key_listed_with_a_start_is_named_only_for_what_is_read_from_it_on() -> None:
+    """v0.10.11 (1): the time is the history's, from the row before the one that begins the stay (stays.Beginning)."""
+    key, start = "status-log-records-commits", datetime.datetime(2026, 11, 12, 20, 20)
+
+    def got(read_from: Optional[dict], verdict: Optional[str] = CV.CENSUS_ASSUMED, version: str = "0.10.11"
+            ) -> POS.Standing:  # fmt: skip
+        return _stand((key, verdict), read_from=read_from, version=version)
+
+    assert got({key: start}) == POS.Standing(True, (key,), (), ())
+    early = got({key: start - datetime.timedelta(seconds=1)})
+    assert early == POS.Standing(False, (), (), ((key, POS.BEFORE_START),))
+    assert got(None).withheld == ((key, POS.NO_WINDOW),)
+    assert got({key: start}, None).withheld == ((key, POS.NO_VERDICT),)
+    # the start is the key's, not the verdict's: a "holds" no census gives does not pass it (R1758)
+    before = {key: start - datetime.timedelta(seconds=1)}
+    assert got({key: start}, CV.CENSUS_HOLDS) == POS.Standing(True, (), (), ())
+    assert got(before, CV.CENSUS_HOLDS).withheld == ((key, POS.BEFORE_START),)
+    assert got(None, CV.CENSUS_HOLDS).withheld == ((key, POS.NO_WINDOW),)
+    assert got(before, CV.CENSUS_BROKEN).withheld == ((key, POS.BROKEN),)
+    assert got({key: start}, version="0.10.10").withheld == ((key, POS.UNLISTED_ASSUMED),)
 
 
 def test_the_stop_takes_the_first_form_and_name_and_keeps_every_cause() -> None:
