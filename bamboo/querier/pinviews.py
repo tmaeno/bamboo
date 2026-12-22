@@ -1,0 +1,235 @@
+"""The views of one pin: the map's readers over one dump, and this querier's parts over them (design 3.15.131, (a)).
+
+One object per dump and pin, and nothing else builds one.  It opens in two steps: the dump's records are enough for
+INTAKE and the candidates, and a question that stops there never reads the pin's tree; the flow view and what rests on
+it are made when they are first asked for.
+
+``opened`` refuses before a question is read (B.14's five stops): no dump, a second one, one that names no pin, another
+pin's, and one whose keys version is not the one these readers were written for.
+
+The map answers some questions once per print or per file, and every record asks them again; an answer read anew each
+time costs seconds a line.  So those answers are kept for the life of the object, each under the map's own key for it,
+never under a text or an object's id: a site's files, a print's line names, a logger's line names and premises, the
+loggers handed to a def's parameter, a file's line form, a function's transactions.
+
+The prints go out in the dump's order (R1254 2): PLACE keeps the order it is handed.
+
+It adds one reading of its own, the rule of the archive per class (:meth:`PinViews.rule_of`), which ROWS takes: a laid
+value may be a copy's, from the archive.
+
+- free: no table of the class is archived;
+- the time rule: rows are archived, and no statement may update the column their partition goes by.  That needs the
+  map's list of the statements that write it to be every one: a statement not read may be the one;
+- withhold: any other class, and every class where the dump holds no archive facts, which means "not read" and never
+  "nothing archived"."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Sequence
+from functools import cached_property, lru_cache
+from pathlib import Path as FilePath
+from typing import Any, Optional, TypeVar
+
+from bamboo.codemap.core.dump import load_dump
+from bamboo.codemap.core.keys import AttributeKey, DefKey
+from bamboo.codemap.core.view import ClassIndex, FlowView, Sites, sites_of_dump
+from bamboo.codemap.panda import view as PV
+from bamboo.codemap.sql.keys import ColumnKey, TableKey
+from bamboo.querier.entry import Entry
+from bamboo.querier.laidrows import FREE, TIME_RULE, WITHHOLD
+from bamboo.querier.origin import Origin
+from bamboo.querier.path import Path
+from bamboo.querier.place import PrintIndex
+from bamboo.querier.tieholds import TieHolds
+
+#: The keys versions of a dump these parts read (B.14).  One: it moves with the map's builds, by a commit here.
+KEYS = frozenset({"0.45.36"})
+#: why a dump is refused
+NO_DUMP, SECOND_DUMP, NO_PIN = "no dump", "a second dump", "the dump names no pin"
+ANOTHER_PIN, ANOTHER_KEYS = "the dump was built on another pin", "the dump's keys version is not read here"
+
+_BUILT_ON = "source-root:"
+_Answer = TypeVar("_Answer")
+
+
+class PinStop(RuntimeError):
+    """The run stops before any question is read: *why*, one of the five above, and its *detail*."""
+
+    def __init__(self, why: str, detail: str = "") -> None:
+        super().__init__(f"{why}: {detail}" if detail else why)
+        self.why = why
+        self.detail = detail
+
+
+def opened(dumps: Sequence[FilePath], root: FilePath, *, keys: frozenset[str] = KEYS) -> PinViews:
+    """The views of the pin at *root* over the one dump in *dumps* (module docstring)."""
+    if not dumps:
+        raise PinStop(NO_DUMP)
+    if len(dumps) > 1:
+        raise PinStop(SECOND_DUMP, f"{len(dumps)} given")
+    fragment = load_dump(dumps[0])
+    built_on = str(getattr(fragment, "derived_from", "") or "")
+    if not built_on.startswith(_BUILT_ON) or built_on == _BUILT_ON:
+        raise PinStop(NO_PIN)
+    if FilePath(built_on.removeprefix(_BUILT_ON)).resolve() != FilePath(root).resolve():
+        raise PinStop(ANOTHER_PIN)
+    version = str(getattr(fragment, "keys_schema", "") or "")
+    if version not in keys:
+        raise PinStop(ANOTHER_KEYS, version or "none")
+    return PinViews(fragment, FilePath(root))
+
+
+def _kept(answer: Callable[..., _Answer]) -> Callable[..., _Answer]:
+    return lru_cache(maxsize=None)(answer)
+
+
+class PinViews:
+    """See the module docstring; :func:`opened` makes one."""
+
+    def __init__(self, fragment: Any, root: FilePath) -> None:
+        self.fragment = fragment
+        self.root = root
+        self.tables = list(fragment.tables)
+        self.columns = PV.SpecColumns.of_fragment(fragment)
+        self.writes = PV.WritesReader.of_fragment(fragment)
+        self.histories = PV.Histories.of_fragment(fragment)
+        self.life_of = _kept(lambda spec_class: PV.life_of(fragment, spec_class))
+        self.line_form = _kept(lambda file: PV.line_form_of(fragment, file))
+        self.transactions_of = _kept(lambda owner: PV.transactions_of(fragment, owner))
+
+    # --- INTAKE's Views, and ROWS' archive rule ---------------------------------------------------------------------
+
+    def attribute_named(self, text: str) -> Any:
+        return PV.attribute_named(self.columns, text)
+
+    def columns_of(self, attribute: AttributeKey) -> Sequence[ColumnKey]:
+        return self.columns.columns_of(attribute)
+
+    def histories_of(self, spec_class: str) -> Sequence[Any]:
+        return self.histories.of_class(spec_class)
+
+    def family_of(self, spec_class: str) -> Sequence[str]:
+        return [table.name for table in self.life_of(spec_class).tables]
+
+    def rule_of(self, spec_class: str) -> str:
+        """The archive's rule for a value laid of *spec_class* (module docstring)."""
+        life = self.life_of(spec_class)
+        if not life.archive_read:
+            return WITHHOLD
+        if not life.archive:
+            return FREE
+        return TIME_RULE if all(self._partition_stays(copy) for copy in life.archive) else WITHHOLD
+
+    def _partition_stays(self, copy: Any) -> bool:
+        """Whether no statement may update the column *copy*'s rows are partitioned by: none that is read does, and
+        every one that writes it is read."""
+        if copy.partition_key_updated or copy.updates_unread or not copy.partition_key:
+            return False
+        table = TableKey(copy.source.rsplit(".", 1)[-1].lower())
+        attribute = self.columns.attribute_of(ColumnKey(table, copy.partition_key.lower()))
+        if attribute is None:
+            return False
+        writers = self.writes.writers_of(attribute)
+        return bool(writers.statements_complete) and not writers.open_writes
+
+    @property
+    def copy_days(self) -> int:
+        """The least age in days at which any archived table's row is copied."""
+        return min((copy.copy_age_days_at_least for copy in self._copies), default=0)
+
+    @property
+    def drop_days(self) -> int:
+        """The least days after its copy at which any archived table's row is dropped."""
+        return min((copy.drop_days_at_least for copy in self._copies), default=0)
+
+    @cached_property
+    def _copies(self) -> list[Any]:
+        classes = dict.fromkeys(table.rows_of for table in self.tables if table.rows_of)
+        return [copy for spec_class in classes for copy in self.life_of(spec_class).archive]
+
+    # --- the prints ---------------------------------------------------------------------------------------------------
+
+    @cached_property
+    def logs(self) -> Any:
+        return PV.LogFilesReader(self.fragment)
+
+    @cached_property
+    def prints(self) -> list[Any]:
+        """Every print record, in the dump's order."""
+        return [record for held in self.logs.records.values() for record in held]
+
+    @cached_property
+    def files_of(self) -> Callable[[Any], Any]:
+        return _kept(self.logs.of)
+
+    @cached_property
+    def line_names(self) -> Callable[[Any], Any]:
+        return _kept(lambda key: PV.line_names(key, self.logs.loggers))
+
+    @cached_property
+    def line_names_of_logger(self) -> Callable[[Any], Any]:
+        return _kept(lambda key: PV.line_names_of_logger(key, self.logs.loggers))
+
+    @cached_property
+    def logger_premises(self) -> Callable[[Any], Any]:
+        return _kept(lambda key: PV.logger_premises(key, self.logs.loggers))
+
+    @cached_property
+    def _handed(self) -> Callable[[Any, int], Any]:
+        return _kept(PV.HandedLoggersReader(self.fragment).of)
+
+    def handed_of(self, record: Any, parameter: int) -> Any:
+        """The loggers the callers hand to *parameter* of the def the print *record* stands in."""
+        return self._handed(record.scope, parameter)
+
+    @cached_property
+    def pool(self) -> PrintIndex:
+        return PrintIndex(self.prints, self.files_of, self.line_names, self.logger_premises)
+
+    # --- the pin's tree -----------------------------------------------------------------------------------------------
+
+    @cached_property
+    def sites(self) -> Sites:
+        return sites_of_dump(self.fragment, self.root)
+
+    @cached_property
+    def flow(self) -> FlowView:
+        assert self.sites.index is not None  # sites_of_dump read it from the tree
+        return FlowView(self.sites.index)
+
+    @cached_property
+    def path(self) -> Path:
+        return Path(self.flow, PV.StandIn.of_fragment(self.flow, self.fragment), self.sites)
+
+    @cached_property
+    def origin(self) -> Origin:
+        return Origin(Entry(self.flow, self.sites))
+
+    @cached_property
+    def tie_holds(self) -> TieHolds:
+        index = self.flow.index
+        names = Counter(record.name for record in index.records.values() if record.kind == "class")
+        return TieHolds(ClassIndex(index, self.flow, self.root, self.sites.found), self.flow, self.sites, self.origin,
+                        self.tables, names)  # fmt: skip
+
+    @cached_property
+    def _defs_named(self) -> Counter[tuple[Any, str]]:
+        return Counter((key.module, key.qualname) for key in self.flow.index.records)
+
+    def ends_of(self, def_: DefKey) -> tuple[Optional[list[Any]], list[Any]]:
+        """The commits and the rollbacks of *def_*, as statements of the flow view, by the map's transactions record,
+        which finds them by the called name.  The commits None where the build wrote no record for it, and for every
+        def that shares its name with another of its module, since a record names its def by the two alone: none is
+        known, and not that there is none.  A line that is no statement of the def raises: an end left out would join
+        two transactions."""
+        shared = self._defs_named[def_.module, def_.qualname] > 1
+        record = None if shared else self.transactions_of(f"{def_.module.path}::{def_.qualname}")
+        if record is None:
+            return None, []
+        by_line: dict[int, list[Any]] = {}
+        for one in self.flow.stmts_of(def_):
+            by_line.setdefault(one.key.line, []).append(one.key)
+        commits, rollbacks = ([key for line in lines for key in by_line[line]]
+                              for lines in (record.commits, record.rollbacks))  # fmt: skip
+        return commits, rollbacks
