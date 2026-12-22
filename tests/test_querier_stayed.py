@@ -32,6 +32,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import archive
 from bamboo.codemap.panda import premises as MP
 from bamboo.codemap.panda import speccolumns as SC
+from bamboo.codemap.panda import view as PV
 from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.panda import writesreader as WR
 from bamboo.codemap.sql import keys as SK
@@ -159,16 +160,17 @@ class Pin:
         return held
 
     def views(self, *, aside: str = "", if_changed: str = "", copy: str = COPY, born: str = TEXTS["BORN"][0],
-              runs_at: str = "", queued: str = "", scope: Any = None, more: Sequence[str] = (),
+              runs_at: str = "", queued: str = "", filled: str = "", scope: Any = None, more: Sequence[str] = (),
               values: Optional[dict[str, MW.WriteValue]] = None, **parts: Any) -> pinviews.PinViews:  # fmt: skip
         """*aside*, *runs_at*, *queued*: the word of the text put aside, each way the map says so; *if_changed*: of one
-        that may leave the status out; *copy*: the history INSERT's text; *born*: the text that
-        makes a row of the tasks; *scope*: where its Writes stand; *more*:
-        texts beside it at the recorder's one call; *values*: what a word's statement sets the status to, where the map
-        reads it; *parts*: records of the dump beside these."""
+        that may leave the status out; *filled*: of one whose schema's name the code fills in; *copy*: the history
+        INSERT's text; *born*: the text that makes a row of the tasks; *scope*: where its Writes stand; *more*: texts
+        beside it at the recorder's one call; *values*: what a word's statement sets the status to, where the map reads
+        it; *parts*: records of the dump beside these."""
         statements, writes = [], []
         for word, (text, table) in TEXTS.items():
             for run in self.runs[word]:
+                text = text.replace("UPDATE ", "UPDATE {}.") if word == filled else text
                 for number, each in enumerate(
                         (copy, *more) if word == "COPY" else (born,) if word == "BORN" else (text,)):  # fmt: skip
                     read = read_statement(SK.StatementKey(run.site, SK.digest(f"{word}{number}")), each, (),
@@ -231,7 +233,8 @@ def _name(one: Any) -> str:
 
 def _said(got: stayed.Recorders) -> dict[str, tuple[int, bool, Optional[str]]]:
     """Per calling def: how many statements its call may record, whether it is alone, and how a row is shown."""
-    return {_name(one): (len(one.statements), one.alone is not None, one.matched) for one in got.recordings}
+    return {_name(one): (len(one.statements), one.alone is not None, one.matched.how if one.matched else None)
+            for one in got.recordings}  # fmt: skip
 
 
 def _value(target: stayed.Target) -> Optional[tuple[str, Optional[str]]]:
@@ -279,7 +282,10 @@ RUN = 'self.cur.execute("COPY", given)'
     (['self.cur.execute("COPY2", {":id": other})', 'self.cur.execute("COPY", {":id": key})'], None, None),  # two rows
     (['given = {":id": None}', "if other:", '    given[":id"] = key', 'self.cur.execute("COPY2", given)',
       'self.cur.execute("COPY", {":id": key})'], "key", False),  # one of two may store the constant
-], ids=["constant", "two-names", "form", "no-name", "not-whole", "two-inserts", "two-rows", "one-of-two"])  # fmt: skip
+    (['given = {":id": None}', "if other:", '    given[":id"] = key', 'self.cur.execute("COPY", given)',
+      'self.cur.execute("COPY2", {":id": key})'], "key", False),
+], ids=["constant", "two-names", "form", "no-name", "not-whole", "two-inserts", "two-rows", "one-of-two",
+        "the-other"])  # fmt: skip
 def test_the_row_is_named_where_one_expression_fills_the_bind(
         tmp_path: Path, body: list[str], value: Optional[str], sure: Optional[bool]) -> None:  # fmt: skip
     """R1851 2: a run that stored the constant wrote another row, and its lines name this one all the same."""
@@ -348,6 +354,13 @@ def test_every_text_the_insert_may_run_has_its_say(pin: Pin) -> None:
         assert _value(_recorders(pin.views(copy=texts[0], more=texts[1:])).own_targets[0]) is None
     both = _recorders(pin.views(more=[VALUES]))
     assert len(both.own_targets) == 1 and _value(both.own_targets[0]) == ("key", None)
+    # a row named by two columns is not named by the bind of one
+    two = SimpleNamespace(table=LOG, row_key=(*HISTORY.row_key, SK.ColumnKey(LOG, "status")))
+    views = pin.views(copy=VALUES)
+    filled: Any = views.writes
+    filled.writes = [replace(one, value=replace(one.value, bind=":id")) if one.value.bind == ":s" else one
+                     for one in filled.writes]  # fmt: skip
+    assert _value(_recorders(views, two).own_targets[0]) is None is not _value(_recorders(views).own_targets[0])
     # an UPDATE by the row's key took the copied row, and nothing says so of a value handed over
     assert _said(both)["straight"] == (1, True, None) == _said(_recorders(pin.views(copy=VALUES)))["straight"]
 
@@ -418,7 +431,33 @@ def test_the_premises_name_what_the_lists_and_the_value_rest_on(pin: Pin) -> Non
     # R1853 1: that no other client put the row in is a key of its own, and withholds until the contract lists it
     ours = (stayed.HISTORY_ROWS, "assumed")
     assert ours in got.premises and not positive.stand([ours], None, {}).stands
-    assert ("a fill", "holds") in got.premises
+    assert ("a fill", "holds") in got.premises and (PV.FILLED_STAYS, "assumed") not in got.premises
+    # that the copied row's WHERE is read whole is one more where the code fills a part of the text
+    filled = _recorders(pin.views(copy=COPY.replace("FROM tasks", "FROM {}.tasks")))
+    assert (PV.FILLED_STAYS, "assumed") in filled.premises and _value(filled.own_targets[0]) == ("key", None)
+
+
+def test_what_the_calls_kept_rest_on_is_in_the_answers_premises(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R1856: a claim that names one statement rests on every call kept, and reads the answer's list alone."""
+    stays_put = (PV.FILLED_STAYS, "assumed")
+    for filled in ("", "STRAIGHT"):
+        got = _only(pin, "straight", filled=filled)
+        assert [one.matched and one.matched.how for one in got.recordings] == [ownwrite.BY_IDENTITY]
+        answer = _of_row(got, _Lines(pin, monkeypatch, *S))
+        assert answer.recorded.one is not None and stays_put not in got.premises
+        assert (stays_put in answer.premises) == bool(filled) and ("no_runtime_methods", None) in answer.premises
+        # a rule's name is no premise's key: a claim on it is withheld
+        assert ("no_runtime_methods", positive.NO_VERDICT) in positive.stand(answer.premises, None, {}).withheld
+
+
+def test_what_a_calls_match_rests_on_goes_with_the_call(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    got = _only(pin, "straight", "counted")
+    rests = (("a premise", "assumed"),)
+    got.recordings = [replace(one, matched=ownwrite.Matched(one.matched.how, rests)) if one.matched else one
+                      for one in got.recordings]  # fmt: skip
+    answer = _of_row(got, _Lines(pin, monkeypatch, *S))
+    assert [(call.matched, call.rests) for call in answer.recorded.calls] == [
+        (ownwrite.BY_IDENTITY, rests), (ownwrite.COUNTED, rests)]  # fmt: skip
 
 
 # --- what the lines leave ---------------------------------------------------------------------------------------------
@@ -574,7 +613,9 @@ def test_a_line_is_said_to_be_the_targets_with_all_it_rests_on(pin: Pin, monkeyp
         "S1", "S2", "M1", "M2", "C1", "C2", "E1", "E2", "R1", "R2")}  # fmt: skip
     assert lines.asked == [(("placed 0",), target.before | target.past, lines.identity, lines.laid, target.holds,
                             {"narrowed": ("less 0",), "key_premises": (("key", "assumed"),)})]  # fmt: skip
-    assert answer.premises == (("log", "assumed"), *got.premises, ("tied", None), ("by", "assumed"))
+    alone = [(name, None) for name in got.recordings[0].alone or ()]
+    assert answer.premises == (("log", "assumed"), *got.premises, *alone, ("tied", None), ("by", "assumed"))
+    assert ("no_runtime_methods", None) in alone
     assert got.premises != ()
 
 

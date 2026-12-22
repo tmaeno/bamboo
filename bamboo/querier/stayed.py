@@ -5,9 +5,9 @@ may have written the history row that begins V's stay, and which statement each 
 
 - a **recorder** is a def that holds a statement writing a row of the followed history's table.  What names the row it
   writes is the bind of the table's row key: the one the INSERT hands over for that column, or, where the row is copied
-  from another table, the one that column of that table is compared with, alone in the WHERE.  The value there is what
-  the map's fills of the bind say: one expression, and beside it constants at most.  Where that is not so, no line can
-  name the row its calls record.  Where a constant may stand there as well (the jobs' recorder turns the text "NULL"
+  from another table, the one that column of that table is compared with, alone in the whole WHERE.  The value there is
+  what the map's fills of the bind say: one expression, and beside it constants at most.  Where that is not so, no line
+  can name the row its calls record.  Where a constant may stand there as well (the jobs' recorder turns the text "NULL"
   into None), a run that stored it wrote another row, though its lines print the value all the same.  So such a line
   only may be the row's, and matches no pass of the recorder;
 - the **calls** of every recorder (callers_of).  Each has the statements of its def whose write it may record
@@ -32,8 +32,8 @@ leave no match.  With no match the row's time decides, and not the recorder's pa
 that did may be missing from the files.  A line that may stand at a print before the target or at one past it cuts no
 pass, and counts as one that is not surely of the row.
 
-What the answer rests on is named in parts: *premises* for the calls being every one and for what the lines rest on, and
-each call's *alone* for its own."""
+What the answer rests on is in one list, ``Stayed.premises``: for the row that begins the stay, for the calls being
+every one, for each call kept that it is alone and matched (Recorded.rests), and for what the lines rest on."""
 
 from __future__ import annotations
 
@@ -64,13 +64,14 @@ _ADDS = ("insert", "merge")
 class Insert:
     """A text of a recorder that writes the history: where it runs, whether it is put aside to run later, the *bind*
     that names the row it writes of (None: not read), and the column that row is *picked_by* in the table it is copied
-    from (None: its values are handed over)."""
+    from (None: its values are handed over); *rests*: what the last two rest on."""
 
     at: StmtKey
     text: Any
     aside: bool
     bind: Optional[str]
     picked_by: Optional[ColumnKey]
+    rests: tuple[PremisePair, ...]
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,7 @@ class Recording:
     target: Target
     statements: tuple[StmtKey, ...]
     alone: Optional[tuple[str, ...]]
-    matched: Optional[str]
+    matched: Optional[ownwrite.Matched]
 
 
 @dataclass(frozen=True)
@@ -175,18 +176,14 @@ class Recorders:
         aside = text.deferred is not None or text.queued is not None or any(one.runs_at is not None for one in writes)
         keys = {column.column for column in self.history.row_key}
         values = [one.value for one in writes if any(column.column in keys for column in one.columns)]
-        bind, picked_by = None, None
+        at, copied = self._statement(key.site), values[0].value if len(values) == 1 else None
         if len(values) == 1 and values[0].bind is not None:
-            bind = values[0].bind
-        elif len(values) == 1 and isinstance(values[0].value, E.Other):
-            leaf, copied = text.where, values[0].value.text.lower()  # a name in SQL, whose case says nothing
-            while len(leaf.items) == 1:
-                leaf = leaf.items[0]
-            # the row is picked by the column its key is copied from
-            if not leaf.items and leaf.op == "=" and leaf.column is not None and leaf.column.column == copied \
-                    and [one.kind for one in leaf.values] == ["bind"]:  # fmt: skip
-                bind, picked_by = leaf.values[0].binds[0], leaf.column
-        return Insert(self._statement(key.site), text, aside, bind, picked_by)
+            return Insert(at, text, aside, values[0].bind, None, ())
+        picked = ownwrite.picked_by(text, self.pin.whole_where) if isinstance(copied, E.Other) else None
+        # the row is picked by the column its key is copied from: a name in SQL, whose case says nothing
+        if picked is None or not isinstance(copied, E.Other) or picked.column.column != copied.text.lower():
+            return Insert(at, text, aside, None, None, ())
+        return Insert(at, text, aside, picked.bind, picked.column, picked.rests)
 
     def _row_value(self, inserts: Sequence[Insert]) -> tuple[Optional[Value], bool, list[PremisePair]]:
         """The value that names the row in every INSERT of a recorder that runs where it stands: a name, by its
@@ -207,7 +204,7 @@ class Recorders:
                 return None, False, []
             values.add(named[0])
             only = only and len(read) == 1
-            premises += list(got.premises)
+            premises += [*insert.rests, *got.premises]
         return (next(iter(values)), only, premises) if len(values) == 1 else (None, False, [])
 
     def _target(self, def_: DefKey, statement: StmtKey, value: Optional[Value], only: bool) -> Target:
@@ -233,8 +230,8 @@ class Recorders:
         last = pin.path.last_before(statement, own, ends, sure=self._sure)
         picked = {one.picked_by for one in inserts}
         by = next(iter(picked)) if len(picked) == 1 else None
-        matched = ownwrite.matched(pin.flow, last[0], statement, self._texts.get(last[0], ()), copied_by=by) if len(
-            last) == 1 else None  # fmt: skip
+        matched = ownwrite.matched(pin.flow, last[0], statement, self._texts.get(last[0], ()), copied_by=by,
+                                   whole=pin.whole_where) if len(last) == 1 else None  # fmt: skip
         return Recording(site, self._target(def_, statement, handed, True), last,
                          self._alone(site, own, ends, inserts, handed=by is None), matched)  # fmt: skip
 
@@ -269,9 +266,10 @@ class Recorders:
         calls = []
         for one in self.recordings:
             _surely, both, _neither = self._passes(one.target, lines, held, key_premises, rests)
-            calls.append(stays.Call(one.site, one.statements, both, one.alone, one.matched))
+            how, on = (one.matched.how, one.matched.rests) if one.matched is not None else (None, ())
+            calls.append(stays.Call(one.site, one.statements, both, one.alone, how, rests=on))
         found = stays.recorded(begins, calls, skew, match.one if match is not None else None, whole=self.whole)
-        return Stayed(found, match, tuple(dict.fromkeys([*begins.premises, *self.premises, *rests])))
+        return Stayed(found, match, tuple(dict.fromkeys([*begins.premises, *self.premises, *found.rests, *rests])))
 
     def _passes(self, target: Target, lines: Iterable[Held], held: HeldLines, key_premises: Sequence[PremisePair],
                 rests: list[PremisePair]) -> tuple[tuple[stays.Pass, ...], tuple[stays.Pass, ...],

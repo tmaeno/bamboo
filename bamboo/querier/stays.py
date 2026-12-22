@@ -63,7 +63,7 @@ pass with no line past its call is kept however long ago it began.
 from __future__ import annotations
 
 import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Collection, Optional, Sequence, Union
 
 from bamboo.codemap.core.view import CENSUS_ASSUMED
@@ -254,7 +254,8 @@ class Call:
     *alone*: the assumptions under which no other def's statement may be the last before it (PATH.alone, and PATH.quiet
     of the recorder's INSERT), () for none; None where one may be, or where it was not asked.  *matched*: how its one
     statement is shown to have matched a row (ownwrite.matched); None where it is not, where it was not asked, and
-    where the call carries more than one, of which nothing says which was the last.  *absent*: it is shown
+    where the call carries more than one, of which nothing says which was the last; *rests*: what that rests on.
+    *absent*: it is shown
     that no pass of its def made it write R (RAN's not-seen over the recorder's file, 3.15.125); a call merely not
     seen is not absent.  The line not seen must be one that surely names the row (TargetHolds.sure): a pass on it may
     have printed another value of ``x.a``."""
@@ -265,6 +266,7 @@ class Call:
     alone: Optional[tuple[str, ...]]
     matched: Optional[str]
     absent: bool = False
+    rests: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -275,6 +277,14 @@ class Recorded:
 
     calls: tuple[Call, ...]
     whole: bool
+
+    @property
+    def rests(self) -> tuple[tuple[str, Optional[str]], ...]:
+        """What the calls kept rest on beside what makes them every one: that each is alone, by the names of the rules
+        that closed the calls read (no premise's key, so with no verdict: a claim on them is withheld), and that its
+        statement matched a row."""
+        return tuple(dict.fromkeys(pair for call in self.calls for pair in (
+            *((name, None) for name in call.alone or ()), *call.rests)))  # fmt: skip
 
     @property
     def seen(self) -> tuple[Any, ...]:
@@ -303,5 +313,5 @@ def recorded(begins: Beginning, calls: Sequence[Call], skew: datetime.timedelta,
         may = holding(begins, call.passes, skew) if own is None else tuple(
             one for one in call.passes if one.may_hold(own))  # fmt: skip
         if may or not call.absent:
-            kept.append(Call(call.site, call.statements, may, call.alone, call.matched))
+            kept.append(replace(call, passes=may))
     return Recorded(tuple(kept), whole)
