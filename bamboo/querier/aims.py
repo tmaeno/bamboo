@@ -50,6 +50,11 @@ class Aim:
     reached_by: tuple[SiteKey, ...]
     committed: tuple[SiteKey, ...]
 
+    @property
+    def prints(self) -> frozenset[SiteKey]:
+        """Every print to look for."""
+        return frozenset((*self.before, *self.reached_by, *self.committed))
+
 
 @dataclass(frozen=True)
 class NoAim:

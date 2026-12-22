@@ -159,11 +159,13 @@ class Pin:
         return held
 
     def views(self, *, aside: str = "", if_changed: str = "", copy: str = COPY, born: str = TEXTS["BORN"][0],
-              runs_at: str = "", queued: str = "", scope: Any = None, more: Sequence[str] = ()) -> pinviews.PinViews:
+              runs_at: str = "", queued: str = "", scope: Any = None, more: Sequence[str] = (),
+              values: Optional[dict[str, MW.WriteValue]] = None, **parts: Any) -> pinviews.PinViews:  # fmt: skip
         """*aside*, *runs_at*, *queued*: the word of the text put aside, each way the map says so; *if_changed*: of one
         that may leave the status out; *copy*: the history INSERT's text; *born*: the text that
         makes a row of the tasks; *scope*: where its Writes stand; *more*:
-        texts beside it at the recorder's one call."""
+        texts beside it at the recorder's one call; *values*: what a word's statement sets the status to, where the map
+        reads it; *parts*: records of the dump beside these."""
         statements, writes = [], []
         for word, (text, table) in TEXTS.items():
             for run in self.runs[word]:
@@ -176,9 +178,11 @@ class Pin:
                     statements.append(statement_json(read))
                     copied = " SELECT " in each
                     kind = "copy" if copied else "insert" if each.startswith("INSERT") else "update"
-                    values = {"status": MW.WriteValue("runtime", bind=None if copied else ":s")}
+                    set_to = {"status": MW.WriteValue("runtime", bind=None if copied else ":s")}
+                    if values and word in values:
+                        set_to["status"] = values[word]
                     if kind != "update":
-                        values["id"] = MW.WriteValue("runtime", E.Other("SQL", "ID") if copied else None,
+                        set_to["id"] = MW.WriteValue("runtime", E.Other("SQL", "ID") if copied else None,
                                                      bind=None if copied else ":id")  # fmt: skip
                     at: Any = scope if scope is not None and table == LOG else run.scope
                     writes += [MW.write_json(MW.Write(
@@ -186,7 +190,7 @@ class Pin:
                         columns=(SK.ColumnKey(table, column),), table=table, statement=read.key,
                         if_changed=word == if_changed, persisted_open=(),
                         runs_at=run.site if word == runs_at and column == "status" else None))
-                        for column, value in values.items()]  # fmt: skip
+                        for column, value in set_to.items()]  # fmt: skip
         census = C.CensusStamp(C.UNHELD_REFERENCES, C.OVER[C.UNHELD_REFERENCES], U.FORMS,
                                C.BOUNDARIES[C.UNHELD_REFERENCES], 0, ())  # fmt: skip
         index = self.calls.index
@@ -204,7 +208,7 @@ class Pin:
             archive=archive.facts(),  # read, and naming no table of this pin
             spec_columns=[SC.spec_column_json(SC.SpecColumn(STATUS, SK.ColumnKey(TASKS, "status"), SC.ROW))],
             class_families=[WR.family_json(WR.ClassFamily(DefKey(M, "Spec"), (DefKey(M, "Spec"),),
-                                                          (DefKey(M, "Spec"),)))])))  # fmt: skip
+                                                          (DefKey(M, "Spec"),)))], **parts)))  # fmt: skip
         return pinviews.opened([path], self.root, keys=frozenset({KEYS_SCHEMA}))
 
 
