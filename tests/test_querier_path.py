@@ -573,3 +573,22 @@ def test_committed_by_holds_the_prints_after_a_commit_the_completed_target_reach
     looped = _stmt(path, _line('cur.execute("UPDATE looped")'))
     after = _stmt(path, _line('"looped after"') - 1)
     assert path.committed_by(looped, [after]) == ()
+
+
+def test_committed_by_reads_its_commits_through_the_maps_transactions_reader(path):
+    """3.15.103 / R1607 (the strict xfail turned wiring test): the commits come from panda.view.transactions_of, by
+    called name, their lines placed by the flow view, then committed_by as above; an owner with no record is None."""
+    from bamboo.codemap.core.models import MapFragment
+    from bamboo.codemap.panda import view as PV
+
+    lines = [n for n in range(_line("def committed("), _line('"committed done"'))
+             if "cur.commit()" in _SOURCE.splitlines()[n - 1]]
+    owner = f"{FILE}::committed"
+    fragment = MapFragment(map_id="panda", derived_from="source-root:/pin", transactions=[
+        {"owner": owner, "begins": [], "commits": lines, "rollbacks": [], "runs": []}])
+    got = PV.transactions_of(fragment, owner)
+    assert got is not None and list(got.commits) == lines
+    target = _stmt(path, _line('cur.execute("UPDATE committed")'))
+    commits = [_stmt(path, n) for n in got.commits]
+    assert [site.span.line for site in path.committed_by(target, commits)] == [_line('"committed done"')]
+    assert PV.transactions_of(fragment, f"{FILE}::straight") is None

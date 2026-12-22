@@ -135,9 +135,3 @@ def test_a_reached_runs_write_is_persisted_only_by_a_committed_print_tied_to_the
     # came and not-seen carry no write
     assert _ran([R.Placement("b1", _t(5), R.THIS_ROW, "rec8")]).write is None and _ran().write is None
 
-
-@pytest.mark.xfail(strict=True, reason="3.15.103: the map's transactions_of is not yet on this line's base")
-def test_the_commits_come_from_the_maps_transactions_reader():
-    from bamboo.codemap.panda import view as PV
-
-    PV.transactions_of  # noqa: B018 -- published by the map's next commit (tree bb133589)
