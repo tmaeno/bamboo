@@ -95,15 +95,17 @@ class TargetHolds:
 
 
 def row_said(rec: Record, placements: Sequence[Placed], own: Collection[Any], identity: Sequence[Any], laid: Any,
-             holds: TargetHolds, *, key_premises: Sequence[PremisePair]) -> tuple[str, Tie]:
+             holds: TargetHolds, *, narrowed: Sequence[PremisePair],
+             key_premises: Sequence[PremisePair]) -> tuple[str, Tie]:  # fmt: skip
     """Whose row *rec* is for the target of *holds*, with the tie that says so (its premises are the line's): THIS_ROW,
-    MAY_BE_THIS_ROW, or why it is neither.  *own*: the print sites of the target's def looked for."""
-    every = tie(rec, placements, identity, laid, holds, key_premises=key_premises)
+    MAY_BE_THIS_ROW, or why it is neither.  *own*: the print sites of the target's def looked for; *narrowed*: what
+    dropping the other prints rests on (place.tie), handed by name so that no caller leaves it out unseen."""
+    every = tie(rec, placements, identity, laid, holds, narrowed=narrowed, key_premises=key_premises)
     if every.tied:
         return THIS_ROW if holds.sure else MAY_BE_THIS_ROW, every
     for one in placements:
         if one.print.key.site in own:
-            alone = tie(rec, [one], identity, laid, holds, key_premises=key_premises)
+            alone = tie(rec, [one], identity, laid, holds, narrowed=narrowed, key_premises=key_premises)
             if alone.tied:
                 return MAY_BE_THIS_ROW, alone
     return str(every.why), every

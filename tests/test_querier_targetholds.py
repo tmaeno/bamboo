@@ -220,7 +220,7 @@ def test_a_line_another_print_may_have_written_may_be_the_rows(view: FlowView) -
 
     def said(*placed: Any) -> str:
         own = {SiteKey(at, "call")}
-        row, tie = T.row_said(rec, placed, own, [COLUMN], laid, holds, key_premises=())
+        row, tie = T.row_said(rec, placed, own, [COLUMN], laid, holds, narrowed=(), key_premises=())
         assert tie.tied == (row in (THIS_ROW, MAY_BE_THIS_ROW)) and "a-premise" in tie.premises
         return row
 
