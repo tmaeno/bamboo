@@ -28,6 +28,8 @@ from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import read_statement, statement_json
 from bamboo.querier import writes as W
 
+A = "assumed"
+
 TEMPLATE = E.Template("fstring", (E.Literal("failed: "), E.Hole(E.Name("why"))), None, ())
 
 
@@ -59,7 +61,7 @@ class Write:
 class Values:
     may: Optional[bool]
     reasons: tuple[str, ...] = ()
-    premises: tuple[str, ...] = ()
+    premises: tuple[tuple[str, str], ...] = ()
 
     def may_write(self, value: object) -> Optional[bool]:
         return self.may
@@ -70,15 +72,19 @@ class Writers:
     writes: tuple[Write, ...]
     complete: bool = True
     premises: tuple[str, ...] = ("walked-past-stores",)
+    assumed: tuple[tuple[str, str], ...] = (("subclasses-in-corpus", A),)
     opened: tuple[str, ...] = ()
     unresolved: tuple[Any, ...] = ()
+    statements_open: tuple[str, ...] = ()
+    statements_assumed: tuple[tuple[str, str], ...] = (("rows-written-by-corpus", A),)
+    values_open: tuple[str, ...] = ("open-store",)
 
 
 @dataclass(frozen=True)
 class Verdict:
     value: Optional[bool]
     reasons: tuple[str, ...] = ()
-    premises: tuple[str, ...] = ()
+    premises: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -94,8 +100,12 @@ class Movers:
     movers: tuple[Mover, ...]
     complete: bool = False
     premises: tuple[str, ...] = ("walked-past-sql",)
+    assumed: tuple[tuple[str, str], ...] = (("subclasses-in-corpus", A),)
     opened: tuple[str, ...] = ("sql writes not read",)
     unresolved: tuple[Any, ...] = ()
+    statements_open: tuple[str, ...] = ()
+    statements_assumed: tuple[tuple[str, str], ...] = (("rows-written-by-corpus", A),)
+    values_open: tuple[str, ...] = ("open-store",)
     dropped: tuple[Write, ...] = field(default=())
     conditions_read: bool = True
 
@@ -117,11 +127,11 @@ def _sites(candidates: tuple[W.Candidate, ...]) -> list[str]:
 def test_into_reads_the_maps_value_fit_as_given():
     lit, closed, other = (Write("w1", WriteValue("literal")), Write("w2", WriteValue("runtime", E.Name("x"))),
                           Write("w3", WriteValue("runtime", E.Name("y"))))
-    got = _into(lit, closed, other, values={"w1": Values(True, (), ("p1",)),
-                                            "w2": Values(False, (), ("bind-runner-reads-only",)),
+    got = _into(lit, closed, other, values={"w1": Values(True, (), (("p1", A),)),
+                                            "w2": Values(False, (), (("bind-runner-reads-only", A),)),
                                             "w3": Values(None, ("value runtime",))})
-    assert _sites(got.fits) == ["w1"] and got.fits[0].premises == ("p1",)
-    assert _sites(got.ruled_out) == ["w2"] and got.ruled_out[0].premises == ("bind-runner-reads-only",)
+    assert _sites(got.fits) == ["w1"] and got.fits[0].premises == (("p1", A),)
+    assert _sites(got.ruled_out) == ["w2"] and got.ruled_out[0].premises == (("bind-runner-reads-only", A),)
     assert _sites(got.unknown) == ["w3"] and got.unknown[0].reasons == ("value runtime",)
 
 
@@ -170,23 +180,47 @@ def test_a_no_match_through_a_transforming_or_unread_flush_is_unknown_never_rule
 
 
 def test_the_lists_completeness_and_census_premises_ride_apart_from_a_candidates_own():
-    """R1569 1: the answer's premises back the list's completeness; a Candidate carries its own Write's."""
-    got = _into(Write("w1", WriteValue("literal")), values={"w1": Values(True, (), ("p1",))}, complete=False,
+    """R1569 1: the answer's premises, and its assumptions beside them, back the list's completeness; a Candidate
+    carries its own Write's."""
+    got = _into(Write("w1", WriteValue("literal")), values={"w1": Values(True, (), (("p1", A),))}, complete=False,
                 premises=("walked-past-stores",), opened=("an open store",), unresolved=("C",))
     assert (got.complete, got.premises, got.opened, got.unresolved) == (
         False, ("walked-past-stores",), ("an open store",), ("C",))
-    assert got.fits[0].premises == ("p1",)
+    assert got.fits[0].premises == (("p1", A),) and got.assumed == (("subclasses-in-corpus", A),)
+
+
+def test_the_statement_half_rests_on_no_store():
+    """R1666, R1693: which statement wrote the row reads its own causes and its own assumptions."""
+    def answer(**more: Any) -> W.WritesAnswer:
+        return _into(Write("w1", WriteValue("literal")), values={"w1": Values(True)}, **more)
+
+    whole = answer(complete=False, opened=(P.WALKED_PAST_STORES,))
+    assert whole.values_open == ("open-store",) and not whole.complete
+    got = W.statement_list(whole)
+    assert got.statements_complete and got.premises == ((P.WALKED_PAST_SQL, "holds"), ("rows-written-by-corpus", A))
+    broken = W.statement_list(answer(opened=(P.WALKED_PAST_SQL,), statements_open=(P.WALKED_PAST_SQL,)))
+    assert not broken.statements_complete and broken.premises[0] == (P.WALKED_PAST_SQL, "broken")
+    # nothing checked the premise: the map names the cause and no census says broken
+    unchecked = W.statement_list(answer(opened=("premises not checked",), statements_open=(P.WALKED_PAST_SQL,)))
+    assert unchecked.premises[0] == (P.WALKED_PAST_SQL, None)
+    # a class not resolved: a hit on it may write the attribute after all, so no verdict, never holds (R1719 1)
+    unsure = W.statement_list(answer(unresolved=("C",), statements_open=("unresolved-class",)))
+    assert unsure.premises[0] == (P.WALKED_PAST_SQL, None)
 
 
 def test_not_out_takes_the_movers_as_given_and_rules_out_those_that_cannot_run():
     a, b, c, d = (Write(s, WriteValue("literal"), kind="update", statement=s) for s in ("m1", "m2", "m3", "d1"))
-    movers = Movers((Mover(a, "updates", Verdict(True)), Mover(b, "updates", Verdict(False, ("where",), ("k",))),
+    movers = Movers((Mover(a, "updates", Verdict(True)), Mover(b, "updates", Verdict(False, ("where",), (("k", A),))),
                      Mover(c, "deletes", Verdict(None, ("its statement is not held",)), ("cond",))), dropped=(d,))
     got = W.not_out(movers)
     assert _sites(got.fits) == ["m1"] and _sites(got.unknown) == ["m3"] and _sites(got.ruled_out) == ["m2"]
-    assert got.ruled_out[0].reasons == (W.CANNOT_RUN, "where") and got.ruled_out[0].premises == ("k",)
+    assert got.ruled_out[0].reasons == (W.CANNOT_RUN, "where") and got.ruled_out[0].premises == (("k", A),)
     assert got.unknown[0].verb == "deletes" and got.unknown[0].conditions == ("cond",)
     assert (got.reading, got.complete, got.opened, got.dropped) == (W.NOT_OUT, False, ("sql writes not read",), (d,))
+    assert got.assumed == (("subclasses-in-corpus", A),)  # with those a drop and a mover that cannot run rest on
+    half = W.not_out(Movers((), statements_open=("open-sql-write",)))  # a DELETE on a table not read
+    assert (half.statements_open, half.values_open) == (("open-sql-write",), ("open-store",))
+    assert half.statements_assumed == (("rows-written-by-corpus", A),)
     assert W.writes_of([got]) == (a, c)
     # an empty condition list says "none" only where the map read the conditions
     assert got.conditions_read and not W.not_out(Movers((), conditions_read=False)).conditions_read
@@ -257,10 +291,15 @@ def test_into_through_the_maps_reader_over_a_dump():
     got = W.into(reader.writers_of(_STATUS), "failed", values_of=reader.values_of, match=_match)
     assert (_lines(got.fits), _lines(got.unknown), _lines(got.ruled_out)) == ([3, 20], [], [4, 5])  # 6 is note's
     by_line = {getattr(one.write.site, "span", one.write.site).line: one for one in (*got.fits, *got.ruled_out)}
-    assert by_line[20].premises == ("bind-runner-reads-only",) and by_line[3].premises == ()
+    assert by_line[20].premises == (("bind-runner-reads-only", A),) and by_line[3].premises == ()
     assert by_line[4].reasons == (W.TEMPLATE_CANNOT_GIVE,)
     # the walked-past store keeps the list open, and that stays the list's, never a candidate's
-    assert not got.complete and got.opened == (P.WALKED_PAST_STORES,) and P.WALKED_PAST_STORES in got.premises
+    assert not got.complete and P.WALKED_PAST_STORES in got.opened and P.WALKED_PAST_STORES in got.premises
+    # the two halves as the map gives them: the fragment holds no archive facts, so who else writes is not known
+    said = reader.writers_of(_STATUS)
+    assert (got.statements_open, got.values_open) == (said.statements_open, said.values_open)
+    assert got.statements_open == ("outside-not-read",) and got.values_open[-1] == P.WALKED_PAST_STORES
+    assert W.statement_list(got).premises == ((P.WALKED_PAST_SQL, "holds"), *said.statements_assumed)
     late = W.into(reader.writers_of(_STATUS), "failed: disk", values_of=reader.values_of, match=_match)
     assert _lines(late.fits) == [4]
 

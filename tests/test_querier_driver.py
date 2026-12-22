@@ -19,7 +19,8 @@ T = datetime.datetime(2026, 12, 19, 17, 0, 0)
 BORN, FETCHED = T, T + datetime.timedelta(hours=10)
 WIDE = (BORN, FETCHED)
 SECOND, SKEW = datetime.timedelta(seconds=1), datetime.timedelta(seconds=5)
-VERDICTS = {"values-key": "holds", "list-key": "holds", "host-clocks-in-step": "assumed"}
+VERDICTS = {"host-clocks-in-step": "assumed"}
+VALUES_KEY = (("values-key", "holds"),)
 CLOCKS = (("host-clocks-in-step", "assumed"),)
 LOOKED = (BORN - SKEW, FETCHED + SKEW)
 
@@ -38,7 +39,8 @@ def _answer(fits=(), unknown=(), ruled_out=()) -> WritesAnswer:
     def made(writes, why=(), keys=()):
         return tuple(Candidate(one, why, keys) for one in writes)
     return WritesAnswer(INTO, made(fits), made(unknown, ("an open bind list",)),
-                        made(ruled_out, ("another value",), ("values-key",)), True, (), (), ())
+                        made(ruled_out, ("another value",), (("values-key", "holds"),)), True, (), (), (), (), (), (),
+                        ())
 
 
 @dataclass(frozen=True)
@@ -68,7 +70,7 @@ def test_the_candidates_are_the_statements_one_per_site():
                                ruled_out=[_write("s1", "st'"), _write("s3")]), flushed=())
     assert [(one.site, one.fit, len(one.writes)) for one in got] == [("s1", D.FITS, 2), ("s2", D.OPEN, 1),
                                                                      ("s3", D.RULED_OUT, 1)]
-    assert got[2].reasons == ("another value",) and got[2].premises == ("values-key",)
+    assert got[2].reasons == ("another value",) and got[2].premises == VALUES_KEY
     # a kept site names its kept Writes' reasons, not the ruled-out ones'
     assert got[0].reasons == ()
 
@@ -207,9 +209,9 @@ def test_a_run_seen_never_makes_the_claim_weaker():
     def stands(premises):
         return positive.stand(premises, None, {}).stands
 
-    fits, out = D.statements(WritesAnswer(INTO, (Candidate(_write("s1"), (), ("values-key",)),), (),
-                                          (Candidate(_write("s2"), ("another value",), ("values-key",)),), True, (), (),
-                                          ()), flushed=())
+    fits, out = D.statements(WritesAnswer(INTO, (Candidate(_write("s1"), (), VALUES_KEY),), (),
+                                          (Candidate(_write("s2"), ("another value",), VALUES_KEY),), True, (), (), (),
+                                          (), (), (), ()), flushed=())
     seen = _settle(_told(fits, D.Looked(_seen(R.REACHED), (D.Run(_t(12), _t(13), True),))), _told(out))
     assert seen.way == D.SEEN and seen.way_premises == (("values-key", "holds"), *CLOCKS)
     assert ("host-clocks-in-step", "assumed") not in seen.premises
