@@ -70,6 +70,10 @@ def test_a_refused_tie_or_a_print_with_no_identity_hole_is_unknown_never_not_see
     assert refused.answer == R.UNKNOWN and refused.reasons == (P.NOT_COVERED,)
     no_hole = _ran([R.Placement("r1", _t(5), R.NO_ID_HOLE, "rec2")])
     assert no_hole.answer == R.UNKNOWN and no_hole.reasons == (R.NO_ID_HOLE,)
+    # a line another print may have written says neither that the run came nor that it did not (3.15.123)
+    for site in ("r1", "b1"):
+        may = _ran([R.Placement(site, _t(5), R.MAY_BE_THIS_ROW, "rec3")])
+        assert may.answer == R.UNKNOWN and may.reasons == (R.MAY_BE_THIS_ROW,)
 
 
 def test_not_seen_rests_on_every_file_searched_over_the_span_and_names_its_premises():
