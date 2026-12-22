@@ -4,18 +4,23 @@ test_codemap_view.py builds them; the FlowView reads the same index."""
 
 from __future__ import annotations
 
+import datetime
 import textwrap
+from collections.abc import Sequence
 from pathlib import Path as FsPath
+from typing import Optional
 
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
-from bamboo.codemap.core import view
+from bamboo.codemap.core import closing, view
 from bamboo.codemap.core.callsites import Builder
-from bamboo.codemap.core.keys import DefKey, Module, Span
+from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span
 from bamboo.codemap.core.view import FlowView, ViewError
 from bamboo.codemap.panda.view import StandIn
+from bamboo.querier import path as path_mod
 from bamboo.querier.path import FALL_OFF, Path, Shown, Way
+from bamboo.querier.stays import Call, Pass, Recorded
 from tests.codemap_roots import FIXTURE, fixture_roots
 
 PACKAGE = "pkg"
@@ -293,6 +298,175 @@ def looped(cur, rows):
         log.info("looped turn")
     cur.commit()
     log.info("looped after")
+
+
+def sql(text):
+    pass
+
+
+def note(text, value=None):
+    len(text)
+
+
+def writes_too():
+    sql("ANOTHER")
+
+
+def reaches():
+    writes_too()
+
+
+def asks(things):
+    len(things)
+
+
+class Sized:
+    def __len__(self):
+        return 0
+
+
+def asks_by_name(thing):
+    thing.no_def_has_this_name()
+
+
+def al_straight(cur):
+    reaches()
+    sql("OWN straight")
+    plain()
+    note("straight")
+    reaches()
+
+
+def al_called(cur):
+    sql("OWN called")
+    reaches()
+    note("called")
+
+
+def al_argument(cur):
+    sql("OWN argument")
+    note("argument", reaches())
+
+
+def al_maybe(cur, c):
+    if c:
+        sql("OWN maybe")
+    note("maybe")
+
+
+def al_beside(cur):
+    sql("OWN beside"), reaches()
+    note("beside")
+
+
+def al_unknown(cur, things):
+    sql("OWN unknown")
+    len(things)
+    note("unknown")
+
+
+def al_deeper(cur, things):
+    sql("OWN deeper")
+    asks(things)
+    note("deeper")
+
+
+def al_assumed(cur, thing):
+    sql("OWN assumed")
+    isinstance(thing, str)
+    thing.no_def_has_this_name()
+    note("assumed")
+
+
+def al_assumed_deeper(cur, thing):
+    sql("OWN assumed_deeper")
+    asks_by_name(thing)
+    note("assumed_deeper")
+
+
+def al_late(cur):
+    sql("OWN late first")
+    note("late")
+    plain()
+    sql("OWN late second")
+
+
+def al_skips(cur, rows):
+    for row in rows:
+        if row:
+            sql("OWN skips")
+            note("skips")
+            if row > 1:
+                continue
+            plain()
+        sql("OWN skips rest")
+
+
+def al_no_row(cur):
+    sql("OWN no_row")
+    note("no_row")
+
+
+def calls_no_row(cur):
+    sql("A CALLER'S")
+    al_no_row(cur)
+
+
+def record_like(cur, now):
+    plain()
+    if now:
+        sql("ROW")
+    elif cur:
+        reaches()
+        sql("QUEUED")
+    else:
+        sql("ROW beside"), reaches()
+
+
+def al_ended(cur, c):
+    sql("OWN ended")
+    if c:
+        reaches()
+        plain()
+    note("ended")
+
+
+def al_closed(cur):
+    sql("OWN closed")
+    plain()
+    note("closed")
+
+
+def al_reopened(cur, c):
+    sql("OWN reopened")
+    if c:
+        plain()
+        reaches()
+    note("reopened")
+
+
+def al_bulk(cur, rows):
+    sql("OWN bulk")
+    for row in rows:
+        note("bulk")
+        reaches()
+
+
+def al_turns(cur, rows):
+    for row in rows:
+        sql("OWN turns")
+        note("turns")
+        reaches()
+
+
+def al_two(cur, c):
+    sql("OWN two first")
+    reaches()
+    sql("OWN two second")
+    if c:
+        reaches()
+        sql("OWN two arm")
+    note("two")
 """
 
 
@@ -642,6 +816,75 @@ def test_last_before_holds_the_statements_whose_write_a_call_may_record(path):
     assert path.last_before(_stmt(path, _line('record("each")')), [whole], []) == (whole,)
     alone = _stmt(path, _line('"UPDATE base"'))
     assert path.last_before(alone, [alone], []) == ()
+
+
+def _note(path: Path, name: str) -> SiteKey:
+    line = next(n for n, text in enumerate(_SOURCE.splitlines(), 1) if text.strip().startswith(f'note("{name}"'))
+    return next(one.site for one in path.sites.calls_from(_key(f"al_{name}")) if one.site.span.line == line
+                and one.callee is not None and one.callee.get("id") == "note")  # fmt: skip
+
+
+def _alone(path: Path, name: str, ends: Sequence[str] = (), handed: bool = False) -> Optional[tuple[str, ...]]:
+    lines, first = _SOURCE.splitlines(), _line(f"def al_{name}(")
+    last = path.view.index.records[_key(f"al_{name}")].span.end_line
+    own = [_stmt(path, n) for n in range(first, last + 1) if 'sql("OWN' in lines[n - 1]]
+    stops = [_stmt(path, n) for n in range(first, last + 1) if lines[n - 1].strip() in ends]
+    return path.alone(_note(path, name), own, stops, {_key("writes_too")}, handed=handed)
+
+
+def test_alone_only_where_no_other_def_may_write_last(path):
+    """3.15.128 / R1781: a call past none of its def's statements may record a caller's write; a call in between may
+    reach another def that writes, or nobody knows what."""
+    assert _alone(path, "straight") == ()  # a write before its own statement, or after the call, does not count
+    assert _alone(path, "called") is None  # a called function's write, two calls deep
+    assert _alone(path, "argument") is None  # one that runs for the call's own argument
+    assert _alone(path, "beside") is None  # or beside the statement itself: which runs first is not read
+    assert _alone(path, "maybe") is None  # a way that passes no statement of its own: a caller's write
+    assert _alone(path, "unknown") is None
+    assert _alone(path, "deeper") is None
+    assert _alone(path, "ended") is None
+    assert _alone(path, "ended", ["plain()"]) == ()  # that way ends the transaction before the call
+    # nothing of its own in the call's transaction: a caller's, or that of a call after the last commit
+    assert _alone(path, "closed", ["plain()"]) is None and _alone(path, "closed") == ()
+    assert _alone(path, "reopened", ["plain()"]) is None
+    assert _alone(path, "turns") == ()  # the next turn has a statement of its own again
+    assert _alone(path, "bulk") is None  # and here it has none
+    assert _alone(path, "two") == ()  # overwritten by a statement of its own
+    assert path.alone(_note(path, "straight"), [], [], set(), handed=False) is None
+
+
+def test_alone_names_the_assumptions_that_closed_a_call(path):
+    """No def of the corpus has the name, so the call runs none: an assumption, there or deeper."""
+    assert _alone(path, "assumed") == ("no_runtime_methods",)
+    assert _alone(path, "assumed_deeper") == ("no_runtime_methods",)
+    assert closing.PREMISE == path_mod._PREMISE
+
+
+def test_a_value_handed_over_may_be_written_after_the_call(path):
+    """The row a recorder copies holds what was written before; a value handed to it may be written next."""
+    assert _alone(path, "late") == () and _alone(path, "late", handed=True) is None
+    assert _alone(path, "late", ["plain()"], handed=True) == ()  # the next transaction's
+    assert _alone(path, "turns", handed=True) == ()  # the next turn's
+    # in this turn after the commit alone, and with no commit in the next turn alone
+    assert _alone(path, "skips", ["plain()"], handed=True) == () and _alone(path, "skips", handed=True) is None
+
+
+@pytest.mark.xfail(strict=True, reason="nothing reads whether a statement matched a row (design 3.15.128, R1783)")
+def test_a_statement_that_may_have_matched_no_row_is_not_named(path):
+    """The def's UPDATE may match no row; then a caller's write, before it in the transaction, is what the call
+    recorded.  A statement counts only where every way from it to the call passes a guard that leaves on no row."""
+    seen = Pass("a pass", datetime.datetime(2026, 12, 1), None)
+    call = Call("the recorder's call", ("OWN no_row",), (seen,), _alone(path, "no_row"))
+    assert Recorded((call,), True).one is None
+
+
+def test_quiet_reads_what_runs_before_a_statement_and_no_other_arm(path):
+    writers = {_key("writes_too")}
+    row, queued = _stmt(path, _line('sql("ROW")')), _stmt(path, _line('sql("QUEUED")'))
+    assert path.quiet(row, writers) == ()
+    assert path.quiet(queued, writers) is None  # reaches() stands before it
+    assert path.quiet(_stmt(path, _line('sql("ROW beside")')), writers) is None  # and here in its own statement
+    assert path.quiet(_stmt(path, _line('sql("OWN called")')), writers) == ()  # what runs after it does not count
 
 
 def test_past_holds_the_prints_after_which_the_target_cannot_run(path):
