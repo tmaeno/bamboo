@@ -256,10 +256,13 @@ def group_by_identity(rows: Iterable[Mapping[str, Any]], identity: str, read: Se
 # the followed attribute is read from ``status`` and any other by its lowered name.  Rows are ordered by the fine time.
 # A time with no fraction is a whole second (the file cannot say which clock it came from), and two rows of one second
 # whose order it cannot settle are refused where their values differ: an order guessed there would be a stay invented.
+# ``host`` is the row's modificationHost, the machine of the run that wrote it.  No row is missing between the section's
+# ``retained_from`` (older partitions are dropped, or were not asked for) and its ``as_of``.
 
 NO_HISTORY_LAID, NO_ROW_TIME = "no status log laid for the class", "a history row with no time"
 NO_SUCH_STATE, UNORDERED = "the history rows lay no such column", "two rows of one second have no order"
-STATES, STATE_VALUE, STATE_TIME = "states", "status", "time_extended"
+STATES, STATE_VALUE, STATE_TIME, STATE_HOST = "states", "status", "time_extended", "host"
+LOG_READ, LOG_KEPT = "as_of", "retained_from"
 
 
 class HistoryLike(Protocol):
@@ -277,14 +280,18 @@ class HistoryRow:
     value: Any
     time: datetime.datetime
     token: RowsToken
+    host: str | None = None
 
 
 @dataclass(frozen=True)
 class HistoryRows:
-    """The laid history rows of one attribute in time order, or none and why."""
+    """The laid history rows of one attribute in time order, or none and why; no row is missing from *kept_from* to
+    *read_at* (None: the file does not say)."""
 
     rows: tuple[HistoryRow, ...]
     why: str | None = None
+    read_at: datetime.datetime | None = None
+    kept_from: datetime.datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -316,7 +323,8 @@ def raw_value(rows: Mapping[str, Any], spec_class: str, column: str, round_: int
 def history_rows(rows: Mapping[str, Any], spec_class: str, history: HistoryLike, round_: int, file: str) -> HistoryRows:
     """The laid history rows of *history*'s attribute for the asked row of *spec_class*, in time order (above)."""
     section = rows.get("statuslog")
-    states = section.get(STATES) if isinstance(section, Mapping) else None
+    section = section if isinstance(section, Mapping) else {}
+    states = section.get(STATES)
     if not states or spec_class not in (rows.get("classes") or {}).values():
         return HistoryRows((), NO_HISTORY_LAID)
     wanted = STATE_VALUE if history.followed else str(history.attribute.name).lower()
@@ -328,11 +336,12 @@ def history_rows(rows: Mapping[str, Any], spec_class: str, history: HistoryLike,
         at = when(state.get(STATE_TIME))
         if at is None:
             return HistoryRows((), NO_ROW_TIME)
-        out.append(HistoryRow(state[name], at, RowsToken(round_, file, _pointer("statuslog", STATES, str(n), name))))
+        out.append(HistoryRow(state[name], at, RowsToken(round_, file, _pointer("statuslog", STATES, str(n), name)),
+                              state.get(STATE_HOST) or None))
     out.sort(key=lambda one: one.time)
     for a, b in zip(out, out[1:], strict=False):
         whole = not a.time.microsecond or not b.time.microsecond
         same = a.time.replace(microsecond=0) == b.time.replace(microsecond=0)
         if a.value != b.value and (a.time == b.time or (same and whole)):
             return HistoryRows((), f"{UNORDERED}: {a.time.replace(microsecond=0).isoformat(sep=' ')}")
-    return HistoryRows(tuple(out))
+    return HistoryRows(tuple(out), None, when(section.get(LOG_READ)), when(section.get(LOG_KEPT)))
