@@ -72,7 +72,7 @@ class Values:
 class Writers:
     writes: tuple[Write, ...]
     complete: bool = True
-    premises: tuple[str, ...] = ("walked-past-stores",)
+    premises: tuple[str, ...] = ("no-walked-past-stores",)
     assumed: tuple[tuple[str, str], ...] = (("subclasses-in-corpus", A),)
     opened: tuple[str, ...] = ()
     unresolved: tuple[Any, ...] = ()
@@ -100,7 +100,7 @@ class Mover:
 class Movers:
     movers: tuple[Mover, ...]
     complete: bool = False
-    premises: tuple[str, ...] = ("walked-past-sql",)
+    premises: tuple[str, ...] = ("no-walked-past-sql",)
     assumed: tuple[tuple[str, str], ...] = (("subclasses-in-corpus", A),)
     opened: tuple[str, ...] = ("sql writes not read",)
     unresolved: tuple[Any, ...] = ()
@@ -184,9 +184,9 @@ def test_the_lists_completeness_and_census_premises_ride_apart_from_a_candidates
     """R1569 1: the answer's premises, and its assumptions beside them, back the list's completeness; a Candidate
     carries its own Write's."""
     got = _into(Write("w1", WriteValue("literal")), values={"w1": Values(True, (), (("p1", A),))}, complete=False,
-                premises=("walked-past-stores",), opened=("an open store",), unresolved=("C",))
+                premises=("no-walked-past-stores",), opened=("an open store",), unresolved=("C",))
     assert (got.complete, got.premises, got.opened, got.unresolved) == (
-        False, ("walked-past-stores",), ("an open store",), ("C",))
+        False, ("no-walked-past-stores",), ("an open store",), ("C",))
     assert got.fits[0].premises == (("p1", A),) and got.assumed == (("subclasses-in-corpus", A),)
 
 
@@ -195,18 +195,18 @@ def test_the_statement_half_rests_on_no_store():
     def answer(**more: Any) -> W.WritesAnswer:
         return _into(Write("w1", WriteValue("literal")), values={"w1": Values(True)}, **more)
 
-    whole = answer(complete=False, opened=(P.WALKED_PAST_STORES,))
+    whole = answer(complete=False, opened=(P.NO_WALKED_PAST_STORES,))
     assert whole.values_open == ("open-store",) and not whole.complete
     got = W.statement_list(whole)
-    assert got.statements_complete and got.premises == ((P.WALKED_PAST_SQL, "holds"), ("rows-written-by-corpus", A))
-    broken = W.statement_list(answer(opened=(P.WALKED_PAST_SQL,), statements_open=(P.WALKED_PAST_SQL,)))
-    assert not broken.statements_complete and broken.premises[0] == (P.WALKED_PAST_SQL, "broken")
+    assert got.statements_complete and got.premises == ((P.NO_WALKED_PAST_SQL, "holds"), ("rows-written-by-corpus", A))
+    broken = W.statement_list(answer(opened=(P.NO_WALKED_PAST_SQL,), statements_open=(P.NO_WALKED_PAST_SQL,)))
+    assert not broken.statements_complete and broken.premises[0] == (P.NO_WALKED_PAST_SQL, "broken")
     # nothing checked the premise: the map names the cause and no census says broken
-    unchecked = W.statement_list(answer(opened=("premises not checked",), statements_open=(P.WALKED_PAST_SQL,)))
-    assert unchecked.premises[0] == (P.WALKED_PAST_SQL, None)
+    unchecked = W.statement_list(answer(opened=("premises not checked",), statements_open=(P.NO_WALKED_PAST_SQL,)))
+    assert unchecked.premises[0] == (P.NO_WALKED_PAST_SQL, None)
     # a class not resolved: a hit on it may write the attribute after all, so no verdict, never holds (R1719 1)
     unsure = W.statement_list(answer(unresolved=("C",), statements_open=("unresolved-class",)))
-    assert unsure.premises[0] == (P.WALKED_PAST_SQL, None)
+    assert unsure.premises[0] == (P.NO_WALKED_PAST_SQL, None)
 
 
 def test_not_out_takes_the_movers_as_given_and_rules_out_those_that_cannot_run():
@@ -228,10 +228,9 @@ def test_not_out_takes_the_movers_as_given_and_rules_out_those_that_cannot_run()
     assert not _into(values={}).conditions_read
 
 
-@pytest.mark.xfail(strict=True, reason="keys v0.45.32 renames walked-past-* to no-walked-past-* (the map's next build)")
 def test_the_maps_causes_are_the_contracts_closed_list_in_its_order():
-    """Contract v0.10.10 (1) names writers-open's reasons as the map's lists do, sql-not-read apart, which a reader over
-    a dump never gives.  Under the older names every open list is a contract error (positive.stop), so no result."""
+    """Contract v0.10.10 (1) names writers-open's reasons as the map's lists do from keys v0.45.32 on, sql-not-read
+    apart, which a reader over a dump never gives.  A name outside the list is a contract error (positive.stop)."""
     statements = tuple(one for one in MW.STATEMENT_CAUSES if one != MW.SQL_UNREAD)
     store = Write("w1", WriteValue("runtime"))
     assert MW.values_open(statements, [store], MW.PREMISES) == CT.OPEN_REASONS
@@ -281,9 +280,9 @@ def _fragment() -> SimpleNamespace:
                                value if kind == "update" else MW.WriteValue("runtime"),
                                columns=(_COLUMN,) if kind == "update" else (), table=_TABLE, statement=read.key,
                                persisted_open=()))  # fmt: skip
-    premises = [P.Premise(P.WALKED_PAST_STORES, "fails", 1, (P.Hit("p.py", 3, "assign", "w", "class", "status",
+    premises = [P.Premise(P.NO_WALKED_PAST_STORES, "fails", 1, (P.Hit("p.py", 3, "assign", "w", "class", "status",
                                                                    (_SPEC,)),)),
-                P.Premise(P.WALKED_PAST_SQL, "holds", 1)]  # fmt: skip
+                *(P.Premise(key, "holds", 1) for key in (P.NO_WALKED_PAST_SQL, P.PLUGIN_INTERFACE))]  # fmt: skip
     families = [WR.ClassFamily(_SPEC, (_SPEC,), (_SPEC, _CHILD)), WR.ClassFamily(_CHILD, (_CHILD, _SPEC), (_CHILD,))]
     held = {"writes": [MW.write_json(one) for one in writes],
             "write_premises": [P.premise_json(one) for one in premises],
@@ -305,12 +304,12 @@ def test_into_through_the_maps_reader_over_a_dump():
     assert by_line[20].premises == (("bind-runner-reads-only", A),) and by_line[3].premises == ()
     assert by_line[4].reasons == (W.TEMPLATE_CANNOT_GIVE,)
     # the walked-past store keeps the list open, and that stays the list's, never a candidate's
-    assert not got.complete and P.WALKED_PAST_STORES in got.opened and P.WALKED_PAST_STORES in got.premises
+    assert not got.complete and P.NO_WALKED_PAST_STORES in got.opened and P.NO_WALKED_PAST_STORES in got.premises
     # the two halves as the map gives them: the fragment holds no archive facts, so who else writes is not known
     said = reader.writers_of(_STATUS)
     assert (got.statements_open, got.values_open) == (said.statements_open, said.values_open)
-    assert got.statements_open == ("outside-not-read",) and got.values_open[-1] == P.WALKED_PAST_STORES
-    assert W.statement_list(got).premises == ((P.WALKED_PAST_SQL, "holds"), *said.statements_assumed)
+    assert got.statements_open == ("outside-not-read",) and got.values_open[-1] == P.NO_WALKED_PAST_STORES
+    assert W.statement_list(got).premises == ((P.NO_WALKED_PAST_SQL, "holds"), *said.statements_assumed)
     late = W.into(reader.writers_of(_STATUS), "failed: disk", values_of=reader.values_of, match=_match)
     assert _lines(late.fits) == [4]
 
