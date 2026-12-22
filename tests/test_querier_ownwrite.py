@@ -7,18 +7,21 @@ import ast
 import datetime
 import textwrap
 from dataclasses import replace
-from typing import Optional
+from types import SimpleNamespace
+from typing import Any, Optional
 
 import pytest
 
 from bamboo.codemap.core.corpus import read_modules
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.keys import Module, ModuleBody, SiteKey, Span
+from bamboo.codemap.core.models import KEYS_SCHEMA
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import Deferred, Statement, read_statement
 from bamboo.querier import ownwrite as W
+from bamboo.querier.pinviews import PinViews
 from bamboo.querier.stays import Call, Pass, Recorded
 from tests.codemap_roots import FIXTURE
 
@@ -81,8 +84,14 @@ def test_only_a_write_that_names_the_column_hides_what_was_before_it():
 # --- A: it matched a row ----------------------------------------------------------------------------------------------
 
 
+def _whole(statement: Any, version: str = KEYS_SCHEMA) -> Any:
+    """PinViews.whole_where, over a dump of a keys *version*."""
+    pin: Any = SimpleNamespace(fragment=SimpleNamespace(keys_schema=version))
+    return PinViews.whole_where(pin, statement)
+
+
 def _matched(body: str, *texts: str, copied_by: Optional[SK.ColumnKey] = _ID) -> Optional[str]:
-    """matched() of the ``self.cur.execute(S)`` of a method with *body*, at its ``self.record()``."""
+    """How, by matched() of the ``self.cur.execute(S)`` of a method with *body*, at its ``self.record()``."""
     text = "class P:\n    def f(self, rows):\n" + textwrap.indent(textwrap.dedent(body), "        ")
     view = FlowView(read_modules([(M, text.encode())]))
     at = {}
@@ -91,8 +100,9 @@ def _matched(body: str, *texts: str, copied_by: Optional[SK.ColumnKey] = _ID) ->
             for name in ("self.cur.execute(S)", "self.record()"):
                 if name in ast.unparse(node):
                     at[name] = Span(M, node.lineno, node.col_offset, node.end_lineno or 0, node.end_col_offset or 0)
-    return W.matched(view, at["self.cur.execute(S)"], at["self.record()"], [_statement(one) for one in texts],
-                     copied_by=copied_by)  # fmt: skip
+    got = W.matched(view, at["self.cur.execute(S)"], at["self.record()"], [_statement(one) for one in texts],
+                    copied_by=copied_by, whole=_whole)  # fmt: skip
+    return None if got is None else got.how
 
 
 COUNTED = "self.cur.execute(S)\nn = self.cur.rowcount\nif n > 0:\n    self.record()\n"
@@ -152,11 +162,53 @@ def test_any_other_condition_may_match_no_row(text: str):
     assert _matched(STRAIGHT, BY_ID, text) is None  # one text of the call is enough
 
 
+def _by_identity(*texts: Statement, whole: Any = _whole) -> Optional[W.Matched]:
+    text = "class P:\n    def f(self):\n        self.cur.execute(S)\n        self.record()\n"
+    view = FlowView(read_modules([(M, text.encode())]))
+    first, second = (view.statement_of(Span(M, line, 8, line, 27 if line == 3 else 21)) for line in (3, 4))
+    return W.matched(view, first, second, texts, copied_by=_ID, whole=whole)
+
+
 def test_a_text_put_aside_is_no_run_by_the_identity():
     one = _statement(BY_ID)
-    assert W._by_identity(one, _ID)
-    assert not W._by_identity(replace(one, deferred=Deferred("sqls", "job")), _ID)
-    assert not W._by_identity(replace(one, queued="topic"), _ID)
+    assert _by_identity(one) == W.Matched(W.BY_IDENTITY)
+    assert _by_identity(replace(one, deferred=Deferred("sqls", "job"))) is None
+    assert _by_identity(replace(one, queued="topic")) is None
+
+
+def test_what_the_code_fills_in_the_text_is_a_premise_of_the_identity_alone():
+    """Contract v0.10.12 (2): a schema's name filled in leaves the WHERE whole, on a premise that it is no more."""
+    filled = _statement("UPDATE {}.tasks SET status=:s WHERE id=:id")
+    stays = ((PV.FILLED_STAYS, "assumed"),)
+    assert _by_identity(filled) == W.Matched(W.BY_IDENTITY, stays) == _by_identity(_statement(BY_ID), filled, filled)
+    assert _by_identity(_statement(BY_ID)) == W.Matched(W.BY_IDENTITY, ())
+
+
+def test_a_dump_that_does_not_say_what_its_wheres_leave_out_shows_nothing():
+    """R1796 / R1798: an older dump's tree may be short of a condition and look whole."""
+    assert _by_identity(_statement(BY_ID), whole=lambda one: _whole(one, "0.45.34")) is None
+    # and a tree the map does not call whole is not, whatever its one leaf reads as
+    assert _whole(_statement(BY_ID)) == () and _whole(_statement(BY_ID + " {}")) is None
+    assert _by_identity(_statement(BY_ID), whole=lambda _one: None) is None
+
+
+def test_the_tree_must_hold_one_comparison_and_nothing_beside_it():
+    """The map's answer is asked last: that nothing is left out is not that one term is all there is."""
+    one = _statement(BY_ID)
+    leaf = one.where
+    while leaf.items:
+        leaf = leaf.items[0]
+
+    def picked(where: Any) -> Any:
+        return W.picked_by(replace(one, where=where), lambda _one: ())
+
+    assert picked(one.where) == W.Picked(_ID, ":id", ()) == picked(leaf)
+    beside = replace(leaf, column=_STATUS)
+    assert picked(replace(one.where, items=(leaf, beside))) is None is picked(replace(one.where, items=(beside, leaf)))
+    assert picked(replace(leaf, node="other")) is None is picked(replace(leaf, op="<"))
+    assert picked(replace(leaf, column=None)) is None is picked(replace(leaf, values=()))
+    # the column it picks by is told, not judged: matched() compares it with the recorder's
+    assert picked(beside) == W.Picked(_STATUS, ":id", ())
 
 
 # --- locks: what is not read yet --------------------------------------------------------------------------------------

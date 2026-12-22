@@ -33,7 +33,13 @@ from typing import Any, Optional, TypeVar
 
 from bamboo.codemap.core.dump import load_dump
 from bamboo.codemap.core.keys import AttributeKey, DefKey
-from bamboo.codemap.core.view import ClassIndex, FlowView, Sites, sites_of_dump
+from bamboo.codemap.core.view import (
+    CENSUS_ASSUMED,
+    ClassIndex,
+    FlowView,
+    Sites,
+    sites_of_dump,
+)
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier.entry import Entry
@@ -105,6 +111,18 @@ class PinViews:
 
     def columns_of(self, attribute: AttributeKey) -> Sequence[ColumnKey]:
         return self.columns.columns_of(attribute)
+
+    def whole_where(self, statement: Any) -> Optional[tuple[tuple[str, str], ...]]:
+        """What it rests on that the WHERE tree of *statement* says all it asks of a row; None where it does not, and on
+        a dump whose trees leave parts out unsaid.  A part the code fills may stand in the text all the same (a schema's
+        name), and that none is filled with more than it looks like is a premise of its own."""
+        try:
+            whole = PV.whole_where(self.fragment, statement)
+        except PV.WhereNotKept:
+            return None
+        if not whole:
+            return None
+        return ((PV.FILLED_STAYS, CENSUS_ASSUMED),) if PV.filled_at_all(statement) else ()
 
     def histories_of(self, spec_class: str) -> Sequence[Any]:
         return self.histories.of_class(spec_class)
