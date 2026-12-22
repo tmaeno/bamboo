@@ -73,3 +73,17 @@ def test_a_statement_says_the_locks_it_takes_and_the_transaction_holding_them():
         (_line("K"), LOCK_SKIP_LOCKED, None, [], []),
         (_line("W"), LOCK_WAIT, 10, [], []),
     ]
+
+
+def test_transactions_of_reads_a_fragment_s_record_by_its_owner_and_none_where_the_build_wrote_none():
+    """3.15.103 / R1599: panda.view.transactions_of, over a build's or a dump's fragment (MapFragment.transactions)."""
+    from bamboo.codemap.core.models import FunctionTransactions, MapFragment
+    from bamboo.codemap.panda import view
+
+    owner = "pkg/proxy.py::Proxy.move"
+    held = FunctionTransactions(owner=owner, begins=[3], commits=[9], rollbacks=[12])
+    fragment = MapFragment(map_id="m", derived_from="v", transactions=[held])
+    assert view.transactions_of(fragment, owner) == held
+    assert view.transactions_of(fragment, "pkg/proxy.py::Proxy.other") is None
+    again = MapFragment.model_validate(fragment.model_dump())  # a dump read back
+    assert view.transactions_of(again, owner) == held

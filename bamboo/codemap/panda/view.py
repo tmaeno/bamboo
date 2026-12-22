@@ -119,6 +119,7 @@ from bamboo.codemap.panda.movers import identity_unique_answer as identity_uniqu
 from bamboo.codemap.panda.movers import moving_off as moving_off
 from bamboo.codemap.panda.movers import values_of as values_of
 from bamboo.codemap.panda.standin import StandIn as StandIn
+from bamboo.codemap.panda.transactions import transactions_of as transactions_of
 from bamboo.codemap.panda.writes import Writers as Writers
 from bamboo.codemap.panda.writes import on_tables as on_tables
 from bamboo.codemap.panda.writes import writers_of as writers_of

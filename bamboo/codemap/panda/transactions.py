@@ -112,6 +112,18 @@ def _function(func: ast.FunctionDef | ast.AsyncFunctionDef) -> Optional[Function
     )
 
 
+def transactions_of(fragment: object, owner: str) -> Optional[FunctionTransactions]:
+    """The build's FunctionTransactions for *owner* -- ``path::Class.method``, as a Write's scope spells it -- in
+    *fragment*, a build's or a dump's (MapFragment.transactions; the querier's 3.15.103, R1599).  None where the
+    build wrote none: it found no ``begin()``, commit or rollback in the function and no locking run (:func:`read`
+    writes a record only where one is), or the function is not in the corpus.  The commits and rollbacks are read
+    by the called name only (:func:`_ends_of`: ``_commit`` / ``commit`` / ``_rollback`` / ``rollback`` on ``self``
+    or a connection) -- a helper committing under another name is none, the limit handler_ends states too -- and a
+    line is its statement's first (``if not self._commit(): raise ...`` is one, at the ``if``).  A nested def's
+    calls are its own record's."""
+    return next((one for one in getattr(fragment, "transactions", ()) if one.owner == owner), None)
+
+
 def around(func: ast.FunctionDef | ast.AsyncFunctionDef, statement: ast.stmt) -> tuple[list[int], list[int]]:
     """The transaction *statement* of *func* runs in, as :class:`LockedRun` says a statement's: the ``begin()``
     calls it can run after with no commit, rollback or other begin between, and the commits and rollbacks it can run
