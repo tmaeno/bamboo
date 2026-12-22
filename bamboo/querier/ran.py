@@ -20,7 +20,10 @@ then call the same function.  It reads only placed records and what the asks sea
   (their premises named, B.11 (iii)), was asked, and on every machine RECORDS' coverage() gives searched stretches
   covering the span with no unsearched part touching it (a machine's list cut or failed, a file not answered, a
   truncated read, a clock not known all show there as unsearched, in record.py's words).  A machine holding no such
-  log is no gap;
+  log is no gap.  The print's line must also be one its logger and handler write, by its level (3.15.108, B.7 F01,
+  B.11 (iii)): the files answer's ``landing`` says what that rests on.  An answer that does not say (a dump before the
+  field), or names a key that does not hold (an assumed one included, until it is settled), gives no not-seen
+  (unknown, ``LEVEL_UNKNOWN``);
 - a record the asks fetched in the span that PLACE placed at no site, or placed run-ambiguous among sites that include
   a before or reached_by print (R1578), holds one of the asked strings and may be this print's record for this row:
   it blocks not-seen (unknown, ``UNPLACED_IN_SPAN``).  A record placed at another def's print is that print's and
@@ -43,7 +46,7 @@ transactions record (panda.view.transactions_of), by called name only.
 from __future__ import annotations
 
 import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Protocol, Sequence
 
 REACHED, CAME, NOT_SEEN, UNKNOWN = "reached", "came", "not-seen", "unknown"
@@ -60,6 +63,9 @@ PERSISTED, WRITE_UNKNOWN = "persisted", "unknown"
 ROWS_MATCHED_UNKNOWN = "rows matched unknown"
 NO_COMMITTED, COMMITTED_NOT_PLACED = "no committed print", "no committed print placed in the span"
 UNPLACED_IN_SPAN = "a record of the asked strings in the span not placed"
+LEVEL_UNKNOWN = "the print's level not known to be logged"
+#: the one verdict of a landing key a not-seen may rest on
+HOLDS = "holds"
 
 Span = tuple[datetime.datetime, datetime.datetime]
 
@@ -77,6 +83,18 @@ class CoverageLike(Protocol):
     def premises(self) -> Sequence[str]: ...
     @property
     def nothing_to_search(self) -> bool: ...
+
+
+class FilesAnswer(Protocol):
+    """The map's log_files_of answer (panda LogFiles): each file and how it was found, the premises, the reasons.  Its
+    ``landing`` comes with the log-premises build (3.15.40); a dump before it has none."""
+
+    @property
+    def files(self) -> Sequence[Any]: ...
+    @property
+    def premises(self) -> tuple[tuple[str, str], ...]: ...
+    @property
+    def reasons(self) -> tuple[str, ...]: ...
 
 
 @dataclass(frozen=True)
@@ -112,13 +130,23 @@ class FileAsked:
 @dataclass(frozen=True)
 class Expected:
     """A before-print RAN-a looks for: its files, the files answer's premises and reasons, and A1's why where it was not
-    asked at all."""
+    asked at all.  *landing* is the files answer's own (3.15.40): the (key, verdict) pairs a line's landing rests on
+    past the file list, () where it rests on nothing more, None where the answer does not say (keyword-only with no
+    default: a caller that forgets it fails instead of reading not-seen past it)."""
 
     site: Any
     files: tuple[FileAsked, ...]
     premises: tuple[tuple[str, str], ...] = ()
     reasons: tuple[str, ...] = ()
     not_asked: Optional[str] = None
+    landing: Optional[tuple[tuple[str, str], ...]] = field(kw_only=True)
+
+    @classmethod
+    def of(cls, site: Any, answer: FilesAnswer, coverage: Mapping[str, Sequence[CoverageLike]],
+           not_asked: Optional[str] = None) -> Expected:
+        """*site*'s, from its files *answer* and each asked file's *coverage*; a file not in it was not asked."""
+        return cls(site, tuple(FileAsked(one.file, one.how, coverage.get(one.file)) for one in answer.files),
+                   answer.premises, answer.reasons, not_asked, landing=getattr(answer, "landing", None))
 
 
 @dataclass(frozen=True)
@@ -217,6 +245,13 @@ def ran(span: Span, *, before: Sequence[Any], reached_by: Sequence[Any], placed:
             continue
         reasons.extend(one.reasons)
         premises.extend(one.premises)
+        if one.landing is None:
+            reasons.append(LEVEL_UNKNOWN)
+        else:
+            # R1677 2: once an assumed landing key (level-logged) is listed, positive.stand decides it as it does every
+            # other assumed key.  Then this rule refuses only a key that is neither held nor assumed.
+            reasons.extend(f"{LEVEL_UNKNOWN}: {key} {verdict}" for key, verdict in one.landing if verdict != HOLDS)
+            premises.extend(one.landing)
         if not one.files:
             reasons.append(f"{FILES_HOW}: none")
         for file in one.files:
