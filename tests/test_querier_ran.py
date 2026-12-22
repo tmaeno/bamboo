@@ -30,11 +30,16 @@ class Cov:
 
 
 FULL = R.FileAsked("panda-x.log", R.FOLLOWED, (Cov("m1"), Cov("m2"), Cov("m3", nothing_to_search=True)))
+BORN = R.Since(W[0], W[0])
 EXPECTED = {"b1": R.Expected("b1", (FULL,), (("handlers-read", "assumed"),), landing=())}
 
 
-def _ran(placed=(), expected=EXPECTED, before=("b1",), reached_by=("r1",), unplaced=()) -> R.SpanAnswer:
-    return R.ran(W, before=before, reached_by=reached_by, placed=placed, unplaced=unplaced, expected=expected)
+def _ran(placed=(), expected=EXPECTED, before=("b1",), reached_by=("r1",), unplaced=(), since=W[0],
+         may_create=False) -> R.SpanAnswer:
+    if not isinstance(since, R.Since):
+        since = R.Since(since, since)
+    return R.ran(W, since=since, may_create=may_create, before=before, reached_by=reached_by, placed=placed,
+                 unplaced=unplaced, expected=expected)
 
 
 def test_reached_and_came_count_only_records_tied_to_the_asked_row():
@@ -96,6 +101,55 @@ def test_not_seen_is_refused_naming_each_gap():
     assert one(R.FileAsked("panda-x.log", R.FOLLOWED, (before_w,))).answer == R.NOT_SEEN
 
 
+def test_not_seen_looks_for_a_run_that_started_before_the_span():
+    """3.15.111 (M1b's walk: ten runs a machine stood across the left edge): a before-print before the span with the
+    write inside it.  Not-seen is read from the earliest time a run on this row could have started."""
+    birth = _t(-30)
+    assert _ran(since=birth).answer == R.NOT_SEEN
+    before = _ran([R.Placement("b1", _t(-1), R.THIS_ROW, "rec1")], since=birth)
+    assert before.answer == R.UNKNOWN and before.reasons == (R.RUN_BEFORE_SPAN,) and before.evidence == ("rec1",)
+    # its reached_by print before the span does not lift it: two runs' lines do not pair up
+    ended = [R.Placement("b1", _t(-2), R.THIS_ROW, "rec1"), R.Placement("r1", _t(-1), R.THIS_ROW, "rec2")]
+    assert _ran(ended, since=birth).reasons == (R.RUN_BEFORE_SPAN,)
+    # another row's run, and one before the row's birth, say nothing of this row's
+    assert _ran([R.Placement("b1", _t(-1), R.OTHER_ROW, "rec1")], since=birth).answer == R.NOT_SEEN
+    # what is not known before the span blocks it as inside: a refused tie, an unplaced record, a part not searched
+    assert _ran([R.Placement("b1", _t(-1), P.NOT_COVERED, "rec1")], since=birth).reasons == (P.NOT_COVERED,)
+    assert _ran(unplaced=[R.Unplaced(_t(-1), "rec9")], since=birth).reasons == (R.UNPLACED_IN_SPAN,)
+    late = R.FileAsked("panda-x.log", R.FOLLOWED, (Cov("m1", searched=(W,)),))
+    asked = {"b1": R.Expected("b1", (late,), landing=())}
+    assert _ran(expected=asked).answer == R.NOT_SEEN
+    assert _ran(expected=asked, since=birth).reasons == (f"panda-x.log: m1: {R.NOT_SEARCHED}",)
+    # a run seen in the span is still seen
+    seen = [R.Placement("b1", _t(-1), R.THIS_ROW, "rec1"), R.Placement("r1", _t(5), R.THIS_ROW, "rec2")]
+    assert _ran(seen, since=birth).answer == R.REACHED
+    with pytest.raises(ValueError):
+        _ran(since=_t(1))
+
+
+def test_a_run_is_looked_for_from_the_identitys_first_birth_not_the_present_tables_insert():
+    """R1681: a job created at -30 stands in jobsDefined4 and moves to jobsActive4 at -5.  A run that printed at -10 may
+    write in the span.  Looked for from the move on it would be not-seen, so that is refused; from the birth it is
+    found."""
+    created, moved = _t(-30), _t(-5)
+    printed = [R.Placement("b1", _t(-10), R.THIS_ROW, "rec1")]
+    with pytest.raises(ValueError):
+        R.Since(moved, created)
+    assert _ran(printed, since=R.Since(created, created)).reasons == (R.RUN_BEFORE_SPAN,)
+    # a later start stands only with what shows it, and the answer names that
+    restart = R.Since(moved, created, shown="restart-rec")
+    got = _ran(printed, since=restart)
+    assert got.answer == R.NOT_SEEN and "restart-rec" in got.premises
+    # earlier than the birth is allowed: the clocks' skew widens it
+    assert _ran(since=R.Since(_t(-31), created)).answer == R.NOT_SEEN
+
+
+def test_a_target_whose_def_may_create_the_row_gives_no_not_seen():
+    """3.15.112: the run that creates the row prints before the row's birth, where nothing is looked for."""
+    assert _ran(may_create=True).reasons == (R.RUN_MAY_CREATE,)
+    assert _ran([R.Placement("r1", _t(5), R.THIS_ROW, "rec1")], may_create=True).answer == R.REACHED
+
+
 def test_not_seen_needs_the_prints_level_known_to_be_logged():
     """3.15.108 (R1672 4): a DEBUG print on a host that logs INFO is absent though its run came.  Not-seen rests on the
     files answer's landing: not said (a dump before the field) or resting on a key that does not hold, it is unknown;
@@ -150,7 +204,14 @@ def test_a_record_of_the_asked_strings_not_placed_in_the_span_blocks_not_seen():
     # it does not touch a tied presence
     assert _ran([R.Placement("r1", _t(5), R.THIS_ROW, "rec1")], unplaced=[R.Unplaced(_t(6))]).answer == R.REACHED
     with pytest.raises(TypeError):
-        R.ran(W, before=("b1",), reached_by=(), placed=(), expected=EXPECTED)  # type: ignore[call-arg]
+        R.ran(W, since=BORN, may_create=False, before=("b1",), reached_by=(), placed=(),  # type: ignore[call-arg]
+              expected=EXPECTED)
+    with pytest.raises(TypeError):
+        R.ran(W, may_create=False, before=("b1",), reached_by=(), placed=(), unplaced=(),  # type: ignore[call-arg]
+              expected=EXPECTED)
+    with pytest.raises(TypeError):
+        R.ran(W, since=BORN, before=("b1",), reached_by=(), placed=(), unplaced=(),  # type: ignore[call-arg]
+              expected=EXPECTED)
 
 
 def test_no_before_print_gives_unknown():
@@ -163,8 +224,8 @@ def test_a_reached_runs_write_is_persisted_only_by_a_committed_print_tied_to_the
     reached = R.Placement("r1", _t(5), R.THIS_ROW, "rec1")
 
     def write(*more: R.Placement, committed=("c1",)) -> R.SpanAnswer:
-        return R.ran(W, before=("b1",), reached_by=("r1",), placed=[reached, *more], unplaced=(),
-                     expected=EXPECTED, committed=committed)
+        return R.ran(W, since=BORN, may_create=False, before=("b1",), reached_by=("r1",), placed=[reached, *more],
+                     unplaced=(), expected=EXPECTED, committed=committed)
 
     got = write(R.Placement("c1", _t(6), R.THIS_ROW, "rec2"))
     assert (got.answer, got.write, got.write_reasons, got.write_evidence) == (
