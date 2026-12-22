@@ -173,8 +173,8 @@ def test_a_zoned_time_is_compared_in_utc():
     zoned = _laid("job", "JobSpec", "2026-12-22T00:30:00+01:00", jobStatus="x",
                   modificationTime="2026-12-19 08:00:00")
     assert _value(zoned, "jobsarchived4", "jobstatus").laid is not None
-    assert R._when("2026-12-22T00:30:00+01:00") == datetime.datetime(2026, 12, 21, 23, 30)
-    assert R._when("2026-12-19 08:00:00") == datetime.datetime(2026, 12, 19, 8)
+    assert R.when("2026-12-22T00:30:00+01:00") == datetime.datetime(2026, 12, 21, 23, 30)
+    assert R.when("2026-12-19 08:00:00") == datetime.datetime(2026, 12, 19, 8)
 
 
 def test_a_file_row_withholds_every_column_and_a_missing_time_withholds():

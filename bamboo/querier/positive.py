@@ -56,6 +56,15 @@ LISTED: Mapping[str, Listed] = {
                                 "schema-is-stamped-ddl", "identity-names-one-object",
                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus"}),
                      frozenset({"mcp-dated"})),
+    # v0.10.9 (live 2026-12-22 08:34Z, R1703; tmaeno's answers to db6bc13f, 01:34:55Z, and adce6788, 08:09:11Z -
+    # 08:14:03Z): one more assumed key, bind-runner-reads-only (the map's values_of and moving_off), and two more
+    # stated facts, archive-as-stamped-ddl and archive-copies-keep-values.  The three write premises are census keys,
+    # so they need no entry; status-log-records-commits is named there and not listed
+    "0.10.9": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                "schema-is-stamped-ddl", "identity-names-one-object",
+                                "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
+                                "bind-runner-reads-only"}),
+                     frozenset({"mcp-dated", "archive-as-stamped-ddl", "archive-copies-keep-values"})),
 }
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.

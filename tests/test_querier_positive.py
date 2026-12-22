@@ -1,4 +1,4 @@
-"""DRIVER's positive list (designs 3.15.81, 3.15.85 and 3.15.91; contract v0.10.8 T3): the listed keys per contract
+"""DRIVER's positive list (designs 3.15.81, 3.15.85 and 3.15.91; contract v0.10.9 T3): the listed keys per contract
 version and the rule that lets a claim stand, names what it rests on, or withholds it."""
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def test_the_declared_version_has_an_entry_and_an_unknown_version_is_refused() -
     together."""
     from bamboo.querier import contract as CT
 
-    assert POS.DECLARED is CT.CONTRACT == "0.10.8" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.8"]
+    assert POS.DECLARED is CT.CONTRACT == "0.10.9" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.9"]
     with pytest.raises(POS.UnknownVersion):
         POS.listed("0.10.4")
 
@@ -51,7 +51,27 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
         frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed", "schema-is-stamped-ddl",
                    "identity-names-one-object", "annotation-holds", "self-is-its-class", "subclasses-in-corpus"}),
         frozenset({"mcp-dated"}))
-    assert not POS.LISTED["0.10.8"].assumed & {"cpython311-frame-form", "frame-code-on-disk"}
+    # v0.10.9 (R1703): one more assumed key and two more facts; what it names without listing stays out
+    new, old = POS.LISTED["0.10.9"], POS.LISTED["0.10.8"]
+    assert new == POS.Listed(old.assumed | {"bind-runner-reads-only"},
+                             frozenset({"mcp-dated", "archive-as-stamped-ddl", "archive-copies-keep-values"}))
+    unlisted = {"cpython311-frame-form", "frame-code-on-disk", "sqlplus-db-is-service-db", "status-log-records-commits",
+                "host-clocks-in-step", "level-logged", "rows-written-by-corpus", "store-object-as-typed"}
+    assert not (new.assumed | new.facts) & unlisted
+
+
+def test_0_10_9_lets_the_archive_facts_stand_only_where_the_dump_holds_them() -> None:
+    """v0.10.9 T3 (1) and (2): life_of names archive-as-stamped-ddl with the producer's verdict assumed, and the held
+    fact of that name decides it, so an END names it once, as the stated fact.  A dump from before the facts are stamped
+    (keys v0.45.32) holds none: the assumed verdict then lists nothing and withholds."""
+    pairs = (("archive-as-stamped-ddl", CV.CENSUS_ASSUMED), ("bind-runner-reads-only", CV.CENSUS_ASSUMED))
+    fact = MCP._replace(as_of="2026-12-22T01:34:55Z")
+    got = _stand(*pairs, facts={"archive-as-stamped-ddl": fact}, status={"archive-as-stamped-ddl": CV.HELD})
+    assert got.stands and got.assumed == ("bind-runner-reads-only",)
+    assert [one["key"] for one in got.facts] == [{"fact": "archive-as-stamped-ddl"}]
+    assert _stand(*pairs, facts={"mcp-dated": MCP}).withheld == (("archive-as-stamped-ddl", POS.UNLISTED_ASSUMED),)
+    assert _stand(*pairs, facts={"archive-as-stamped-ddl": fact}, version="0.10.8").withheld == (
+        ("archive-as-stamped-ddl", POS.UNLISTED_FACT), ("bind-runner-reads-only", POS.UNLISTED_ASSUMED))
 
 
 def test_0_10_8_lets_a_claim_on_the_identity_keys_stand_and_0_10_6_withholds_it() -> None:
