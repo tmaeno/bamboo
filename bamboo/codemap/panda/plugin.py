@@ -82,6 +82,7 @@ from bamboo.codemap.core.pathcond import (
 )
 from bamboo.codemap.panda import (
     aftermade,
+    archive,
     bulktie,
     callreturns,
     censusbuild,
@@ -108,6 +109,7 @@ from bamboo.codemap.panda import (
     lift,
     loggerbuild,
     messages,
+    moves,
     mustprints,
     objects,
     offrow,
@@ -344,6 +346,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._declaring: dict[str, tuple[str, ...]] = {}
         self._references: dict[str, list[ddl.Reference]] = {}
         self._defaults: Optional[dict[str, dict[str, Optional[str]]]] = None
+        self._archive: Optional[dict[str, Any]] = None
         self._schema_stamp = "none"
         self._recorded: Optional[calls_mod.Recorded] = None
         self._record_stamp = "none"
@@ -394,6 +397,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._references = ddl.read_references(schema_root)
             self._defaults = ddl.read_defaults(schema_root)
             self._schema_stamp = _schema_stamp(Path(schema_root), self._schema, self._keys)
+            # the archive copy's stated facts, held to this DDL by the sha256 of the files they cite (panda.archive)
+            self._archive = archive.check(Path(schema_root))
         if instance_record is not None:
             self._recorded, self._record_stamp = calls_mod.read_recorded(Path(instance_record))
             self._deployment = deploy.read_deployment(Path(instance_record))
@@ -1526,6 +1531,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         for site, outer in sorted((excluder.open_routes if excluder is not None else {}).items()):
             logger.info("PandaCodeMapPlugin: a table's own text at %s, routes left open: %s", site, ", ".join(sorted(outer)))
         lap("tables")
+        # The candidate moves of each class's table family (M2b step 10, design_life d2; panda.moves): read on fresh
+        # parses of the modules, by the KeyFroms and TableRecords above and the calls into and out of a function this
+        # build's view places (its hand-ins set above); and the archive facts prepare checked against the DDL.
+        if self._calls is not None:
+            built_moves, built_strays = moves.build(fragment.writes, fragment.tables, self._moves_context(fragment))
+            fragment.moves = [moves.move_json(one) for one in built_moves]
+            fragment.move_strays = [moves.stray_json(one) for one in built_strays]
+            logger.info("PandaCodeMapPlugin: moves: %d candidate(s), %d closed; %d stray DELETE run(s)",
+                        len(built_moves), sum(one.closed for one in built_moves), len(built_strays))  # fmt: skip
+        fragment.archive = self._archive or {}
+        lap("moves")
         # Which classes a run-time dispatch could have picked.  A candidate
         # set, never an attribution: P1-11 refused to name the single class a
         # run-time receiver is, and this says "one of these", which is the
@@ -2074,6 +2090,41 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         if self._spell is None:
             self._spell = view.spell_for(self._calls.types)
         return view.built_view(builder, found, index, self._spell)
+
+    def _moves_context(self, fragment: MapFragment) -> moves.Context:
+        """What panda.moves reads beyond a function's text: the KeyFroms, the calls into a definition (callers_of; None
+        where not every one is known), the definitions a call may run (None where an outcome is open or has no target),
+        and each module's text."""
+        sites_view = view.of(fragment).sites
+        placed = {(one.site.span.module.path, one.site.span.line, one.site.span.col): one for one in sites_view.found}
+        texts = {one.rel_path: one.source for one in self._modules}
+
+        modules: dict[str, Module] = {}
+        for one in sites_view.found:
+            modules.setdefault(one.site.span.module.path, one.site.span.module)
+            for outcome in one.outcomes:
+                for target in outcome.targets:
+                    modules.setdefault(target.def_.module.path, target.def_.module)
+
+        def callers(path: str, qualname: str, ordinal: int) -> Optional[list[tuple[str, int, int]]]:
+            module = modules.get(path)
+            if module is None:
+                return None
+            found = sites_view.callers_of(DefKey(module, qualname, ordinal))
+            if not found.complete:
+                return None
+            return sorted({(one.site.site.span.module.path, one.site.site.span.line, one.site.site.span.col)
+                           for one in found.calls})  # fmt: skip
+
+        def callees(path: str, line: int, col: int) -> Optional[list[tuple[str, str]]]:
+            site = placed.get((path, line, col))
+            if site is None or not site.outcomes:
+                return None
+            if any(one.open is not None or not one.targets for one in site.outcomes):
+                return None
+            return [(target.def_.module.path, target.def_.qualname) for one in site.outcomes for target in one.targets]
+
+        return moves.Context(fragment.key_froms, callers, callees, texts.get)
 
     @staticmethod
     def _resolve_roots(source_root: Optional[Path]) -> dict[str, Path]:

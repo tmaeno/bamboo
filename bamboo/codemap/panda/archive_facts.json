@@ -1,0 +1,165 @@
+{
+  "what": "life_of's archive part (design_life d2, item D; R1546 3 / Q3): the facts read by hand from the stamped DDL, each with its path:line; the build checks the files' sha256 against the stamped schema and refuses on a difference (d2: R1549 1-5 folded)",
+  "schema_commit": "cbc79221f7",
+  "files": {
+    "ATLAS_PANDA.sql": "16e0157cf8849388606abed32abfb69b46e57a383de650b397827e050781a89f",
+    "ATLAS_PANDA_JOBS.sql": "992b5dab80b6feb8043e1b0c86a509fd3f1bfe1effe2c46c710171d400d3d912"
+  },
+  "copy": {
+    "procedure": {
+      "name": "ATLAS_PANDA.BULKCOPY_PANDA_PARTITIONS",
+      "at": "ATLAS_PANDA.sql:4701"
+    },
+    "job": {
+      "name": "BULKCOPY_PANDAPART_JOB",
+      "at": "ATLAS_PANDA_JOBS.sql:22",
+      "action": "BEGIN BULKCOPY_PANDA_PARTITIONS('ATLAS_PANDAARCH'); END;",
+      "action_at": "ATLAS_PANDA_JOBS.sql:24",
+      "repeat_interval": "FREQ=DAILY;INTERVAL=1",
+      "repeat_at": "ATLAS_PANDA_JOBS.sql:26",
+      "enabled": true,
+      "enabled_at": "ATLAS_PANDA_JOBS.sql:28"
+    },
+    "age": {
+      "condition": "the oldest uncopied partition is copied when TRUNC(sysdate - its name's date) >= 1; else the procedure returns",
+      "condition_at": [
+        "ATLAS_PANDA.sql:4777",
+        "ATLAS_PANDA.sql:4783"
+      ],
+      "comment": "do NOT copy partitions that are from the current and last day",
+      "comment_at": "ATLAS_PANDA.sql:4782",
+      "partition_name": "a daily partition's name carries its upper bound: the add-partition procedure sets part_boundary = top + j and part_name = top + days_plus with days_plus = j, and adds VALUES LESS THAN part_boundary; the verification reads [name - 1, name); e.g. PART_JOBSARCHIVED4_15032020 VALUES LESS THAN 2020-03-15.  Only the initial partitions differ (PART_INITIAL_01011970 LESS THAN 1970-01-02), not daily ones",
+      "partition_name_at": [
+        "ATLAS_PANDA.sql:4657",
+        "ATLAS_PANDA.sql:4660",
+        "ATLAS_PANDA.sql:4661",
+        "ATLAS_PANDA.sql:4663",
+        "ATLAS_PANDA.sql:6465",
+        "ATLAS_PANDA.sql:6466",
+        "ATLAS_PANDA.sql:1512"
+      ],
+      "rows_age_at_copy_days_at_least": 1
+    },
+    "marks": "tablepart4copying.copied_to_arch = 'Y', copying_done_on = sysdate, per table and partition",
+    "at_least": "the copy catches up a backlog (its loop over days_diff partitions); the DDL bounds when a row is copied from below only"
+  },
+  "drop": {
+    "procedure": {
+      "name": "ATLAS_PANDA.VERIF_DROP_COPIEDPANDAPART",
+      "at": "ATLAS_PANDA.sql:6339",
+      "days_offset_default": 2
+    },
+    "job": {
+      "name": "VERIF_AND_DROP_PANDAPART_JOB",
+      "at": "ATLAS_PANDA_JOBS.sql:282",
+      "action": "BEGIN VERIF_DROP_COPIEDPANDAPART('ATLAS_PANDAARCH', 2); END;",
+      "action_at": "ATLAS_PANDA_JOBS.sql:284",
+      "repeat_interval": "FREQ=DAILY;INTERVAL=1",
+      "repeat_at": "ATLAS_PANDA_JOBS.sql:286",
+      "enabled": true,
+      "enabled_at": "ATLAS_PANDA_JOBS.sql:288"
+    },
+    "delay": {
+      "rule": "a copied partition is dropped when today minus its copying_done_on day is at least DAYS_OFFSET (2), or DAYS_OFFSET + 28 (30) for FILESTABLE4; each daily run drops one batch per group (the oldest copying day of the non-file tables, and of FILESTABLE4: the UNION)",
+      "days_at_least": 2,
+      "days_at": "ATLAS_PANDA.sql:6427",
+      "filestable4_days_at_least": 30,
+      "filestable4_at": "ATLAS_PANDA.sql:6441",
+      "union_at": [
+        "ATLAS_PANDA.sql:6415",
+        "ATLAS_PANDA.sql:6441"
+      ]
+    },
+    "verification": {
+      "rule": "before any drop, every copied partition's identities must be in its ARCH table within [name - 1, name): JOBSARCHIVED4, JOBPARAMSTABLE and METATABLE by PANDAID, FILESTABLE4 by ROW_ID; on any miss DATA_VERIF_PASSED = 'NO' and the procedure raises, so nothing is dropped.  Identities are checked, values are not",
+      "at": [
+        "ATLAS_PANDA.sql:6447",
+        "ATLAS_PANDA.sql:6455",
+        "ATLAS_PANDA.sql:6481",
+        "ATLAS_PANDA.sql:6506",
+        "ATLAS_PANDA.sql:6529"
+      ]
+    }
+  },
+  "tables": [
+    {
+      "source": "ATLAS_PANDA.jobsArchived4",
+      "partition_key": "modificationtime",
+      "partition_at": "ATLAS_PANDA.sql:1511",
+      "target": "ATLAS_PANDAARCH.jobsArchived",
+      "insert_at": "ATLAS_PANDA.sql:4931",
+      "from_at": "ATLAS_PANDA.sql:5187",
+      "mark_at": "ATLAS_PANDA.sql:5197",
+      "drop_days_at_least": 2,
+      "columns": {
+        "insert_equals_select_by_position": true,
+        "count": 127,
+        "source_ddl_columns_missing_from_copy": [],
+        "read_by": "step10/probe_copy_columns.py"
+      },
+      "commented_out": "an INSERT into PANDAIDS_MODIFTIME from the same partition sits in a /* ... */ block, commented out 4 Nov 2019 (ATLAS_PANDA.sql:5205-5214; Ver 2.7 at 4734-4735)"
+    },
+    {
+      "source": "ATLAS_PANDA.filesTable4",
+      "partition_key": "modificationtime",
+      "partition_at": "ATLAS_PANDA.sql:260",
+      "target": "ATLAS_PANDAARCH.filesTable_ARCH",
+      "insert_at": "ATLAS_PANDA.sql:4861",
+      "from_at": "ATLAS_PANDA.sql:4910",
+      "mark_at": "ATLAS_PANDA.sql:4916",
+      "drop_days_at_least": 30,
+      "columns": {
+        "insert_equals_select_by_position": true,
+        "count": 23,
+        "source_ddl_columns_missing_from_copy": [],
+        "read_by": "step10/probe_copy_columns.py"
+      }
+    },
+    {
+      "source": "ATLAS_PANDA.metaTable",
+      "partition_key": "modificationtime",
+      "partition_at": "ATLAS_PANDA.sql:2283",
+      "target": "ATLAS_PANDAARCH.metaTable_ARCH",
+      "insert_at": "ATLAS_PANDA.sql:4804",
+      "from_at": "ATLAS_PANDA.sql:4813",
+      "mark_at": "ATLAS_PANDA.sql:4819",
+      "drop_days_at_least": 2,
+      "columns": {
+        "insert_equals_select_by_position": true,
+        "count": 3,
+        "source_ddl_columns_missing_from_copy": [],
+        "read_by": "step10/probe_copy_columns.py"
+      }
+    },
+    {
+      "source": "ATLAS_PANDA.jobParamsTable",
+      "partition_key": "modificationtime",
+      "partition_at": "ATLAS_PANDA.sql:1118",
+      "target": "ATLAS_PANDAARCH.jobParamsTable_ARCH",
+      "insert_at": "ATLAS_PANDA.sql:4832",
+      "from_at": "ATLAS_PANDA.sql:4842",
+      "mark_at": "ATLAS_PANDA.sql:4848",
+      "drop_days_at_least": 2,
+      "columns": {
+        "insert_equals_select_by_position": true,
+        "count": 3,
+        "source_ddl_columns_missing_from_copy": [],
+        "read_by": "step10/probe_copy_columns.py"
+      }
+    }
+  ],
+  "not_archived": [
+    {
+      "table": "ATLAS_PANDA.Datasets",
+      "by": "DATASETS_90DAYS_SL_WINDOW (partitions dropped, no copy)",
+      "at": "ATLAS_PANDA.sql:5239"
+    },
+    {
+      "table": "ATLAS_PANDA.JEDI_Events",
+      "by": "DELETE_JEDI_EVENTS_PROC (partitions dropped, no copy)",
+      "at": "ATLAS_PANDA.sql:5310"
+    }
+  ],
+  "not_read": "that production copies and drops these rows only as these procedures and jobs define them, and no other path copies or removes them (archive-as-stamped-ddl): not in the DDL",
+  "overlap": "the DDL bounds the overlap from below only: a reader may say both copies exist at least until the copy + 2 days (30 for filesTable4); never that the live copy is gone by then (a backlog of the copy or of the drop stretches both waits)"
+}

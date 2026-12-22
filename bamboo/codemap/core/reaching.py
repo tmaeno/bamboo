@@ -384,14 +384,15 @@ def reaching_end(
     entered: Sequence[ast.AST] = (),
     once: Sequence[ast.AST] = (),
     raised: Optional[Sequence[ast.ExceptHandler]] = None,
+    taken: Sequence[tuple[ast.AST, str, int]] = (),
 ) -> list[ast.AST]:
     """Of *sites*, the writes that can be live where *scope*'s body runs off its end: not at a ``return``, not by
-    a raise.  The rest as :func:`reaching` reads them.
+    a raise.  The rest as :func:`reaching` reads them, *taken* too.
 
     A reader of where control goes asks it (:func:`bamboo.codemap.panda.flow.ends_after`): a call that ends
     there took none of the function's ``return`` statements it may be choosing among.
     """
-    held = _writes(scope, sites, killers, rereads, entered, once, raised)
+    held = _writes(scope, sites, killers, rereads, entered, once, raised, (), taken)
     if held is None:
         return []
     flow, bits = held

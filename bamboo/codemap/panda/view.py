@@ -91,6 +91,9 @@ from bamboo.codemap.panda import (
 )
 from bamboo.codemap.panda import dispatch as _dispatch
 from bamboo.codemap.panda import sql as _sql
+from bamboo.codemap.panda.life import Life as Life
+from bamboo.codemap.panda.life import LifeRecordsMissing as LifeRecordsMissing
+from bamboo.codemap.panda.life import life_of as life_of
 from bamboo.codemap.panda.logfiles import LineFormAnswer as LineFormAnswer
 from bamboo.codemap.panda.logfiles import (
     LogFilesReader as LogFilesReader,  # log_files_of with the records read once (DRIVER's, the querier's ask)

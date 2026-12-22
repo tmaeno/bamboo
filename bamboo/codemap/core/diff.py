@@ -407,6 +407,18 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the fill records (spec 11.1, E6), keyed by site: compared across pins with the other records once step 9 "
         "gives them keys (read through panda.fillrecords)"
     ),
+    "moves": (
+        "the candidate moves (M2b step 10), keyed by the INSERT run's site: compared across pins with the other "
+        "records once step 9 gives them keys (read through panda.moves / panda.view.life_of)"
+    ),
+    "move_strays": (
+        "the DELETE runs on a path to an INSERT no candidate move holds, keyed by the DELETE's site: compared with the "
+        "moves (read through panda.moves)"
+    ),
+    "archive": (
+        "the archive facts checked against the DDL (a stated input, panda.archive): the same on every pin of one "
+        "schema"
+    ),
     "write_premises": (
         "the premises writers_of rests on, each with its census's state and hits: compared across pins with the Write "
         "records once step 9 gives them keys (read through panda.premises)"

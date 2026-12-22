@@ -5524,7 +5524,14 @@ DUMP_FORMAT_PUTS = 2
 #: census key's verdict off the stamp (fillrecords.verdict_in), a view-only key "assumed".  class_of's
 #: ClassAnswer.premises take (key, "assumed") pairs too, a view shape.  Readers: the querier's tie() (Tie.premises,
 #: through DRIVER's union over a row's family), its ROWS, and B.4 F44, which copies Fill.premises.
-KEYS_SCHEMA = "0.45.24"
+#: 0.45.25: life_of's build records (M2b step 10, design_life d2, R1546 - R1564; panda.moves, panda.archive):
+#: MapFragment.moves, one per family INSERT run with the DELETE runs matched to it (owner, class, sources, targets,
+#: deletes, insert, begin, ends, closed, open as (rule, line), premises as (key, verdict) pairs: schema-is-stamped-ddl
+#: and identity-names-one-object where closed); MapFragment.move_strays, the DELETE runs on a path to an INSERT no
+#: candidate holds (open); MapFragment.archive, the stated archive facts checked against the DDL's sha256, with the
+#: premise archive-as-stamped-ddl (PremiseKey gains it).  Readers: panda.view.life_of and, through it, the querier's
+#: ROWS.
+KEYS_SCHEMA = "0.45.25"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7823,6 +7830,17 @@ class MapFragment(BaseModel):
     #: whether the value is stored unchanged, and the premises those rest on; as JSON
     #: (bamboo.codemap.panda.fillrecords.fill_json).
     fills: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The candidate moves (M2b step 10, design_life d2, R1559 / R1564; panda.moves): per family INSERT run, the
+    #: family DELETE runs of its function matched to it, closed by M1 - M3 with their premises or open with each rule
+    #: failed; ``sources`` / ``targets`` of more than one table mean one of them per run, never all.  As JSON
+    #: (bamboo.codemap.panda.moves.move_json); read by panda.view.life_of.
+    moves: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The family DELETE runs on a path to a family INSERT that no candidate holds (R1559 1): open, never a deletion.
+    #: As JSON (bamboo.codemap.panda.moves.stray_json).
+    move_strays: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The archive copy's facts as the build checked them against its DDL (panda.archive.check), with the premise key
+    #: they rest on; empty where the build read no DDL holding them (a dict, so two fragments' merge keeps it whole).
+    archive: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
     #: The Logger records (spec 11.1 Logger, v0.44.4; M1 step 2c): one per call of a logger maker, as JSON; read
     #: through bamboo.codemap.panda.loggers (logger_from_json, logger_names).
     loggers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
