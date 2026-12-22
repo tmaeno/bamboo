@@ -141,7 +141,7 @@ def _fragment(**more: Any) -> Any:
     from bamboo.codemap.panda import censusbuild as CB
 
     stamps = CB.stamps((), (), True, (), (), (), (), (), (), (), nonlocal_stores=(), level_names=(),
-                       instances=NO_INSTANCES, write_premises=(), handlers=None)
+                       instances=NO_INSTANCES, write_premises=(), handlers=None, sources=None)
     return MapFragment(map_id="panda", derived_from="source-root:/pin",
                        censuses=[C.census_json(one) for one in stamps], **more)
 
