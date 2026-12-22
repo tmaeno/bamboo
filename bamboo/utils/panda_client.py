@@ -700,8 +700,9 @@ async def get_jobs_incl_archive(job_ids: list[int]) -> dict[str, Any]:
     Returns:
         On success ``{"success": True, "jobs", "asked_at", "calls"}``: jobs maps
         each PanDA ID to the job's dict (every column by its JobSpec name, and
-        ``Files``), to None when no live table has it and the archive's last 90
-        days do not either, or to ``{"error": code}`` when the database failed
+        ``Files``), to None when the server's reads did not find it (one statement
+        per live table, so a job moving between them can be missed, then the
+        archive's last 90 days), or to ``{"error": code}`` when the database failed
         for it (not retried).  Otherwise the response that failed, as it came,
         with ``asked_at`` and ``calls`` added.
     """
