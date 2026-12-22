@@ -26,8 +26,9 @@ back that completeness only; a Candidate carries its own Write's premises (its v
 census's, so a fit or ruled-out of a named Write does not rest on what the census did not find (R1569 1).  Row fit,
 ``many`` per row and the pass-through of co-writes and records_history are W-b's, after ROWS gives the row's values.
 
-The map's views are handed in, typed by Protocols that mirror its definitions (listed with the blobs); the reader that
-answers writers_of / moving_off over a dump is M3's first item (R1566), so the wiring test waits for it.
+The map's views are handed in, typed by Protocols that mirror its definitions (listed with the blobs).  Over a dump
+they are panda.view.WritesReader's (M3 row 2); without a FlowView it reads no Python condition of a store, and the
+answer says so (``conditions_read``).
 """
 
 from __future__ import annotations
@@ -153,6 +154,8 @@ class MoversLike(Protocol):
     def unresolved(self) -> Sequence[Any]: ...
     @property
     def dropped(self) -> Sequence[WriteLike]: ...
+    @property
+    def conditions_read(self) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -180,6 +183,9 @@ class WritesAnswer:
     opened: tuple[str, ...]
     unresolved: tuple[Any, ...]
     dropped: tuple[Any, ...] = ()
+    #: NOT-OUT: whether the map read the Python conditions a store runs under (Movers.conditions_read).  Where False a
+    #: store's empty ``conditions`` says nothing, never "runs under none"; INTO lists no conditions, so it is False
+    conditions_read: bool = False
 
 
 def _stored_as_rendered(write: WriteLike) -> tuple[bool, tuple[str, ...]]:
@@ -255,7 +261,7 @@ def not_out(movers: MoversLike) -> WritesAnswer:
             unknown.append(one)
     return WritesAnswer(NOT_OUT, tuple(kept), tuple(unknown), tuple(ruled_out), bool(movers.complete),
                         tuple(movers.premises), tuple(movers.opened), tuple(movers.unresolved),
-                        tuple(movers.dropped))
+                        tuple(movers.dropped), bool(movers.conditions_read))
 
 
 def writes_of(answers: Iterable[WritesAnswer]) -> tuple[Any, ...]:
