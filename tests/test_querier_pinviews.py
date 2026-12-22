@@ -1,0 +1,286 @@
+"""One pin's views and what to look for of a candidate (design 3.15.131), over a small dump written and read as a real
+one is: the map's own loader, tree reader, flow view and call sites."""
+
+from __future__ import annotations
+
+import textwrap
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Optional
+
+import pytest
+
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import census as C
+from bamboo.codemap.core import store, view
+from bamboo.codemap.core import unheld as U
+from bamboo.codemap.core.callsites import Builder, def_json, defs_in_order, site_json
+from bamboo.codemap.core.keys import SiteKey
+from bamboo.codemap.core.models import (
+    KEYS_SCHEMA,
+    Anchor,
+    DistributionStamp,
+    FunctionPrintsNode,
+    MapFragment,
+    PrintStatement,
+)
+from bamboo.codemap.panda import writes as MW
+from bamboo.codemap.sql import keys as SK
+from bamboo.codemap.sql.statement import Deferred, read_statement, statement_json
+from bamboo.querier import aims, driver, laidrows
+from bamboo.querier import pinviews as V
+from tests.codemap_roots import fixture_roots
+
+HERE = frozenset({KEYS_SCHEMA})
+_SOURCE = textwrap.dedent('''\
+    class Proxy:
+        def straight(self, log, v):
+            log.info("start")
+            self.cur.execute("UPDATE straight", v)
+            log.info("ran")
+            if not self._commit():
+                raise RuntimeError
+            log.info("done")
+
+        def silent(self, v):
+            self.cur.execute("UPDATE silent", v)
+
+        def later(self, log, v):
+            log.info("queued")
+            self.cur.execute("UPDATE later", v)
+    ''')
+OWNER = "pkg/m.py::Proxy."
+
+
+def _lines(marker: str) -> list[int]:
+    return [number for number, text in enumerate(_SOURCE.splitlines(), 1) if marker in text]
+
+
+def _ends(name: str, commits: list[int]) -> dict[str, Any]:
+    return {"owner": OWNER + name, "begins": [], "commits": commits, "rollbacks": [], "runs": []}
+
+
+class Pin:
+    """The small pin's tree, its dump, and the calls of it that run a statement, by the statement's word."""
+
+    def __init__(self, at: Path) -> None:
+        self.root = at / "pin"
+        package = self.root / "pkg"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        (package / "m.py").write_text(_SOURCE)
+        self.at = at
+        calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": package}), {}))
+        built = Builder(calls, calls.index).build()
+        census = C.CensusStamp(C.UNHELD_REFERENCES, C.OVER[C.UNHELD_REFERENCES], U.FORMS,
+                               C.BOUNDARIES[C.UNHELD_REFERENCES], 0, ())  # fmt: skip
+        self.runs = {word: next(one.site for one in built if one.site.span.line == _lines(f"UPDATE {word}")[0]
+                                and (one.callee or {}).get("attr") == "execute")
+                     for word in ("straight", "silent", "later")}  # fmt: skip
+        self.texts = {word: read_statement(SK.StatementKey(site, SK.digest(word)), f"UPDATE {word} SET a=:a", (),
+                                           lambda column: None) for word, site in self.runs.items()}  # fmt: skip
+        self.texts["later"] = replace(self.texts["later"], deferred=Deferred("sqls", "job"))
+        prints = [FunctionPrintsNode(name=f"panda:{OWNER}{name}", description="", map_id="panda", derived_from="x",
+                                     owner=OWNER + name, function=name, count=len(at),
+                                     statements=[PrintStatement(line=line, level="info") for line in at],
+                                     anchor=Anchor(package="pkg", file="pkg/m.py",
+                                                   line_start=_lines(f"def {name}(")[0]))
+                  for name, at in (("straight", _lines("log.info(")[:3]), ("later", _lines('"queued"')))]  # fmt: skip
+        self.fields: dict[str, Any] = {
+            "map_id": "panda", "derived_from": f"source-root:{self.root}", "keys_schema": KEYS_SCHEMA,
+            "distributions": [DistributionStamp(system="test", distribution="fixture", packages=["pkg"])],
+            "call_sites": [site_json(one) for one in built],
+            "defs": [def_json(one) for one in defs_in_order(calls.index)], "censuses": [C.census_json(census)],
+            "hand_ins": view.hand_ins_json(view.Sites(built, calls.index, unheld={}), {}), "function_prints": prints,
+            "statements": [statement_json(one) for one in self.texts.values()],
+            "transactions": [_ends("straight", _lines("_commit()"))]}  # fmt: skip
+
+    def dump(self, name: str = "map.json", **parts: Any) -> Path:
+        path = self.at / name
+        path.write_text(store.factored_json(MapFragment(**{**self.fields, **parts})))
+        return path
+
+    def candidate(self, word: str, **write: Any) -> driver.Statement:
+        site = self.runs[word]
+        made = MW.Write(site, MW.ModuleBody(site.span.module), None, None, "update", MW.WriteValue("runtime"),
+                        statement=self.texts[word].key, **write)  # fmt: skip
+        return driver.Statement(site, (made,), driver.OPEN)
+
+
+@pytest.fixture(scope="module")
+def pin(tmp_path_factory: pytest.TempPathFactory) -> Pin:
+    return Pin(tmp_path_factory.mktemp("pinviews"))
+
+
+# --- the five stops ---------------------------------------------------------------------------------------------------
+
+
+def _why(*args: Any, **more: Any) -> str:
+    with pytest.raises(V.PinStop) as stopped:
+        V.opened(*args, **more)
+    return stopped.value.why
+
+
+def test_a_dump_is_refused_before_a_question_is_read(pin: Pin, tmp_path: Path) -> None:
+    good = pin.dump()
+    assert _why([], pin.root) == V.NO_DUMP
+    assert _why([good, good], pin.root, keys=HERE) == V.SECOND_DUMP
+    for name in ("", "source-root:", "elsewhere"):
+        assert _why([pin.dump("unnamed.json", derived_from=name)], pin.root, keys=HERE) == V.NO_PIN
+    assert _why([good], tmp_path, keys=HERE) == V.ANOTHER_PIN
+    for version in ("", "0.45.1", "9.9.9"):
+        assert _why([pin.dump("other.json", keys_schema=version)], pin.root, keys=HERE) == V.ANOTHER_KEYS
+    assert V.opened([good], pin.root, keys=HERE).root == pin.root
+
+
+def test_the_declared_set_is_one_version() -> None:
+    """It moves with the builds the first run reads, by a commit here: a dump of any other is refused."""
+    assert len(V.KEYS) == 1
+
+
+# --- what is made when, and what is kept ------------------------------------------------------------------------------
+
+
+def test_the_tree_is_read_only_when_it_is_asked_for(pin: Pin, tmp_path: Path) -> None:
+    """A question that stops at INTAKE needs the dump's records alone."""
+    gone = tmp_path / "gone"
+    views = V.opened([pin.dump("gone.json", derived_from=f"source-root:{gone}")], gone, keys=HERE)
+    assert views.attribute_named("Nobody.status").attribute is None and list(views.tables) == []
+    with pytest.raises(view.SourceMismatch):
+        _ = views.flow
+
+
+def test_an_answer_of_the_map_is_read_once(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, Any]] = []
+
+    def counted(name: str, key: int) -> None:
+        def ask(*args: Any) -> str:
+            asked.append((name, args[key]))
+            return name
+
+        monkeypatch.setattr(V.PV, name, ask)
+
+    for name in ("line_form_of", "transactions_of", "life_of"):
+        counted(name, 1)
+    counted("line_names", 0)
+    views = V.opened([pin.dump()], pin.root, keys=HERE)
+    for _ in range(3):
+        views.line_form("panda-a.log")
+        views.transactions_of("x::f")
+        views.life_of("JobSpec")
+        views.line_names("key")
+    assert sorted(asked) == [("life_of", "JobSpec"), ("line_form_of", "panda-a.log"), ("line_names", "key"),
+                             ("transactions_of", "x::f")]  # fmt: skip
+
+
+def test_the_prints_keep_the_dumps_order(pin: Pin) -> None:
+    views: Any = V.opened([pin.dump()], pin.root, keys=HERE)
+    views.logs = SimpleNamespace(records={"b": ["b1", "b2"], "a": ["a1"]})
+    assert views.prints == ["b1", "b2", "a1"]
+
+
+# --- the archive's rule per class -------------------------------------------------------------------------------------
+
+
+def _copy(**more: Any) -> SimpleNamespace:
+    return SimpleNamespace(**{"source": "ATLAS_PANDA.jobsArchived4", "partition_key": "modificationtime",
+                              "partition_key_updated": False, "updates_unread": 0, "copy_age_days_at_least": 1,
+                              "drop_days_at_least": 2, **more})  # fmt: skip
+
+
+def _rule(pin: Pin, *copies: SimpleNamespace, read: bool = True, complete: bool = True, open_writes: tuple = (),
+          attribute: Optional[str] = "JobSpec.modificationTime") -> str:  # fmt: skip
+    views: Any = V.opened([pin.dump()], pin.root, keys=HERE)
+    key = SK.ColumnKey(SK.TableKey("jobsarchived4"), "modificationtime")
+    views.life_of = lambda spec: SimpleNamespace(archive=copies, archive_read=read, tables=())
+    views.columns = SimpleNamespace(attribute_of={key: attribute}.__getitem__)
+    views.writes = SimpleNamespace(writers_of=lambda a: SimpleNamespace(statements_complete=complete,
+                                                                       open_writes=open_writes))  # fmt: skip
+    return str(views.rule_of("JobSpec"))
+
+
+def test_the_archives_rule_is_read_from_the_partition_key_and_its_writers(pin: Pin) -> None:
+    assert _rule(pin) == laidrows.FREE and _rule(pin, _copy()) == laidrows.TIME_RULE
+    assert _rule(pin, _copy(partition_key_updated=True)) == laidrows.WITHHOLD
+    assert _rule(pin, _copy(), _copy(partition_key_updated=True)) == laidrows.WITHHOLD  # one table is enough
+    # not read is never "nothing archived"
+    assert _rule(pin, read=False) == laidrows.WITHHOLD == _rule(pin, _copy(), read=False)
+
+
+def test_a_writer_not_read_withholds(pin: Pin) -> None:
+    """R1813 2: a list that may lack a statement does not say that none updates the key."""
+    assert _rule(pin, _copy(updates_unread=1)) == laidrows.WITHHOLD
+    assert _rule(pin, _copy(), complete=False) == laidrows.WITHHOLD
+    assert _rule(pin, _copy(), open_writes=("a write",)) == laidrows.WITHHOLD
+    assert _rule(pin, _copy(), attribute=None) == laidrows.WITHHOLD
+    assert _rule(pin, _copy(partition_key="")) == laidrows.WITHHOLD
+
+
+def test_the_archives_days_are_the_least_of_any_table(pin: Pin) -> None:
+    views: Any = V.opened([pin.dump()], pin.root, keys=HERE)
+    assert (views.copy_days, views.drop_days) == (0, 0)
+    views = V.opened([pin.dump()], pin.root, keys=HERE)
+    views.tables = [SimpleNamespace(rows_of=name) for name in ("JobSpec", None, "FileSpec", "JobSpec")]
+    held = {"JobSpec": (_copy(),), "FileSpec": (_copy(copy_age_days_at_least=3, drop_days_at_least=30),)}
+    views.life_of = lambda spec: SimpleNamespace(archive=held[spec])
+    assert (views.copy_days, views.drop_days) == (1, 2)
+
+
+# --- what to look for -------------------------------------------------------------------------------------------------
+
+
+def _at(sites: tuple[SiteKey, ...]) -> list[int]:
+    return [site.span.line for site in sites]
+
+
+def test_an_aim_holds_the_prints_that_say_a_run_came_reached_and_committed(pin: Pin) -> None:
+    views = V.opened([pin.dump()], pin.root, keys=HERE)
+    got = aims.aim(views, pin.candidate("straight"))
+    assert isinstance(got, aims.Aim) and got.def_.qualname == "Proxy.straight"
+    assert (_at(got.before), _at(got.reached_by), _at(got.committed)) == (
+        _lines('"start"'), _lines('"ran"') + _lines('"done"'), _lines('"done"'))  # fmt: skip
+    # no print at all: an Aim, and RAN says that nothing can be looked for
+    silent = aims.aim(views, pin.candidate("silent"))
+    assert isinstance(silent, aims.Aim) and (silent.before, silent.reached_by, silent.committed) == ((), (), ())
+
+
+def test_a_statement_put_aside_is_not_looked_for_where_it_stands(pin: Pin) -> None:
+    views = V.opened([pin.dump()], pin.root, keys=HERE)
+    site = pin.runs["later"]
+    assert aims.aim(views, pin.candidate("later")) == aims.NoAim(site, aims.ELSEWHERE)
+    moved = pin.candidate("straight", runs_at=site)
+    assert aims.aim(views, moved) == aims.NoAim(pin.runs["straight"], aims.ELSEWHERE)
+    queued = replace(pin.texts["silent"], queued="a topic")
+    views = V.opened([pin.dump("queued.json", statements=[statement_json(queued)])], pin.root, keys=HERE)
+    assert aims.aim(views, pin.candidate("silent")) == aims.NoAim(pin.runs["silent"], aims.ELSEWHERE)
+
+
+def test_a_def_with_no_transactions_record_gives_no_committed_print(pin: Pin) -> None:
+    views = V.opened([pin.dump("bare.json", transactions=[])], pin.root, keys=HERE)
+    got = aims.aim(views, pin.candidate("straight"))
+    assert isinstance(got, aims.Aim) and got.committed == () and _at(got.reached_by) != []
+
+
+def test_a_commit_at_no_statement_raises(pin: Pin) -> None:
+    """An end left out would join two transactions."""
+    views = V.opened([pin.dump("wrong.json", transactions=[_ends("straight", [1])])], pin.root, keys=HERE)
+    with pytest.raises(KeyError):
+        aims.aim(views, pin.candidate("straight"))
+
+
+def test_two_defs_of_one_name_have_no_known_ends(pin: Pin) -> None:
+    """The record names a def by its path and qualified name, so it is not said whose it is: neither's (R1821 1)."""
+    views = V.opened([pin.dump()], pin.root, keys=HERE)
+    first = views.flow.function_of(views.flow.statement_of(pin.runs["straight"].span))
+    assert first is not None and [len(ends or ()) for ends in views.ends_of(first)] == [1, 0]
+    twice: Any = V.opened([pin.dump()], pin.root, keys=HERE)
+    second = replace(first, ordinal=1)
+    twice.flow = SimpleNamespace(index=SimpleNamespace(records=[*views.flow.index.records, second]))
+    assert twice.ends_of(first) == (None, []) == twice.ends_of(second)
+
+
+def test_a_statement_in_no_def_has_no_aim(pin: Pin) -> None:
+    views: Any = V.opened([pin.dump()], pin.root, keys=HERE)
+    views.flow = SimpleNamespace(statement_of=lambda span: span, function_of=lambda statement: None)
+    assert aims.aim(views, pin.candidate("straight")) == aims.NoAim(pin.runs["straight"], aims.NO_DEF)
