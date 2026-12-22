@@ -1,0 +1,399 @@
+"""D1 over held records (design 3.15.133, (e)), over the small pin of test_querier_stayed: its dump, written and read as
+a real one is, with the tables and the history a question needs."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import signal
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Optional
+
+import pytest
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.keys import SiteKey, Span
+from bamboo.codemap.core.models import TableRecord
+from bamboo.codemap.core.view import FlowView
+from bamboo.codemap.panda import histories as MH
+from bamboo.codemap.panda import writes as MW
+from bamboo.codemap.sql import keys as SK
+from bamboo.querier import driver as D
+from bamboo.querier import firstrun as F
+from bamboo.querier import pinviews, positive, stays
+from bamboo.querier.aims import ELSEWHERE, Aim
+from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
+from tests.test_querier_stayed import LOG, STATUS, M, Pin
+
+AT = datetime.datetime(2026, 12, 1, 12)
+ID = SK.ColumnKey(LOG, "id")
+TABLES = [TableRecord(name="tasks", key=["id"], identity=["id"], identity_attrs=["Spec.id"], rows_of="Spec")]
+
+
+def _history(followed: Optional[str] = "status-log-records-commits") -> dict[str, Any]:
+    clock = MH.Clock(SK.ColumnKey(LOG, "at"), "TIMESTAMP", False, "db")
+    return MH.history_json(MH.HistoryOf(STATUS, LOG, SK.ColumnKey(LOG, "status"), (MH.Derivation(MH.COPIED),), clock,
+                                        None, (ID,), followed))  # fmt: skip
+
+
+def _literal(text: str) -> MW.WriteValue:
+    return MW.WriteValue("literal", E.Constant(text, "str"))
+
+
+@pytest.fixture(scope="module")
+def pin(tmp_path_factory: pytest.TempPathFactory) -> Pin:
+    return Pin(tmp_path_factory.mktemp("firstrun"))
+
+
+def _run(pin: Pin, seconds: float = 60, followed: Optional[str] = "status-log-records-commits",
+         **more: Any) -> F.FirstRun:  # fmt: skip
+    def opened() -> pinviews.PinViews:
+        return pin.views(tables=TABLES, histories=[_history(followed)], **more)
+
+    return F.FirstRun(opened, stands_from=AT - datetime.timedelta(days=9), skew=datetime.timedelta(seconds=1),
+                      seconds=seconds)  # fmt: skip
+
+
+def _rows(value: str = "done", **laid: Any) -> dict[str, Any]:
+    status = {"value": value, "as_of": "2026-12-01T13:00:00", **laid}
+    states = [{"status": "running", "time_extended": "2026-12-01T11:00:00", "host": "host"},
+              {"status": "done", "time_extended": AT.isoformat(), "host": "host"}]
+    return {"classes": {"one": "Spec"}, "rows": {"one": {"id": {"value": 7}, "status": status}},
+            "statuslog": {"states": states, "as_of": "2026-12-01T13:00:00", "retained_from": "2026-01-01T00:00:00"}}
+
+
+def _asked(kind: str = "default", key: str = "7", rows: Any = None, records: Optional[Path] = None,
+           observed: str = "done") -> F.Asked:  # fmt: skip
+    question = {"subject": "Spec.status", "kind": kind, "observed": observed, "key": key}
+    return F.Asked("a case", question, _rows() if rows is None else rows, "rows.json", records)
+
+
+# --- how a question ends ----------------------------------------------------------------------------------------------
+
+
+def test_a_kind_d1_does_not_answer_is_told_and_not_tried(pin: Pin) -> None:
+    run = _run(pin)
+    for kind in ("late", "stuck"):
+        assert run.of(_asked(kind, rows={})) == F.Found("a case", kind, F.ANOTHER_KIND)
+    question = _asked().question
+    assert run.of(F.Asked("a case", question, None, "rows.json", None)) == F.Found("a case", "default", F.NO_ROWS)
+
+
+def test_a_question_stops_where_intake_does_or_no_read_time_is_laid(pin: Pin) -> None:
+    run = _run(pin)
+    assert run.of(_asked(key="8")).ended == "INTAKE stops: row-missing"
+    assert run.of(_asked(observed="lost")).ended == "INTAKE stops: value-not-held"
+    assert run.of(_asked(rows=_rows(as_of=None))).ended == F.NO_READ_TIME
+
+
+def test_a_question_whose_tables_want_more_than_the_rows_lay_ends_and_not_the_run(pin: Pin) -> None:
+    """R1853: INTAKE takes the row by the one attribute it finds; a table may name its row by a column more."""
+    whole = TABLES[0]
+    short = whole.model_copy(update={"identity": ["id", "part"], "key": ["id", "part"]})
+    run = _run(pin)
+    run.pin.tables = [short]
+    assert run.of(_asked()).ended == F.NO_IDENTITY
+    run.pin.tables = [short, whole]  # one table whose identity is whole is enough
+    assert run.of(_asked()).ended == D.POSSIBILITIES
+
+
+def test_each_candidate_left_says_what_is_known_of_it_and_what_holds_it_back(pin: Pin) -> None:
+    """No records are held.  11 statements write the status; four stand in a def with a print before them."""
+    got = _run(pin, runs_at="BORN").of(_asked())
+    assert (got.ended, got.left, got.aside) == (D.POSSIBILITIES, 11, 0)
+    assert got.candidate == {F.VALUE_OPEN: 11, ELSEWHERE: 1, F.NO_BEFORE: 6, F.NO_LINE: 10, F.FILES_UNKNOWN: 4}
+    assert got.question == (F.NO_RECORDS, F.NO_LOWER_END)
+    assert got.stay == (F.BEGINS, F.NONE_SEEN, F.A_CALL_UNSEEN)
+    assert (got.asks, got.lines, got.unnamed) == (0, 0, 0)
+
+
+WORDS = ("STRAIGHT", "MAYBE", "OUTER", "COUNTED", "FIRST", "SECOND", "ENDED", "NESTED", "AFTER", "BORN")
+
+
+def test_the_value_alone_sets_a_candidate_aside(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    others = {word: _literal("running") for word in WORDS if word != "MAYBE"}
+    one = _run(pin, values={**others, "MAYBE": _literal("done")}).of(_asked())
+    assert (one.ended, one.left, one.aside) == (D.SETTLED, 1, 10)
+    assert one.candidate == {F.VALUE_FITS: 1, F.NO_LINE: 1, F.FILES_UNKNOWN: 1}
+    # a list the map does not have whole settles nothing, and its cause is told
+    opened = _run(pin, values={**others, "MAYBE": _literal("done"), "BORN": _literal("running")},
+                  born="UPDATE tasks SET status=:s WHERE id=:id").of(_asked())  # fmt: skip
+    assert opened.ended == D.WRITERS_OPEN and f"{F.LIST_OPEN}: written-outside" in opened.question
+    # a key that does not stand withholds the settled one, and is named; it is told of one not settled too
+    monkeypatch.setattr(positive, "stand", lambda premises, facts, status: SimpleNamespace(
+        stands=False, withheld=((premises[0][0], "not listed"),)))  # fmt: skip
+    for values, ended in (({**others, "MAYBE": _literal("done")}, F.WITHHELD), ({}, D.POSSIBILITIES)):
+        kept = _run(pin, values=values).of(_asked())
+        assert kept.ended == ended and any(why.startswith(f"{F.PREMISE}: ") for why in kept.question)
+
+
+def test_a_flush_or_a_copy_is_not_set_aside_by_the_value_read_of_it(pin: Pin) -> None:
+    """D1's step 2: a statement some store reaches its row by writes what the object holds."""
+    others = {word: _literal("running") for word in WORDS if word != "MAYBE"}
+    copy = "INSERT INTO tasks (id,status) SELECT id,status FROM olds WHERE id=:id"
+    run = _run(pin, values={**others, "MAYBE": _literal("done")}, born=copy)
+    views: Any = run.pin
+    straight = next(one for one in views.writes.writes if one.site == pin.runs["STRAIGHT"][0].site)
+    entry = MW.PersistedEntry(straight.statement, kind="as-stored")
+    views.writes.writes = [replace(one, persisted_by=(entry,)) if one.site == pin.runs["OUTER"][0].site else one
+                           for one in views.writes.writes]  # fmt: skip
+    got = run.of(_asked())
+    assert (got.left, got.aside) == (3, 8)
+    assert {name: got.candidate.get(name) for name in (F.VALUE_FITS, F.VALUE_OPEN, F.A_COPY)} == {
+        F.VALUE_FITS: 1, F.VALUE_OPEN: 1, F.A_COPY: 1}  # fmt: skip
+
+
+def test_the_asks_are_those_of_the_prints_before_each_candidate_left(pin: Pin) -> None:
+    """They are made and counted, by the prints' files and texts; none is made for a candidate set aside."""
+    others = {word: _literal("running") for word in WORDS if word not in ("STRAIGHT", "MAYBE")}
+    for values, asks in (({}, 4), (others, 2)):
+        run = _run(pin, values=values)
+        views: Any = run.pin
+        views.files_of = lambda site: SimpleNamespace(files=[SimpleNamespace(file="a.log", how="followed")],
+                                                      premises=(), reasons=())  # fmt: skip
+        text = SimpleNamespace(template=E.Template("fstring", (E.Literal("a line"),)))
+        at = {pin.line(f'"{word}"') for word in ("S1", "M1", "C1", "E1", "R1", "S2")}
+        views.logs = SimpleNamespace(records={one.site: [text] for one in pin.built if one.site.span.line in at})
+        run._lines = lambda *_: _Lines(pin)  # type: ignore[assignment, method-assign, return-value]
+        run._stay = lambda *_: ()  # type: ignore[method-assign]
+        got = run.of(_asked())
+        assert got.asks == asks and F.FILES_UNKNOWN not in got.candidate
+
+
+def test_a_question_past_its_deadline_is_told_and_the_views_are_opened_again(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    run = _run(pin, seconds=0.2)
+    first = run.pin
+
+    def hangs(self: F.FirstRun, *_args: Any) -> None:
+        until = time.monotonic() + 5  # the test fails then, and does not hang
+        while time.monotonic() < until:
+            try:
+                time.sleep(0.01)
+            except Exception:  # noqa: BLE001 -- a reader that takes every exception does not take this one
+                pass
+
+    with monkeypatch.context() as held:
+        held.setattr(F.FirstRun, "_lines", hangs)
+        assert run.of(_asked()) == F.Found("a case", "default", F.DEADLINE)
+    assert run.pin is not first
+    # no alarm is left behind
+    assert run.of(_asked(key="8")).ended == "INTAKE stops: row-missing"
+    time.sleep(0.3)
+
+
+@pytest.mark.parametrize("nth", [1, 5, 25])
+def test_a_deadline_inside_a_readers_call_leaves_the_next_answer_as_a_fresh_runs(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch, nth: int) -> None:  # fmt: skip
+    """R1838: the map's readers keep what they have read, and one stopped halfway may have kept half of it.  *nth*: at
+    the first statement asked of the flow view, and deeper in the question."""
+    run, real, calls = _run(pin, seconds=30), FlowView.statement_of, 0
+
+    def slow(self: FlowView, *args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == nth:
+            signal.setitimer(signal.ITIMER_REAL, 0.001)
+            time.sleep(5)
+        return real(self, *args)
+
+    with monkeypatch.context() as held:
+        held.setattr(FlowView, "statement_of", slow)
+        assert run.of(_asked()).ended == F.DEADLINE and calls == nth
+    assert run.of(_asked()) == _run(pin).of(_asked())
+
+
+def test_the_records_are_read_from_their_directory(pin: Pin, tmp_path: Path) -> None:
+    run = _run(pin)
+    assert F.NO_RECORDS in run.of(_asked(records=tmp_path / "gone")).question
+    held = tmp_path / "held"
+    held.mkdir()
+    assert run.of(_asked(records=held)).question[0] in (F.NO_LOWER_END, F.RECORDS_UNREAD)
+    (held / "records-r1.jsonl").write_text(json.dumps({"no": "ask"}) + "\n")
+    assert run.of(_asked(records=held)).question[0] == F.RECORDS_UNREAD
+
+
+# --- the stay ---------------------------------------------------------------------------------------------------------
+
+
+def test_the_history_that_is_followed_is_read_beside_one_that_is_not(pin: Pin) -> None:
+    run = F.FirstRun(lambda: pin.views(tables=TABLES, histories=[_history(None), _history()]),
+                     stands_from=AT - datetime.timedelta(days=9), skew=datetime.timedelta(seconds=1), seconds=60)
+    assert run.of(_asked()).stay[0] == F.BEGINS
+
+
+def test_the_stay_is_told_by_its_reason_without_what_it_was_said_of(pin: Pin) -> None:
+    assert _run(pin, followed=None).of(_asked()).stay == (stays.NOT_FOLLOWED,)
+    rows = _rows()
+    rows["statuslog"]["states"][0]["time_extended"] = rows["statuslog"]["states"][1]["time_extended"]
+    assert _run(pin).of(_asked(rows=rows)).stay == ("two rows of one second have no order",)
+
+
+def _call(passes: int = 1, statements: tuple[str, ...] = ("s",), alone: Optional[tuple[str, ...]] = (),
+          matched: Optional[str] = "by a rule") -> Any:  # fmt: skip
+    return stays.Call("site", statements, (stays.Pass("def", AT, None),) * passes, alone, matched)
+
+
+@pytest.mark.parametrize(("calls", "whole", "why"), [
+    ((_call(),), True, (F.NAMED,)),
+    ((_call(),), False, (F.CALLS_OPEN,)),
+    ((_call(0),), True, (F.NONE_SEEN, F.A_CALL_UNSEEN)),
+    ((_call(), _call(0)), True, (F.A_CALL_UNSEEN,)),
+    ((_call(), _call(statements=("t",))), True, (F.SEVERAL,)),
+    ((_call(), _call(statements=())), True, (F.NO_STATEMENT,)),
+    ((_call(alone=None),), True, (F.NOT_ALONE,)),
+    ((_call(matched=None),), True, (F.NOT_MATCHED,)),
+    # a call not seen says nothing of its own beside that
+    ((_call(), _call(0, statements=(), alone=None, matched=None)), True, (F.A_CALL_UNSEEN,)),
+])  # fmt: skip
+def test_what_the_one_statement_lacks_is_every_condition_not_met(calls: Any, whole: bool, why: Any) -> None:
+    recorded = stays.Recorded(calls, whole)
+    assert F.lacks(recorded) == why and (recorded.one is not None) == (why == (F.NAMED,))
+
+
+# --- a run of a candidate ---------------------------------------------------------------------------------------------
+
+BEFORE, REACHED, DONE, ELSE = (SiteKey(Span(M, n, 0, n, 1), "call") for n in (1, 2, 3, 4))
+AIM = Aim("site", "statement", "def", (BEFORE,), (REACHED, DONE), (DONE,))  # type: ignore[arg-type]
+
+
+def _line(second: int, *sites: SiteKey, row: str = THIS_ROW, file: str = "f", machine: str = "m",
+          offset: Optional[int] = None) -> Any:  # fmt: skip
+    record = SimpleNamespace(machine=machine, file=file, offset=second if offset is None else offset, token=second,
+                             time=AT + datetime.timedelta(seconds=second))  # fmt: skip
+    return SimpleNamespace(sites=frozenset(sites), record=record, row=row)
+
+
+def _runs(*lines: Any) -> list[tuple[Optional[int], int, bool]]:
+    whose: Callable[[Any], Any] = lambda one: (one.row, None)  # noqa: E731
+    return [(None if one.after == F.NO_ROW_BEFORE else (one.after - AT).seconds, (one.by - AT).seconds, one.persisted)
+            for one in F.runs_of(AIM, lines, whose)]  # fmt: skip
+
+
+def test_a_run_wrote_between_its_last_print_before_and_the_first_that_shows_it_ran() -> None:
+    assert _runs(_line(1, BEFORE), _line(3, REACHED)) == [(1, 3, False)]
+    assert _runs(_line(1, BEFORE), _line(3, REACHED), _line(4, DONE)) == [(1, 3, True)]
+    assert _runs(_line(1, BEFORE), _line(4, DONE)) == [(1, 4, True)]  # the first held is the one after the commit
+    assert _runs(_line(1, BEFORE)) == [] == _runs(_line(1, BEFORE), _line(3, ELSE))
+    # handed out of the file's order
+    assert _runs(_line(4, DONE), _line(3, REACHED), _line(1, BEFORE)) == [(1, 3, True)]
+    # two runs, one after the other: the second one's commit is not shown
+    assert _runs(_line(1, BEFORE), _line(2, DONE), _line(3, BEFORE), _line(5, REACHED)) == [(1, 2, True), (3, 5, False)]
+
+
+def test_a_line_of_a_run_not_told_from_another_gives_no_beginning_and_no_commit() -> None:
+    mixed = (_line(1, BEFORE), _line(2, BEFORE), _line(3, REACHED), _line(4, DONE))
+    assert _runs(*mixed) == [(None, 3, False), (None, 4, False)]
+    # nor does any later one in the file: the run still open may print it
+    assert _runs(*mixed, _line(5, BEFORE), _line(6, DONE)) == [(None, 3, False), (None, 4, False), (None, 6, False)]
+    # one before them is as it was, and so is another file's or another machine's
+    first = (_line(-9, BEFORE, offset=-9), _line(-8, DONE, offset=-8))
+    assert _runs(*first, *mixed)[0][2] is True
+    for file, machine in (("g", "m"), ("f", "n")):
+        late = (_line(5, BEFORE, file=file, machine=machine), _line(6, DONE, file=file, machine=machine))
+        assert (5, 6, True) in _runs(*mixed, *late)
+    # a print that shows it ran with none before it held
+    assert _runs(_line(3, REACHED), _line(4, DONE)) == [(None, 3, False), (None, 4, False)]
+
+
+def test_a_line_that_may_be_another_prints_or_another_rows_makes_no_run() -> None:
+    for lost in (_line(3, REACHED, ELSE), _line(3, REACHED, row=MAY_BE_THIS_ROW), _line(3, REACHED, row="no")):
+        assert _runs(_line(1, BEFORE), lost) == []
+
+
+# --- what the lines say of a candidate --------------------------------------------------------------------------------
+
+
+class _Lines:
+    """HeldLines' face over lines at the prints of a def, each a word of the pin's source."""
+
+    def __init__(self, pin: Pin, *lines: tuple[int, str, str], unnamed: int = 0) -> None:
+        self.placed = tuple(self._made(pin, *one) for one in lines)
+        for one in self.placed[:1]:
+            one.unnamed = unnamed
+
+    @staticmethod
+    def _made(pin: Pin, second: int, words: str, row: str) -> Any:
+        at = [pin.line(f'"{word}"') for word in words.split("+")]
+        sites = [one.site for one in pin.built if one.site.span.line in at]
+        made = _line(second, *sites, row=row)
+        made.unnamed = 0
+        return made
+
+    def at(self, sites: Any) -> list[Any]:
+        self.wanted = sites
+        return [one for one in self.placed if one.sites & set(sites)]
+
+    def by_class(self, keys: Any) -> Any:
+        self.keys = keys
+        return lambda one: (one.row, None)
+
+
+@pytest.mark.parametrize(("lines", "holds"), [
+    ([(-2, "S1", THIS_ROW)], ()),
+    ([(-2, "S1", THIS_ROW), (-1, "S2", THIS_ROW)], (F.NOT_COMMITTED,)),
+    ([(-2, "S1+S2", THIS_ROW)], (F.ANOTHER_PRINTS,)),
+    ([(-2, "S1", "no hole")], (F.NAMES_NO_ROW,)),
+    ([(-2, "S1", "no hole"), (-1, "S1+M1", THIS_ROW)], (F.NAMES_NO_ROW, F.ANOTHER_PRINTS)),
+])  # fmt: skip
+def test_what_holds_a_candidate_back_is_told_by_the_lines_at_its_prints(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch, lines: Any, holds: tuple[str, ...]) -> None:  # fmt: skip
+    others = {word: _literal("running") for word in WORDS if word != "STRAIGHT"}
+    run, held = _run(pin, values={**others, "STRAIGHT": _literal("done")}), _Lines(pin, *lines)
+    monkeypatch.setattr(run, "_lines", lambda *_: held)
+    monkeypatch.setattr(run, "_stay", lambda *_: ())
+    got = run.of(_asked())
+    assert got.ended == D.SETTLED and got.lines == len(lines)
+    assert got.candidate == dict.fromkeys((F.VALUE_FITS, F.FILES_UNKNOWN, *holds), 1)
+    assert {site.span.line for site in held.wanted} == {pin.line('"S1"'), pin.line('"S2"')}
+    assert [key for key, _ in held.keys] == ["schema-is-stamped-ddl"]
+
+
+def test_a_line_is_told_of_the_candidate_whose_print_it_stands_at_alone(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    others = {word: _literal("running") for word in WORDS if word not in ("STRAIGHT", "MAYBE")}
+    run = _run(pin, values=others)
+    monkeypatch.setattr(run, "_lines", lambda *_: _Lines(pin, (-2, "S1", "no hole"), (-1, "S1", THIS_ROW), unnamed=3))
+    monkeypatch.setattr(run, "_stay", lambda *_: ())
+    got = run.of(_asked())
+    assert got.candidate == {F.VALUE_OPEN: 2, F.FILES_UNKNOWN: 2, F.NAMES_NO_ROW: 1, F.NO_LINE: 1}
+    assert (got.lines, got.unnamed) == (2, 1)  # a line counts once, however many prints were dropped for it
+
+
+def test_a_run_past_its_commit_is_seen(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    others = {word: _literal("running") for word in WORDS if word != "ENDED"}
+    run = _run(pin, values={**others, "ENDED": _literal("done")})
+    monkeypatch.setattr(run, "_lines", lambda *_: _Lines(pin, (-2, "E1", THIS_ROW), (-1, "E2", THIS_ROW)))
+    monkeypatch.setattr(run, "_stay", lambda *_: ())
+    assert run.of(_asked()).candidate == dict.fromkeys((F.VALUE_FITS, F.FILES_UNKNOWN, F.RUN_SEEN), 1)
+
+
+# --- the report -------------------------------------------------------------------------------------------------------
+
+
+def test_the_report_sets_each_count_beside_the_number_expected_the_kinds_not_tried_first() -> None:
+    found = [F.Found("case-a", "late", F.ANOTHER_KIND), F.Found("case-b", "stuck", F.ANOTHER_KIND),
+             F.Found("case-c", "default", D.POSSIBILITIES, 3, 2, {F.NO_LINE: 2, F.VALUE_OPEN: 3}, (F.NO_LOWER_END,),
+                     (F.BEGINS, F.NONE_SEEN), 4, 9, 1),
+             F.Found("case-d", "default", D.POSSIBILITIES, 1, 0, {F.VALUE_OPEN: 1}, (F.NO_LOWER_END,),
+                     (stays.NOT_FOLLOWED,), 1, 2, 0),
+             F.Found("case-e", "default", F.DEADLINE),
+             F.Found("case-f", "default", "INTAKE stops: row-missing")]  # fmt: skip
+    got = F.counts(found)
+    assert list(got.items()) == [
+        ("questions", 6), (F.ANOTHER_KIND, 2), (f"{F.ANOTHER_KIND}: late", 1), (f"{F.ANOTHER_KIND}: stuck", 1),
+        ("INTO questions", 4), ("they end: possibilities", 2), ("they end: INTAKE stops: row-missing", 1),
+        ("they end: the deadline passed", 1), ("candidates left", 4), ("candidates set aside", 2),
+        (f"left: {F.VALUE_OPEN}", 4), (f"left: {F.NO_LINE}", 2), (f"question: {F.NO_LOWER_END}", 2),
+        (f"stay: {F.BEGINS}", 1), (f"stay: {F.NONE_SEEN}", 1), (f"stay: {stays.NOT_FOLLOWED}", 1), ("asks", 5),
+        ("held lines read", 11), (F.DROPPED_BY_NAME, 1)]  # fmt: skip
+    said = F.report(found, {"questions": 6, "candidates left": 5, "they end: settled": 0})
+    assert said[0] == "questions: 6 (expected 6)" and "candidates left: 4 (expected 5)" in said
+    assert f"left: {F.NO_LINE}: 2 (not predicted)" in said
+    # one expected and not counted is told, and only a question past its deadline is named
+    assert said[-2:] == ["they end: settled: 0 (expected 0)", "past the deadline: case-e"]
+    assert len(said) == len(got) + 2 and not any("case-" in line for line in said[:-1])
