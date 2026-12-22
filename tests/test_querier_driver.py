@@ -103,7 +103,7 @@ def test_a_run_is_in_the_window_only_with_its_whole_interval_and_the_skew_to_spa
     span = (_t(10), _t(20))
 
     def told(after, by):
-        return _told(statement, D.Looked(_seen(R.REACHED), (D.Run(after, by),)), span)
+        return _told(statement, D.Looked(_seen(R.REACHED), (D.Run(after, by, True),)), span)
 
     def state(after, by):
         return told(after, by).state
@@ -117,6 +117,27 @@ def test_a_run_is_in_the_window_only_with_its_whole_interval_and_the_skew_to_spa
     assert beyond.state == D.UNTOLD and beyond.reasons == (D.ELSEWHERE,)
     with pytest.raises(ValueError):
         D.Looked(_seen(R.REACHED))
+
+
+def test_a_run_counts_only_where_its_commit_is_shown():
+    """3.15.117: record_task_status_change printed "start" and "done" on 2026-10-29 and the history has no such row; the
+    transaction never committed.  A line after the statement shows that it ran, not that the write stands."""
+    one, out = D.statements(_answer(unknown=[_write("s1")], ruled_out=[_write("s2")]), flushed=())
+    lost, kept = D.Run(_t(12), _t(13), False), D.Run(_t(20), _t(21), True)
+
+    def told(*runs):
+        return _told(one, D.Looked(_seen(R.REACHED), runs))
+
+    assert told(lost).state == D.MAY and D.NOT_COMMITTED in told(lost).reasons and told(lost).runs == (lost,)
+    assert told(lost, kept).state == D.RAN and told(lost, kept).runs == (kept,)
+    # a committed run across the edge beside it: neither is known to be the one, and both are carried (R1712 1)
+    edge = D.Run(BORN, _t(1), True)
+    both = told(lost, edge)
+    assert both.state == D.MAY and both.runs == (lost, edge)
+    assert both.reasons[-2:] == (D.NOT_COMMITTED, D.ACROSS) and D.NOT_COMMITTED not in told(edge).reasons
+    # the claim is the same either way: only what is said of the run moves
+    assert _settle(told(lost), _told(out)).way == D.SEEN_UNNAMED
+    assert _settle(told(lost), _told(out)).premises == _settle(told(kept), _told(out)).premises
 
 
 def test_what_is_known_of_a_candidate_after_its_runs():
@@ -156,8 +177,8 @@ def test_a_not_seen_must_have_looked_from_the_birth_to_the_windows_end_with_the_
 def test_what_rests_on_the_clocks_names_them():
     """R1691 1: every state decided by a log time against the database's."""
     kept = D.statements(_answer(unknown=[_write("s1")]), flushed=())[0]
-    run = D.Looked(_seen(R.REACHED), (D.Run(_t(12), _t(13)),))
-    edge = D.Looked(_seen(R.REACHED), (D.Run(BORN, _t(1)),))
+    run = D.Looked(_seen(R.REACHED), (D.Run(_t(12), _t(13), True),))
+    edge = D.Looked(_seen(R.REACHED), (D.Run(BORN, _t(1), True),))
     came, unnamed = D.Looked(_seen(R.CAME)), D.Looked(_seen(R.UNKNOWN, (R.NO_ID_HOLE,)))
     assert [_told(kept, one).state for one in (run, edge, came, unnamed)] == [D.RAN, D.MAY, D.MAY, D.MAY]
     assert all(_told(kept, one).premises == CLOCKS for one in (run, edge, came, unnamed))
@@ -171,7 +192,7 @@ def _settle(*told: D.Told, listed=Listed()) -> D.Outcome:
 def test_one_candidate_left_settles_and_says_on_what():
     """Step 6: the statement is claimed over its window; a run seen of it is evidence, another may stand unseen."""
     one, out = D.statements(_answer(unknown=[_write("s1")], ruled_out=[_write("s2")]), flushed=())
-    run = D.Run(_t(12), _t(13), "rec")
+    run = D.Run(_t(12), _t(13), True, "rec")
     seen = _settle(_told(one, D.Looked(_seen(R.REACHED), (run,))), _told(out))
     assert (seen.kind, seen.way, seen.at) == (D.SETTLED, D.SEEN, WIDE) and seen.left[0].runs == (run,)
     assert seen.premises == (("list-key", "holds"), ("values-key", "holds"))
@@ -189,7 +210,7 @@ def test_a_run_seen_never_makes_the_claim_weaker():
     fits, out = D.statements(WritesAnswer(INTO, (Candidate(_write("s1"), (), ("values-key",)),), (),
                                           (Candidate(_write("s2"), ("another value",), ("values-key",)),), True, (), (),
                                           ()), flushed=())
-    seen = _settle(_told(fits, D.Looked(_seen(R.REACHED), (D.Run(_t(12), _t(13)),))), _told(out))
+    seen = _settle(_told(fits, D.Looked(_seen(R.REACHED), (D.Run(_t(12), _t(13), True),))), _told(out))
     assert seen.way == D.SEEN and seen.way_premises == (("values-key", "holds"), *CLOCKS)
     assert ("host-clocks-in-step", "assumed") not in seen.premises
     assert seen.said(stands) == D.ELIMINATION  # host-clocks-in-step is not listed
@@ -213,7 +234,7 @@ def test_a_list_not_whole_settles_nothing_whatever_is_left():
 def test_two_left_are_possibilities_even_where_one_is_seen_to_run():
     """5b: the seen run may have written V over V, and the other statement begun the stay."""
     one, two = D.statements(_answer(unknown=[_write("s1"), _write("s2")]), flushed=())
-    ran = _told(one, D.Looked(_seen(R.REACHED), (D.Run(_t(12), _t(13)),)))
+    ran = _told(one, D.Looked(_seen(R.REACHED), (D.Run(_t(12), _t(13), True),)))
     got = _settle(ran, _told(two, UNKNOWN))
     assert got.kind == D.POSSIBILITIES and [each.asks for each in got.left] == [(), ("ask-1",)]
     assert _settle(ran, _told(two, NOT_SEEN)).kind == D.SETTLED
