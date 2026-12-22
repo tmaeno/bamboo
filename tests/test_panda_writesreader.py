@@ -162,6 +162,28 @@ def test_the_answers_off_a_dump_are_the_builds_whole(built: _Built) -> None:
     assert reader.writers_of(_STATUS) is status  # read once
 
 
+def test_a_list_not_complete_names_each_write_that_makes_it_so(built: _Built) -> None:
+    """The querier's writers-open: *complete* is false exactly where a Write, a premise or a class order says why."""
+    site = SiteKey(Span(MODULE, 95, 0, 95, 9), "call")
+    scope, runtime = DefKey(MODULE, "anywhere"), W.WriteValue("runtime")
+    a_table_not_read = W.Write(site, scope, None, None, "update", runtime, statement=built.statements[0].key)
+    no_column = dataclasses.replace(a_table_not_read, table=_TABLE)
+    name_only = W.Write(site, scope, None, "status", "assign", runtime)
+    computed_name = W.Write(site, scope, None, None, "setattr", runtime, role="open")
+    another_table = dataclasses.replace(no_column, table=K.TableKey("others"))
+    known = [one for one in built.writes if one.attribute is not None or one.columns]
+    own, mro = AttributeKey(_CHILD, "status"), built.builder.mro
+    assert mro is not None
+    for more in ((), (a_table_not_read,), (no_column,), (name_only,), (computed_name,), (another_table,)):
+        got = W.writers_of([*known, *more], own, mro, lambda cls: ([cls], []), built.premises[1:], built.columns)
+        assert got.open_writes == (more if more != (another_table,) else ())
+        assert all(one in got.writes for one in got.open_writes) and got.complete == (not got.open_writes)
+    reader = view.WritesReader.of_fragment(built.fragment(), built.flow)
+    for attribute in _attributes(built):
+        for answer in (reader.writers_of(attribute), reader.moving_off(attribute, "new")):
+            assert answer.complete == (not (answer.open_writes or answer.opened or answer.unresolved))
+
+
 def test_a_planted_difference_is_seen_in_the_answer(built: _Built) -> None:
     fragment, want = built.fragment(), built.writers_of(_STATUS)
     late = next(i for i, one in enumerate(built.writes) if one.scope == DefKey(MODULE, "Child.late"))

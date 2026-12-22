@@ -411,6 +411,8 @@ class Movers:
     unresolved: tuple[Any, ...] = ()
     #: the Writes dropped as writing only V, for the reader to name
     dropped: tuple[W.Write, ...] = field(default=())
+    #: the Writes that make it not complete: writers_of's, and the DELETEs on a table not read
+    open_writes: tuple[W.Write, ...] = ()
     #: whether the Python conditions were read (a FlowView was given): where not, a store's empty ``conditions`` says
     #: nothing of what it runs under
     conditions_read: bool = False
@@ -446,7 +448,8 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
     tables = set(writers.tables)
     deletes = [one for one in writes
                if one.statement is not None and one.kind == "delete" and W.on_tables(one, tables) in (True, None)]
-    complete = writers.complete and all(W.on_tables(one, tables) is not None for one in deletes)
+    unread = [one for one in deletes if W.on_tables(one, tables) is None]
+    complete = writers.complete and not unread
     premises: list[str] = list(writers.premises)
     movers: list[Mover] = []
     dropped: list[W.Write] = []
@@ -470,4 +473,5 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
         movers.append(Mover(write, VERBS.get(write.kind, write.kind), _conditions(write, statement, view, column),
                             can_run))  # fmt: skip
     return Movers(tuple(movers), complete, tuple(dict.fromkeys(premises)), tuple(writers.opened),
-                  tuple(writers.unresolved), tuple(dropped), view is not None)  # fmt: skip
+                  tuple(writers.unresolved), tuple(dropped), (*writers.open_writes, *unread),
+                  view is not None)  # fmt: skip

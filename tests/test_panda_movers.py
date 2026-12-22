@@ -258,7 +258,11 @@ def test_a_delete_on_a_table_not_read_makes_moving_off_not_complete():
     unread = replace(read, table=None)
     writers = W.Writers((), True, (), tables=_ACTIVE)
     got = MV.moving_off(writers, (read,), _A, "sent", {statement.key: statement})
-    assert got.complete and [one.verb for one in got.movers] == ["delete"]
+    assert got.complete and got.open_writes == () and [one.verb for one in got.movers] == ["delete"]
+    # the Writes that keep it open are named: writers_of's, and the DELETE
+    held = replace(writers, writes=(read,), complete=False, open_writes=(read,))
+    got = MV.moving_off(held, (unread,), _A, "sent", {statement.key: statement})
+    assert not got.complete and got.open_writes == (read, unread)
     assert not MV.moving_off(writers, (unread,), _A, "sent", {statement.key: statement}).complete
 
 

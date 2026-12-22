@@ -819,7 +819,8 @@ def _owner_class(view: Any, func: Optional[DefKey]) -> Optional[DefKey]:
 @dataclass(frozen=True)
 class Writers:
     """writers_of's answer: the Writes, whether they are all, the premises it rests on, and those of them whose census
-    found a store or text that may write the attribute (each makes the answer not complete)."""
+    found a store or text that may write the attribute (each makes the answer not complete).  *complete* is false
+    exactly where one of :attr:`open_writes`, :attr:`opened` and :attr:`unresolved` names why."""
 
     writes: tuple[Write, ...]
     complete: bool
@@ -830,6 +831,9 @@ class Writers:
     unresolved: tuple[Any, ...] = ()
     #: the tables (lowered) the SQL Writes were read on, the SpecColumn records': moving_off reads the DELETEs on them
     tables: frozenset[str] = frozenset()
+    #: the Writes that make it not complete, each also among *writes*: a write of a table not read, an SQL Write with no
+    #: column read, a store of the name on an object of no known class, a computed-name store
+    open_writes: tuple[Write, ...] = ()
 
 
 #: The pack bodies the census has read (pins s and j: M2 walk 16 / 18), by body hash.
@@ -884,11 +888,10 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
     name where their class is not known."""
     owner = attribute.owner
     below: list[Any] = [owner]
-    complete = True
+    open_writes: list[Write] = []  # each may be of the attribute, or not
     unread: list[Any] = []
     if isinstance(owner, DefKey):
         if runs_as is None:
-            complete = False
             unread.append(owner)  # its classes below are not known (R756)
         else:
             below, unresolved = runs_as(owner)
@@ -901,8 +904,6 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
             family.add(one)
         else:
             family.update(order)
-    if unread:
-        complete = False
     found: list[Write] = []
     tables: Optional[set[str]] = None
     if columns is not None:
@@ -920,14 +921,14 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
                 continue  # another table's; a delete ends the row: moving_off's, not A's writer (R760 8)
             if on is None:
                 found.append(one)  # a table not read: any table, so any column (the querier's step 3 note, R768)
-                complete = False
+                open_writes.append(one)
                 continue
             if one.columns:
                 if any(getattr(col, "column", None) == attribute.name.lower() for col in one.columns):
                     found.append(one)
             else:
                 found.append(one)  # open: any column of its table
-                complete = False
+                open_writes.append(one)
             continue
         if one.attribute is not None:
             if one.attribute.name == attribute.name and one.attribute.owner in family:
@@ -935,19 +936,18 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
         elif one.name is not None:
             if one.name == attribute.name:
                 found.append(one)
-                complete = False
+                open_writes.append(one)
         elif one.role in (None, "open") and (one.owner is None or one.owner in family):
             found.append(one)
-            complete = False
+            open_writes.append(one)
     if premises is None:
         opened: tuple[str, ...] = (NOT_CHECKED,)
     else:
         opened = tuple(premises_mod.opening(premises, attribute.name, owner, family))
     if sql_unread:
         opened = (*opened, SQL_NOT_READ)
-    if opened:
-        complete = False
-    return Writers(tuple(found), complete, PREMISES, opened, tuple(dict.fromkeys(unread)), frozenset(tables or ()))
+    return Writers(tuple(found), not (open_writes or opened or unread), PREMISES, opened, tuple(dict.fromkeys(unread)),
+                   frozenset(tables or ()), tuple(open_writes))  # fmt: skip
 
 
 # --- JSON ---

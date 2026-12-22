@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "urn:bamboo:codemap:spec-keys-callsite",
- "title": "Keys, CallSite, expressions and the evaluator's entry of the rebuilt code map (draft v0.44.4, auditor 2026-12-05)",
+ "title": "Keys, CallSite, expressions and the evaluator's entry of the rebuilt code map (draft v0.45.27, auditor 2026-12-05)",
  "description": "Keys are JSON objects; readers turn them into frozen, hashable values with core's keys module and never parse display() or node_id() strings. Positions: line 1-based; col / end_col 0-based UTF-8 byte offsets as Python's ast gives them (end exclusive). A dump may write a Module as an index into its modules table; core expands it before readers see it. v0.3: readers read the dump and the map's published views only (spec 0.7); what is added to the boundary names a basis element (spec 0.8). v0.4: Corpus has no version (the dump's stamp holds it); SQL keys are statement-based. v0.5: views are computed at read time; the dump holds the resolved table.",
  "$defs": {
   "Corpus": {
@@ -353,11 +353,12 @@
    "additionalProperties": false
   },
   "SpecColumn": {
-   "description": "A relation, not a key: a spec attribute stored in a column.",
+   "description": "A relation, not a key: a spec attribute stored in a column. v0.45.26 (M3 row 1, panda.speccolumns): role row (the table holds the class's rows), side (another table keyed by a row of the class keeps this attribute's value), key (such a side table's identity column: it names the row, and a write of it writes no attribute).",
    "type": "object",
    "required": [
     "attribute",
-    "column"
+    "column",
+    "role"
    ],
    "properties": {
     "attribute": {
@@ -365,6 +366,13 @@
     },
     "column": {
      "$ref": "#/$defs/ColumnKey"
+    },
+    "role": {
+     "enum": [
+      "row",
+      "side",
+      "key"
+     ]
     }
    },
    "additionalProperties": false
@@ -1100,6 +1108,11 @@
     "prefix": {
      "type": "array",
      "description": "what the logger prints before the message: '<callee> < <mark> >'; empty in style sql"
+    },
+    "suffix": {
+     "type": "array",
+     "minItems": 1,
+     "description": "what the logger writes after the message (7.4 v0.44.7: LogWrapper's memory figure); written only where it has parts"
     }
    },
    "additionalProperties": false,
@@ -1120,6 +1133,11 @@
      "prefix": {
       "maxItems": 0
      }
+    },
+    "not": {
+     "required": [
+      "suffix"
+     ]
     }
    },
    "else": {
@@ -1130,6 +1148,11 @@
       }
      },
      "prefix": {
+      "items": {
+       "$ref": "#/$defs/TemplatePart"
+      }
+     },
+     "suffix": {
       "items": {
        "$ref": "#/$defs/TemplatePart"
       }
@@ -1277,9 +1300,7 @@
   "WriteValue": {
    "type": "object",
    "required": [
-    "kind",
-    "value",
-    "attr"
+    "kind"
    ],
    "properties": {
     "kind": {
@@ -1291,28 +1312,127 @@
      ]
     },
     "value": {
-     "oneOf": [
-      {
-       "type": "null"
-      },
-      {
-       "$ref": "#/$defs/Expr"
-      }
-     ]
+     "$ref": "#/$defs/Expr"
     },
     "attr": {
-     "oneOf": [
-      {
-       "type": "null"
-      },
-      {
-       "$ref": "#/$defs/AttributeKey"
-      }
+     "$ref": "#/$defs/AttributeKey"
+    },
+    "bind": {
+     "type": "string"
+    },
+    "clock": {
+     "enum": [
+      "db",
+      "local-utc",
+      "local"
      ]
+    },
+    "offset": {
+     "$ref": "#/$defs/Expr"
+    },
+    "bind_values": {
+     "type": "object",
+     "required": [
+      "values",
+      "closed",
+      "by"
+     ],
+     "properties": {
+      "values": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/Constant"
+       }
+      },
+      "closed": {
+       "type": "boolean"
+      },
+      "by": {
+       "const": "set_froms"
+      }
+     },
+     "additionalProperties": false,
+     "if": {
+      "properties": {
+       "closed": {
+        "const": true
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "values": {
+        "minItems": 1
+       }
+      }
+     },
+     "description": "v0.45.4: the values a bind may hold, as a reading other than the map's own says (by); closed: a V outside is no value of the Write; open: a V outside is unknown, the constants carried"
     }
    },
    "additionalProperties": false,
-   "description": "replaces Branch.outcome's 'runtime(...)' / 'passthrough(attr)' / NO_TRANSITION text"
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "kind": {
+        "const": "literal"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "value"
+      ]
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "kind": {
+        "const": "passthrough"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "value",
+       "attr"
+      ]
+     },
+     "else": {
+      "not": {
+       "required": [
+        "attr"
+       ]
+      }
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "offset"
+      ]
+     },
+     "then": {
+      "required": [
+       "clock"
+      ]
+     }
+    },
+    {
+     "if": {
+      "required": [
+       "bind_values"
+      ]
+     },
+     "then": {
+      "required": [
+       "bind"
+      ]
+     }
+    }
+   ],
+   "description": "replaces Branch.outcome's 'runtime(...)' / 'passthrough(attr)' / NO_TRANSITION text; v0.45.1: value / attr left out where absent (not null); an augmented store's value is a BinOp of the old attribute read and the right side; v0.45.3: bind (an SQL set's bind name, its value read later), clock (ClockUse's kinds) and offset (its added term) where the value is a clock's; v0.45.4: bind_values (the bind stand-in, M2 step 3b)"
   },
   "ConditionNode": {
    "type": "object",
@@ -1416,14 +1536,17 @@
    "additionalProperties": false
   },
   "HistoryOf": {
-   "description": "A relation, not a key: the table keeping an attribute's history (JobSpec.jobStatus: jobs_statuslog).",
+   "description": "A relation, not a key: the table keeping an attribute's history (JobSpec.jobStatus: jobs_statuslog). v0.45.26 (M3 row 1, panda.histories): derivations, the finest clock as time and the partition's apart, and followed (the premise its last row may be read under).",
    "type": "object",
    "required": [
     "attribute",
     "table",
     "value",
+    "derivations",
     "time",
-    "row_key"
+    "partition_time",
+    "row_key",
+    "followed"
    ],
    "properties": {
     "attribute": {
@@ -1435,14 +1558,78 @@
     "value": {
      "$ref": "#/$defs/ColumnKey"
     },
+    "derivations": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "required": [
+       "kind",
+       "open_at"
+      ],
+      "properties": {
+       "kind": {
+        "enum": [
+         "copied",
+         "parameter",
+         "spec-object",
+         "handed-dict"
+        ]
+       },
+       "open_at": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/SiteKey"
+        }
+       }
+      },
+      "additionalProperties": false,
+      "if": {
+       "properties": {
+        "kind": {
+         "not": {
+          "const": "handed-dict"
+         }
+        }
+       }
+      },
+      "then": {
+       "properties": {
+        "open_at": {
+         "maxItems": 0
+        }
+       }
+      }
+     }
+    },
     "time": {
-     "$ref": "#/$defs/ColumnKey"
+     "$ref": "#/$defs/HistoryClock"
+    },
+    "partition_time": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/HistoryClock"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "row_key": {
      "type": "array",
      "items": {
       "$ref": "#/$defs/ColumnKey"
      }
+    },
+    "followed": {
+     "oneOf": [
+      {
+       "const": "status-log-records-commits"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "additionalProperties": false
@@ -1634,9 +1821,23 @@
     "index": {
      "type": "integer",
      "minimum": 0
+    },
+    "in_suffix": {
+     "const": true,
+     "description": "the hole is in the logger's suffix (7.4 v0.44.7); written only where true, never with in_prefix true; index counts within the suffix"
     }
    },
-   "additionalProperties": false
+   "additionalProperties": false,
+   "not": {
+    "required": [
+     "in_suffix"
+    ],
+    "properties": {
+     "in_prefix": {
+      "const": true
+     }
+    }
+   }
   },
   "Pair": {
    "description": "subject=value of a statement; value null where the values cannot be named (today's subject={})",
@@ -2135,7 +2336,8 @@
     "mypy",
     "python",
     "core_revision",
-    "deployment"
+    "deployment",
+    "keys_schema"
    ],
    "properties": {
     "distributions": {
@@ -2212,6 +2414,244 @@
       },
       "additionalProperties": false
      }
+    },
+    "premise_facts": {
+     "description": "v0.45.9: the premise facts the build was handed (--premise-facts; core.bounds), after deployment; absent without the input (no premise given). file is a name, not a path; source A (a W3 read) or T (the owner's word, no person named). pins are read only by the build's mcp-dated status check (v0.45.10: panda.dispatch.mcp_status, recorded in hand_ins.premise_status): held only where every pinned file has its sha256 under the pin root, else a closed status, an mcp-dated with no pins included; the lift's bind (off by default) reads no pins. answers' and pins' sha256 are 64 lowercase hex, and the reader refuses any other form. Not compared by diff (a build input).",
+     "type": "object",
+     "required": [
+      "file",
+      "sha256",
+      "premises"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "file": {
+       "type": "string"
+      },
+      "sha256": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$"
+      },
+      "premises": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "key",
+         "source",
+         "as_of",
+         "agrees_with",
+         "answers",
+         "classes",
+         "unresolved",
+         "pins"
+        ],
+        "properties": {
+         "key": {
+          "type": "string"
+         },
+         "source": {
+          "enum": [
+           "A",
+           "T"
+          ]
+         },
+         "as_of": {
+          "type": "string"
+         },
+         "agrees_with": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "record",
+            "as_of"
+           ],
+           "properties": {
+            "record": {
+             "type": "string"
+            },
+            "as_of": {
+             "type": "string"
+            }
+           }
+          }
+         },
+         "answers": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "name",
+            "sha256"
+           ],
+           "properties": {
+            "name": {
+             "type": "string"
+            },
+            "sha256": {
+             "type": "string",
+             "pattern": "^[0-9a-f]{64}$"
+            }
+           }
+          }
+         },
+         "classes": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "unresolved": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "name",
+            "check",
+            "section"
+           ],
+           "properties": {
+            "name": {
+             "type": "string"
+            },
+            "check": {
+             "type": "string"
+            },
+            "section": {
+             "type": "string"
+            }
+           }
+          }
+         },
+         "pins": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": [
+            "path",
+            "sha256"
+           ],
+           "properties": {
+            "path": {
+             "type": "string"
+            },
+            "sha256": {
+             "type": "string",
+             "pattern": "^[0-9a-f]{64}$"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "hand_ins": {
+     "description": "v0.45.10: what the build hands its CallSite view beyond the records, after premise_facts; always written by a 0.45.10 PanDA build (absent: an older dump, or another plugin's build, whose dump-made views stop every list on hand-ins:not-in-dump). unnamed: each definition's stops before any premise is applied; relays / relayed_sites: relay marks by rule and by site; premise_status: the build's status per premise key with a rule (held, pin changed: no pin read, pin changed: <path>, not given). Read back by core.view.sites_from_dump(hand_ins=...); a held premise's registered rule applies only there and in core.view.handed_loggers_of, never in a record. Not compared by diff.",
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "unnamed",
+      "relays",
+      "relayed_sites",
+      "premise_status"
+     ],
+     "properties": {
+      "unnamed": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "def",
+         "stops"
+        ],
+        "properties": {
+         "def": {
+          "$ref": "#/$defs/DefKey"
+         },
+         "stops": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      },
+      "relays": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "rule",
+         "mark"
+        ],
+        "properties": {
+         "rule": {
+          "type": "string"
+         },
+         "mark": {
+          "type": "string"
+         }
+        }
+       }
+      },
+      "relayed_sites": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "site",
+         "mark"
+        ],
+        "properties": {
+         "site": {
+          "$ref": "#/$defs/SiteKey"
+         },
+         "mark": {
+          "type": "string"
+         }
+        }
+       }
+      },
+      "premise_status": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "key",
+         "status"
+        ],
+        "properties": {
+         "key": {
+          "type": "string"
+         },
+         "status": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "keys_schema": {
+     "type": "string",
+     "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+     "examples": [
+      "0.45.27"
+     ],
+     "description": "v0.45.8: the keys-schema version the build's records follow (MapFragment.keys_schema, the repo's models.KEYS_SCHEMA, written at every build; before any record list, within the first 4,096 bytes). A reader refuses a version it does not declare, an absent one included; fragments merge only under one version. The driver's built_from.keys_schema is provenance and must be equal where present; v0.45.18: moved to 0.45.18 (0.45.16 and 0.45.17 skipped: the keys version names the spec version that moves it) -- ExitKeeps.arms keeps its form and means the lines where the function writes a row, and two record lists are added (function_arms, exit_keeps_stops); v0.45.21: moved to 0.45.21 (0.45.19 and 0.45.20 skipped) -- the stamp's censuses gain instance-stores, PremiseKey gains instance-stores-seen, and the walk's stop reasons gain four; a dump from the step 1 or step 2 commit is not 0.45.21-complete; v0.45.22: moved to 0.45.22 -- Statement.queued and StatementRun.runs_queued are added, Write.runs_at is also set on a tied queued statement's SQL Writes, and KeyFrom.deferred / RowSave.deferred take the queue label SQL_QUEUE[<topic as written>]; v0.45.23: moved to 0.45.23 -- the fragment gains the fills list (E6's fill record: site, object, class, pick, index, read, attributes, store, premises), written only where non-empty; v0.45.24: moved to 0.45.24 -- the key premises schema-is-stamped-ddl and identity-names-one-object (identity_unique_answer), and the fill record's premises as (key, verdict) pairs; v0.45.25: moved to 0.45.25 -- life_of's build records MapFragment.moves, move_strays and archive, and the premise key archive-as-stamped-ddl; v0.45.26: moved to 0.45.26 -- the fragment gains spec_columns and histories (spec 1.4), Statement.sets name a side table's own or key column as the column, and PremiseKey gains status-log-records-commits; v0.45.27: moved to 0.45.27 -- the fragment gains class_families (spec 11.1 ClassFamily), the class orders writers_of walks, so a dump's reader gives the build's answers"
     }
    },
    "additionalProperties": false
@@ -2537,7 +2977,972 @@
     }
    },
    "additionalProperties": false
+  },
+  "PremiseKey": {
+   "description": "a premise a reading rests on, by its name (1.1 v0.44.10; R600): a census premise key, an assumed key log_files_of names, or a deployment premise (11.3's closed lists); the output contract's closed-by-assumption entry names one; v0.45.13: pandalogger-line-form and standard-level-names (line_form_of, 11.3); v0.45.14: bind-runner-reads-only (moving_off / values_of / chain_truth, a view-only premise: KEYS_SCHEMA does not move, R1150); v0.45.15: pandalogger-logger-names (line_names, a table-facts premise the stamp carries: KEYS_SCHEMA 0.45.15); v0.45.16: frame-code-on-disk and cpython311-frame-form (FrameIndex.place, view-only premises: KEYS_SCHEMA does not move); v0.45.17: annotation-holds, self-is-its-class and subclasses-in-corpus (class_of, view-only premises: KEYS_SCHEMA does not move); v0.45.19: outside-calls-back-only-handed (CallSite's assumption outside_calls_back_only_handed, 2.2: the querier's per-key 'did not move' claim from exit_keeps and PATH's callees in a function holding a call closed outside the corpus; named only by the querier: KEYS_SCHEMA does not move); v0.45.21: instance-stores-seen (the instance-stores census's premise, named on a record whose walk bound a <self> attribute step to its stores: KEYS_SCHEMA 0.45.21); v0.45.24: schema-is-stamped-ddl and identity-names-one-object (identity_unique_answer, 11.3: assumed keys; KEYS_SCHEMA 0.45.24 with Fill.premises' pairs); v0.45.25: archive-as-stamped-ddl (ArchiveFacts and life_of's archive part: an assumed key; KEYS_SCHEMA 0.45.25 with the moves records); v0.45.26: status-log-records-commits (HistoryOf.followed: an assumed key, listed by no output contract yet; KEYS_SCHEMA 0.45.26 with the spec_columns and histories records)",
+   "type": "object",
+   "required": [
+    "premise"
+   ],
+   "properties": {
+    "premise": {
+     "enum": [
+      "memory-profiling-off",
+      "suffix-makers-read",
+      "module-name",
+      "module-stores-seen",
+      "callers-seen",
+      "instance-stores-seen",
+      "pandalogger-file-rule",
+      "LogWrapper:wrapped-name",
+      "make_logger:wrapped-name",
+      "LogWrapper:none-prints-nothing",
+      "make_logger:none-prints-nothing",
+      "handlers-read",
+      "stream-process",
+      "sqlplus-db-is-service-db",
+      "pandalogger-line-form",
+      "standard-level-names",
+      "bind-runner-reads-only",
+      "pandalogger-logger-names",
+      "frame-code-on-disk",
+      "cpython311-frame-form",
+      "annotation-holds",
+      "self-is-its-class",
+      "subclasses-in-corpus",
+      "outside-calls-back-only-handed",
+      "schema-is-stamped-ddl",
+      "identity-names-one-object",
+      "archive-as-stamped-ddl",
+      "status-log-records-commits"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "WriteRole": {
+   "enum": [
+    "setattr-impl",
+    "birth",
+    "pickle-load",
+    "fill",
+    "listed",
+    "open"
+   ],
+   "description": "where a computed-name store sits (v0.45.1, R737 / R740); absent on a constant-name store"
+  },
+  "CoWrite": {
+   "type": "object",
+   "required": [
+    "attribute",
+    "value"
+   ],
+   "properties": {
+    "attribute": {
+     "$ref": "#/$defs/AttributeKey"
+    },
+    "value": {
+     "$ref": "#/$defs/WriteValue"
+    },
+    "if_changed": {
+     "type": "boolean"
+    }
+   },
+   "additionalProperties": false,
+   "description": "a side write of the same object (v0.45; v0.45.3: the clock and offset are on its value): an assign Write's class __setattr__ side write; an SQL Write's co-writes are the other Writes of its statement on its table, not this field"
+  },
+  "PersistedBy": {
+   "type": "object",
+   "required": [
+    "statement",
+    "hops",
+    "value",
+    "may"
+   ],
+   "properties": {
+    "statement": {
+     "$ref": "#/$defs/StatementKey"
+    },
+    "hops": {
+     "type": "array",
+     "items": {
+      "enum": [
+       "in-function",
+       "bulk-put",
+       "bind",
+       "call",
+       "pickle",
+       "container",
+       "caller",
+       "a later pass"
+      ]
+     }
+    },
+    "value": {
+     "type": "object",
+     "required": [
+      "kind",
+      "transforms"
+     ],
+     "properties": {
+      "kind": {
+       "enum": [
+        "as-stored",
+        "transformed",
+        "unknown"
+       ]
+      },
+      "transforms": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "additionalProperties": false
+    },
+    "may": {
+     "type": "boolean"
+    }
+   },
+   "additionalProperties": false,
+   "description": "v0.45.12 (the wiring; asked for, R1099): one statement a store reaches its row by, the hops on the ways to it, how the stored value reaches it, whether kept on doubt; v0.45's {site, hop?, caller?, may} before"
+  },
+  "PersistedOpen": {
+   "type": "object",
+   "required": [
+    "cause"
+   ],
+   "properties": {
+    "cause": {
+     "enum": [
+      "not-read-yet",
+      "escape",
+      "unresolved-call",
+      "jedi-pipe",
+      "container",
+      "read-back",
+      "shared",
+      "callers-unknown",
+      "walk-stopped",
+      "deferred-put",
+      "role-unread"
+     ]
+    },
+    "at": {
+     "$ref": "#/$defs/Span"
+    }
+   },
+   "additionalProperties": false,
+   "if": {
+    "properties": {
+     "cause": {
+      "const": "not-read-yet"
+     }
+    }
+   },
+   "then": {
+    "not": {
+     "required": [
+      "at"
+     ]
+    }
+   },
+   "else": {
+    "required": [
+     "at"
+    ]
+   },
+   "description": "why persisted_by may not be all (v0.45); not-read-yet until M2 step 4 (v0.45.1), written by no wired build; v0.45.12: six names added under spec 11.1's rule, `at` a Span (asked for, R1099)"
+  },
+  "Write": {
+   "type": "object",
+   "required": [
+    "site",
+    "scope",
+    "kind",
+    "many",
+    "value",
+    "columns",
+    "co_writes",
+    "records_history",
+    "persisted_by",
+    "persisted_open"
+   ],
+   "properties": {
+    "site": {
+     "$ref": "#/$defs/WriterKey"
+    },
+    "scope": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/DefKey"
+      },
+      {
+       "$ref": "#/$defs/ModuleBody"
+      }
+     ]
+    },
+    "kind": {
+     "enum": [
+      "assign",
+      "setattr",
+      "update",
+      "insert",
+      "delete",
+      "copy",
+      "move",
+      "merge"
+     ]
+    },
+    "many": {
+     "type": "boolean"
+    },
+    "value": {
+     "$ref": "#/$defs/WriteValue"
+    },
+    "attribute": {
+     "$ref": "#/$defs/AttributeKey"
+    },
+    "name": {
+     "type": "string"
+    },
+    "owner": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/DefKey"
+      },
+      {
+       "$ref": "#/$defs/OutsideType"
+      }
+     ]
+    },
+    "via": {
+     "enum": [
+      "object",
+      "dict"
+     ]
+    },
+    "role": {
+     "$ref": "#/$defs/WriteRole"
+    },
+    "columns": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/ColumnKey"
+     }
+    },
+    "table": {
+     "$ref": "#/$defs/TableKey"
+    },
+    "co_writes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/CoWrite"
+     }
+    },
+    "records_history": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/SiteKey"
+     }
+    },
+    "persisted_by": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/PersistedBy"
+     }
+    },
+    "persisted_open": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/PersistedOpen"
+     }
+    },
+    "statement": {
+     "$ref": "#/$defs/StatementKey"
+    },
+    "runs_at": {
+     "$ref": "#/$defs/SiteKey",
+     "description": "v0.45.11: the run (the executemany's SiteKey) of an SQL Write at a put the bulk census tied; the Write's site stays the put's call (where its text and binds are stored); absent elsewhere; v0.45.22: also the queue runner's execute, on an SQL Write of a statement handed to a queue writer the queue census tied (Statement.queued); the Write's site stays the enqueue call"
+    },
+    "if_changed": {
+     "const": true
+    }
+   },
+   "additionalProperties": false,
+   "oneOf": [
+    {
+     "required": [
+      "attribute"
+     ],
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "name"
+        ]
+       },
+       {
+        "required": [
+         "owner"
+        ]
+       },
+       {
+        "required": [
+         "statement"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "required": [
+      "name"
+     ],
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "attribute"
+        ]
+       },
+       {
+        "required": [
+         "owner"
+        ]
+       },
+       {
+        "required": [
+         "statement"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "required": [
+      "owner",
+      "role"
+     ],
+     "properties": {
+      "role": {
+       "enum": [
+        "setattr-impl",
+        "open"
+       ]
+      }
+     },
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "attribute"
+        ]
+       },
+       {
+        "required": [
+         "name"
+        ]
+       },
+       {
+        "required": [
+         "statement"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "required": [
+      "role"
+     ],
+     "properties": {
+      "role": {
+       "const": "open"
+      }
+     },
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "attribute"
+        ]
+       },
+       {
+        "required": [
+         "name"
+        ]
+       },
+       {
+        "required": [
+         "owner"
+        ]
+       },
+       {
+        "required": [
+         "statement"
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "required": [
+      "statement"
+     ],
+     "properties": {
+      "role": {
+       "const": "open"
+      }
+     },
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "attribute"
+        ]
+       },
+       {
+        "required": [
+         "name"
+        ]
+       },
+       {
+        "required": [
+         "owner"
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "description": "spec 11.1 Write (v0.45; v0.45.1: name / owner / via / role, persisted_open not-read-yet). One per (site, class the stored-on object may be); several may share a site, and a reader counting writers counts sites (querier 3.15.52); v0.45.3: an SQL Write (statement, its set's column in columns and its table, or open with no column), if_changed where its set stands in a repeated part"
+  },
+  "WritePremiseHit": {
+   "type": "object",
+   "required": [
+    "file",
+    "line",
+    "form",
+    "why",
+    "on"
+   ],
+   "properties": {
+    "file": {
+     "type": "string"
+    },
+    "line": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "form": {
+     "type": "string"
+    },
+    "why": {
+     "type": "string"
+    },
+    "on": {
+     "enum": [
+      "class",
+      "module",
+      "any",
+      "column"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "classes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/DefKey"
+     },
+     "minItems": 1
+    },
+    "objects": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/DefKey"
+     },
+     "minItems": 1
+    },
+    "table": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false,
+   "if": {
+    "properties": {
+     "on": {
+      "const": "class"
+     }
+    }
+   },
+   "then": {
+    "anyOf": [
+     {
+      "required": [
+       "classes"
+      ]
+     },
+     {
+      "required": [
+       "objects"
+      ]
+     }
+    ]
+   },
+   "else": {
+    "not": {
+     "anyOf": [
+      {
+       "required": [
+        "classes"
+       ]
+      },
+      {
+       "required": [
+        "objects"
+       ]
+      }
+     ]
+    }
+   },
+   "description": "a store or text a write premise does not cover (v0.45.2): on class, the corpus classes the object is below (classes) or may be (objects, writers_of's family); name absent for a computed name, a form not read or a table write"
+  },
+  "WritePremise": {
+   "type": "object",
+   "required": [
+    "premise",
+    "state",
+    "files",
+    "text",
+    "hits"
+   ],
+   "properties": {
+    "premise": {
+     "enum": [
+      "walked-past-stores",
+      "walked-past-sql",
+      "plugin-interface"
+     ]
+    },
+    "state": {
+     "enum": [
+      "holds",
+      "fails"
+     ]
+    },
+    "files": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "text": {
+     "type": "string"
+    },
+    "hits": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/WritePremiseHit"
+     }
+    },
+    "site": {
+     "type": "object",
+     "required": [
+      "file",
+      "line"
+     ],
+     "properties": {
+      "file": {
+       "type": "string"
+      },
+      "line": {
+       "type": "integer",
+       "minimum": 0
+      }
+     },
+     "additionalProperties": false
+    },
+    "capable": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/DefKey"
+     }
+    }
+   },
+   "additionalProperties": false,
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "premise": {
+        "const": "plugin-interface"
+       }
+      }
+     },
+     "else": {
+      "not": {
+       "anyOf": [
+        {
+         "required": [
+          "site"
+         ]
+        },
+        {
+         "required": [
+          "capable"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "premise": {
+        "enum": [
+         "walked-past-stores",
+         "walked-past-sql"
+        ]
+       }
+      }
+     },
+     "then": {
+      "if": {
+       "properties": {
+        "state": {
+         "const": "fails"
+        }
+       }
+      },
+      "then": {
+       "properties": {
+        "hits": {
+         "minItems": 1
+        }
+       }
+      },
+      "else": {
+       "properties": {
+        "hits": {
+         "maxItems": 0
+        }
+       }
+      }
+     }
+    }
+   ],
+   "description": "a premise writers_of rests on, with its census's state and hits (spec v0.45.2 11.1; fragment write_premises)"
+  },
+  "ArmEntry": {
+   "description": "v0.45.18: one arm of a function -- a line in the owner's module where it writes a row, and the keys written there, sorted: table.column for an SQL Write (table.open for an open column list, the table alone for a delete), Class.attribute for a store (the class's short name); table and column names lowercased, ? for an unnamed table",
+   "type": "object",
+   "required": [
+    "line"
+   ],
+   "properties": {
+    "line": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "keys": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "CallEntry": {
+   "description": "v0.45.18: one call of a function into arms -- its line in the owner's module, the callees the reach record gives there (module::function), and the union of the keys of every arm it reaches through the reach record's edges, sorted",
+   "type": "object",
+   "required": [
+    "line"
+   ],
+   "properties": {
+    "line": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "callees": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "keys": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "FunctionArms": {
+   "description": "v0.45.18: the arms and the calls into arms of one function exit_keeps reads (MapFragment.function_arms, in file and line order): what a reader joins an exit's kept arms / calls with, by keys, within the one owner",
+   "type": "object",
+   "required": [
+    "owner"
+   ],
+   "properties": {
+    "owner": {
+     "type": "string",
+     "description": "module::function, as ExitKeeps.owner (exitkeeps' owner spelling)"
+    },
+    "arms": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/ArmEntry"
+     }
+    },
+    "calls": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/CallEntry"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "ExitKeepsStop": {
+   "description": "v0.45.18: a function whose arms are not known (MapFragment.exit_keeps_stops): a reader claims no keep and no 'did not move' for it. arm-target-unknown: a junction branch statement with no arm that is no store into an attribute or an item holds, in its own expressions, a call whose CallSite landing is open with no target (a call with no record counts as open), whatever the statement's form; a call closed with no target (outside the corpus, which rests on CallSite's assumption outside_calls_back_only_handed, a builtin, or a name no corpus class defines) reaches no corpus code; arm-record-unread: a Write record of the function the key reader refuses",
+   "type": "object",
+   "required": [
+    "owner",
+    "reason"
+   ],
+   "properties": {
+    "owner": {
+     "type": "string",
+     "description": "module::function, as ExitKeeps.owner (exitkeeps' owner spelling)"
+    },
+    "reason": {
+     "enum": [
+      "arm-target-unknown",
+      "arm-record-unread"
+     ]
+    },
+    "lines": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 1
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "Move": {
+   "description": "v0.45.25 (spec 11.1 Move): one candidate move, as panda.moves.move_json writes it; sources / targets of more than one table mean one of them per run, never all",
+   "type": "object",
+   "required": [
+    "owner",
+    "class",
+    "sources",
+    "targets",
+    "deletes",
+    "insert",
+    "begin",
+    "ends",
+    "closed",
+    "open",
+    "premises"
+   ],
+   "properties": {
+    "owner": {
+     "type": "string"
+    },
+    "class": {
+     "type": "string"
+    },
+    "sources": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "targets": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "deletes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/SiteKey"
+     }
+    },
+    "insert": {
+     "$ref": "#/$defs/SiteKey"
+    },
+    "begin": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "ends": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     }
+    },
+    "closed": {
+     "type": "boolean"
+    },
+    "open": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "prefixItems": [
+       {
+        "enum": [
+         "transaction",
+         "all-or-nothing",
+         "caller-owned",
+         "identity",
+         "paired-twice"
+        ]
+       },
+       {
+        "type": "integer"
+       }
+      ]
+     }
+    },
+    "premises": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "prefixItems": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "string"
+       }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "MoveStray": {
+   "description": "v0.45.25 (spec 11.1 MoveStray): as panda.moves.stray_json writes it; open, with no premises",
+   "type": "object",
+   "required": [
+    "owner",
+    "class",
+    "sources",
+    "delete",
+    "inserts"
+   ],
+   "properties": {
+    "owner": {
+     "type": "string"
+    },
+    "class": {
+     "type": "string"
+    },
+    "sources": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "delete": {
+     "$ref": "#/$defs/SiteKey"
+    },
+    "inserts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/SiteKey"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "HistoryClock": {
+   "description": "v0.45.26: a clock column of a history table: its DDL type as the DDL writes it (null: not in the DDL read), whether the DDL lets it be NULL (null: not known), and the clock its INSERTs set it by",
+   "type": "object",
+   "required": [
+    "column",
+    "type",
+    "nullable",
+    "clock"
+   ],
+   "properties": {
+    "column": {
+     "$ref": "#/$defs/ColumnKey"
+    },
+    "type": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "nullable": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "clock": {
+     "const": "db"
+    }
+   },
+   "additionalProperties": false
+  },
+  "ClassFamily": {
+   "description": "v0.45.27 (spec 11.1, M3 row 2, panda.writesreader): one class's order over the corpus (mro, itself first; null: not read, never 'no bases'), the classes a method of it may run as (below, itself first) and those that may be below it, their order not read (unresolved)",
+   "type": "object",
+   "required": [
+    "cls",
+    "mro",
+    "below",
+    "unresolved"
+   ],
+   "properties": {
+    "cls": {
+     "$ref": "#/$defs/DefKey"
+    },
+    "mro": {
+     "oneOf": [
+      {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/DefKey"
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "below": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/DefKey"
+     }
+    },
+    "unresolved": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/DefKey"
+     }
+    }
+   },
+   "additionalProperties": false
   }
  },
- "x-version": "0.44.4"
+ "x-version": "0.45.8"
 }
