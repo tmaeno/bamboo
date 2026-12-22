@@ -261,7 +261,9 @@ class _Columns:
 class ColumnMethods:
     """The census over one build's classes.  *node_of* gives a def's or class's node (FlowView.node_of); *tree_of* a
     module's tree; *classes* the corpus's classes by name (one DefKey a name, names two classes share left out);
-    *targets* a call site's ``(def, runs_as)`` pairs (the CallSite records)."""
+    *targets* a call site's ``(def, runs_as)`` pairs (the CallSite records); *order* a class's method resolution order
+    as core.bases reads it, by what each base clause names where it stands (R1711 3) -- without it the census's own, by
+    the bases' last names."""
 
     def __init__(
         self,
@@ -271,8 +273,10 @@ class ColumnMethods:
         targets: Callable[[Any], Sequence[tuple[DefKey, tuple[DefKey, ...]]]],
         trees: Optional[dict[Any, ast.Module]] = None,
         types: Optional[Callable[[Span], Any]] = None,
+        order: Optional[Callable[[DefKey], Optional[Sequence[DefKey]]]] = None,
     ) -> None:
         self._node_of = node_of
+        self._order = order
         self._tree_of = tree_of
         self._classes = classes
         self._targets = targets
@@ -362,7 +366,8 @@ class ColumnMethods:
     def mro(self, cls: DefKey) -> Optional[list[DefKey]]:
         """*cls*'s method resolution order over the corpus's classes (C3), or None where a base does not resolve."""
         if cls not in self._mros:
-            self._mros[cls] = self._mro(cls, ())
+            read = self._order(cls) if self._order is not None else self._mro(cls, ())
+            self._mros[cls] = list(read) if read is not None else None
         held = self._mros[cls]
         return list(held) if held is not None else None
 

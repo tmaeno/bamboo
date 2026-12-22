@@ -98,9 +98,11 @@ class TextsReader:
     """The texts each runner call of the corpus runs, read by core's renderings over one FlowView and the CallSite
     records."""
 
-    def __init__(self, view: Any, sites: Any, types: Optional[Any] = None) -> None:
+    def __init__(self, view: Any, sites: Any, types: Optional[Any] = None, order: Optional[Any] = None) -> None:
         """*types*: the build's mypy answers (``Types.receiver_classes``: a Span to the classes of its value), which
-        decide whether a Name atom keeps one key across two tests (R294 / R295); without them no Name atom does."""
+        decide whether a Name atom keeps one key across two tests (R294 / R295); without them no Name atom does.
+        *order*: the classes' orders as the build reads them (``core.bases.ClassBases.order``), for the column
+        census."""
         self.view = view
         self._types = types
         #: The last texts_at's readings of a loop at zero passes, never drawn (3.3): the Python check's exemption.
@@ -127,7 +129,7 @@ class TextsReader:
         #: The spec classes' column methods, answered by the census (columnmethods; M2 step 1, spec v0.45).
         self.columns = columnmethods.ColumnMethods(
             view.node_of, view.index.trees.get, classes_by_name(view.index.trees), self._column_targets,
-            trees=view.index.trees, types=types,
+            trees=view.index.trees, types=types, order=order,
         )
 
     def texts_at(self, func: ast.AST, call: ast.Call, module: Module) -> tuple[list[Built], bool, tuple[str, ...]]:

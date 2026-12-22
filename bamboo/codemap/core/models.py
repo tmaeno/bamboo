@@ -5568,7 +5568,10 @@ DUMP_FORMAT_PUTS = 2
 #: handler-settings-read; on a base maker's Logger record the handlers the code adds, the levels it may set and the
 #: unread reason ``handlers changed``; hand_ins.premise_status gains the four facts on the deployment's logging.
 #: Readers: log_files_of (LogFile.names, LogFile.landing, LogFiles.surely_in), unread_writers_of.
-KEYS_SCHEMA = "0.45.33"
+#: 0.45.34: a SpecColumn's ``row`` table is one a statement of the corpus names or the archive's jobs copy into
+#: (panda.speccolumns.held; R1718 2): GLOBAL_SHARES_AUDIT and jobsWaiting4 are no longer Share's and JobSpec's.  The
+#: record's form does not move.
+KEYS_SCHEMA = "0.45.34"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

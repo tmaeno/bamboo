@@ -6,7 +6,7 @@ JediCacheSpec), so their hashes are the census's; the classes' constants are mad
 from __future__ import annotations
 
 import ast
-from typing import Optional
+from typing import Any, Optional
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import texts as T
@@ -411,3 +411,19 @@ def test_the_census_keys_are_this_pythons_hashes_of_the_bodies() -> None:
     hashes = {f.name: CM.body_hash(f, "JobSpec") for f in job.body if isinstance(f, ast.FunctionDef)}
     assert hashes == {"columnNames": "3658c41e", "bindValuesExpression": "8a8a4a9d",
                       "bindUpdateChangesExpression": "bc7aa485"}  # fmt: skip
+
+
+def test_the_order_is_the_one_handed_where_given() -> None:
+    """R1711 3: a base clause's last name may be an alias of another class: the build hands core.bases' order."""
+    tree = ast.parse("class One:\n    pass\n\n\nclass Two:\n    pass\n\n\nclass Kid(Two):\n    pass\n")
+    keys = {node.name: DefKey(_M, node.name) for node in tree.body if isinstance(node, ast.ClassDef)}
+    nodes = {keys[node.name]: node for node in tree.body if isinstance(node, ast.ClassDef)}
+
+    def census(order: Any = None) -> CM.ColumnMethods:
+        return CM.ColumnMethods(nodes.__getitem__, lambda _module: tree, keys, lambda _site: [], {_M: tree},
+                                order=order)  # fmt: skip
+
+    kid = keys["Kid"]
+    assert census().mro(kid) == [kid, keys["Two"]]
+    assert census(lambda cls: [cls, keys["One"]]).mro(kid) == [kid, keys["One"]]
+    assert census(lambda _cls: None).mro(kid) is None  # not read there: not read here, never by the names

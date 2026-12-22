@@ -829,8 +829,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # 7.5 increment.  A text that is one literal is read through the core views; an assembled one through
             # the rebuilt renderings (core.evaluator.renderings by panda.renderedtexts; past set-bound, their cover:
             # 7.6b's switch (1)), the attribute of a column through the SpecColumn records made below.
+            # The classes' orders and what is below each, by the names Python binds when it runs the corpus (core.bases;
+            # R1657): one reading for the Writes, the write premises, the class families, persisted_by, the arms
+            # and the column-method census (R1711 3).
+            self._bases = core_bases.ClassBases(index, past_trees, self._module_stores)
+            not_sure = self._bases.not_sure()
+            logger.log(logging.WARNING if not_sure else logging.INFO,
+                       "PandaCodeMapPlugin: %d base clause(s) that are not surely one class: %s", len(not_sure),
+                       not_sure)  # fmt: skip
             flow_view = FlowView(index)
-            rendered = renderedtexts.TextsReader(flow_view, view.of(fragment).sites, self._calls.typed.receiver_classes)
+            rendered = renderedtexts.TextsReader(flow_view, view.of(fragment).sites, self._calls.typed.receiver_classes,
+                                                 self._bases.order)  # fmt: skip
             # the column-method census, for the value readers' get-time and flush transforms below (R851)
             self._columns = rendered.columns
             run_list = list(sqlruns.corpus_runs(self._modules, index, sql.executions))
@@ -850,13 +859,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 {cls: attributor.declared_attributes(cls) for cls in sorted(attributor.declared_classes())},
                 class_defs, self._schema or {}, attributor.tables_of, sqltext.table_identity, overridden,
             ))  # fmt: skip
-            ddlwriters.refuse_triggered(getattr(self, "_ddl_writers", None), self._spec_columns)
-            fragment.spec_columns = [speccolumns.spec_column_json(one) for one in self._spec_columns.records]
-            spec_roles = Counter(one.role for one in self._spec_columns.records)
-            logger.info("PandaCodeMapPlugin: spec columns: %d record(s) by role %s; not a row's: %s",
-                        len(self._spec_columns.records), dict(sorted(spec_roles.items())),
-                        sorted(f"{one.column.table.name}.{one.column.column} {one.role}"
-                               for one in self._spec_columns.records if one.role != speccolumns.ROW))  # fmt: skip
             statements, statement_runs, statement_counts = sqlruns.statement_records(
                 flow_view, iter(run_list), rendered.records_texts, self._spec_columns.attribute_of,
                 lambda column: self._spec_columns.attribute_of(column, written=True),
@@ -901,6 +903,19 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: SQL queue: reviewed runs with no statement or read in part: %s; "
                         "functions with a run stored to run later read for a fetch in its region: %d", reviewed,
                         later_functions)  # fmt: skip
+            # a table no statement names holds no rows of a class the corpus knows (R1718 2): no subject moves by it
+            in_ddl = len(self._spec_columns.records)
+            self._spec_columns = speccolumns.SpecColumns(speccolumns.held(
+                self._spec_columns.records, (used.table.name for one in statements for used in one.tables),
+                getattr(self, "_archive", None)))  # fmt: skip
+            ddlwriters.refuse_triggered(getattr(self, "_ddl_writers", None), self._spec_columns)
+            fragment.spec_columns = [speccolumns.spec_column_json(one) for one in self._spec_columns.records]
+            spec_roles = Counter(one.role for one in self._spec_columns.records)
+            logger.info("PandaCodeMapPlugin: spec columns: %d record(s), %d by their names alone left out, by role "
+                        "%s; not a row's: %s", len(self._spec_columns.records),
+                        in_ddl - len(self._spec_columns.records), dict(sorted(spec_roles.items())),
+                        sorted(f"{one.column.table.name}.{one.column.column} {one.role}"
+                               for one in self._spec_columns.records if one.role != speccolumns.ROW))  # fmt: skip
             fragment.statements.extend(statement_json(one) for one in statements)
             fragment.statement_runs.extend(sqlruns.run_json(one) for one in statement_runs)
             logger.info("PandaCodeMapPlugin: %d statement(s) over %d runner call(s); %s", len(statements),
@@ -916,13 +931,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # computed name placed by where it sits (R737: setattr-impl / birth / pickle-load / fill; R740: listed; else
             # open).
             # A store of a form the reader does not read (R742 2) is an open Write, named in the log.
-            # The classes' orders and what is below each, by the names Python binds when it runs the corpus (core.bases;
-            # R1657): one reading for the Writes, the write premises, the class families, persisted_by and the arms.
-            self._bases = core_bases.ClassBases(index, past_trees, self._module_stores)
-            not_sure = self._bases.not_sure()
-            logger.log(logging.WARNING if not_sure else logging.INFO,
-                       "PandaCodeMapPlugin: %d base clause(s) that are not surely one class: %s", len(not_sure),
-                       not_sure)  # fmt: skip
             # what a flush of an object's changed columns may write that no store on it gave (panda.changedsets)
             changed = changedsets.census(index, past_trees, self._bases, self._calls.typed.receiver_classes,
                                          self._calls.typed.any_class)  # fmt: skip

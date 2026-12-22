@@ -307,3 +307,18 @@ def test_a_loop_target_on_a_module_leaves_a_call_through_it_open(tmp_path: Path)
     swap = "from pkg import pool\n\n\ndef rebind(classes):\n    for pool.Proxy in classes:\n        pass\n"
     _stores, found = _sites(tmp_path / PACKAGE, {**_FILES, "swap.py": swap})
     assert _at(found, "pkg/pool.py", "return Proxy()", _POOL) == [([("pkg/base.py", "Proxy.__init__")], "open")]
+
+
+@pytest.mark.parametrize(("use", "said"), [
+    ("globals()['h'] = 1", [("h", True)]), ("globals()['h'], x = made()", [("h", False)]),
+    ("globals()[name] = 1", [(None, True)]), ("globals().update(more)", [(None, False)]),
+    ("keep = globals()", [(None, False)]), ("del globals()['h']", [(None, False)]),
+    ("def f():\n    globals()['h'] = 1", [("h", True)]), ("vars()['h'] = 1", [("h", True)]),
+    ("def f():\n    locals()['h'] = 1", []),  # a function's own
+    ("print(globals()['h'], 'h' in globals(), globals().get('h'))", []), ("eval(text, globals(), {})", []),
+])  # fmt: skip
+def test_a_store_through_the_file_s_own_globals_is_a_store_of_its_global(use: str, said: list) -> None:
+    here = Module(FIXTURE, "pkg/m.py")
+    found = RB.module_stores([(here, ast.parse(use + "\n"))], ["pkg/m.py"], [here])
+    assert [(one.name, one.value is not None) for one in found] == said
+    assert all(one.form == RB.GLOBAL_STORE and one.target == "pkg/m.py" for one in found)

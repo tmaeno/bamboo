@@ -4,7 +4,9 @@
 One record per (attribute, column), built from the DDL and the corpus's spec classes, with the *role* the column has:
 
 - ``row``: the table holds the class's rows -- every attribute the class declares is one of its columns
-  (:func:`bamboo.codemap.panda.recognizers.tables.rows_of`: ``jobsActive4`` for ``JobSpec``);
+  (:func:`bamboo.codemap.panda.recognizers.tables.rows_of`: ``jobsActive4`` for ``JobSpec``) --, and the corpus or
+  the archive's jobs use it (:func:`held`): ``GLOBAL_SHARES_AUDIT`` has every column of ``Share`` and holds what a
+  trigger notes of it, and ``jobsWaiting4`` is a table nothing reads or writes any more (R1718 2);
 - ``side``: a table keyed by a row of the class holds this attribute's value for it -- a table the build learned the
   class by (an ``INSERT`` or a ``SELECT`` of its object), and an attribute the class's ``valuesMap`` leaves out of its
   own rows (``JobSpec._suppAttrs``: ``jobParameters`` in ``jobParamsTable``, ``metadata`` in ``metaTable``; R814 1 (b));
@@ -40,7 +42,7 @@ ROLES = (ROW, SIDE, KEY)
 
 #: The keys-schema versions whose fragments carry the SpecColumn records in this meaning.
 SPEC_COLUMN_KEYS = ("0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30", "0.45.31", "0.45.32",
-                    "0.45.33")  # fmt: skip
+                    "0.45.33", "0.45.34")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,19 @@ def build(
                     elif column in identity(table):
                         found[attribute, ColumnKey(TableKey(table), column)] = KEY
     return sorted((SpecColumn(a, c, role) for (a, c), role in found.items()), key=_order)
+
+
+def held(records: Iterable[SpecColumn], named: Iterable[str],
+         archived: Optional[Mapping[str, Any]]) -> list[SpecColumn]:  # fmt: skip
+    """The *records* but the ``row`` ones of a table no statement of the corpus names (*named*: the statements' tables)
+    and no archive fact of *archived* copies into: its columns are a class's by their names alone.  A statement whose
+    table is not read names none; writers_of has its own cause for a write by one."""
+    used = {_bare(one) for one in named} | {_bare(str(one["target"])) for one in (archived or {}).get("tables", ())}
+    return [one for one in records if one.role != ROW or _bare(one.column.table.name) in used]
+
+
+def _bare(table: str) -> str:
+    return table.rsplit(".", 1)[-1].lower()
 
 
 def _order(one: SpecColumn) -> tuple[Any, ...]:

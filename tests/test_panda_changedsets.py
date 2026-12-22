@@ -163,7 +163,9 @@ def test_another_store_into_the_set_may_enter_any_name(tmp_path: Path) -> None:
             def also(self, name):
                 self._changedAttrs[name] = 1
     """)
-    assert [one.attribute for one in _of(held, "Odd").forced] == [None, None] and _of(held, "Spec").forced == ()
+    assert [one.attribute for one in _of(held, "Odd").forced] == [None, None] == [
+        one.attribute for one in _of(held, "Spec").forced]  # an Odd is a Spec (R1760)
+    assert _of(held, "Kid").forced == ()
 
 
 @pytest.mark.parametrize("call", ["copy.copy(spec)", "c.copy(spec)", "shallow(spec)"])
@@ -178,12 +180,19 @@ def test_a_copy_shares_the_set_however_copy_is_imported(tmp_path: Path, call: st
     assert held.unread == () and _may(held, "Spec", "status") is True
 
 
-def test_a_copy_of_a_class_below_is_no_copy_of_the_one_above(tmp_path: Path) -> None:
-    held = _census(tmp_path, """
+@pytest.mark.parametrize("way", ["copy.copy(kid)", "kid.forceUpdate('status')", "kid._changedAttrs['status'] = 1"])
+def test_a_way_on_an_object_of_a_class_below_is_the_class_s_too(tmp_path: Path, way: str) -> None:
+    """R1760: a flush of a Kid's changed columns writes the columns of Spec, the class that declares them."""
+    held = _census(tmp_path, f"""
+        class Other(Spec):
+            pass
+
+
         def run(kid: Kid):
-            copy.copy(kid)
+            {way}
     """)
-    assert _may(held, "Kid", "status") is True and _may(held, "Spec", "status") is False
+    assert _may(held, "Kid", "status") is True and _may(held, "Spec", "status") is True
+    assert _may(held, "Other", "status") is False  # beside it, not above it
 
 
 @pytest.mark.parametrize("copied", ["copy.copy(what)", "vars(what).copy()", "Spec().__dict__.update(what.__dict__)"])

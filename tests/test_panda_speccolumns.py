@@ -71,6 +71,19 @@ def test_a_side_tables_own_time_is_not_the_classs() -> None:
         _column("jobsactive4", "modificationtime"), _column("jobsarchived4", "modificationtime"))  # fmt: skip
 
 
+def test_a_table_only_its_column_names_make_the_classs_is_left_out() -> None:
+    """R1718 2: a trigger's audit table has every column of the class, and no statement names it."""
+    built = _build(schema={**_SCHEMA, "jobs_audit": _ROW, "jobsarchived": _ROW})
+    named = ["ATLAS_PANDA.jobsActive4", "metaTable"]
+    archive = {"tables": [{"target": "ATLAS_PANDAARCH.JOBSARCHIVED"}]}
+    columns = SC.SpecColumns(SC.held(built.records, named, archive))
+    assert columns.tables_of([_JOB], "jobStatus") == {"jobsactive4", "jobsarchived"}
+    # a side table and a key stay as they are: the class's own statements taught them
+    others = [[one for one in held.records if one.role != SC.ROW] for held in (columns, built)]
+    assert others[0] == others[1] != []
+    assert SC.SpecColumns(SC.held(built.records, named, None)).tables_of([_JOB], "jobStatus") == {"jobsactive4"}
+
+
 def test_an_overridden_attribute_lives_in_its_side_table_too() -> None:
     columns = _build()
     assert [(one.column.table.name, one.role) for one in columns.records if one.attribute == _a("metadata")] == [

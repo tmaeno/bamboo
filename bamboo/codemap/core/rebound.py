@@ -16,7 +16,8 @@ from bamboo.codemap.core.keys import Module, Span
 #: The census's forms (the stamp's ``forms``, core.census): a store into another module's global by an attribute, a
 #: dict item (its ``__dict__``, vars()) or setattr; a for / with / comprehension target on one, its value unread
 #: (R533); and a function's own binding of a name it declares ``global`` (R522): an assignment, a walrus, a loop or
-#: with target, an import, a def or class (the value read only for the first two).
+#: with target, an import, a def or class (the value read only for the first two), and a store through the file's own
+#: ``globals()`` (R1765 1).
 ATTRIBUTE_STORE, DICT_STORE, SETATTR, LOOP_OR_WITH, GLOBAL_STORE = (
     "attribute store", "dict store", "setattr", "loop or with target", "global store")
 MODULE_STORE_FORMS = (ATTRIBUTE_STORE, DICT_STORE, SETATTR, LOOP_OR_WITH, GLOBAL_STORE)
@@ -50,7 +51,9 @@ def module_stores(trees: Iterable[tuple[Module, ast.AST]], corpus: Collection[st
     tuple forms too: form "loop or with target", its value unread; R533); and in a function that declares ``global
     X``, its own bindings of X (form "global store", the file's own module the target: no module binding of it
     otherwise; R522) -- an assignment or a walrus, its value read, or a loop or with target, an import, a def or
-    class, unread.  *readable*: the files whose values the walk reads (the corpus); a value elsewhere is None.
+    class, unread.  And the file's own ``globals()``, or ``vars()`` / ``locals()`` at its top (form "global store" too):
+    an item stored, its value read; any other use but one that only looks (:data:`_LOOKS`), its name None.
+    *readable*: the files whose values the walk reads (the corpus); a value elsewhere is None.
 
     Not counted (the boundary, core.census's module-stores keys): a store through a module object no import binds
     (importlib.import_module(...), a parameter, sys.modules.get(...)), a name computed at run time, code run by exec
@@ -63,6 +66,36 @@ def module_stores(trees: Iterable[tuple[Module, ast.AST]], corpus: Collection[st
                    if path.endswith("/__init__.py")})  # fmt: skip
     readable = set(readable)
     return [one for module, tree in trees for one in _stores_in(module, tree, dotted, module in readable)]
+
+
+#: What only looks at a namespace: by a method of its own, by a call it is handed to -- exec and eval among them: what
+#: they run is the boundary's (exec-eval).
+_LOOKS = (("get", "keys", "values", "items", "copy", "__contains__", "__getitem__", "__len__"),
+          ("len", "bool", "list", "tuple", "set", "sorted", "dict", "str", "repr", "print", "exec", "eval"))
+
+
+def own_namespace_uses(tree: ast.AST) -> Iterator[tuple[ast.Call, Optional[ast.AST]]]:
+    """Every ``globals()`` of *tree*, and ``vars()`` / ``locals()`` outside any function, that may store into it: with
+    the subscript storing an item, None for any other use but one that only looks (:data:`_LOOKS`)."""
+    parents = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.args
+                and node.func.id in ("globals", "vars", "locals")):  # fmt: skip
+            continue
+        above = parents.get(id(node))
+        around = above
+        while around is not None and not isinstance(around, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            around = parents.get(id(around))
+        if node.func.id != "globals" and around is not None:
+            continue
+        if isinstance(above, ast.Subscript) and above.value is node:
+            if not isinstance(above.ctx, ast.Load):
+                yield node, above
+        elif not (isinstance(above, (ast.Compare, ast.For, ast.comprehension, ast.FormattedValue))
+                  or (isinstance(above, ast.Attribute) and above.attr in _LOOKS[0])
+                  or (isinstance(above, ast.Call) and node in above.args and isinstance(above.func, ast.Name)
+                      and above.func.id in _LOOKS[1])):  # fmt: skip
+            yield node, None
 
 
 def _stores_in(module: Module, tree: ast.AST, dotted: Mapping[str, str], readable: bool) -> list[ModuleStore]:
@@ -116,6 +149,10 @@ def _stores_in(module: Module, tree: ast.AST, dotted: Mapping[str, str], readabl
         for target, one in paired(whole, value):
             if isinstance(target, ast.Attribute) and (path := held(target.value)) is not None:
                 add(node, form or "attribute store", path, target.attr, one)
+            elif isinstance(target, ast.Subscript) and id(target) in own:
+                key = target.slice.value if isinstance(target.slice, ast.Constant) else None
+                own.discard(id(target))
+                add(node, GLOBAL_STORE, module.path, key if isinstance(key, str) else None, one)
             elif isinstance(target, ast.Subscript):
                 inner = target.value
                 holder = (inner.value if isinstance(inner, ast.Attribute) and inner.attr == "__dict__" else
@@ -125,6 +162,8 @@ def _stores_in(module: Module, tree: ast.AST, dotted: Mapping[str, str], readabl
                     key = target.slice.value if isinstance(target.slice, ast.Constant) else None
                     add(node, form or "dict store", path, key if isinstance(key, str) else None, one)
 
+    uses = list(own_namespace_uses(tree))
+    own = {id(item) for _node, item in uses if item is not None}
     for node in ast.walk(tree):
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and node.value is not None:
             # an augmented store's new value is not its operand: not read
@@ -156,6 +195,9 @@ def _stores_in(module: Module, tree: ast.AST, dotted: Mapping[str, str], readabl
                 else:
                     for name in _binds(stmt) & declared:  # a loop or with target, an import, a def or class
                         add(stmt, GLOBAL_STORE, module.path, name, None)
+    for use, stored_item in uses:
+        if stored_item is None or id(stored_item) in own:  # any other use, or an item no statement above stores (del)
+            add(use, GLOBAL_STORE, module.path, None, None)
     return found
 
 

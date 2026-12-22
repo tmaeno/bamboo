@@ -38,7 +38,7 @@ SHARED, BY_STATE, UNREAD = KEPT = ("shared", "by-state", "unread")
 #: How an object is copied (Copied.how).
 COPY, DICT = "copy.copy", "__dict__"
 #: The keys-schema versions whose fragments carry the records in this meaning.
-CHANGED_SET_KEYS = ("0.45.31", "0.45.32", "0.45.33")
+CHANGED_SET_KEYS = ("0.45.31", "0.45.32", "0.45.33", "0.45.34")
 
 _HOOKS = frozenset({"__copy__", "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "__getnewargs__",
                     "__getnewargs_ex__"})  # fmt: skip
@@ -67,8 +67,8 @@ class Copied:
 
 @dataclass(frozen=True)
 class ChangedSet:
-    """The class *cls* whose objects keep a changed set: what copy.copy does with it (*kept*), the names forced into it
-    and the copies of an object of the class or of one below it."""
+    """The class *cls* whose objects keep a changed set: what copy.copy does with it (*kept*), and the names *forced*
+    into the set, and the *copies*, of an object of the class or of one below it."""
 
     cls: DefKey
     kept: str
@@ -144,7 +144,9 @@ def census(index: DefIndex, past: Iterable[tuple[Module, ast.Module]], bases: Cl
     copies: dict[DefKey, list[Copied]] = {key: [] for key in holders}
     unread: list[Copied] = []
     family = {key: {one for some in bases.below(key) for one in some} for key in nodes}
-    held_by = {key: [one for one in holders if one in family[key]] for key in nodes}
+    #: by the class an object is read as: the holders at or below it, one of which the object may be, and those above
+    #: it, whose records speak of the classes below them too (R1760)
+    held_by = {key: [one for one in holders if one in family[key] or key in family[one]] for key in nodes}
 
     def holders_at(module: Module, node: ast.expr) -> Optional[list[DefKey]]:
         """The holders the value of *node* may be of; None where its class is not read."""
