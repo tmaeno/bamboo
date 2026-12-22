@@ -223,6 +223,32 @@ def straight(cur):
     log.info("straight done")
     if cur:
         log.info("straight maybe")
+
+
+def committed(cur):
+    log.info("committed start")
+    cur.commit()
+    log.info("committed early")
+    cur.execute("UPDATE committed")
+    cur.commit()
+    log.info("committed done")
+
+
+def swallowed(cur):
+    try:
+        cur.execute("UPDATE swallowed")
+    except Exception:
+        pass
+    cur.commit()
+    log.info("swallowed done")
+
+
+def looped(cur, rows):
+    for row in rows:
+        cur.execute("UPDATE looped")
+        log.info("looped turn")
+    cur.commit()
+    log.info("looped after")
 """
 
 
@@ -528,3 +554,22 @@ def test_reached_by_holds_the_prints_only_a_completed_target_reaches(path):
     straight = _stmt(path, _line('cur.execute("UPDATE straight")'))
     assert [site.span.line for site in path.reached_by(straight)] == [_line('"straight done"'),
                                                                      _line('"straight maybe"')]
+
+
+def test_committed_by_holds_the_prints_after_a_commit_the_completed_target_reaches(path):
+    """3.15.103 / R1599: a commit counts where every way to it passes the target, from the target's completed edge and
+    within its loop turn; its prints are those every way to which passes that commit."""
+    target = _stmt(path, _line('cur.execute("UPDATE committed")'))
+    commits = [_stmt(path, n) for n in range(_line('def committed('), _line('"committed done"'))
+               if "cur.commit()" in _SOURCE.splitlines()[n - 1]]
+    assert len(commits) == 2  # one before the target (not dominated by it), one after
+    assert [site.span.line for site in path.committed_by(target, commits)] == [_line('"committed done"')]
+    # a target inside a try whose handler swallows the raise: the commit after the try is reached by a raised target
+    # too, so it is not taken (R1599 2)
+    swallowed = _stmt(path, _line('cur.execute("UPDATE swallowed")'))
+    commit = _stmt(path, _line('"swallowed done"') - 1)
+    assert path.committed_by(swallowed, [commit]) == ()
+    # a commit after the loop is outside the target's turn
+    looped = _stmt(path, _line('cur.execute("UPDATE looped")'))
+    after = _stmt(path, _line('"looped after"') - 1)
+    assert path.committed_by(looped, [after]) == ()
