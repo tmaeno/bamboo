@@ -30,7 +30,7 @@ from bamboo.querier import place as P
 
 def _fragment(**more: Any) -> MapFragment:
     stamps = CB.stamps((), (), True, (), (), (), (), (), (), (), nonlocal_stores=(), level_names=(),
-                       instances=NO_INSTANCES, write_premises=())
+                       instances=NO_INSTANCES, write_premises=(), handlers=None)
     return MapFragment(map_id="panda", derived_from="source-root:/pin",
                        censuses=[C.census_json(one) for one in stamps], **more)
 
