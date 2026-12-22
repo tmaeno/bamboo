@@ -1,0 +1,248 @@
+"""T-1 and T-2 (bamboo.querier.stays; designs 3.15.118 - 3.15.120): the history row that begins the asked stay, and the
+pass that wrote it.
+
+The question, the laid value and the rows are in the shapes INTAKE and laidrows give, from made rows files: no real row
+or host.
+"""
+
+from __future__ import annotations
+
+import datetime
+from dataclasses import dataclass
+from typing import Any, Optional, Sequence
+
+from bamboo.codemap.core.keys import AttributeKey, Corpus, DefKey, Module
+from bamboo.codemap.core.view import CENSUS_ASSUMED
+from bamboo.codemap.sql.keys import TableKey
+from bamboo.querier import laidrows as R
+from bamboo.querier import stays as S
+from bamboo.querier.intake import Question
+from bamboo.querier.ran import OTHER_ROW, THIS_ROW, Placement
+
+TASK = DefKey(Module(Corpus("panda", "panda-server"), "taskbuffer/JediTaskSpec.py"), "JediTaskSpec")
+STATUS, OLD = AttributeKey(TASK, "status"), AttributeKey(TASK, "oldStatus")
+KEY = "a-followed-log"
+CODE_FROM = datetime.datetime(2026, 11, 12, 20, 20)
+BORN = datetime.datetime(2026, 12, 1, 9, 0)
+READ, KEPT = "2026-12-05 12:00:00", "2026-09-04 00:00:00"
+#: ready, pending, pending again, running, pending
+LOG = [("ready", "2026-12-01 10:00:00.100000", "m1"), ("pending", "2026-12-01 11:00:00.200000", "m2"),
+       ("pending", "2026-12-01 11:30:00.250000", "m1"), ("running", "2026-12-01 12:00:00.300000", "m1"),
+       ("pending", "2026-12-02 09:00:00.400000", "m3")]  # fmt: skip
+
+
+@dataclass(frozen=True)
+class History:
+    attribute: AttributeKey
+    followed: Optional[str]
+
+
+def _begins(log: Any = LOG, *, value: Any = "pending", laid: Any = "pending", state: Optional[int] = None,
+            row_read: Optional[str] = READ, log_read: Optional[str] = READ, kept: Optional[str] = KEPT,
+            born: Optional[datetime.datetime] = BORN, stands_from: Optional[datetime.datetime] = CODE_FROM,
+            attribute: AttributeKey = STATUS, followed: Optional[str] = KEY) -> Any:  # fmt: skip
+    """``beginning``'s answer; *state*: the history row INTAKE read V from, None where it read the laid row."""
+    states = [{"status": s, "time_extended": t, "host": h, "oldstatus": s} for s, t, h in log]
+    rows = {"classes": {"task": "JediTaskSpec"}, "statuslog": {"states": states, "as_of": log_read,
+                                                               "retained_from": kept},
+            "rows": {"task": {"status": {"value": laid, "as_of": row_read, "clock": "client"}}}}  # fmt: skip
+    history = History(attribute, followed)
+    raw = R.raw_value(rows, "JediTaskSpec", "status", 1, "rows.json")
+    assert raw is not None
+    at = "/rows/task/status/value" if state is None else f"/statuslog/states/{state}/status"
+    question = Question("INTO", "FETCH", STATUS, ((AttributeKey(TASK, "jediTaskID"), 7),), (TableKey("jedi_tasks"),),
+                        value, R.RowsToken(1, "rows.json", at))
+    return S.beginning(question, history, raw, R.history_rows(rows, "JediTaskSpec", history, 1, "rows.json"),
+                       born=born, stands_from=stands_from)
+
+
+def test_the_stay_of_the_laid_value_begins_at_its_first_row_with_its_host_and_premise():
+    got = _begins()
+    assert (got.row.value, got.row.host, got.n) == ("pending", "m3", 4)
+    assert got.row.time == datetime.datetime(2026, 12, 2, 9, 0, 0, 400000)
+    assert [one.host for one in got.rows] == ["m1", "m2", "m1", "m1", "m3"]
+    assert got.premises == ((KEY, CENSUS_ASSUMED),)
+    again = _begins([*LOG, ("pending", "2026-12-02 10:00:00.500000", "m9")])
+    assert (again.n, again.row.host) == (4, "m3")  # a row that repeats the value begins none
+
+
+def test_a_stay_read_from_the_history_begins_at_the_row_it_was_read_from():
+    got = _begins(LOG[:4], laid="running", state=1)
+    assert (got.n, got.row.host) == (1, "m2")
+
+
+def test_the_last_row_is_the_one_at_the_rows_own_read_time():
+    """The log is read after the row: a row written between the two reads says nothing against the laid value."""
+    log = [*LOG, ("done", "2026-12-05 12:00:07.000000", "m9")]
+    assert _begins(log, log_read="2026-12-05 12:00:10").n == 4
+    assert _begins(log, laid="done", log_read="2026-12-05 12:00:10") == S.DISAGREES
+
+
+def test_a_log_that_does_not_end_at_the_laid_value_is_not_read():
+    assert _begins(laid="running", value="running") == S.DISAGREES
+    assert _begins(laid="done", state=4) == S.DISAGREES  # whatever stay is asked about
+    assert _begins(row_read="2026-11-30 00:00:00") == S.DISAGREES  # no row yet at the read
+
+
+def test_a_log_read_before_the_row_or_at_an_unknown_time_is_not_read():
+    assert _begins(log_read="2026-12-05 11:59:59") == S.READ_BEFORE
+    assert _begins(log_read=None) == _begins(row_read=None) == S.NO_READ_TIME
+
+
+def test_a_stay_after_a_row_older_than_the_code_may_have_begun_before_its_own_row():
+    between = datetime.datetime(2026, 12, 1, 12, 0, 1)  # after the row before R, before R itself
+    assert _begins(stands_from=between) == S.BEFORE_THE_CODE
+    assert _begins(stands_from=LOG_TIME[3]).n == 4
+    assert _begins(stands_from=None) == S.NO_CODE_TIME
+
+
+def test_a_stay_at_the_first_row_needs_the_birth_within_the_log_and_the_code():
+    first = LOG[4:]
+    assert _begins(first).n == 0
+    assert _begins(first, born=None) == S.NO_BIRTH
+    assert _begins(first, stands_from=BORN + datetime.timedelta(seconds=1)) == S.BEFORE_THE_CODE
+    assert _begins(first, kept="2026-12-02 00:00:00") == _begins(first, kept=None) == S.BEFORE_THE_LOG
+    assert _begins(kept="2026-12-01 10:00:00", born=None).n == 4  # the row before R shows the change
+
+
+def test_a_row_with_no_host_an_unfollowed_attribute_and_an_empty_log_are_named():
+    for host in (None, ""):
+        assert _begins([*LOG[:4], ("pending", LOG[4][1], host)]) == S.NO_HOST
+    assert _begins(followed=None) == _begins(attribute=OLD) == S.NOT_FOLLOWED
+    assert _begins([]) == R.NO_HISTORY_LAID
+
+
+def test_a_value_the_stay_does_not_hold_is_refused():
+    assert _begins(value="ready") == S.NOT_THE_STAY
+
+
+LOG_TIME = [datetime.datetime.fromisoformat(t) for _, t, _ in LOG]
+
+
+# --- T-2: the pass that wrote the row ---
+
+SKEW = datetime.timedelta(seconds=5)
+T0 = datetime.datetime(2026, 12, 2, 9, 0, 0, 400000)
+BEFORE, REACHED = ("start", "binds"), ("done",)
+
+
+def _at(seconds: float) -> datetime.datetime:
+    return T0 + datetime.timedelta(seconds=seconds)
+
+
+def _cut(*lines: tuple[str, float], row: str = THIS_ROW) -> tuple[S.Pass, ...]:
+    placed = [Placement(site, _at(t), row, f"{site}@{t}") for site, t in lines]
+    return S.passes("recorder", placed, BEFORE, REACHED)
+
+
+def _begun(*others: tuple[float, str], at: datetime.datetime = T0) -> S.Beginning:
+    """R at *at* on m3, among *others*' rows (seconds from T0, host)."""
+    made = [R.HistoryRow("x", _at(t), R.RowsToken(1, "rows.json", f"/{n}"), host) for n, (t, host) in enumerate(others)]
+    own = R.HistoryRow("pending", at, R.RowsToken(1, "rows.json", "/r"), "m3")
+    rows = tuple(sorted([*made, own], key=lambda one: one.time))
+    return S.Beginning(own, rows.index(own), rows, ())
+
+
+def _match(begun: S.Beginning, found: Sequence[S.Pass], loose: Sequence[datetime.datetime] = ()) -> S.Match:
+    return S.matched(begun, found, SKEW, loose=loose)
+
+
+def test_a_pass_runs_from_its_last_line_before_the_target_to_its_first_past_it():
+    one, two = _cut(("start", 0), ("binds", 1), ("done", 2), ("start", 2), ("done", 3))
+    assert (one.after, one.by, one.evidence) == (_at(1), _at(2), ("start@0", "binds@1", "done@2"))
+    assert (two.after, two.by) == (_at(2), _at(3))  # two lines of one time, in the file's order
+    assert _cut(("done", 0)) == ()  # whose start is not held
+    assert _cut(("start", 0), ("done", 1), row=OTHER_ROW) == ()
+    assert _cut(("other", 0), ("start", 1), ("other", 2))[0].evidence == ("start@1",)
+
+
+def test_passes_begun_at_once_have_no_end():
+    one, two = _cut(("start", 0), ("start", 1), ("binds", 1.5), ("done", 2))
+    assert [(p.after, p.by) for p in (one, two)] == [(_at(0), None), (_at(1), None)]
+    one, two = _cut(("start", 0), ("binds", 0.5), ("start", 1), ("binds", 1.5))
+    assert (one.after, two.after) == (_at(0), _at(1))  # whose the lines between are is not known
+    assert _cut(("start", 0), ("start", 1), ("done", 2), ("start", 3), ("done", 4))[2].by == _at(4)
+    alone = _cut(("start", 0), ("binds", 1))
+    assert [(p.after, p.by) for p in alone] == [(_at(1), None)]
+
+
+def test_as_many_passes_as_rows_are_matched_in_order():
+    begun = _begun((-3, "m3"), (4, "m3"), (0.1, "m9"))
+    found = _cut(("start", -3.1), ("done", -2.9), ("start", -0.1), ("done", 0.1), ("start", 3.9), ("done", 4.1))
+    got = _match(begun, found)
+    assert got.one == found[1] and got.why is None and got.may == found  # each alone may hold R's time
+    # clocks 4 s apart, in order still: the pass whose own time is nearest R is the wrong one
+    shifted = _cut(("start", 0.9), ("done", 1.1), ("start", 3.9), ("done", 4.1), ("start", 7.9), ("done", 8.1))
+    assert _match(begun, shifted).one == shifted[1]
+
+
+def test_rows_and_passes_beyond_the_skew_are_joined_through_one_another():
+    """The row 9 s before R is out of R's own reach, and the pass between the two may be either's."""
+    begun = _begun((-9, "m3"))
+    between = _cut(("start", -4.6), ("done", -4.5))
+    assert _match(begun, between).why == S.FEWER
+    both = _cut(("start", -9.1), ("done", -9), ("start", -4.6), ("done", -4.5))
+    assert _match(begun, both).one == both[1]
+    apart = _cut(("start", -11), ("done", -10.9), ("start", 0), ("done", 0.1))
+    assert _match(begun, apart).one == apart[1]
+
+
+def test_a_pass_that_wrote_no_row_or_one_not_held_leaves_no_match():
+    begun = _begun((-3, "m3"))
+    three = _cut(("start", -3.1), ("done", -2.9), ("start", -2), ("done", -1.9), ("start", 0), ("done", 0.1))
+    assert (_match(begun, three).one, _match(begun, three).why, len(_match(begun, three).may)) == (None, S.MORE, 3)
+    assert _match(begun, three[:1]).why == S.FEWER
+    assert _match(begun, ()) == S.Match(None, (), S.NONE_NEAR)
+
+
+def test_one_pass_missing_and_one_not_committed_make_a_wrong_match():
+    """R1734 1: equal numbers, and the pass matched is not the row's.  Nothing here can see it, so a match rests on
+    every pass being held, and says only "may be it" until that is shown."""
+    begun = _begun((-3, "m3"))
+    held = _cut(("start", -3.1), ("done", -2.9), ("start", -2), ("done", -1.9))  # R's own is missing, -2 not committed
+    assert _match(begun, held).one == held[1]
+
+
+def test_a_second_writing_of_the_row_on_another_host_is_not_counted():
+    """2026-10-29: a run printed start and done and never committed; another host wrote the row 52 s later."""
+    begun = _begun()
+    here = _cut(("start", 0), ("done", 0.1))
+    assert _match(begun, here).one == here[0]  # the run of R's own host; the other host's lines are not handed in
+    assert _match(_begun((-52, "m9")), here).one == here[0]
+
+
+def test_two_passes_at_once_are_not_ordered():
+    begun = _begun((1, "m3"))
+    crossed = (S.Pass("recorder", _at(-0.5), _at(1.5)), S.Pass("recorder", _at(0), _at(0.5)))
+    assert _match(begun, crossed).why == S.OVERLAP
+    assert _match(begun, _cut(("start", 0), ("start", 1), ("done", 2))).why == S.OVERLAP
+    touching = _cut(("start", 0), ("done", 1), ("start", 1), ("done", 2))  # one after the other in one millisecond
+    assert _match(begun, touching).one == touching[0]
+    last = _cut(("start", 0), ("done", 0.1), ("start", 1))  # the last one unfinished: the order stands
+    assert _match(begun, last).one == last[0]
+
+
+def test_a_pass_that_cannot_have_written_the_row_in_its_place_is_refused():
+    """Three rows and three passes, R's place taken by a pass over the skew later: some pass is missing, some extra."""
+    begun = _begun((-3, "m3"), (4, "m3"))
+    found = _cut(("start", 0), ("done", 0.1), ("start", 5.1), ("done", 5.2), ("start", 6), ("done", 6.1))
+    assert (_match(begun, found).one, _match(begun, found).why, _match(begun, found).may) == (
+        None, S.NOT_ITS_TIME, found[:1])  # fmt: skip
+
+
+def test_a_line_near_the_row_tied_to_none_leaves_no_match():
+    begun, found = _begun(), _cut(("start", 0), ("done", 0.1))
+    assert _match(begun, found, [_at(4)]).why == S.MAY_BE_ONE
+    assert _match(begun, found, [_at(-6), _at(6)]).one == found[0]
+
+
+def test_a_time_with_no_fraction_is_any_of_its_second():
+    whole = datetime.datetime(2026, 12, 2, 9, 0, 0)
+    late = (S.Pass("recorder", whole + SKEW + datetime.timedelta(seconds=0.9), None),)
+    assert _match(_begun(at=whole), late).one == late[0]
+    assert _match(_begun(at=whole + datetime.timedelta(microseconds=1)), late).why == S.NONE_NEAR
+
+
+def test_the_candidates_own_passes_are_every_one_that_may_hold_the_time():
+    found = (S.Pass("a", _at(-1), _at(1)), S.Pass("b", _at(-9), _at(-6)), S.Pass("c", _at(4), None))
+    assert S.holding(_begun(), found, SKEW) == (found[0], found[2])
