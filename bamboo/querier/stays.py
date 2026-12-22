@@ -1,5 +1,5 @@
-"""T-1 and T-2 (designs 3.15.118 - 3.15.120): the history row R that begins V's stay on the asked row, with its time and
-host, and the pass of a def that wrote R.
+"""T-1 to T-3 (designs 3.15.118 - 3.15.121): the history row R that begins V's stay on the asked row, with its time and
+host, the pass of a def that wrote R, and the calls that may have recorded it.
 
 R's time is the database's time of the history INSERT itself, and its host the machine of the run that wrote it.  So R
 dates and places a run, not the write of V: which statement wrote is DRIVER's, from the runs that hold R's time.
@@ -21,10 +21,11 @@ Which stay: the one whose first row INTAKE read V from; where it read V from the
 read time.  A row laid from an archive copy is not told apart here: that is ``Question.held``, DRIVER's to keep.
 
 ``passes`` cuts the lines of one def, tied to the asked row, on one host and in one file, into its passes: each with
-the last line every way to the target prints (``after``) and the first line no way prints without it (``by``).  The
-target is the history INSERT, or the call that leads to it.  Lines come in the file's order, since two may bear one
-time.  Where a pass begins before the one before it is seen past its target, whose the lines after are is not known:
-both keep their first line, and neither has a ``by``.
+the last line every way to the target prints (``after``) and the first line past which the target cannot run any more
+(``by``).  The target is the history INSERT, or the call that leads to it.  A pass that skipped its target is a pass
+too, as one that never committed is, so more passes than rows is what both show, and no match.  Lines come in the
+file's order, since two may bear one time.  Where a pass begins before the one before it is seen past its target,
+whose the lines after are is not known: both keep their first line, and neither has a ``by``.
 
 Which pass wrote R (3.15.120):
 
@@ -37,6 +38,18 @@ Which pass wrote R (3.15.120):
   until that can be shown the pass is one that may be it.
 - ``holding``, where only the candidates' own lines stand around the INSERT.  A pass of theirs may write no row, so
   numbers say nothing: every pass that may have written R is given.
+
+Which call recorded R, and so which statement wrote V (3.15.121): ``recorded`` keeps, of the calls of the recorder,
+those a pass of whose def may have made it write R, and those not seen: a def that prints nothing of the row is not
+absent.  A call carries the statements whose write it may record (PATH.last_before).  R begins a stay, so its
+transaction changed the attribute (the premise R rests on), and a run that came to the call past none of them changed
+nothing: so one statement over the calls kept is the one, where every call kept was seen and the recorder has no other
+caller.  A call that carries none records a value its def did not write, and leaves the statement open.  A def's pass
+with no line past its call is kept however long ago it began.
+
+- With the recorder's own pass matched, a def's pass is set against that pass: it must hold it.  Both are log lines of
+  one host, so there is no skew.  In one file the file's order decides; in two, equal times set nothing aside.
+- Without one, against R's time, *skew* allowed.
 """
 
 from __future__ import annotations
@@ -113,6 +126,18 @@ def beginning(question: Question, history: HistoryLike, laid: RawValue, read: Hi
     return Beginning(rows[n], n, rows, ((str(history.followed), CENSUS_ASSUMED),))
 
 
+Place = tuple[str, int]
+
+
+def _surely_before(one: tuple[datetime.datetime, Optional[Place]],
+                   other: tuple[datetime.datetime, Optional[Place]]) -> bool:
+    """Whether the line *one* was printed before *other*, both by one host's clock: by their offsets in one file, else
+    by their times, where equal ones say nothing."""
+    if one[1] is not None and other[1] is not None and one[1][0] == other[1][0]:
+        return one[1][1] < other[1][1]
+    return one[0] < other[0]
+
+
 @dataclass(frozen=True)
 class Pass:
     """One pass of *by_def* on the asked row (module docstring).  *by* None: no line shows it past its target."""
@@ -121,6 +146,17 @@ class Pass:
     after: datetime.datetime
     by: Optional[datetime.datetime]
     evidence: tuple[Any, ...] = ()
+    #: the file and offset of the *after* line and of the *by* line, None where not handed
+    after_place: Optional[Place] = None
+    by_place: Optional[Place] = None
+
+    def may_hold(self, inner: Pass) -> bool:
+        """Whether *inner*, a pass on the same host of a def its target leads to, may lie within it: it is not seen to
+        begin before this one's target could run, nor to go on after this one is past it."""
+        if _surely_before((inner.after, inner.after_place), (self.after, self.after_place)):
+            return False
+        last = (inner.after, inner.after_place) if inner.by is None else (inner.by, inner.by_place)
+        return self.by is None or not _surely_before((self.by, self.by_place), last)
 
     def may_have_written(self, row: HistoryRow, skew: datetime.timedelta) -> bool:
         """Whether its target may have run at *row*'s time, a time with no fraction being any of its second."""
@@ -137,28 +173,34 @@ class Match:
     why: Optional[str] = None
 
 
-def passes(by_def: Any, lines: Sequence[Placement], before: Collection[Any],
-           reached_by: Collection[Any]) -> tuple[Pass, ...]:
+def _pass(by_def: Any, held: Sequence[Placement], past: Optional[Placement] = None) -> Pass:
+    """The pass whose lines before the target are *held*, and whose first line past it is *past*."""
+    last = held[-1]
+    return Pass(by_def, last.at, past.at if past is not None else None,
+                tuple(one.evidence for one in (*held, *([past] if past is not None else []))), last.place,
+                past.place if past is not None else None)
+
+
+def passes(by_def: Any, lines: Sequence[Placement], before: Collection[Any], past: Collection[Any],
+           rows: Collection[str] = (THIS_ROW,)) -> tuple[Pass, ...]:
     """The passes of *by_def* among *lines*, its placed lines on one host and in one file, in the file's order;
-    *before* and *reached_by* are its target's print sites (PATH)."""
+    *before* holds its target's before-prints and *past* those after which the target cannot run any more (PATH).
+    *rows*: the lines taken, by whose they are said to be; a pass cut from any that is not surely this row's is only
+    one that may be (``matched``'s *may*)."""
     out: list[Pass] = []
     begun: list[list[Placement]] = []  # the passes not yet seen past the target
     for line in lines:
-        if line.row != THIS_ROW:
+        if line.row not in rows:
             continue
         if line.site in before:
             if not begun or line.site in {one.site for one in begun[-1]}:
-                begun = [[one[0]] for one in begun] + [[line]]
+                begun = [held[:1] for held in begun] + [[line]]
             elif len(begun) == 1:
                 begun[0].append(line)
-        elif line.site in reached_by and begun:
-            if len(begun) == 1:
-                begun[0].append(line)
-                out.append(Pass(by_def, begun[0][-2].at, line.at, tuple(one.evidence for one in begun[0])))
-            else:
-                out += [Pass(by_def, one.at, None, (one.evidence,)) for one, *_ in begun]
+        elif line.site in past and begun:
+            out += [_pass(by_def, begun[0], line)] if len(begun) == 1 else [_pass(by_def, held) for held in begun]
             begun = []
-    out += [Pass(by_def, held[-1].at, None, tuple(one.evidence for one in held)) for held in begun]
+    out += [_pass(by_def, held) for held in begun]
     return tuple(sorted(out, key=lambda one: one.after))
 
 
@@ -167,11 +209,13 @@ def holding(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta) 
     return tuple(one for one in found if one.may_have_written(begins.row, skew))
 
 
-def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, *,
+def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, *, may_be: Sequence[Pass],
             loose: Sequence[datetime.datetime]) -> Match:
-    """The recorder's pass that wrote R (module docstring); *found* its passes on R's host, *loose* the times of its
-    lines there that no tie gives to a row, any of which may be a pass of this one."""
-    may = holding(begins, found, skew)
+    """The recorder's pass that wrote R (module docstring); *found* its passes on R's host.  What is not surely its line
+    only widens: *may_be*, the passes cut from lines another print may have written, stand among those that may have
+    written R, and *loose* holds the times of its lines there that no tie gives to a row.  Any of either near the rows
+    counted leaves no match, since a pass counted by mistake can make the numbers equal."""
+    may = holding(begins, sorted((*found, *may_be), key=lambda one: one.after), skew)
     rows, own = [one for one in begins.rows if one.host == begins.row.host], {begins.row}
     near: set[Pass] = set()
     while True:
@@ -180,7 +224,8 @@ def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, 
         if joined == near and wider == own:
             break
         near, own = joined, wider
-    if any(Pass(None, at, at).may_have_written(row, skew) for at in loose for row in own):
+    unsure = (*may_be, *(Pass(None, at, at) for at in loose))
+    if any(one.may_have_written(row, skew) for one in unsure for row in own):
         return Match(None, may, MAY_BE_ONE)
     if not near:
         return Match(None, may, NONE_NEAR)
@@ -191,3 +236,52 @@ def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, 
         return Match(None, may, OVERLAP)
     one = ordered[[row for row in rows if row in own].index(begins.row)]
     return Match(one, may) if one in may else Match(None, may, NOT_ITS_TIME)
+
+
+@dataclass(frozen=True)
+class Call:
+    """A direct call of the attribute's recorder: its *site*, the *statements* whose write it may record
+    (PATH.last_before) and the *passes* of its def on R's host, cut at it.  *absent*: it is shown that no pass of its
+    def made it write R (RAN's not-seen over the recorder's file, 3.15.125); a call merely not seen is not absent.  The
+    line not seen must be one that surely names the row (TargetHolds.sure): a pass on it may have printed another value
+    of ``x.a``."""
+
+    site: Any
+    statements: tuple[Any, ...]
+    passes: tuple[Pass, ...]
+    absent: bool = False
+
+
+@dataclass(frozen=True)
+class Recorded:
+    """The *calls* that may have recorded R: each with the passes that may have made it, or with none where it was not
+    seen and is not shown absent.  *whole*: the recorder has no other caller."""
+
+    calls: tuple[Call, ...]
+    whole: bool
+
+    @property
+    def seen(self) -> tuple[Any, ...]:
+        """The statements of the calls seen: each may be the one, and so may those of the calls not seen."""
+        return tuple(dict.fromkeys(one for call in self.calls if call.passes for one in call.statements))
+
+    @property
+    def one(self) -> Optional[Any]:
+        """The one statement left; None where there are more, a call that carries none, a call not seen and not shown
+        absent, or a caller not known."""
+        found = self.seen
+        left = self.whole and len(found) == 1 and all(call.passes and call.statements for call in self.calls)
+        return found[0] if left else None
+
+
+def recorded(begins: Beginning, calls: Sequence[Call], skew: datetime.timedelta, own: Optional[Pass], *,
+             whole: bool) -> Recorded:
+    """The calls that may have recorded R (module docstring); *own* is the recorder's pass matched with R, None where it
+    prints nothing around its INSERT or none is matched; *whole* whether *calls* are every one (callers_of)."""
+    kept = []
+    for call in calls:
+        may = holding(begins, call.passes, skew) if own is None else tuple(
+            one for one in call.passes if one.may_hold(own))  # fmt: skip
+        if may or not call.absent:
+            kept.append(Call(call.site, call.statements, may))
+    return Recorded(tuple(kept), whole)

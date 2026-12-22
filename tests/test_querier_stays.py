@@ -17,7 +17,7 @@ from bamboo.codemap.sql.keys import TableKey
 from bamboo.querier import laidrows as R
 from bamboo.querier import stays as S
 from bamboo.querier.intake import Question
-from bamboo.querier.ran import OTHER_ROW, THIS_ROW, Placement
+from bamboo.querier.ran import MAY_BE_THIS_ROW, OTHER_ROW, THIS_ROW, Placement
 
 TASK = DefKey(Module(Corpus("panda", "panda-server"), "taskbuffer/JediTaskSpec.py"), "JediTaskSpec")
 STATUS, OLD = AttributeKey(TASK, "status"), AttributeKey(TASK, "oldStatus")
@@ -143,8 +143,9 @@ def _begun(*others: tuple[float, str], at: datetime.datetime = T0) -> S.Beginnin
     return S.Beginning(own, rows.index(own), rows, ())
 
 
-def _match(begun: S.Beginning, found: Sequence[S.Pass], loose: Sequence[datetime.datetime] = ()) -> S.Match:
-    return S.matched(begun, found, SKEW, loose=loose)
+def _match(begun: S.Beginning, found: Sequence[S.Pass], loose: Sequence[datetime.datetime] = (),
+           may_be: Sequence[S.Pass] = ()) -> S.Match:  # fmt: skip
+    return S.matched(begun, found, SKEW, may_be=may_be, loose=loose)
 
 
 def test_a_pass_runs_from_its_last_line_before_the_target_to_its_first_past_it():
@@ -236,6 +237,22 @@ def test_a_line_near_the_row_tied_to_none_leaves_no_match():
     assert _match(begun, found, [_at(-6), _at(6)]).one == found[0]
 
 
+def test_a_line_that_may_be_another_prints_only_widens():
+    """R1766 3: counted as a pass it could make the numbers equal by accident; it stands among those that may be."""
+    begun, clean = _begun(), _cut(("start", 0), ("done", 0.1))
+    assert _match(begun, clean).one == clean[0]
+    lines = [Placement("start", _at(1), MAY_BE_THIS_ROW, "m"), Placement("done", _at(2), THIS_ROW, "t")]
+    assert S.passes("recorder", lines, BEFORE, REACHED) == ()  # no pass of its own from such a line
+    unsure = S.passes("recorder", lines, BEFORE, REACHED, (THIS_ROW, MAY_BE_THIS_ROW))
+    got = _match(begun, clean, may_be=unsure)
+    assert (got.one, got.why, got.may) == (None, S.MAY_BE_ONE, (clean[0], unsure[0]))
+    # two rows and one pass, with one more that may be: equal numbers by accident, and still no match
+    two = _begun((1.5, "m3"))
+    assert _match(two, clean, may_be=unsure).one is None
+    far = (S.Pass("recorder", _at(60), _at(61)),)
+    assert _match(begun, clean, may_be=far).one == clean[0]
+
+
 def test_a_time_with_no_fraction_is_any_of_its_second():
     whole = datetime.datetime(2026, 12, 2, 9, 0, 0)
     late = (S.Pass("recorder", whole + SKEW + datetime.timedelta(seconds=0.9), None),)
@@ -246,3 +263,88 @@ def test_a_time_with_no_fraction_is_any_of_its_second():
 def test_the_candidates_own_passes_are_every_one_that_may_hold_the_time():
     found = (S.Pass("a", _at(-1), _at(1)), S.Pass("b", _at(-9), _at(-6)), S.Pass("c", _at(4), None))
     assert S.holding(_begun(), found, SKEW) == (found[0], found[2])
+
+
+# --- T-3: the calls that may have recorded the row ---
+
+
+def _in(file: str, *lines: tuple[str, float, int], by_def: str = "mover") -> tuple[S.Pass, ...]:
+    placed = [Placement(site, _at(t), THIS_ROW, None, (file, offset)) for site, t, offset in lines]
+    return S.passes(by_def, placed, BEFORE, REACHED)
+
+
+OWN = _in("f", ("start", 0, 100), ("done", 0, 101), by_def="recorder")[0]
+
+
+def test_a_defs_pass_holds_the_recorders_by_the_files_order():
+    """All four lines bear one time: in one file the order says which pass is within which."""
+    around, before, after = (
+        _in("f", ("start", 0, 90), ("done", 0, 110))[0], _in("f", ("start", 0, 90), ("done", 0, 95))[0],
+        _in("f", ("start", 0, 105), ("done", 0, 110))[0])  # fmt: skip
+    assert [one.may_hold(OWN) for one in (around, before, after)] == [True, False, False]
+    # it goes on past its target before the recorder's last line
+    assert not _in("f", ("start", 0, 90), ("done", 0, 100))[0].may_hold(OWN)
+    # the last line before the target counts, not the first
+    assert not _in("f", ("start", 0, 90), ("binds", 0, 102), ("done", 0, 110))[0].may_hold(OWN)
+
+
+def test_in_two_files_the_times_decide_and_equal_ones_set_nothing_aside():
+    def holds(first: float, last: float) -> bool:
+        return _in("g", ("start", first, 1), ("done", last, 2))[0].may_hold(OWN)
+
+    assert holds(0, 0) and holds(-1, 1)
+    assert not holds(0.001, 1) and not holds(-1, -0.001)  # one host's clock: no skew
+    placeless = S.Pass("mover", _at(0), _at(0))
+    assert placeless.may_hold(OWN)
+
+
+def test_a_pass_with_no_line_past_its_call_may_hold_any_later_one():
+    unfinished = _in("f", ("start", -60, 5))[0]
+    assert unfinished.by is None and unfinished.may_hold(OWN)
+    own = _in("f", ("start", 0, 100), by_def="recorder")[0]  # the recorder's pass itself not seen to end
+    assert _in("f", ("start", -1, 90), ("done", 1, 110))[0].may_hold(own)
+    assert not _in("f", ("start", -1, 90), ("done", 0, 99))[0].may_hold(own)
+
+
+def _call(site: str, statements: Sequence[str], *found: S.Pass, **shown: bool) -> S.Call:
+    return S.Call(site, tuple(statements), found, **shown)
+
+
+def _recorded(*calls: S.Call, own: Optional[S.Pass] = OWN, whole: bool = True) -> S.Recorded:
+    return S.recorded(_begun(), calls, SKEW, own, whole=whole)
+
+
+def test_one_statement_is_left_where_every_other_call_is_shown_absent():
+    around = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
+    over = _in("f", ("start", -2, 1), ("done", -1, 2))[0]  # within the skew of R's time, and past before the recorder
+    got = _recorded(_call("h1", ["s1"], over, around), _call("h2", ["s2"], over, absent=True))
+    assert [(call.site, call.passes) for call in got.calls] == [("h1", (around,))]
+    assert (got.seen, got.one) == (("s1",), "s1")
+    # two calls that may record one statement's write name it; two statements name none
+    assert _recorded(_call("h1", ["s1"], around), _call("h2", ["s1"], around)).one == "s1"
+    two = _recorded(_call("h1", ["s1", "s2"], around), _call("h2", ["s2"], around))
+    assert (two.seen, two.one) == (("s1", "s2"), None)
+    # a call that records what its def did not write leaves the statement open
+    bare = _recorded(_call("h1", ["s1"], around), _call("kick", [], around))
+    assert (bare.seen, bare.one) == (("s1",), None)
+    assert _recorded(_call("h1", ["s1"], absent=True)) == S.Recorded((), True)
+    assert S.Recorded((), True).one is None
+
+
+def test_a_call_not_seen_is_not_absent():
+    """R1775 2: a def that prints nothing of the row, or whose passes seen are other ones, may have made the call."""
+    around, over = _in("f", ("start", -1, 90), ("done", 1, 110))[0], _in("f", ("start", -9, 1), ("done", -8, 2))[0]
+    for other in (_call("h2", ["s2"]), _call("h2", ["s2"], over)):
+        got = _recorded(_call("h1", ["s1"], around), other)
+        assert [(call.site, call.passes) for call in got.calls] == [("h1", (around,)), ("h2", ())]
+        assert (got.seen, got.one) == (("s1",), None)
+    # seen after all: what was said of its absence does not set it aside
+    assert _recorded(_call("h1", ["s1"], around, absent=True)).one == "s1"
+    # and a caller of the recorder that is not known may have made it too
+    assert _recorded(_call("h1", ["s1"], around), whole=False).one is None
+
+
+def test_without_a_recorders_pass_the_calls_are_tried_against_the_rows_time():
+    near, far = S.Pass("a", _at(4), None), S.Pass("b", _at(6), None)
+    got = _recorded(_call("h1", ["s1"], near), _call("h2", ["s2"], far, absent=True), own=None)
+    assert got.one == "s1" and [call.passes for call in got.calls] == [(near,)]

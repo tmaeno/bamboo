@@ -1,0 +1,109 @@
+"""Rule (i) of design 3.15.123 / 3.15.126: whether a hole of a placed line holds the very value a target takes the asked
+row by.  A line is a pass on a row only where it does: a def may update one row and only read another, and print the id
+of either, and a value of the row's class (tieholds.TieHolds) may be another object's.
+
+The target is a call that records or a statement that writes; its value is the expression it takes the row's identity
+by: what the call hands as the id (FlowView.arguments_at), or what fills the bind its key condition compares with the
+identity column.  ``TargetHolds`` is place.tie()'s ``holds`` for that one target, so the tie says "this line names the
+target's row", and place.tie compares the text with the asked row's id as it does for every tie.
+
+A hole's value is the target's where both are the same name, or name and attribute, and the same bindings of the name
+reach both, and none of them can run again between the two, within one turn of the innermost loop that holds both,
+else the def (the next turn is another row's).
+
+For ``x.a`` that is not all: something the def runs in between may store the attribute, or hand the object to code that
+is not read.  That is not looked for here, so such a line never says more than that it may name the row, *sure* False.
+
+Every other form, ``int(x)`` among them, holds nothing.  A hole of a mark is read where its Logger was made, any other
+where its print stands.
+
+``row_said`` is whose row a line is for the target (ran.Placement.row): this one's where every print it may come from
+surely names it, and may be this one's where one of the target's own prints names it and either is not sure.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Collection, Optional, Sequence
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.keys import StmtKey
+from bamboo.codemap.core.view import FlowView, ViewError
+from bamboo.querier.logrecords import Record
+from bamboo.querier.path import leads
+from bamboo.querier.place import Placed, PremisePair, Tie, tie
+from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
+from bamboo.querier.tieholds import hole_expr
+
+_LOOP_BODIES = frozenset({"for-body", "while-body"})
+
+
+@dataclass(frozen=True)
+class Value:
+    """A name, or a name's attribute, with the bindings of the name that reach the read."""
+
+    name: str
+    attribute: Optional[str]
+    bindings: frozenset[Any]
+
+
+def value_of(expr: Any) -> Optional[Value]:
+    """*expr* as a :class:`Value`; None for any other form, and for a name no binding reaches."""
+    base, attribute = (expr.value, expr.attr) if isinstance(expr, E.Attribute) else (expr, None)
+    if not isinstance(base, E.Name) or not base.bindings:
+        return None
+    return Value(base.id, attribute, frozenset(base.bindings))
+
+
+class TargetHolds:
+    """place.tie()'s ``holds`` for one *target* statement and the *value* it takes the row by (module docstring)."""
+
+    def __init__(self, view: FlowView, target: StmtKey, value: Value) -> None:
+        self.view = view
+        self.target = target
+        self.value = value
+        self.def_ = view.function_of(target)
+        #: whether a line that names the value surely names the target's row (module docstring)
+        self.sure = value.attribute is None
+
+    def __call__(self, placed: Placed, hole: Any, column: Any, /) -> Optional[tuple[PremisePair, ...]]:
+        if self.def_ is None or value_of(hole_expr(placed, hole)) != self.value:
+            return None
+        read = self._read_at(placed, hole)
+        return () if read is not None and self._one_value(read) else None
+
+    def _read_at(self, placed: Placed, hole: Any) -> Optional[StmtKey]:
+        """The statement of the target's def that reads the hole's value; None where it is another def's."""
+        key = placed.print.key
+        site = (placed.handed if isinstance(key.logger, int) else key.logger) if hole.in_prefix else key.site
+        try:
+            read = self.view.statement_of(site.span)
+            return read if self.view.function_of(read) == self.def_ else None
+        except (AttributeError, ViewError):
+            return None
+
+    def _loops(self, stmt: StmtKey) -> list[StmtKey]:
+        return [arm.key.stmt for arm in self.view.arms_of(stmt) if arm.kind in _LOOP_BODIES]
+
+    def _one_value(self, read: StmtKey) -> bool:
+        """No binding of the name can run between *read* and the target, whichever comes first, in one turn."""
+        shared = [loop for loop in self._loops(self.target) if loop in self._loops(read)]
+        turn = shared[-1] if shared else None
+        bound = [one.stmt for one in self.value.bindings if isinstance(one.stmt, StmtKey) and one.stmt != turn]
+        return not any(leads(self.view, start, one, turn) and leads(self.view, one, to, turn)
+                       for start, to in ((read, self.target), (self.target, read)) for one in bound)  # fmt: skip
+
+
+def row_said(rec: Record, placements: Sequence[Placed], own: Collection[Any], identity: Sequence[Any], laid: Any,
+             holds: TargetHolds, *, key_premises: Sequence[PremisePair]) -> tuple[str, Tie]:
+    """Whose row *rec* is for the target of *holds*, with the tie that says so (its premises are the line's): THIS_ROW,
+    MAY_BE_THIS_ROW, or why it is neither.  *own*: the print sites of the target's def looked for."""
+    every = tie(rec, placements, identity, laid, holds, key_premises=key_premises)
+    if every.tied:
+        return THIS_ROW if holds.sure else MAY_BE_THIS_ROW, every
+    for one in placements:
+        if one.print.key.site in own:
+            alone = tie(rec, [one], identity, laid, holds, key_premises=key_premises)
+            if alone.tied:
+                return MAY_BE_THIS_ROW, alone
+    return str(every.why), every

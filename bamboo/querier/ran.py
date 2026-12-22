@@ -58,6 +58,9 @@ REACHED, CAME, NOT_SEEN, UNKNOWN = "reached", "came", "not-seen", "unknown"
 SCOPE_W = "W"
 #: whose run a placed record is (R1575); a refusal is place's own reason
 THIS_ROW, OTHER_ROW, NO_ID_HOLE = "this row", "another row", "no identity hole"
+#: a line that another print may have written too, and that names the row if it is the one looked for (design 3.15.123):
+#: RAN reads it as it reads a refused tie, and only T-2 and T-3 (stays) take it, as a possibility
+MAY_BE_THIS_ROW = "may be this row"
 #: the files answers RAN-a can rest a not-seen on (B.11 (iii))
 FOLLOWED, STREAM = "followed", "stream"
 NO_BEFORE_PRINT = "no print must show before the target"
@@ -122,12 +125,14 @@ class FilesAnswer(Protocol):
 @dataclass(frozen=True)
 class Placement:
     """A placed record of one of the def's prints: its *site*, its time, and whose run PLACE's tie says it is
-    (``THIS_ROW``, ``OTHER_ROW``, ``NO_ID_HOLE`` or the tie's refusal); *evidence* its record's token."""
+    (``THIS_ROW``, ``OTHER_ROW``, ``NO_ID_HOLE`` or the tie's refusal); *evidence* its record's token; *place* the
+    file it stands in and its offset there, None where not handed."""
 
     site: Any
     at: datetime.datetime
     row: str
     evidence: Any = None
+    place: Optional[tuple[str, int]] = None
 
 
 @dataclass(frozen=True)

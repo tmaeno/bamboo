@@ -243,6 +243,50 @@ def swallowed(cur):
     log.info("swallowed done")
 
 
+def recorded(cur, c, rows):
+    cur.execute("UPDATE overwritten")
+    cur.execute("UPDATE base")
+    if c:
+        cur.execute("UPDATE arm")
+        if c > 1:
+            cur.commit()
+    record("two")
+    cur.commit()
+    record("none")
+    for row in rows:
+        record("turn start")
+        if row:
+            cur.execute("UPDATE turn")
+            cur.rollback()
+        else:
+            cur.execute("UPDATE row")
+        record("turn")
+    cur.execute("UPDATE after")
+
+
+def skipping(cur, rows):
+    log.info("skip before")
+    for row in rows:
+        log.info("skip top")
+        if row:
+            cur.execute("UPDATE skipped")
+            if row > 1:
+                log.info("skip left")
+                continue
+            cur.execute("UPDATE over")
+        record("skip")
+        log.info("skip done")
+    log.info("skip after")
+    return
+    log.info("skip never")
+
+
+def bulk(cur, rows):
+    cur.execute("UPDATE all")
+    for row in rows:
+        record("each")
+
+
 def looped(cur, rows):
     for row in rows:
         cur.execute("UPDATE looped")
@@ -573,6 +617,42 @@ def test_committed_by_holds_the_prints_after_a_commit_the_completed_target_reach
     looped = _stmt(path, _line('cur.execute("UPDATE looped")'))
     after = _stmt(path, _line('"looped after"') - 1)
     assert path.committed_by(looped, [after]) == ()
+
+
+def test_last_before_holds_the_statements_whose_write_a_call_may_record(path):
+    """3.15.121: some way from the statement to the call passes no other of them, no commit and no rollback, in the same
+    turn of a loop that holds both."""
+    first, last = _line("def recorded("), _line('"UPDATE after"')
+    lines = _SOURCE.splitlines()
+    statements = [_stmt(path, n) for n in range(first, last + 1) if "UPDATE" in lines[n - 1]]
+    ends = [_stmt(path, n) for n in range(first, last) if "commit()" in lines[n - 1] or "rollback()" in lines[n - 1]]
+    assert (len(statements), len(ends)) == (6, 3)
+
+    def of(call: str) -> list[str]:
+        got = path.last_before(_stmt(path, _line(f'record("{call}")')), statements, ends)
+        return [lines[one.line - 1].split("UPDATE ")[1].split('"')[0] for one in got]
+
+    assert of("two") == ["base", "arm"]  # the arm's own commit is not on every way from it
+    assert of("none") == [] == of("turn start")  # nor does a turn record the write of the one before it
+    assert of("turn") == ["row"]  # what is rolled back is not recorded
+    # UPDATE skipped reaches the call of the next turn alone without UPDATE over between: that is another row's
+    both = [_stmt(path, _line(f'"UPDATE {name}"')) for name in ("skipped", "over")]
+    assert path.last_before(_stmt(path, _line('record("skip")')), both, []) == (both[1],)
+    whole = _stmt(path, _line('"UPDATE all"'))
+    assert path.last_before(_stmt(path, _line('record("each")')), [whole], []) == (whole,)
+    alone = _stmt(path, _line('"UPDATE base"'))
+    assert path.last_before(alone, [alone], []) == ()
+
+
+def test_past_holds_the_prints_after_which_the_target_cannot_run(path):
+    """3.15.123: a pass ends there whether the target ran in it or not."""
+    target = _stmt(path, _line('record("skip")'))
+    lines = _SOURCE.splitlines()
+    got = [lines[site.span.line - 1].split('"')[1] for site in path.past(target)]
+    assert got == ["skip left", "skip done", "skip after"]
+    assert [lines[site.span.line - 1].split('"')[1] for site in path.reached_by(target)] == ["skip done"]
+    straight = _stmt(path, _line('cur.execute("UPDATE committed")'))
+    assert _lines(path.past(straight)) == [_line('"committed done"')]
 
 
 def test_committed_by_reads_its_commits_through_the_maps_transactions_reader(path):
