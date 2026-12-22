@@ -41,7 +41,7 @@ each handler, or its ``finally``, a ``with``'s body, a loop's own ``break`` stat
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Collection, Literal, Mapping, Optional, Union
+from typing import Collection, Literal, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core.keys import DefKey, SiteKey, Span, StmtKey, display
 from bamboo.codemap.core.view import FlowView, Sites, StmtRef, ViewError
@@ -205,6 +205,48 @@ class Path:
             if inner is not None and not any(arm.key == inner for arm in self.view.arms_of(stmt)):
                 continue
             found.append(site)
+        return tuple(found)
+
+    def committed_by(self, target: StmtKey, commits: Sequence[StmtKey]) -> tuple[SiteKey, ...]:
+        """The print sites a run prints only after a commit that itself runs only after *target* completed (design
+        3.15.103; the auditor's R1596 2 / R1599): for each of *commits* (the map's transactions record, by called name)
+        that every way to it passes *target* -- from *target*'s completed edge, reached_by's same-body-arm rule -- the
+        prints every way to which passes that commit, both within the same loop turn (the innermost loop holding
+        *target*, else the def).  A commit or print outside that turn, or one the views cannot place, counts for
+        nothing.  "Committed" is the statement's transaction committing, not the row's value now, and it covers a run
+        that matched no row."""
+        def_ = self._def_of(target)
+        held = self._def(def_)
+        loops = held.loops.get(target) or []
+        region: Body = loops[-1] if loops else def_
+        inner = next(
+            (
+                arm.key
+                for arm in reversed(self.view.arms_of(target))
+                if arm.key.part == "body" and held.kind.get(arm.key.stmt) in _TRIES
+            ),
+            None,
+        )
+        kept = []
+        for commit in commits:
+            try:
+                if commit == target or not self.view.must_pass([target], to=commit, region=region):
+                    continue
+            except ViewError:
+                continue
+            if inner is not None and not any(arm.key == inner for arm in self.view.arms_of(commit)):
+                continue
+            kept.append(commit)
+        found = []
+        for site in self.stand_in.prints_of(def_):
+            stmt = self._statement(site)
+            for commit in kept:
+                try:
+                    if stmt != commit and self.view.must_pass([commit], to=stmt, region=region):
+                        found.append(site)
+                        break
+                except ViewError:
+                    continue
         return tuple(found)
 
     def must_prints(
