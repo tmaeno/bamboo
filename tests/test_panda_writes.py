@@ -16,6 +16,8 @@ import pytest
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.bases import ClassBases
+from bamboo.codemap.core.census import ASSUMED
+from bamboo.codemap.core.classes import SELF_IS_ITS_CLASS, SUBCLASSES_IN_CORPUS
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.keys import AttributeKey, DefKey, Module
 from bamboo.codemap.panda import columnmethods as CM
@@ -420,6 +422,38 @@ def test_a_nested_class_s_stores_are_found_through_the_family(tmp_path: Path) ->
     assert owners == [base, *nested] and answer.unresolved == ()
     (own,) = W.writers_of(built.writes, AttributeKey(nested[1], "own"), built.mro, built.builder.runs_as, []).writes
     assert own.attribute == AttributeKey(nested[1], "own")
+
+
+def test_an_answer_names_what_it_assumes_of_the_stores_it_leaves_out(tmp_path: Path) -> None:
+    """R1658: a store of the name on another class is no writer only if its object is of the class it is read as."""
+    built = _Built(tmp_path / PACKAGE, """
+        class A:
+            def put(self):
+                self.status = 1
+                self.own = 2
+
+
+        class B:
+            def put(self):
+                self.status = 3
+
+
+        def loop(b: B, names):
+            for name in names:
+                setattr(b, name, 1)
+    """)
+    keys = SUBCLASSES_IN_CORPUS, SELF_IS_ITS_CLASS, W.STORE_OBJECT_AS_TYPED
+    below, on_self, typed = ((key, ASSUMED) for key in keys)
+
+    def assumed(writes: list[W.Write], name: str) -> tuple[tuple[str, str], ...]:
+        attribute = AttributeKey(DefKey(MODULE, "A"), name)
+        return W.writers_of(writes, attribute, built.mro, built.builder.runs_as, []).assumed
+
+    assert assumed(built.writes, "status") == (below, on_self, typed)  # B's self.status is left out
+    assert assumed(built.writes, "own") == (below, on_self, typed)  # setattr(b, name, 1), a computed name
+    named = [one for one in built.writes if one.role != "open"]
+    assert assumed(named, "own") == (below,) and assumed(named, "status") == (below, on_self, typed)
+    assert set(W.ASSUMED_TEXTS) == {W.STORE_OBJECT_AS_TYPED}
 
 
 @pytest.mark.parametrize("typed", [

@@ -75,12 +75,12 @@ def equal(left: object, right: object) -> Optional[bool]:
 @dataclass(frozen=True)
 class WriteValues:
     """The values a Write may write: *values* (the constants read), *closed* (they are every value it may write),
-    *reasons* why the set is open, *premises* a closed set rests on."""
+    *reasons* why the set is open, *premises* a closed set rests on, as (key, verdict) pairs."""
 
     values: tuple[Any, ...] = ()
     closed: bool = False
     reasons: tuple[str, ...] = ()
-    premises: tuple[str, ...] = ()
+    premises: tuple[tuple[str, str], ...] = ()
 
     def may_write(self, value: object) -> Optional[bool]:
         """INTO: True where *value* is among the values; False where the set is closed and it is surely none of
@@ -167,7 +167,7 @@ def values_of(write: W.Write, table: Optional[str] = None,
             return WriteValues(tuple(one for one in listed if isinstance(one, FIVE_TYPES)), False,
                                ("a value outside the five types",))  # fmt: skip
         if value.bind_values.closed:
-            return WriteValues(listed, True, (), (RUNNER_READS_ONLY,))
+            return WriteValues(listed, True, (), ((RUNNER_READS_ONLY, ASSUMED),))
         return WriteValues(listed, False, ("an open bind list",))
     return WriteValues((), False, (f"value {value.kind}",))
 
@@ -177,11 +177,11 @@ def values_of(write: W.Write, table: Optional[str] = None,
 
 @dataclass(frozen=True)
 class Verdict:
-    """True / False / None, with the Reasons and the premises it rests on."""
+    """True / False / None, with the Reasons and the premises it rests on, as (key, verdict) pairs."""
 
     value: Optional[bool]
     reasons: tuple[str, ...] = ()
-    premises: tuple[str, ...] = ()
+    premises: tuple[tuple[str, str], ...] = ()
 
 
 def _literal(text: str) -> tuple[bool, object]:
@@ -272,15 +272,15 @@ def chain_truth(statement: Any, env: Mapping[Any, object], binds: Optional[Mappi
             terms.setdefault(pair.term, []).append(pair)
     falses: list[str] = []
     undecided: list[str] = []
-    false_premises: list[str] = []
-    true_premises: list[str] = []
+    false_premises: list[tuple[str, str]] = []
+    true_premises: list[tuple[str, str]] = []
     trues = 0
     for pairs in terms.values():
         column, excluding = pairs[0].column, pairs[0].excluding
         value = env[column]
         listed: list[Any] = []
         read = True
-        term_premises: list[str] = []
+        term_premises: list[tuple[str, str]] = []
         for pair in pairs:
             if pair.bind is not None:
                 known = binds.get(pair.bind) if binds else None
@@ -290,7 +290,7 @@ def chain_truth(statement: Any, env: Mapping[Any, object], binds: Optional[Mappi
                 held_values = [one for one in known.plain if isinstance(one, FIVE_TYPES)]
                 read = read and len(held_values) == len(known.plain)
                 listed.extend(held_values)
-                term_premises.append(RUNNER_READS_ONLY)
+                term_premises.append((RUNNER_READS_ONLY, ASSUMED))
             elif pair.value is not None:
                 ok, made = _literal(statement.text[pair.value.start : pair.value.end])
                 if not ok:
@@ -406,7 +406,7 @@ class Mover:
 class Movers:
     movers: tuple[Mover, ...]
     complete: bool
-    premises: tuple[str, ...]
+    premises: tuple[str, ...]  # writers_of's own, each judged by a census
     opened: tuple[str, ...] = ()
     unresolved: tuple[Any, ...] = ()
     #: the Writes dropped as writing only V, for the reader to name
@@ -416,6 +416,8 @@ class Movers:
     #: whether the Python conditions were read (a FlowView was given): where not, a store's empty ``conditions`` says
     #: nothing of what it runs under
     conditions_read: bool = False
+    #: the assumptions, as (key, verdict) pairs: writers_of's, a dropped Write's and a False can_run's
+    assumed: tuple[tuple[str, str], ...] = ()
 
 
 def _conditions(write: W.Write, statement: Any, view: Any, column: str) -> tuple[Condition, ...]:
@@ -442,15 +444,15 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
                statements: Mapping[Any, Any], view: Any = None) -> Movers:
     """The writers that may move *attribute* off *value* (spec 11.3 W8; design_step6 d3 1.3): writers_of's Writes
     (*writers*) and the DELETEs on the tables it read them on (``writers.tables``), each with its verb, its conditions
-    and can_run; complete where writers_of is and no DELETE's table is unread; premises writers_of's, a drop's and a
-    False can_run's."""
+    and can_run; complete where writers_of is and no DELETE's table is unread; premises writers_of's; assumed
+    writers_of's, a drop's and a False can_run's."""
     column = attribute.name.lower()
     tables = set(writers.tables)
     deletes = [one for one in writes
                if one.statement is not None and one.kind == "delete" and W.on_tables(one, tables) in (True, None)]
     unread = [one for one in deletes if W.on_tables(one, tables) is None]
     complete = writers.complete and not unread
-    premises: list[str] = list(writers.premises)
+    assumed: list[tuple[str, str]] = list(writers.assumed)
     movers: list[Mover] = []
     dropped: list[W.Write] = []
     for write in (*writers.writes, *deletes):
@@ -459,7 +461,7 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
             held = values_of(write, statements=statements)
             if held.only_writes(value) is True:
                 dropped.append(write)
-                premises.extend(held.premises)
+                assumed.extend(held.premises)
                 continue
         if write.statement is not None:
             if statement is None:
@@ -469,9 +471,9 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
         else:
             can_run = Verdict(True, ("a store: its Python guards are listed, never deciding",))
         if can_run.value is False:
-            premises.extend(can_run.premises)
+            assumed.extend(can_run.premises)
         movers.append(Mover(write, VERBS.get(write.kind, write.kind), _conditions(write, statement, view, column),
                             can_run))  # fmt: skip
-    return Movers(tuple(movers), complete, tuple(dict.fromkeys(premises)), tuple(writers.opened),
-                  tuple(writers.unresolved), tuple(dropped), (*writers.open_writes, *unread),
-                  view is not None)  # fmt: skip
+    return Movers(tuple(movers), complete, tuple(writers.premises), tuple(writers.opened), tuple(writers.unresolved),
+                  tuple(dropped), (*writers.open_writes, *unread), view is not None,
+                  tuple(dict.fromkeys(assumed)))  # fmt: skip

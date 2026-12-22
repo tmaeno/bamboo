@@ -10,6 +10,7 @@ from dataclasses import replace
 import pytest
 
 from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.keys import AttributeKey, Corpus, DefKey, Module, SiteKey, Span
 from bamboo.codemap.panda import movers as MV
 from bamboo.codemap.panda import persisted as PR
@@ -103,7 +104,7 @@ def _bound(*values, closed=True):
 
 def test_a_bind_list_closed_rests_on_the_runner_premise_and_an_open_one_never_closes():
     held = MV.values_of(_bound("sent"))
-    assert held.only_writes("sent") is True and held.premises == (MV.RUNNER_READS_ONLY,)
+    assert held.only_writes("sent") is True and held.premises == ((MV.RUNNER_READS_ONLY, ASSUMED),)
     opened = MV.values_of(_bound("sent", closed=False))
     assert opened.only_writes("sent") is None and opened.may_write("sent") is True
     unread = replace(_bound("sent"), value=W.WriteValue("runtime"))
@@ -201,7 +202,7 @@ def test_a_backend_pair_decides_nothing():
 def test_a_bind_decides_only_with_its_closed_list_and_names_the_runner_premise():
     assert _verdict(_TABLE + "jobStatus=:s", "running").value is None
     got = _verdict(_TABLE + "jobStatus=:s", "running", {":s": W.BindValues((E.Constant("sent", "str"),), True)})
-    assert got.value is False and got.premises == (MV.RUNNER_READS_ONLY,)
+    assert got.value is False and got.premises == ((MV.RUNNER_READS_ONLY, ASSUMED),)
     opened = W.BindValues((E.Constant("sent", "str"),), False)
     assert _verdict(_TABLE + "jobStatus=:s", "running", {":s": opened}).value is None
     odd = W.BindValues((E.Constant("sent", "str"), E.Constant(b"x", "bytes")), True)
@@ -248,6 +249,23 @@ def test_moving_off_keeps_inserts_with_their_verb_drops_only_writes_v_and_reads_
     assert by_verb["update"].can_run.value is False  # WHERE jobStatus='running' takes no 'sent' row
     assert by_verb["store"].can_run.value is True
     assert not got.complete and got.premises == ("p",)
+
+
+def test_what_moving_off_assumes_is_apart_from_what_a_census_judges():
+    """R1658 3: writers_of's assumptions, and the runner's where a drop or a False can_run rests on it; a census's keys
+    stay in premises."""
+    runner = (MV.RUNNER_READS_ONLY, ASSUMED)
+    text = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:new WHERE PandaID=:id"
+    statement = _statement(text, 20)
+    sent = W.BindValues((E.Constant("sent", "str"),), True)
+    update = W.Write(_site(20), _JOBSPEC, None, None, "update", W.WriteValue("runtime", bind=":new", bind_values=sent),
+                     statement=statement.key, table=K.TableKey("jobsactive4"))  # fmt: skip
+    writers = W.Writers((update,), True, ("p",), tables=_ACTIVE, assumed=(("k", ASSUMED),))
+    dropped = MV.moving_off(writers, (), _A, "sent", {statement.key: statement})
+    assert dropped.dropped == (update,) and dropped.premises == ("p",)
+    assert dropped.assumed == (("k", ASSUMED), runner)
+    kept = MV.moving_off(writers, (), _A, "failed", {statement.key: statement})
+    assert kept.dropped == () and kept.assumed == (("k", ASSUMED),)
 
 
 def test_a_delete_on_a_table_not_read_makes_moving_off_not_complete():

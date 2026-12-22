@@ -47,6 +47,8 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.bases import ClassBases
+from bamboo.codemap.core.census import ASSUMED
+from bamboo.codemap.core.classes import SELF_IS_ITS_CLASS, SUBCLASSES_IN_CORPUS
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import UNSET
 from bamboo.codemap.core.keys import (
@@ -805,6 +807,10 @@ class Writers:
     #: the Writes that make it not complete, each also among *writes*: a write of a table not read, an SQL Write with no
     #: column read, a store of the name on an object of no known class, a computed-name store
     open_writes: tuple[Write, ...] = ()
+    #: the assumptions no census checks, as (key, verdict) pairs, each assumed (core.census.ASSUMED; R1658): the
+    #: classes below are all in the corpus (core.classes); and, where a store of the name was left out for its object's
+    #: class, that the object is of that class -- a method's first parameter of its method's, any other as mypy types it
+    assumed: tuple[tuple[str, str], ...] = ()
 
 
 #: The pack bodies the census has read (pins s and j: M2 walk 16 / 18), by body hash.
@@ -814,6 +820,16 @@ PACK_HASHES = frozenset({"a9ecdf61", "1c3b866d", "f5d55181", "4c63b926", "f6dfc2
 #: revision gives them PremiseKeys).
 PREMISES = tuple(premises_mod.TEXTS)
 
+#: The assumed key a store left out of writers_of's answer rests on (R1658): its object is of the class mypy gives it.
+STORE_OBJECT_AS_TYPED = "store-object-as-typed"
+ASSUMED_TEXTS = {
+    STORE_OBJECT_AS_TYPED:
+        "the object of a store is, when Python runs it, of a class mypy gives the expression, or of a subclass.  mypy"
+        " takes it from the annotations of parameters, returns, variables and attributes, from typeshed's stubs or a "
+        "package's own annotations for calls outside the corpus, and from what it infers from those.  Python checks "
+        "none of them: a wrong annotation or stub, a cast, an Any passed on the way, a base a class has only for the "
+        "type checker, or a '# type: ignore' would break it",
+}  # fmt: skip
 #: writers_of's cause where it is not given the census's premises: nothing checked them.
 NOT_CHECKED = "premises not checked"
 #: writers_of's cause where SQL Writes are there but it is not given the tables to read them by (M2 step 3).
@@ -875,6 +891,7 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
         else:
             family.update(order)
     found: list[Write] = []
+    left_out = False  # a store that would count were its object of another class than it is read as
     tables: Optional[set[str]] = None
     if columns is not None:
         tables = columns.tables_of((one for one in family if isinstance(one, DefKey)), attribute.name)
@@ -901,23 +918,31 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
                 open_writes.append(one)
             continue
         if one.attribute is not None:
-            if one.attribute.name == attribute.name and one.attribute.owner in family:
-                found.append(one)
+            if one.attribute.name == attribute.name:
+                if one.attribute.owner in family:
+                    found.append(one)
+                else:
+                    left_out = True
         elif one.name is not None:
             if one.name == attribute.name:
                 found.append(one)
                 open_writes.append(one)
-        elif one.role in (None, "open") and (one.owner is None or one.owner in family):
-            found.append(one)
-            open_writes.append(one)
+        elif one.role in (None, "open"):
+            if one.owner is None or one.owner in family:
+                found.append(one)
+                open_writes.append(one)
+            else:
+                left_out = True
     if premises is None:
         opened: tuple[str, ...] = (NOT_CHECKED,)
     else:
         opened = tuple(premises_mod.opening(premises, attribute.name, owner, family))
     if sql_unread:
         opened = (*opened, SQL_NOT_READ)
+    assumed = ([SUBCLASSES_IN_CORPUS] if isinstance(owner, DefKey) else []) + (
+        [SELF_IS_ITS_CLASS, STORE_OBJECT_AS_TYPED] if left_out else [])  # fmt: skip
     return Writers(tuple(found), not (open_writes or opened or unread), PREMISES, opened, tuple(dict.fromkeys(unread)),
-                   frozenset(tables or ()), tuple(open_writes))  # fmt: skip
+                   frozenset(tables or ()), tuple(open_writes), tuple((key, ASSUMED) for key in assumed))  # fmt: skip
 
 
 # --- JSON ---

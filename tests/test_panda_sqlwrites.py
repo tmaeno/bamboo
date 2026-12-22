@@ -11,6 +11,7 @@ import pytest
 
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
 from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.keys import AttributeKey, Corpus, DefKey, Module, SiteKey, Span
 from bamboo.codemap.panda import movers
 from bamboo.codemap.panda import sqlwrites as S
@@ -537,7 +538,8 @@ def test_bind_values_unite_typed_constants_closed_where_every_way_is_one(binds) 
     assert "bind_values" not in W.write_json(writes[0])["value"]
     # what a reader is told of the build's own lists: the values out of their Constants
     said = [movers.values_of(one) for one in out]
-    assert (said[0].values, said[0].closed, said[0].premises) == ((1, "1", None), True, (movers.RUNNER_READS_ONLY,))
+    assert (said[0].values, said[0].closed) == ((1, "1", None), True)
+    assert said[0].premises == ((movers.RUNNER_READS_ONLY, ASSUMED),)
     assert (said[1].values, said[1].closed) == (("done",), False) and said[1].may_write("done") is True
 
 
