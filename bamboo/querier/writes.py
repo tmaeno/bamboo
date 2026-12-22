@@ -20,11 +20,19 @@ The map answers which Writes may write the attribute A (``writers_of(A)``) and w
 - NOT-OUT: moving_off's movers as given.  A mover whose can_run is False is ruled out with its premises; True or None
   is kept.  The Writes dropped as writing only V ride along.
 
-Both readings carry the answer's ``complete``, ``premises``, ``opened`` and ``unresolved`` as given: a list that is not
-complete never lets a step claim "no other writer".  The answer's premises (writers_of's / moving_off's census ones)
-back that completeness only; a Candidate carries its own Write's premises (its values', its can_run's), never the
-census's, so a fit or ruled-out of a named Write does not rest on what the census did not find (R1569 1).  Row fit,
-``many`` per row and the pass-through of co-writes and records_history are W-b's, after ROWS gives the row's values.
+Both readings carry the answer's ``complete``, ``premises``, ``assumed``, ``opened`` and ``unresolved`` as given: a list
+that is not complete never lets a step claim "no other writer".  The answer's ``premises`` (census keys, judged per
+attribute) and its ``assumed`` (the assumptions, (key, verdict) pairs: the list's own, and in NOT-OUT those a dropped
+Write or a mover that cannot run rests on) back that claim only; a Candidate carries its own Write's (its values', its
+can_run's, as pairs), so a fit or ruled-out of a named Write does not rest on what the census did not find (R1569 1).
+
+Two claims read two lists (R1666, R1693): which statement wrote or moved the row rests on ``statements_open`` being
+empty, under ``statements_assumed`` (:func:`statement_list`), since a store reaches a row through a statement alone;
+where a value came from rests on ``values_open`` being empty, which is ``complete``, under ``assumed``.  The causes and
+their order are the map's.
+
+Row fit, ``many`` per row and the pass-through of co-writes and records_history are W-b's, after ROWS gives the row's
+values.
 
 The map's views are handed in, typed by Protocols that mirror its definitions (listed with the blobs).  Over a dump
 they are panda.view.WritesReader's (M3 row 2); without a FlowView it reads no Python condition of a store, and the
@@ -37,8 +45,12 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Optional, Protocol, Sequence
 
 from bamboo.codemap.core import expr as core_expr
+from bamboo.codemap.core.view import CENSUS_BROKEN, CENSUS_HOLDS
+from bamboo.codemap.panda.view import STATEMENT_CAUSES, WRITE_PREMISES
 
 INTO, NOT_OUT = "INTO", "NOT-OUT"
+#: a key and its producer's verdict, as positive.stand takes them
+Premise = tuple[str, str]
 #: panda.persisted's ways a stored value reaches its statement (persisted.py:143-145)
 AS_STORED = "as-stored"
 #: Why a candidate is unknown or ruled out (kept for the measure; not a Code)
@@ -99,9 +111,17 @@ class WritersLike(Protocol):
     @property
     def premises(self) -> Sequence[str]: ...
     @property
+    def assumed(self) -> Sequence[Premise]: ...
+    @property
     def opened(self) -> Sequence[str]: ...
     @property
     def unresolved(self) -> Sequence[Any]: ...
+    @property
+    def statements_open(self) -> Sequence[str]: ...
+    @property
+    def statements_assumed(self) -> Sequence[Premise]: ...
+    @property
+    def values_open(self) -> Sequence[str]: ...
 
 
 class WriteValuesLike(Protocol):
@@ -110,7 +130,7 @@ class WriteValuesLike(Protocol):
     @property
     def reasons(self) -> Sequence[str]: ...
     @property
-    def premises(self) -> Sequence[str]: ...
+    def premises(self) -> Sequence[Premise]: ...
 
     def may_write(self, value: object) -> Optional[bool]: ...
 
@@ -123,7 +143,7 @@ class VerdictLike(Protocol):
     @property
     def reasons(self) -> Sequence[str]: ...
     @property
-    def premises(self) -> Sequence[str]: ...
+    def premises(self) -> Sequence[Premise]: ...
 
 
 class MoverLike(Protocol):
@@ -149,9 +169,17 @@ class MoversLike(Protocol):
     @property
     def premises(self) -> Sequence[str]: ...
     @property
+    def assumed(self) -> Sequence[Premise]: ...
+    @property
     def opened(self) -> Sequence[str]: ...
     @property
     def unresolved(self) -> Sequence[Any]: ...
+    @property
+    def statements_open(self) -> Sequence[str]: ...
+    @property
+    def statements_assumed(self) -> Sequence[Premise]: ...
+    @property
+    def values_open(self) -> Sequence[str]: ...
     @property
     def dropped(self) -> Sequence[WriteLike]: ...
     @property
@@ -164,7 +192,7 @@ class Candidate:
 
     write: Any
     reasons: tuple[str, ...] = ()
-    premises: tuple[str, ...] = ()
+    premises: tuple[Premise, ...] = ()
     #: NOT-OUT: the mover's verb and conditions, as moving_off gives them
     verb: Optional[str] = None
     conditions: tuple[Any, ...] = ()
@@ -180,8 +208,14 @@ class WritesAnswer:
     ruled_out: tuple[Candidate, ...]
     complete: bool
     premises: tuple[str, ...]
+    assumed: tuple[Premise, ...]
     opened: tuple[str, ...]
     unresolved: tuple[Any, ...]
+    #: why the statements are not surely every one that writes (or moves) the row, and what that they are rests on
+    statements_open: tuple[str, ...]
+    statements_assumed: tuple[Premise, ...]
+    #: why the Writes are not surely every one a value may come from; empty exactly where ``complete``
+    values_open: tuple[str, ...]
     dropped: tuple[Any, ...] = ()
     #: NOT-OUT: whether the map read the Python conditions a store runs under (Movers.conditions_read).  Where False a
     #: store's empty ``conditions`` says nothing, never "runs under none"; INTO lists no conditions, so it is False
@@ -240,7 +274,9 @@ def into(writers: WritersLike, value: object, *, values_of: Callable[[WriteLike]
             continue
         unknown.append(Candidate(write, tuple(held.reasons), tuple(held.premises)))
     return WritesAnswer(INTO, tuple(fits), tuple(unknown), tuple(ruled_out), bool(writers.complete),
-                        tuple(writers.premises), tuple(writers.opened), tuple(writers.unresolved))
+                        tuple(writers.premises), tuple(writers.assumed), tuple(writers.opened),
+                        tuple(writers.unresolved), tuple(writers.statements_open), tuple(writers.statements_assumed),
+                        tuple(writers.values_open))
 
 
 def not_out(movers: MoversLike) -> WritesAnswer:
@@ -260,8 +296,36 @@ def not_out(movers: MoversLike) -> WritesAnswer:
         else:
             unknown.append(one)
     return WritesAnswer(NOT_OUT, tuple(kept), tuple(unknown), tuple(ruled_out), bool(movers.complete),
-                        tuple(movers.premises), tuple(movers.opened), tuple(movers.unresolved),
+                        tuple(movers.premises), tuple(movers.assumed), tuple(movers.opened), tuple(movers.unresolved),
+                        tuple(movers.statements_open), tuple(movers.statements_assumed), tuple(movers.values_open),
                         tuple(movers.dropped), bool(movers.conditions_read))
+
+
+@dataclass(frozen=True)
+class StatementList:
+    """The statement half of an answer, as DRIVER's D1 takes it (driver.StatementListLike)."""
+
+    statements_open: tuple[str, ...]
+    premises: tuple[tuple[str, Optional[str]], ...]
+
+    @property
+    def statements_complete(self) -> bool:
+        return not self.statements_open
+
+
+def statement_list(answer: WritesAnswer) -> StatementList:
+    """The statement half of *answer*: its causes, and what "every statement that writes the row" rests on, the write
+    premise that is itself a cause and the assumptions of the half.  Its verdict is this attribute's (the output
+    contract v0.10.9, (4)): broken where ``opened`` names it; none where nothing checked it (the causes name it) or a
+    class is not resolved, since a hit on that class may write the attribute after all; else it holds.  The premises on
+    stores are the value half's."""
+    def verdict(key: str) -> Optional[str]:
+        if key in answer.opened:
+            return CENSUS_BROKEN
+        return None if key in answer.statements_open or answer.unresolved else CENSUS_HOLDS
+
+    own = tuple((key, verdict(key)) for key in WRITE_PREMISES if key in STATEMENT_CAUSES)
+    return StatementList(answer.statements_open, (*own, *answer.statements_assumed))
 
 
 def writes_of(answers: Iterable[WritesAnswer]) -> tuple[Any, ...]:

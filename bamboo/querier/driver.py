@@ -84,7 +84,7 @@ class Statement:
     writes: tuple[Any, ...]
     fit: str
     reasons: tuple[str, ...] = ()
-    premises: tuple[str, ...] = ()
+    premises: tuple[Premise, ...] = ()
     #: every Write of the site sets the column to the database's clock, nothing added: V is the statement's own time
     clock: bool = False
 
