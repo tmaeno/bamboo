@@ -151,6 +151,9 @@ class Write:
     #: that times or orders the row's change reads runs_at; ``many`` stays the put's own rows.  None: it runs at its
     #: site.
     runs_at: Optional[SiteKey] = None
+    #: v0.45.31 (R1675 4): an if_changed set whose column the object's own changed set names (panda.sqlwrites); its
+    #: value is the object's at the flush, which a store need not have given
+    changed_set: bool = False
 
 
 class WriteBuilder:
@@ -1076,6 +1079,8 @@ def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
         out["statement"] = key(write.statement)
     if write.if_changed:
         out["if_changed"] = True
+    if write.changed_set:
+        out["changed_set"] = True
     if write.runs_at is not None:
         out["runs_at"] = key(write.runs_at)
 
@@ -1097,8 +1102,8 @@ def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
 #: The fields of a Write's JSON: always there, and only where the Write has one.
 _WRITE_FIELDS = frozenset({"site", "scope", "kind", "many", "value", "columns", "co_writes", "records_history",
                            "persisted_by", "persisted_open"})  # fmt: skip
-_WRITE_OPTIONAL = frozenset({"statement", "if_changed", "runs_at", "attribute", "name", "owner", "via", "role",
-                             "table"})  # fmt: skip
+_WRITE_OPTIONAL = frozenset({"statement", "if_changed", "changed_set", "runs_at", "attribute", "name", "owner", "via",
+                             "role", "table"})  # fmt: skip
 _VALUE_FIELDS = frozenset({"value", "attr", "bind", "clock", "offset", "bind_values"})
 
 
@@ -1170,6 +1175,7 @@ def write_from_json(value: Mapping[str, Any], table: Optional[Any] = None) -> Wr
         tuple(entry(one) for one in value["persisted_by"]), tuple(opened(one) for one in value["persisted_open"]),
         sql_keys.from_json(value["statement"], "StatementKey", table) if "statement" in value else None,
         value.get("if_changed", False), site_key(value["runs_at"]) if "runs_at" in value else None,
+        value.get("changed_set", False),
     )  # fmt: skip
 
 

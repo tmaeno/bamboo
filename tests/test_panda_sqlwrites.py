@@ -4,6 +4,7 @@ keep writers_of fail-closed, and the co-writes view by statement and table."""
 from __future__ import annotations
 
 import ast
+import dataclasses
 from types import SimpleNamespace
 from typing import Optional
 
@@ -22,6 +23,8 @@ from bamboo.codemap.panda.sqlruns import StatementRun
 from bamboo.codemap.sql import keys as K
 from bamboo.codemap.sql import text as sqltext
 from bamboo.codemap.sql.statement import (
+    Piece,
+    TextSpan,
     read_statement,
     statement_from_json,
     statement_json,
@@ -81,6 +84,27 @@ def test_an_update_writes_one_write_a_set_with_its_value_by_kind() -> None:
     literal = _one(writes, "lockedby").value
     assert literal.kind == "literal" and isinstance(literal.value, E.Constant) and literal.value.value == "x"
     assert _one(writes, "jobstatus").table == K.TableKey("jobsactive4") and _one(writes, "jobstatus").statement is not None
+
+
+def test_a_set_of_an_object_s_changed_columns_is_told_from_a_loop_s() -> None:
+    """R1675 4: if_changed says a run may leave the set out; changed_set, that the object's changed set names it."""
+    text = (f"UPDATE ATLAS_PANDA.jobsActive4 SET {_OPEN}jobStatus=:jobStatus,lockedBy=:lockedBy{_CLOSE},prio=:prio "
+            "WHERE PandaID=:id")  # fmt: skip
+    read, call = _statement(text, _site(10)), Span(_M, 9, 30, 9, 70)
+    at = read.text.index("jobStatus=")
+    from_the_call = Piece(TextSpan(at, at + len("jobStatus=:jobStatus")), "literal", call)
+    from_a_loop = Piece(TextSpan(from_the_call.at.end + 1, read.text.index(_CLOSE)), "literal", Span(_M, 8, 0, 8, 9))
+    whole = Piece(TextSpan(read.text.index(",prio"), len(read.text)), "literal", call)
+    statement = dataclasses.replace(read, text_spans=(from_the_call, from_a_loop, whole))
+    run = StatementRun(_site(10), [statement.key], {statement.key: ()}, True, "literal")
+    for known, want in ((frozenset({call}), {"jobstatus"}), (frozenset(), set())):
+        writes = S.SqlWriteBuilder(_View(), {statement.key: statement}, [run], set(), sqltext.table_columns,
+                                   changed_at=known).writes()  # fmt: skip
+        assert {one.columns[0].column for one in writes if one.changed_set} == want  # prio is always written
+        assert {one.columns[0].column for one in writes if one.if_changed} == {"jobstatus", "lockedby"}
+        for one in writes:
+            held = W.write_json(one)
+            assert ("changed_set" in held) == one.changed_set and W.write_from_json(held) == one
 
 
 def test_a_set_in_a_repeated_part_is_if_changed_and_the_record_says_may() -> None:

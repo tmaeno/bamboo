@@ -162,6 +162,11 @@ class ClassBases:
                                   "; ".join(unread) or "several bindings, or one under a condition"))  # fmt: skip
         return found
 
+    def outside(self, module: Module, expr: ast.expr) -> frozenset[str]:
+        """The names outside the pin's files *expr*, written in *module*, may be: ``copy.copy``, however imported."""
+        named, _sure = self._named(module, expr, self._scopes_of(module, expr), ())
+        return frozenset(one.name for one in named if isinstance(one, _Outside))
+
     # --- a class's line ---
 
     def _order(self, one: _Class, seen: tuple[int, ...]) -> Optional[list[_Class]]:

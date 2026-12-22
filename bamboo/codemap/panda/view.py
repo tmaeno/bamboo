@@ -92,6 +92,9 @@ from bamboo.codemap.panda import (
 from bamboo.codemap.panda import dispatch as _dispatch
 from bamboo.codemap.panda import sql as _sql
 from bamboo.codemap.panda import writes as _writes
+from bamboo.codemap.panda.changedsets import ChangedSet as ChangedSet
+from bamboo.codemap.panda.changedsets import ChangedSets as ChangedSets
+from bamboo.codemap.panda.changedsets import ChangedSetsMissing as ChangedSetsMissing
 from bamboo.codemap.panda.ddlwriters import Window as Window
 from bamboo.codemap.panda.histories import Histories as Histories
 from bamboo.codemap.panda.histories import HistoryOf as HistoryOf

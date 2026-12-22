@@ -285,6 +285,9 @@ class ColumnMethods:
         self._mros: dict[DefKey, Optional[list[DefKey]]] = {}
         self._all_classes: Optional[list[DefKey]] = None
         self._nested_classes: Optional[list[ast.ClassDef]] = None
+        #: the calls answered whose text names only the columns the object changed (``changed``): each literal of the
+        #: text carries its call's Span
+        self.changed_at: set[Span] = set()
 
     # --- the hook ---
 
@@ -986,9 +989,12 @@ class ColumnMethods:
                 return _column_names(shape, cols, args, at)
             if method == "bindValuesExpression":
                 return _bind_values(shape, cols, args, at)
-            return _bind_update(shape, cols, args, at)
+            made = _bind_update(shape, cols, args, at)
         except _Unread:
             return None
+        if shape.changed and at is not None:
+            self.changed_at.add(at)
+        return made
 
 
 _UNKNOWN = object()

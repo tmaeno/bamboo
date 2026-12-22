@@ -431,6 +431,11 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "what the database itself does to rows, checked against the DDL (a stated input, panda.ddlwriters): the same "
         "on every pin of one schema"
     ),
+    "changed_sets": (
+        "what copy.copy does with an object's changed set and the names forced into it, keyed by class (read through "
+        "panda.changedsets)"
+    ),
+    "copies_unread": "the copies of an object of no known class (read through panda.changedsets)",
     "class_families": (
         "the class orders writers_of reads the Writes by, keyed by class: compared across pins with the Write records "
         "once step 9 gives them keys (read through panda.writesreader)"

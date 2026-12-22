@@ -41,7 +41,7 @@ from bamboo.codemap.panda.movers import (
 )
 
 #: The keys-schema versions whose fragments carry the moves and archive records in this meaning.
-LIFE_KEYS = ("0.45.25", "0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30")
+LIFE_KEYS = ("0.45.25", "0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30", "0.45.31")
 #: What births and deletions rest on: the DDL's tables, the runs read on them.
 RUN_PREMISES = ((SCHEMA_IS_STAMPED_DDL, ASSUMED),)
 #: What the archive part rests on: the copy and drop as the DDL defines them, and a copy being the same object.

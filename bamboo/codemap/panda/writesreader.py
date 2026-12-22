@@ -26,7 +26,7 @@ from bamboo.codemap.sql.statement import Statement, statement_from_json
 
 #: The keys-schema versions whose fragments carry the class families as core.bases reads them.  0.45.27 and 0.45.28
 #: carry families read by the bases' names, which can miss a class below with nothing in *unresolved*: refused.
-FAMILY_KEYS = ("0.45.29", "0.45.30")
+FAMILY_KEYS = ("0.45.29", "0.45.30", "0.45.31")
 
 
 @dataclass(frozen=True)

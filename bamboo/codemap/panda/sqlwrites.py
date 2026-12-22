@@ -12,6 +12,9 @@ holds alternatives that do not happen together), so an SQL Write carries no co_w
   SYSTIMESTAMP, LOCALTIMESTAMP, NOW()) with ``clock`` "db" and ``offset`` its added term; a column is runtime with
   it.
 - if_changed: the set stands in a repeated part of the text (SetItem.may: the census's changed columns, a loop).
+- changed_set: that part is the spec object's own changed columns (``bindUpdateChangesExpression``), the names its
+  changed set holds when the statement is made; an if_changed Write without it is a loop's or a computed column's
+  (R1675 4).
 - A SET whose column is a hole (``{}=``, R761 B) writes the columns the hole's name may be, each if_changed, its value
   runtime (panda.columnnames; M3 row 3).
 - Open, fail-closed (role ``open``, no column: every column of its table): such a SET whose names are not every one, an
@@ -35,11 +38,11 @@ import ast
 import re
 from collections import Counter
 from dataclasses import replace
-from typing import Any, Callable, Iterable, Optional, Union
+from typing import Any, Callable, Collection, Iterable, Optional, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.corpus import span_of
-from bamboo.codemap.core.keys import DefKey, ModuleBody, SiteKey, StmtKey
+from bamboo.codemap.core.keys import DefKey, ModuleBody, SiteKey, Span, StmtKey
 from bamboo.codemap.panda.columnmethods import apply_kinds, flush_kinds
 from bamboo.codemap.panda.columnnames import ColumnNames
 from bamboo.codemap.panda.writes import BindValues, Write, WriteValue
@@ -77,7 +80,10 @@ class SqlWriteBuilder:
     def __init__(self, view: Any, statements: dict[StatementKey, Statement], runs: Iterable[Any], many: set[SiteKey],
                  table_columns: Callable[[str], frozenset[str]],
                  calls_from: Optional[Callable[[Any], list[Any]]] = None,
-                 callers_of: Optional[Callable[[DefKey], Any]] = None) -> None:  # fmt: skip
+                 callers_of: Optional[Callable[[DefKey], Any]] = None,
+                 changed_at: Collection[Span] = ()) -> None:  # fmt: skip
+        #: the calls whose text is an object's changed columns (ColumnMethods.changed_at)
+        self.changed_at = changed_at
         self.view = view
         self.statements = statements
         self.runs = list(runs)
@@ -124,10 +130,10 @@ class SqlWriteBuilder:
         kind = "copy" if op == "insert" and _COPY.search(text) else op
 
         def write(columns: tuple, value: WriteValue, role: Optional[str] = None, on: Optional[TableKey] = None,
-                  if_changed: bool = False) -> Write:  # fmt: skip
+                  if_changed: bool = False, changed_set: bool = False) -> Write:  # fmt: skip
             return Write(site, scope, None, None, kind, value, None, role, None, many, columns, on or table,
-                         records_history=history, statement=key, if_changed=if_changed,
-                         persisted_open=())  # fmt: skip
+                         records_history=history, statement=key, if_changed=if_changed, persisted_open=(),
+                         changed_set=changed_set)  # fmt: skip
 
         out: list[Write] = []
         if op == "delete":
@@ -135,7 +141,8 @@ class SqlWriteBuilder:
         if op == "merge":
             return [write((), WriteValue("runtime"), "open", one) for one in tables] or [write((), WriteValue("runtime"), "open")]
         for one in sets:
-            out.append(write((one.column,), _value(marked, one), None, one.column.table, one.may))
+            out.append(write((one.column,), _value(marked, one), None, one.column.table, one.may,
+                             one.may and self._of_the_changed_set(statement, one)))  # fmt: skip
         set_part = _set_part(text) if op == "update" else ""
         if op == "update" and _HOLE_COLUMN.search(set_part):
             named, closed = self._computed(statement, table)
@@ -155,6 +162,20 @@ class SqlWriteBuilder:
                     return [write((ColumnKey(table, one),), WriteValue("runtime")) for one in columns]
             out.append(write((), WriteValue("runtime"), "open"))  # a write the reader does not read
         return out
+
+    def _of_the_changed_set(self, statement: Statement, one: SetItem) -> bool:
+        """Whether every place the SET part of an UPDATE names the column of the set *one*, one in a repeated part
+        (SetItem.may), was written by a call giving an object's changed columns."""
+        if statement.op != "update" or not self.changed_at:
+            return False
+        part = _set_part(statement.text)
+        start = statement.text.find(part) if part else -1
+        named = re.compile(rf"(?<![\w$#.:]){re.escape(one.column.column)}\s*=", re.I)
+        places = [start + found.start() for found in named.finditer(part)] if start >= 0 else []
+        return bool(places) and all(
+            any(piece.span in self.changed_at for piece in statement.text_spans
+                if piece.span is not None and piece.at.start <= place < piece.at.end)
+            for place in places)  # fmt: skip
 
     def _computed(self, statement: Statement, table: Optional[TableKey]) -> tuple[list[ColumnKey], bool]:
         """The columns *statement*'s SET may name by its holes, and whether they are every one (panda.columnnames).  A

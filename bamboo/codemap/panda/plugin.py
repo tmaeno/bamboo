@@ -87,6 +87,7 @@ from bamboo.codemap.panda import (
     bulktie,
     callreturns,
     censusbuild,
+    changedsets,
     corpora,
     ddl,
     ddlwriters,
@@ -913,6 +914,14 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.log(logging.WARNING if not_sure else logging.INFO,
                        "PandaCodeMapPlugin: %d base clause(s) that are not surely one class: %s", len(not_sure),
                        not_sure)  # fmt: skip
+            # what a flush of an object's changed columns may write that no store on it gave (panda.changedsets)
+            changed = changedsets.census(index, past_trees, self._bases, self._calls.typed.receiver_classes,
+                                         self._calls.typed.any_class)  # fmt: skip
+            fragment.changed_sets = [changedsets.changed_set_json(one) for one in changed.records]
+            fragment.copies_unread = [changedsets.copied_json(one) for one in changed.unread]
+            logger.info("PandaCodeMapPlugin: changed sets: %s; copies of an object of no known class: %d", [
+                (one.cls.qualname, one.kept, len(one.copies), sorted({str(q.attribute) for q in one.forced}))
+                for one in changed.records], len(changed.unread))  # fmt: skip
             store_builder = store_writes.WriteBuilder(
                 flow_view, index.trees, renderedtexts.classes_by_name(index.trees),
                 self._calls.typed.store_classes, self._bases, rendered.columns.constant, rendered.columns.read_only,
@@ -923,7 +932,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             sql_list = sqlwrites.SqlWriteBuilder(
                 flow_view, {one.key: one for one in statements}, statement_runs,
                 sqlwrites.many_sites(run_list, corpus_span_of), sqltext.table_columns, view.of(fragment).sites.calls_from,
-                view.of(fragment).sites.callers_of,
+                view.of(fragment).sites.callers_of, rendered.columns.changed_at,
             ).writes()  # fmt: skip
             # a deferred put's Writes run at the bulk run; a put the census opens gets a tableless open Write (R767)
             sql_list = bulktie.with_runs_at(sql_list, self._bulk)

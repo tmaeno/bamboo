@@ -5556,7 +5556,11 @@ DUMP_FORMAT_PUTS = 2
 #: 0.45.30: what the database itself does to rows (panda.ddlwriters; R1666 - R1670): MapFragment.ddl_writers, the facts
 #: read by hand from the stamped DDL -- the jobs that drop old partitions, the columns a trigger sets -- with the
 #: premise key they rest on.  Readers: panda.view's writers_of, moving_off, life_of and Histories.
-KEYS_SCHEMA = "0.45.30"
+#: 0.45.31: what a flush of an object's changed columns may write (panda.changedsets; R1675 - R1690): Write.changed_set,
+#: true where the object's own changed set names the column; MapFragment.changed_sets, one per class whose objects keep
+#: one -- what copy.copy does with it, the names forced into it, the copies that share it -- and copies_unread.  Reader:
+#: panda.view.ChangedSets.
+KEYS_SCHEMA = "0.45.31"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7879,6 +7883,10 @@ class MapFragment(BaseModel):
     #: What the database itself does to rows besides, as the build checked it against its DDL (panda.ddlwriters.check);
     #: empty where the build read no DDL holding it.
     ddl_writers: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    #: The classes whose objects keep a changed set, and how a name comes into it with no store on the object; the
+    #: copies of an object mypy gives no class.  As JSON (bamboo.codemap.panda.changedsets).
+    changed_sets: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    copies_unread: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The Logger records (spec 11.1 Logger, v0.44.4; M1 step 2c): one per call of a logger maker, as JSON; read
     #: through bamboo.codemap.panda.loggers (logger_from_json, logger_names).
     loggers: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)

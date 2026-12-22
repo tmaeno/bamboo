@@ -39,7 +39,7 @@ KEY = "key"
 ROLES = (ROW, SIDE, KEY)
 
 #: The keys-schema versions whose fragments carry the SpecColumn records in this meaning.
-SPEC_COLUMN_KEYS = ("0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30")
+SPEC_COLUMN_KEYS = ("0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30", "0.45.31")
 
 
 @dataclass(frozen=True)
