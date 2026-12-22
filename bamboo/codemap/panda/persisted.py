@@ -57,6 +57,7 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.closing import BUILTIN_RUNS_NO_CORPUS_CODE
 from bamboo.codemap.core.corpus import base_name, span_of
 from bamboo.codemap.core.keys import Binding, DefKey, SiteKey, Span
+from bamboo.codemap.panda.speccolumns import SpecColumns
 
 #: The column method whose map a flush hands its statement (spec 11.1; panda.columnmethods' valuesMap).
 FLUSH_METHOD = "valuesMap"
@@ -1693,44 +1694,25 @@ def with_persisted(writes: Iterable[Any], persisted: "Persisted") -> tuple[list[
 
 
 def family_tables(runs_as: Callable[[Any], tuple[Iterable[Any], Any]], mro: Optional[Callable[[Any], Any]],
-                  schema: dict[str, frozenset[str]], classes: dict[str, frozenset[str]],
-                  spec_tables: Callable[[str], Iterable[str]], table_columns: Callable[[str], frozenset[str]],
-                  values_map: Optional[Callable[[Any], Any]]) -> Callable[[Any, str], list[str]]:
+                  columns: SpecColumns) -> Callable[[Any, str], list[str]]:  # fmt: skip
     """Persisted's *tables_of* (R804 3, 1b's R814 1 (b); step 4's probe_p3.tables_after made a shared part, R1088 4):
     the tables holding the rows of a class of A's family -- writers_of's family: the classes below the owner
-    (*runs_as*) and each one's MRO -- by the schema's reading (recognizers.tables.rows_of over *schema*'s columns and
-    *classes*, the declared attributes lowered); and, for an attribute its class's valuesMap overrides, the family's
-    learned spec_class tables (*spec_tables*) that have A's column."""
-    from bamboo.codemap.panda.recognizers.tables import rows_of
+    (*runs_as*) and each one's MRO -- and the side tables keeping A's value where its class's valuesMap overrides it, by
+    the SpecColumn records (:mod:`bamboo.codemap.panda.speccolumns`), the one rule writers_of reads too."""
 
-    rows: dict[str, set[str]] = {}
-    for table, columns in schema.items():
-        cls = rows_of(columns, classes)
-        if cls:
-            rows.setdefault(cls, set()).add(table)
-
-    def family(owner: Any) -> set[str]:
-        name = getattr(owner, "qualname", None)
-        if not name:
+    def family(owner: Any) -> set[Any]:
+        if not getattr(owner, "qualname", None):
             return set()
         if not isinstance(owner, DefKey):
-            return {name.rsplit(".", 1)[-1]}
+            return {owner}
         below, _unresolved = runs_as(owner)
         found: set[Any] = set()
         for one in below:
             order = mro(one) if mro is not None else None
             found.update(order or [one])
-        return {one.qualname.rsplit(".", 1)[-1] for one in found}
+        return found
 
     def tables_of(owner: Any, attribute: str) -> list[str]:
-        names = family(owner)
-        found = {table for name in names for table in rows.get(name, ())}
-        read = values_map(owner) if values_map is not None and hasattr(owner, "module") else None
-        if read is not None and attribute in read.overridden:
-            for name in names:
-                for table in spec_tables(name):
-                    if attribute.lower() in table_columns(table):
-                        found.add(table.rsplit(".", 1)[-1].lower())
-        return sorted(found)
+        return sorted(columns.tables_of(family(owner), attribute))
 
     return tables_of

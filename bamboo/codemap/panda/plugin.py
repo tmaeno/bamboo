@@ -103,6 +103,7 @@ from bamboo.codemap.panda import (
     handedguards,
     handlermarks,
     heldfrom,
+    histories,
     jobfiles,
     keptrecorders,
     keptsorts,
@@ -127,13 +128,13 @@ from bamboo.codemap.panda import (
     runnable,
     runs,
     settle,
+    speccolumns,
     spreads,
     sql,
     sqleval,
     sqlqueue,
     sqlruns,
     sqlwrites,
-    standin_sql,
     streamfiles,
     timing,
     transactions,
@@ -344,6 +345,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._dated: Optional[dict[str, frozenset[str]]] = None
         self._partitions: dict[str, tuple[str, tuple[str, ...]]] = {}
         self._declaring: dict[str, tuple[str, ...]] = {}
+        self._types: dict[str, dict[str, str]] = {}
+        self._not_null: dict[str, frozenset[str]] = {}
         self._references: dict[str, list[ddl.Reference]] = {}
         self._defaults: Optional[dict[str, dict[str, Optional[str]]]] = None
         self._archive: Optional[dict[str, Any]] = None
@@ -396,6 +399,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._declaring = ddl.read_declaring(schema_root)
             self._references = ddl.read_references(schema_root)
             self._defaults = ddl.read_defaults(schema_root)
+            self._types = ddl.read_types(schema_root)
+            self._not_null = ddl.read_not_null(schema_root)
             self._schema_stamp = _schema_stamp(Path(schema_root), self._schema, self._keys)
             # the archive copy's stated facts, held to this DDL by the sha256 of the files they cite (panda.archive)
             self._archive = archive.check(Path(schema_root))
@@ -807,15 +812,37 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # Each runner call's statements (spec 11.1 Statement) and its run record, on the definitions' index: the
             # 7.5 increment.  A text that is one literal is read through the core views; an assembled one through
             # the rebuilt renderings (core.evaluator.renderings by panda.renderedtexts; past set-bound, their cover:
-            # 7.6b's switch (1)), the attribute of a column through the stand-in's SpecAttributor.
-            stand = standin_sql.SqlStandIns(index, attributor)
+            # 7.6b's switch (1)), the attribute of a column through the SpecColumn records made below.
             flow_view = FlowView(index)
             rendered = renderedtexts.TextsReader(flow_view, view.of(fragment).sites, self._calls.typed.receiver_classes)
             # the column-method census, for the value readers' get-time and flush transforms below (R851)
             self._columns = rendered.columns
             run_list = list(sqlruns.corpus_runs(self._modules, index, sql.executions))
+            # The columns each spec attribute lives in (spec 1.4 SpecColumn; M3 row 1, panda.speccolumns): by the DDL
+            # and the classes, a side table's own columns told from the class's -- the statements' subjects,
+            # writers_of's tables and the stores' flush tables read them, one rule for the three.
+            class_defs: dict[str, list[DefKey]] = {}
+            for key, record in index.records.items():
+                if isinstance(key, DefKey) and record.kind == "class" and "." not in key.qualname:
+                    class_defs.setdefault(key.qualname, []).append(key)
+
+            def overridden(owner: DefKey) -> frozenset[str]:
+                read = rendered.columns.values_map(owner)
+                return read.overridden if read is not None else frozenset()
+
+            self._spec_columns = speccolumns.SpecColumns(speccolumns.build(
+                {cls: attributor.declared_attributes(cls) for cls in sorted(attributor.declared_classes())},
+                class_defs, self._schema or {}, attributor.tables_of, sqltext.table_identity, overridden,
+            ))  # fmt: skip
+            fragment.spec_columns = [speccolumns.spec_column_json(one) for one in self._spec_columns.records]
+            spec_roles = Counter(one.role for one in self._spec_columns.records)
+            logger.info("PandaCodeMapPlugin: spec columns: %d record(s) by role %s; not a row's: %s",
+                        len(self._spec_columns.records), dict(sorted(spec_roles.items())),
+                        sorted(f"{one.column.table.name}.{one.column.column} {one.role}"
+                               for one in self._spec_columns.records if one.role != speccolumns.ROW))  # fmt: skip
             statements, statement_runs, statement_counts = sqlruns.statement_records(
-                flow_view, iter(run_list), rendered.records_texts, stand.attribute_of,
+                flow_view, iter(run_list), rendered.records_texts, self._spec_columns.attribute_of,
+                lambda column: self._spec_columns.attribute_of(column, written=True),
             )  # fmt: skip
             # the bulk tie (M2 step 5, panda.bulktie): each deferred put's run, the keys each run runs, and the puts
             # whose binds may differ at their run (the positive list: mypy's receivers for a fresh answer, a forward
@@ -961,10 +988,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger_consumers = loggerbuild.LoggerConsumers(consumer_walk, flow_view, typed.receiver_classes)
             measure = persisted.Persisted(
                 flow_view, view.of(fragment).sites.calls_from, sql_list,
-                tables_of=persisted.family_tables(
-                    store_builder.runs_as, column_census.mro, self._schema or {}, tables.lowered_classes(attributor),
-                    attributor.tables_of, sqltext.table_columns, column_census.values_map,
-                ),
+                tables_of=persisted.family_tables(store_builder.runs_as, column_census.mro, self._spec_columns),
                 statement_runs=statement_runs, values_map=column_census.values_map,
                 callers_of=view.of(fragment).sites.callers_of,
                 store_plain=lambda owner, attr: column_census.store_plain(owner, attr, typed.mro),
@@ -1542,6 +1566,19 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         len(built_moves), sum(one.closed for one in built_moves), len(built_strays))  # fmt: skip
         fragment.archive = self._archive or {}
         lap("moves")
+        # The tables keeping an attribute's past values (spec 1.4 HistoryOf; M3 row 1, panda.histories): found by the
+        # SQL Writes, the SpecColumn records and the TableRecords above, each value traced to the attribute in its
+        # recorder.
+        if self._calls is not None:
+            named_in = {str(one["key"]["text"]): frozenset(str(use["table"]["name"]).lower() for use in one["tables"])
+                        for one in fragment.statements}  # fmt: skip
+            built_histories = histories.build(fragment.writes, fragment.tables, self._spec_columns, named_in,
+                                              self._histories_context(fragment))  # fmt: skip
+            fragment.histories = [histories.history_json(one) for one in built_histories]
+            logger.info("PandaCodeMapPlugin: histories: %s", [
+                f"{one.table.name}.{one.value.column}: {'/'.join(way.kind for way in one.derivations)}"
+                f"{', followed' if one.followed else ''}" for one in built_histories])  # fmt: skip
+        lap("histories")
         # Which classes a run-time dispatch could have picked.  A candidate
         # set, never an attribution: P1-11 refused to name the single class a
         # run-time receiver is, and this says "one of these", which is the
@@ -2125,6 +2162,52 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             return [(target.def_.module.path, target.def_.qualname) for one in site.outcomes for target in one.targets]
 
         return moves.Context(fragment.key_froms, callers, callees, texts.get)
+
+    def _histories_context(self, fragment: MapFragment) -> histories.Context:
+        """What panda.histories reads beyond the records: a definition's node, the calls of it with the function each is
+        in (None where not every one is known), whether it begins or ends a transaction itself, and the DDL's types."""
+        sites_view = view.of(fragment).sites
+        trees = {one.rel_path: one.tree for one in self._modules}
+        calls: dict[str, dict[tuple[int, int, Optional[int], Optional[int]], ast.Call]] = {}
+
+        def function(path: str, qualname: str, ordinal: int) -> Optional[ast.FunctionDef | ast.AsyncFunctionDef]:
+            body: list[ast.stmt] = trees[path].body if path in trees else []
+            parts, found = qualname.split("."), None
+            for at, part in enumerate(parts):
+                named = [one for one in body if isinstance(one, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                         and one.name == part]  # fmt: skip
+                place = ordinal if at == len(parts) - 1 else 0
+                if place >= len(named):
+                    return None
+                found = named[place]
+                body = found.body
+            return found if isinstance(found, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+
+        def callers(path: str, qualname: str, ordinal: int) -> Optional[list[histories.Caller]]:
+            module = next((one.site.span.module for one in sites_view.found if one.site.span.module.path == path), None)
+            answer = sites_view.callers_of(DefKey(module, qualname, ordinal)) if module is not None else None
+            if answer is None or not answer.complete:
+                return None
+            found = []
+            for one in answer.calls:
+                site, scope = one.site.site, one.site.scope
+                span = site.span
+                held = calls.setdefault(span.module.path, {})
+                if not held and span.module.path in trees:
+                    held.update({(node.lineno, node.col_offset, node.end_lineno, node.end_col_offset): node
+                                 for node in ast.walk(trees[span.module.path])
+                                 if isinstance(node, ast.Call)})  # fmt: skip
+                node = held.get((span.line, span.col, span.end_line, span.end_col))
+                if node is None or not isinstance(scope, DefKey):
+                    return None
+                found.append(histories.Caller(site, (scope.module.path, scope.qualname), node))
+            return found
+
+        def own_ends(path: str, qualname: str, _ordinal: int) -> bool:
+            held = transactions.transactions_of(fragment, f"{path}::{qualname}")
+            return held is not None and bool(held.begins or held.commits)
+
+        return histories.Context(function, callers, self._types, self._not_null, self._partitions, own_ends)
 
     @staticmethod
     def _resolve_roots(source_root: Optional[Path]) -> dict[str, Path]:

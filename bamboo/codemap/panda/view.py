@@ -91,6 +91,8 @@ from bamboo.codemap.panda import (
 )
 from bamboo.codemap.panda import dispatch as _dispatch
 from bamboo.codemap.panda import sql as _sql
+from bamboo.codemap.panda.histories import Histories as Histories
+from bamboo.codemap.panda.histories import HistoryOf as HistoryOf
 from bamboo.codemap.panda.life import Life as Life
 from bamboo.codemap.panda.life import LifeRecordsMissing as LifeRecordsMissing
 from bamboo.codemap.panda.life import life_of as life_of
@@ -118,6 +120,10 @@ from bamboo.codemap.panda.movers import identity_unique as identity_unique
 from bamboo.codemap.panda.movers import identity_unique_answer as identity_unique_answer
 from bamboo.codemap.panda.movers import moving_off as moving_off
 from bamboo.codemap.panda.movers import values_of as values_of
+from bamboo.codemap.panda.speccolumns import Named as Named
+from bamboo.codemap.panda.speccolumns import SpecColumn as SpecColumn
+from bamboo.codemap.panda.speccolumns import SpecColumns as SpecColumns
+from bamboo.codemap.panda.speccolumns import attribute_named as attribute_named
 from bamboo.codemap.panda.standin import StandIn as StandIn
 from bamboo.codemap.panda.transactions import transactions_of as transactions_of
 from bamboo.codemap.panda.writes import Writers as Writers

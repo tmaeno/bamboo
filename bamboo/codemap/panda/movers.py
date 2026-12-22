@@ -12,7 +12,7 @@ on its root AND chain with an Env.
   *env*.  A column absent from *env* is unknown, never NULL; only a value given as None is NULL (R1126 2).  False where
   some pair decides False, naming it; True where every pair on the chain decides True and the chain holds nothing
   else; else None.
-- moving_off(writers, writes, attribute, value, tables, statements, view=None) -> :class:`Movers`: writers_of's Writes
+- moving_off(writers, writes, attribute, value, statements, view=None) -> :class:`Movers`: writers_of's Writes
   and the DELETEs on A's tables, each with its verb, conditions and can_run (chain_truth with A = V for an SQL Write;
   a store's Python guards are listed, never deciding -- R1114 3).  A Write is dropped only where only_writes(V) is
   True.  None for can_run reads "not ruled out by A = V": the mover is kept.
@@ -431,12 +431,13 @@ def _conditions(write: W.Write, statement: Any, view: Any, column: str) -> tuple
 
 
 def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: AttributeKey, value: object,
-               tables: set[str], statements: Mapping[Any, Any], view: Any = None) -> Movers:  # fmt: skip
+               statements: Mapping[Any, Any], view: Any = None) -> Movers:
     """The writers that may move *attribute* off *value* (spec 11.3 W8; design_step6 d3 1.3): writers_of's Writes
-    (*writers*) and the DELETEs on A's family tables (*tables*, lowered), each with its verb, its conditions and
-    can_run; complete where writers_of is and no DELETE's table is unread; premises writers_of's, a drop's and a False
-    can_run's."""
+    (*writers*) and the DELETEs on the tables it read them on (``writers.tables``), each with its verb, its conditions
+    and can_run; complete where writers_of is and no DELETE's table is unread; premises writers_of's, a drop's and a
+    False can_run's."""
     column = attribute.name.lower()
+    tables = set(writers.tables)
     deletes = [one for one in writes
                if one.statement is not None and one.kind == "delete" and W.on_tables(one, tables) in (True, None)]
     complete = writers.complete and all(W.on_tables(one, tables) is not None for one in deletes)

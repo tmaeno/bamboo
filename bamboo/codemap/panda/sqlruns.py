@@ -666,13 +666,15 @@ def statement_records(
     runs: Iterable[tuple[ast.AST, ast.Call, Module]],
     texts_at: Callable[[ast.AST, ast.Call, Module], tuple[list[Any], bool, str]],
     subject_of: Callable[[sql_keys.ColumnKey], Any],
+    written_of: Optional[Callable[[sql_keys.ColumnKey], Any]] = None,
 ) -> tuple[list[Statement], list[StatementRun], dict[str, int]]:
     """Every statement each call of *runs* runs, read off its texts, and each call's run record.  *texts_at* gives a
     call's rendered texts (panda.renderedtexts' Built: each stretch ``(start, end, kind, span)``, its kind a literal
     or a hole as the rendering says), whether they are every one, and the source written for them -- since 7.6b's
     switch (1) the rebuilt renderings, past set-bound their cover (TextsReader.records_texts); a call whose texts
     are each one literal is read by :func:`one_literal` instead.  The counts say how many calls went each way (the
-    design's 36 of 751 on pin s, read syntactically)."""
+    design's 36 of 751 on pin s, read syntactically).  *subject_of* / *written_of*: the attribute a column holds where a
+    condition tests it / where a write sets it (:func:`bamboo.codemap.sql.statement.read_statement`)."""
     digests = sql_keys.Digests()
     statements: dict[sql_keys.StatementKey, Statement] = {}
     records: list[StatementRun] = []
@@ -698,7 +700,7 @@ def statement_records(
         for reading, pieces, carried in builds:
             key = digests.key(site, reading)
             if key not in statements:
-                statements[key] = read_statement(key, reading, pieces, subject_of)
+                statements[key] = read_statement(key, reading, pieces, subject_of, written_of)
             if key not in via:
                 keys.append(key)
                 via[key] = carried

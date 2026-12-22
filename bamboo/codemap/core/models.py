@@ -5531,7 +5531,16 @@ DUMP_FORMAT_PUTS = 2
 #: candidate holds (open); MapFragment.archive, the stated archive facts checked against the DDL's sha256, with the
 #: premise archive-as-stamped-ddl (PremiseKey gains it).  Readers: panda.view.life_of and, through it, the querier's
 #: ROWS.
-KEYS_SCHEMA = "0.45.25"
+#: 0.45.26: the SpecColumn records (spec 1.4; M3 row 1, plan_row1 d2, R1617 - R1620; panda.speccolumns):
+#: MapFragment.spec_columns, one per (attribute, column) with its role -- ``row`` (the table holds the class's rows),
+#: ``side`` (another table keeps this attribute's value), ``key`` (a side table's identity column).  They replace the
+#: SQL stand-in's attribute_of: a Statement's ``sets`` name the column where a side table's own or key column is
+#: written, its conditions the attribute where the key is tested; writers_of's tables come from them.  And the HistoryOf
+#: records (panda.histories): MapFragment.histories, one per attribute whose past values a table keeps, with how its
+#: value was come by, its finest clock and its partition's, their DDL types and nullability, and the premise its last
+#: row may be read under (status-log-records-commits, which PremiseKey gains; listed by no output contract yet).
+#: Readers: panda.view's SpecColumns, attribute_named, Histories, writers_of, and through them the querier's INTAKE.
+KEYS_SCHEMA = "0.45.26"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -6271,8 +6280,9 @@ class TableRecord(BaseModel):
     history_of: str = Field(
         default="",
         description=(
-            "The subject whose past values its rows are, one row per change (``jobs_StatusLog``: "
-            "``JobSpec.jobStatus``), as :data:`bamboo.codemap.panda.runs.HISTORY_TABLES` names them; empty for "
+            "The subject whose past values its rows are, a row for each time one was recorded, which may repeat the "
+            "row before (``jobs_StatusLog``: ``JobSpec.jobStatus``), as "
+            ":data:`bamboo.codemap.panda.runs.HISTORY_TABLES` names them; empty for "
             "another table."
         ),
     )
@@ -7830,6 +7840,12 @@ class MapFragment(BaseModel):
     #: whether the value is stored unchanged, and the premises those rest on; as JSON
     #: (bamboo.codemap.panda.fillrecords.fill_json).
     fills: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The columns each spec attribute lives in (spec 1.4 SpecColumn; M3 row 1), as JSON; read through
+    #: bamboo.codemap.panda.speccolumns (SpecColumns.of_fragment).
+    spec_columns: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The tables keeping an attribute's past values (spec 1.4 HistoryOf; M3 row 1), as JSON; read through
+    #: bamboo.codemap.panda.histories (Histories.of_fragment).
+    histories: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The candidate moves (M2b step 10, design_life d2, R1559 / R1564; panda.moves): per family INSERT run, the
     #: family DELETE runs of its function matched to it, closed by M1 - M3 with their premises or open with each rule
     #: failed; ``sources`` / ``targets`` of more than one table mean one of them per run, never all.  As JSON

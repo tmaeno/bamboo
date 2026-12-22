@@ -14,6 +14,7 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import AttributeKey, Corpus, DefKey, Module, SiteKey, Span
 from bamboo.codemap.panda import sqlwrites as S
 from bamboo.codemap.panda import writes as W
+from bamboo.codemap.panda.speccolumns import SpecColumn, SpecColumns
 from bamboo.codemap.panda.sqlruns import StatementRun
 from bamboo.codemap.sql import keys as K
 from bamboo.codemap.sql import text as sqltext
@@ -152,21 +153,27 @@ def test_records_history_reaches_a_recorder_through_a_helper() -> None:
     assert _one([one for one in writes if one.site.span.line == 10], "jobstatus").records_history == ()  # none known
 
 
+def _columns(*tables: str) -> SpecColumns:
+    """The SpecColumn records of a JobSpec whose rows *tables* hold."""
+    return SpecColumns(SpecColumn(AttributeKey(_JOBSPEC, name), K.ColumnKey(K.TableKey(table), name.lower()), "row")
+                       for table in tables for name in ("jobStatus", "lockedBy"))  # fmt: skip
+
+
 def test_writers_of_reads_sql_writes_by_table_and_column_and_leaves_deletes_out() -> None:
     writes, _ = _build({
         10: "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus WHERE PandaID=:PandaID",
         11: "DELETE FROM ATLAS_PANDA.jobsActive4 WHERE PandaID=:PandaID",
         12: "UPDATE ATLAS_PANDA.jobsDefined4 SET lockedBy=:lockedBy WHERE PandaID=:PandaID",
     })
-    tables = {_JOBSPEC: ("jobsActive4", "jobsDefined4")}
+    columns = _columns("jobsactive4", "jobsdefined4")
     status = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [],
-                          lambda c: tables.get(c, ()))  # fmt: skip
+                          columns)  # fmt: skip
     assert status.complete and [one.site.span.line for one in status.writes] == [10]  # the delete is moving_off's
     blind = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [])
     assert not blind.complete and W.SQL_NOT_READ in blind.opened
     holed, _ = _build({10: "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:jobStatus,{}=:{} WHERE PandaID=:PandaID"})
     opened = W.writers_of(holed, AttributeKey(_JOBSPEC, "lockedBy"), lambda c: [c], lambda c: ([c], []), [],
-                          lambda c: tables.get(c, ()))  # fmt: skip
+                          columns)  # fmt: skip
     assert not opened.complete and [one.role for one in opened.writes] == ["open"]
 
 
@@ -194,14 +201,14 @@ def test_a_write_whose_table_is_not_read_opens_every_class() -> None:
     writes, _ = _build({10: "INSERT INTO {} (vuid, name) VALUES (:vuid, :name)"})
     assert [(one.role, one.table) for one in writes] == [("open", None)]
     found = W.writers_of(writes, AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [],
-                         lambda c: ("jobsActive4",))  # fmt: skip
+                         _columns("jobsactive4"))  # fmt: skip
     assert not found.complete and [one.role for one in found.writes] == ["open"]
     # a DELETE whose table is not read is no writer of A, and a DELETE on every table for moving_off (R770 3)
     (delete,), _ = _build({20: "DELETE FROM {} WHERE vuid=:vuid"})
     assert delete.table is None and W.on_tables(delete, {"jobsactive4"}) is None
     assert W.on_tables(writes[0], set()) is None
     found = W.writers_of([*writes, delete], AttributeKey(_JOBSPEC, "jobStatus"), lambda c: [c], lambda c: ([c], []), [],
-                         lambda c: ("jobsActive4",))  # fmt: skip
+                         _columns("jobsactive4"))  # fmt: skip
     assert [one.kind for one in found.writes] == ["insert"]
     assert S.tableless_sites([*writes, delete]) == [f"{_M.path}:10", f"{_M.path}:20"]
 

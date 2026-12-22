@@ -71,6 +71,46 @@ def read_dated(directory: Path) -> dict[str, frozenset[str]]:
     return {table: frozenset(columns) for table, columns in found.items()}
 
 
+_COLUMN_FULL_TYPE = re.compile(r'^\s*"(\w+)"\s+([A-Za-z]\w*(?:\s*\(\s*[^)]*\))?)')
+_MODIFY_NOT_NULL = re.compile(
+    r'ALTER\s+TABLE\s+"\w+"\."(\w+)"\s+MODIFY\s*\(\s*"(\w+)"\s+(?:CONSTRAINT\s+"?\w+"?\s+)?NOT\s+NULL\s+ENABLE',
+    re.IGNORECASE,
+)
+
+
+def read_types(directory: Path) -> dict[str, dict[str, str]]:
+    """``{table: {column: its type as the DDL writes it}}``, names lowered, types with single spaces and upper case
+    (``DATE``, ``TIMESTAMP (6)``, ``VARCHAR2(64 BYTE)``), from the DDL :func:`read_schema` reads."""
+    found: dict[str, dict[str, str]] = {}
+    for path in sorted(Path(directory).glob("*.sql")):
+        text = path.read_text()
+        for match in _CREATE_TABLE.finditer(text):
+            types = found.setdefault(match.group(2).lower(), {})
+            for part in _top_level_parts(text, match.end()):
+                typed = _COLUMN_FULL_TYPE.match(part)
+                if typed is not None:
+                    types[typed.group(1).lower()] = " ".join(typed.group(2).upper().split())
+    return found
+
+
+def read_not_null(directory: Path) -> dict[str, frozenset[str]]:
+    """``{table: its columns that cannot be NULL}``, lowered, from the DDL :func:`read_schema` reads: a column whose
+    definition says ``NOT NULL``, one an ``ALTER TABLE ... MODIFY ("X" ... NOT NULL ENABLE)`` far below the ``CREATE
+    TABLE`` makes so (``jobs_StatusLog.modificationTime``), and a primary key's."""
+    found: dict[str, set[str]] = {table: set(columns) for table, columns in read_keys(directory).items()}
+    for path in sorted(Path(directory).glob("*.sql")):
+        text = path.read_text()
+        for match in _CREATE_TABLE.finditer(text):
+            solid = found.setdefault(match.group(2).lower(), set())
+            for part in _top_level_parts(text, match.end()):
+                column = _COLUMN_DEFINITION.match(part)
+                if column is not None and re.search(r"\bNOT\s+NULL\b", part, re.IGNORECASE):
+                    solid.add(column.group(1).lower())
+        for match in _MODIFY_NOT_NULL.finditer(text):
+            found.setdefault(match.group(1).lower(), set()).add(match.group(2).lower())
+    return {table: frozenset(columns) for table, columns in found.items()}
+
+
 _DEFAULT = re.compile(r"\bDEFAULT\s+(.+?)\s*(?:\bNOT\s+NULL\b|\bNULL\b\s*$|\bCONSTRAINT\b|\bENABLE\b|$)", re.IGNORECASE)
 _BEFORE_INSERT = re.compile(
     # The trigger's head only -- up to FOR EACH ROW, a DECLARE or BEGIN --: a body's own INSERT is not the event.

@@ -2,12 +2,11 @@
 map's design x13_cx/p224/design.md c913c940: Q3 and the P1 addition Q4).  Each reads today's code in place of a spec
 part not built yet, and goes when that part lands, behind the same call:
 
-- :meth:`SqlStandIns.attribute_of` -- the attribute a column holds: today's ``SpecAttributor``.  Replaced by spec
-  1.4's ``SpecColumn`` / ``attribute_of``.
 - :class:`InLists` -- panda's IN-list hand-in: today's ``sql.in_lists``.  Replaced by panda's own reading of its
   helper.
 
-Two stand-ins went with 7.6b's switches (spec 7.6):
+The attribute a column holds (``SqlStandIns.attribute_of``, today's ``SpecAttributor``) went with M3 row 1: spec 1.4's
+SpecColumn records, :mod:`bamboo.codemap.panda.speccolumns`.  Two stand-ins went with 7.6b's switches (spec 7.6):
 
 - the texts a call runs, with the trim (switch (3)).  Since switch (1) the statement records read the rebuilt
   renderings (``panda.renderedtexts``), and a text that is one literal through the core views
@@ -24,42 +23,8 @@ import ast
 from typing import Any, NamedTuple, Optional, Union
 
 from bamboo.codemap.core.corpus import DefIndex, span_of
-from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, Span
+from bamboo.codemap.core.keys import Module, Span
 from bamboo.codemap.panda import sql
-from bamboo.codemap.panda.attribution import SpecAttributor
-from bamboo.codemap.sql.keys import ColumnKey
-
-
-class SqlStandIns:
-    """The column stand-in over one build's corpus: see the module."""
-
-    def __init__(
-        self,
-        index: DefIndex,
-        attributor: SpecAttributor,
-    ) -> None:
-        self.index = index
-        self.attributor = attributor
-        self._classes: dict[str, list[DefKey]] = {}
-        for key in index.records:
-            if isinstance(key, DefKey) and "." not in key.qualname:
-                self._classes.setdefault(key.qualname, []).append(key)
-
-    # --- the subject hook (spec 1.4's attribute_of) ---
-
-    def attribute_of(self, column: ColumnKey) -> Optional[AttributeKey]:
-        """The spec attribute *column* holds, as today's SpecAttributor reads it; None where no spec class holds its
-        table, the class does not declare it, or the class's name is not one definition of the corpus."""
-        spec = self.attributor.class_for_table(column.table.name)
-        if spec is None:
-            return None
-        lowered = column.column.lower()
-        attribute = next((one for one in self.attributor.declared_attributes(spec) if one.lower() == lowered), None)
-        owners = self._classes.get(spec, [])
-        if attribute is None or len(owners) != 1:
-            return None
-        return AttributeKey(owners[0], attribute)
-
 
 _Func = Union[ast.FunctionDef, ast.AsyncFunctionDef]
 

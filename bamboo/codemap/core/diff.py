@@ -407,6 +407,14 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the fill records (spec 11.1, E6), keyed by site: compared across pins with the other records once step 9 "
         "gives them keys (read through panda.fillrecords)"
     ),
+    "spec_columns": (
+        "the columns each spec attribute lives in (spec 1.4), keyed by attribute and column: compared across pins with "
+        "the other records once step 9 gives them keys (read through panda.speccolumns)"
+    ),
+    "histories": (
+        "the tables keeping an attribute's past values (spec 1.4), keyed by attribute and table: compared across pins "
+        "with the other records once step 9 gives them keys (read through panda.histories)"
+    ),
     "moves": (
         "the candidate moves (M2b step 10), keyed by the INSERT run's site: compared across pins with the other "
         "records once step 9 gives them keys (read through panda.moves / panda.view.life_of)"

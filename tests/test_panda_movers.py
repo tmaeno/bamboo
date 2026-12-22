@@ -189,6 +189,10 @@ def test_a_null_literal_never_reads_true():
 # --- moving_off ----------------------------------------------------------------------------------------------------
 
 
+#: The tables writers_of read A's SQL Writes on: moving_off reads the DELETEs on them.
+_ACTIVE = frozenset({"jobsactive4"})
+
+
 def test_moving_off_keeps_inserts_with_their_verb_drops_only_writes_v_and_reads_can_run():
     text = "UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus=:new WHERE jobStatus='running'"
     statement = _statement(text, 20)
@@ -197,8 +201,8 @@ def test_moving_off_keeps_inserts_with_their_verb_drops_only_writes_v_and_reads_
     insert = replace(update, kind="insert", statement=None)
     same = _store(_literal("sent"), (W.PersistedEntry("s", kind=PR.AS_STORED),))
     other = _store(_literal("failed"), (W.PersistedEntry("s", kind=PR.AS_STORED),))
-    writers = W.Writers((update, insert, same, other), False, ("p",))
-    got = MV.moving_off(writers, (), _A, "sent", {"jobsactive4"}, {statement.key: statement})
+    writers = W.Writers((update, insert, same, other), False, ("p",), tables=_ACTIVE)
+    got = MV.moving_off(writers, (), _A, "sent", {statement.key: statement})
     assert [one.verb for one in got.movers] == ["update", "insert", "store"]
     assert got.dropped == (same,)
     by_verb = {one.verb: one for one in got.movers}
@@ -213,10 +217,10 @@ def test_a_delete_on_a_table_not_read_makes_moving_off_not_complete():
     read = W.Write(_site(30), _JOBSPEC, None, None, "delete", W.WriteValue("runtime"), statement=statement.key,
                    table=K.TableKey("jobsactive4"))  # fmt: skip
     unread = replace(read, table=None)
-    writers = W.Writers((), True, ())
-    got = MV.moving_off(writers, (read,), _A, "sent", {"jobsactive4"}, {statement.key: statement})
+    writers = W.Writers((), True, (), tables=_ACTIVE)
+    got = MV.moving_off(writers, (read,), _A, "sent", {statement.key: statement})
     assert got.complete and [one.verb for one in got.movers] == ["delete"]
-    assert not MV.moving_off(writers, (unread,), _A, "sent", {"jobsactive4"}, {statement.key: statement}).complete
+    assert not MV.moving_off(writers, (unread,), _A, "sent", {statement.key: statement}).complete
 
 
 def test_a_term_not_fully_read_decides_only_where_v_is_among_the_values_read():

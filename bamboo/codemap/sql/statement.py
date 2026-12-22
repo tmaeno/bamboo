@@ -482,12 +482,15 @@ def _items(reading: str) -> Optional[tuple[Item, ...]]:
 
 
 def read_statement(
-    key: StatementKey, reading: str, pieces: tuple[Piece, ...], subject_of: SubjectOf
+    key: StatementKey, reading: str, pieces: tuple[Piece, ...], subject_of: SubjectOf,
+    written_of: Optional[SubjectOf] = None,
 ) -> Statement:
     """The statement *key* names, read off *reading* -- the text as the SQL reading takes it, normalized first: the
     record holds that text and every field is read off it -- with the pieces it was assembled from (spans of that
-    text) and the column-to-attribute reading the database's layer hands in.  Run inside
-    :func:`bamboo.codemap.sql.text.with_schema`, as every reading of a text is."""
+    text) and the column-to-attribute reading the database's layer hands in: *subject_of* for a column a condition
+    tests, *written_of* for one a write sets (*subject_of* where None) -- a column may name a row of another table and
+    hold no attribute of its own to write.  Run inside :func:`bamboo.codemap.sql.text.with_schema`, as every reading of
+    a text is."""
     text = _Text(reading)
     reading = text.text
     read = sqltext.parsed(reading)
@@ -508,7 +511,7 @@ def read_statement(
         text_spans=pieces,
         op=_op(reading, read),
         tables=_tables(reading),
-        sets=_sets(reading, text, subject_of),
+        sets=_sets(reading, text, written_of or subject_of),
         items=_items(reading),
         where=where,
         pairs=pairs,

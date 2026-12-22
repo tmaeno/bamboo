@@ -11,9 +11,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, SiteKey, Span
+from bamboo.codemap.core.keys import (
+    AttributeKey,
+    Corpus,
+    DefKey,
+    Module,
+    OutsideType,
+    SiteKey,
+    Span,
+)
 from bamboo.codemap.panda import columnmethods as CM
 from bamboo.codemap.panda import persisted as P
+from bamboo.codemap.panda import speccolumns as SC
 from bamboo.codemap.panda import writes as W
 from bamboo.codemap.sql import keys as K
 
@@ -372,19 +381,21 @@ def test_construction_and_store_plain_read_the_class_set(wired) -> None:  # type
 
 
 def test_family_tables_adds_a_side_table_for_an_overridden_attribute_only() -> None:
-    module = Module(K.SiteKey.__module__ and __import__("bamboo.codemap.core.keys", fromlist=["Corpus"]).Corpus(
-        "panda", "panda-server"), "pkg/spec.py")  # fmt: skip
-    job = DefKey(module, "JobSpec")
-    schema = {"jobsactive4": frozenset({"pandaid", "vo", "jobparameters"}), "jobparamstable": frozenset({"pandaid",
-              "jobparameters"})}  # fmt: skip
-    classes = {"JobSpec": frozenset({"pandaid", "vo", "jobparameters"})}
-    read = SimpleNamespace(overridden=frozenset({"jobParameters"}))
-    tables_of = P.family_tables(lambda owner: ([owner], []), lambda one: [one], schema, classes,
-                                lambda name: ["ATLAS_PANDA.jobParamsTable"], lambda table: frozenset({"jobparameters"}),
-                                lambda owner: read)  # fmt: skip
-    assert tables_of(job, "jobParameters") == ["jobparamstable", "jobsactive4"]
-    assert tables_of(job, "VO") == ["jobsactive4"]
+    module = Module(Corpus("panda", "panda-server"), "pkg/spec.py")
+    job, pickled = DefKey(module, "JobSpec"), DefKey(module, "PickleJobSpec")
 
+    def at(name: str, table: str, role: str) -> SC.SpecColumn:
+        return SC.SpecColumn(AttributeKey(job, name), K.ColumnKey(K.TableKey(table), name.lower()), role)
+
+    columns = SC.SpecColumns([
+        *(at(name, "jobsactive4", SC.ROW) for name in ("PandaID", "VO", "jobParameters")),
+        at("jobParameters", "jobparamstable", SC.SIDE), at("PandaID", "jobparamstable", SC.KEY),
+    ])  # fmt: skip
+    tables_of = P.family_tables(lambda owner: ([owner], []), lambda one: [one, job], columns)
+    assert tables_of(job, "jobParameters") == ["jobparamstable", "jobsactive4"]
+    assert tables_of(job, "VO") == tables_of(job, "PandaID") == ["jobsactive4"]  # a key column holds no attribute
+    assert tables_of(pickled, "VO") == ["jobsactive4"]  # a class below reaches the rows of its base
+    assert tables_of(OutsideType("logging.Logger"), "VO") == []
 
 def test_a_logger_named_call_consumes_only_where_the_consumer_hand_in_says_it_logs(wired) -> None:  # type: ignore
     # R1093 1: without the hand-in the name alone ends the read-back (made here, so empty); with one that does not read

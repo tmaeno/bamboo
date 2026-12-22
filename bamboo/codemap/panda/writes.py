@@ -58,6 +58,7 @@ from bamboo.codemap.core.keys import (
 )
 from bamboo.codemap.panda import premises as premises_mod
 from bamboo.codemap.panda import stores
+from bamboo.codemap.panda.speccolumns import SpecColumns
 
 NOT_READ_YET = "not-read-yet"
 ROLES = ("setattr-impl", "birth", "pickle-load", "fill", "listed", "open")
@@ -814,6 +815,8 @@ class Writers:
     #: the classes that make it not complete by the class order (R755 4): those of the family whose MRO is not read,
     #: and the classes below whose MRO is not read while a base's name leads to the attribute's class
     unresolved: tuple[Any, ...] = ()
+    #: the tables (lowered) the SQL Writes were read on, the SpecColumn records': moving_off reads the DELETEs on them
+    tables: frozenset[str] = frozenset()
 
 
 #: The pack bodies the census has read (pins s and j: M2 walk 16 / 18), by body hash.
@@ -849,17 +852,18 @@ def on_tables(one: Write, tables: set[str]) -> Optional[bool]:
 def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[DefKey], Optional[list[DefKey]]],
                runs_as: Optional[Callable[[DefKey], tuple[list[DefKey], list[DefKey]]]] = None,
                premises: Optional[Iterable[premises_mod.Premise]] = None,
-               sql_tables: Optional[Callable[[DefKey], Iterable[str]]] = None) -> Writers:  # fmt: skip
+               columns: Optional[SpecColumns] = None) -> Writers:  # fmt: skip
     """The Writes of *attribute* (v0.45 11.3; R741 2, R742 1).  An object of the attribute's class may be of a corpus
     class below it (*runs_as*: WriteBuilder.runs_as), so the classes read are the MROs of the class and of each class
     below it; then the Writes whose attribute is the name on one of them; a store of no known class with the name; an
     ``open`` computed-name store of one of them or of none known.  Not complete where one of the last two is there, or
     an MRO does not resolve, or a class below may not be known (its MRO not resolved while a base's name leads to the
     class).  Without *runs_as* the classes below a corpus class are not known: not complete (R744 1); the owner is then
-    in ``unresolved`` (R756).  *sql_tables* (M2 step 3): the tables a class's rows are in (the stand-in's tables_of
-    until M3); an SQL Write comes in where its table is one of the family's and its column is the attribute's name, or
-    with no column where it is open (it may write any column: not complete).  A DELETE is moving_off's, not a writer
-    (R760 8).  Without *sql_tables* the
+    in ``unresolved`` (R756).  *columns* (M3 row 1): the SpecColumn records; an SQL Write comes in where its table is
+    one the family's rows are in, or a side table keeping this attribute's value, and its column is the attribute's
+    name, or with no column where it is open (it may write any column: not complete).  A side table's other columns are
+    its own row's, and its key names the class's row (panda.speccolumns): no writers of A.  A DELETE is moving_off's,
+    not a writer (R760 8).  Without *columns* the
     SQL Writes are not read: not complete, "sql writes not read" in ``opened``.  *premises*: the
     build's census (panda/premises.py); a premise whose hit may write the attribute makes it not complete, and is
     named in ``opened``; without them nothing checked the premises: not complete (step 2b).  A ``setattr-impl``
@@ -888,8 +892,8 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
         complete = False
     found: list[Write] = []
     tables: Optional[set[str]] = None
-    if sql_tables is not None:
-        tables = {t.lower() for one in family if isinstance(one, DefKey) for t in sql_tables(one)}
+    if columns is not None:
+        tables = columns.tables_of((one for one in family if isinstance(one, DefKey)), attribute.name)
     sql_unread = False
     for one in writes:
         if one.role in NOT_WRITERS:
@@ -930,7 +934,7 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
         opened = (*opened, SQL_NOT_READ)
     if opened:
         complete = False
-    return Writers(tuple(found), complete, PREMISES, opened, tuple(dict.fromkeys(unread)))
+    return Writers(tuple(found), complete, PREMISES, opened, tuple(dict.fromkeys(unread)), frozenset(tables or ()))
 
 
 # --- JSON ---
