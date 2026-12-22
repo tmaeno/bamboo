@@ -30,6 +30,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Optional, cast
 
 from bamboo.codemap.core import keys as K
+from bamboo.codemap.core.bases import ClassBases
 from bamboo.codemap.core.calls import def_name
 from bamboo.codemap.panda import mustprints
 from bamboo.codemap.panda import writes as W
@@ -90,9 +91,12 @@ def declared_attributes(tree: Optional[ast.AST], qualname: str) -> set[str]:
     return set()
 
 
-def home_arms(fragment: Any, trees: dict[str, ast.AST], mro: Callable[[K.DefKey], Optional[list[Any]]]) -> HomeArms:
-    """The arms of *fragment*'s Writes (the module docstring's rule), *mro* the corpus class order (a DefKey to its
-    order, itself first; None where not read)."""
+def home_arms(fragment: Any, trees: dict[str, ast.AST], bases: Optional[ClassBases]) -> HomeArms:
+    """The arms of *fragment*'s Writes (the module docstring's rule), *bases* the build's class orders, the ones its
+    Writes and class families were read by; without them each class is its own family."""
+    mro: Callable[[K.DefKey], Optional[list[K.DefKey]]] = bases.order if bases is not None else lambda cls: None
+    runs_as: Callable[[K.DefKey], tuple[list[K.DefKey], list[K.DefKey]]] = (
+        bases.below if bases is not None else lambda cls: ([cls], []))  # fmt: skip
     found = HomeArms()
     stores: list[tuple[int, SimpleNamespace]] = []
     for index, row in enumerate(fragment.writes):
@@ -129,9 +133,6 @@ def home_arms(fragment: Any, trees: dict[str, ast.AST], mro: Callable[[K.DefKey]
         subject_attributes[cls].add(attr)
         columns_of[cls].add(attr.lower())
 
-    def runs_as(cls: Any) -> tuple[list[Any], list[Any]]:
-        return [cls, *[one for one in classes_found if one != cls and cls in (mro(one) or [])]], []
-
     by_name: dict[str, list[tuple[int, SimpleNamespace]]] = defaultdict(list)
     loose: list[tuple[int, SimpleNamespace]] = []
     for index, one in stores:
@@ -146,8 +147,8 @@ def home_arms(fragment: Any, trees: dict[str, ast.AST], mro: Callable[[K.DefKey]
                       key=lambda one: (one.module.path, one.qualname)):  # fmt: skip
         short = cls.qualname.rsplit(".", 1)[-1]
         family: set[Any] = set()
-        for one in runs_as(cls)[0]:
-            family |= set(mro(one) or [one])
+        for under in runs_as(cls)[0]:
+            family |= set(mro(under) or [under])
         stored = {o.attribute.name for _i, o in stores if o.attribute is not None and o.attribute.owner in family}
         listed = declared_attributes(trees.get(cls.module.path), cls.qualname)
         names = stored | subject_attributes.get(short, set()) | listed

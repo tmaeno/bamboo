@@ -15,6 +15,7 @@ import pytest
 
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
 from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core.bases import ClassBases
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.keys import (
     AttributeKey,
@@ -89,8 +90,8 @@ class _Built:
         trees = calls.index.trees
         census = CM.ColumnMethods(self.flow.node_of, trees.get, classes_by_name(trees), lambda site: [], trees=trees,
                                   types=calls.typed.receiver_classes)  # fmt: skip
-        self.builder = W.WriteBuilder(self.flow, trees, classes_by_name(trees), calls.typed.receiver_classes,
-                                      census.constant, census.mro, census.read_only)  # fmt: skip
+        self.builder = W.WriteBuilder(self.flow, trees, classes_by_name(trees), calls.typed.store_classes,
+                                      ClassBases(calls.index), census.constant, census.read_only)  # fmt: skip
         self.statements = []
         sql = []
         for line, text, kind in ((90, "UPDATE specs SET status=:s WHERE status='new'", "update"),
@@ -233,7 +234,7 @@ def test_a_class_with_no_record_is_refused_not_read_by_its_name(built: _Built) -
 def test_a_dump_of_an_older_keys_schema_is_refused(built: _Built) -> None:
     fragment = built.fragment()
     assert KEYS_SCHEMA in R.FAMILY_KEYS
-    for stamp in ("0.45.26", None):
+    for stamp in ("0.45.26", "0.45.27", "0.45.28", None):  # 0.45.27 / 0.45.28: read by the bases' names
         fragment.keys_schema = stamp
         with pytest.raises(R.FamiliesMissing):
             R.WritesReader.of_fragment(fragment)
@@ -288,3 +289,9 @@ def test_the_build_writes_the_families_its_views_are_handed(tmp_path: Path, monk
         assert reader.writers_of(attribute) == want
     scopes = {one.scope.qualname for one in reader.writers_of(status).writes if isinstance(one.scope, DefKey)}
     assert {"Spec.__init__", "Spec.fail", "Child.late"} <= scopes
+
+
+def test_the_view_hands_on_the_write_premises_keys(built: _Built) -> None:
+    """The querier tells an answer's own premises from the ones moving_off adds."""
+    answer = view.WritesReader.of_fragment(built.fragment()).writers_of(_STATUS)
+    assert view.WRITE_PREMISES == W.PREMISES == answer.premises

@@ -15,6 +15,7 @@ import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.bases import ClassBases
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.keys import AttributeKey, DefKey, Module
 from bamboo.codemap.panda import columnmethods as CM
@@ -339,8 +340,9 @@ class _Built:
         classes = classes_by_name(trees)
         census = CM.ColumnMethods(flow.node_of, trees.get, classes, lambda site: [], trees=trees,
                                   types=calls.typed.receiver_classes)  # fmt: skip
-        self.mro = census.mro
-        self.builder = W.WriteBuilder(flow, trees, classes, calls.typed.receiver_classes, census.constant, census.mro,
+        bases = ClassBases(calls.index)
+        self.mro = bases.order
+        self.builder = W.WriteBuilder(flow, trees, classes, calls.typed.store_classes, bases, census.constant,
                                       census.read_only)  # fmt: skip
         self.writes = self.builder.writes()
 
@@ -388,6 +390,91 @@ def test_every_assignment_form_is_a_write_and_del_is_not(built: _Built) -> None:
     assert all(one.attribute.owner == DefKey(MODULE, "Spec") for one in found if one.attribute is not None)
     passthrough = next(one for one in found if one.value.kind == "passthrough")
     assert passthrough.value.attr == AttributeKey(DefKey(MODULE, "Spec"), "a")
+
+
+def test_a_nested_class_s_stores_are_found_through_the_family(tmp_path: Path) -> None:
+    """add_main.py's AdderThread(GenericThread), a class of a function's: its stores are its base's writers, its key the
+    index's own -- the second class of one qualified name too (R1657 2 (b))."""
+    built = _Built(tmp_path / PACKAGE, """
+        class Thread:
+            def __init__(self):
+                self.state = "new"
+
+
+        def main(flag):
+            if flag:
+                class Adder(Thread):
+                    def run(self):
+                        self.state = "one"
+            else:
+                class Adder(Thread):
+                    def run(self):
+                        self.state = "two"
+                        self.own = 1
+            return Adder
+    """)
+    base = DefKey(MODULE, "Thread")
+    nested = [DefKey(MODULE, "main.<locals>.Adder", i) for i in (0, 1)]
+    answer = W.writers_of(built.writes, AttributeKey(base, "state"), built.mro, built.builder.runs_as, [])
+    owners = [one.attribute.owner for one in answer.writes if one.attribute is not None]
+    assert owners == [base, *nested] and answer.unresolved == ()
+    (own,) = W.writers_of(built.writes, AttributeKey(nested[1], "own"), built.mro, built.builder.runs_as, []).writes
+    assert own.attribute == AttributeKey(nested[1], "own")
+
+
+@pytest.mark.parametrize("typed", [
+    "object",  # FactoryBase._stamp(impl: object, ...)
+    "object | A",
+    "Shape",  # a protocol: a class matches it by its members
+    "Kind",  # an ABC: a class may be registered to it
+    "Mapping[str, int]",  # an ABC outside the corpus
+    "Free",  # a type variable with no bound
+    "Bound",  # ... or bound to object
+    "Shaped",  # ... or bound to a protocol
+    "type",  # any class itself
+])  # fmt: skip
+def test_a_store_on_an_object_whose_type_names_no_class_opens_the_name(tmp_path: Path, typed: str) -> None:
+    """R1684 1: the type says nothing of the object's class, so the store is an open Write of the name, and no class
+    with the attribute has every writer named."""
+    built = _Built(tmp_path / PACKAGE, f"""
+        from abc import ABC
+        from typing import Mapping, Protocol, TypeVar
+
+
+        class A:
+            def put(self):
+                self.status = 1
+                self.own = 2
+
+
+        class Shape(Protocol):
+            def draw(self) -> None: ...
+
+
+        class Kind(ABC):
+            pass
+
+
+        Free = TypeVar("Free")
+        Bound = TypeVar("Bound", bound=object)
+        Shaped = TypeVar("Shaped", bound=Shape)
+
+
+        def stamp(impl: "{typed}"):
+            setattr(impl, "status", 3)
+
+
+        def known(one: A):
+            setattr(one, "status", 4)
+    """)
+    (stamp,) = [one for one in built.writes if one.scope == DefKey(MODULE, "stamp")]
+    assert (stamp.attribute, stamp.name) == (None, "status")
+    for name, complete in (("status", False), ("own", True)):
+        attribute = AttributeKey(DefKey(MODULE, "A"), name)
+        answer = W.writers_of(built.writes, attribute, built.mro, built.builder.runs_as, [])
+        assert answer.complete is complete and answer.open_writes == (() if complete else (stamp,))
+    (known,) = [one for one in built.writes if one.scope == DefKey(MODULE, "known")]
+    assert known.attribute == AttributeKey(DefKey(MODULE, "A"), "status")
 
 
 def test_a_class_body_constant_is_no_write(built: _Built) -> None:

@@ -23,7 +23,14 @@ from bamboo.codemap.core import lookups as L
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, base_name, span_of
 from bamboo.codemap.core.keys import DefKey, Module, OutsideType
 from bamboo.codemap.core.models import KEYS_SCHEMA
-from bamboo.codemap.core.types_mypy import NONE_TYPE, ClassObject, Types, Unknown
+from bamboo.codemap.core.types_mypy import (
+    NONE_TYPE,
+    STRUCTURAL,
+    STRUCTURAL_HEADS,
+    ClassObject,
+    Types,
+    Unknown,
+)
 from bamboo.codemap.core.view import INIT_DYNAMIC, Lift, Sites
 from bamboo.codemap.panda import premisechecks
 
@@ -38,10 +45,7 @@ PROBE_KEYS_SCHEMA = f"{KEYS_SCHEMA}-lift-probe"
 TABLE = Path(__file__).parent / "lookup_bounds.json"
 _TYPE = OutsideType("builtins.type")
 _OBJECT = OutsideType("builtins.object")
-#: Receiver types whose instances need not carry them in their MRO -- protocols (structural), and ABCs (a class may be
-#: registered, or match a __subclasshook__): a receiver typed so is not bounded, as a bare object is (R1010 2).
-_STRUCTURAL_HEADS = ("collections.abc.", "numbers.", "typing.", "typing_extensions.", "_collections_abc.")
-_STRUCTURAL = frozenset({"os.PathLike", "abc.ABC", "typing.Protocol", "typing_extensions.Protocol"})
+# A receiver typed by one of core.types_mypy's STRUCTURAL types is not bounded, as a bare object is not (R1010 2).
 #: Classes in a receiver's set that hold no outside code's state: ``object`` (every MRO's last) and ``None`` (an
 #: Optional receiver's other value: getattr on it yields None's own attributes, never a corpus class).
 _NOT_OUTSIDE = frozenset({_OBJECT, NONE_TYPE})
@@ -123,7 +127,7 @@ class _Classes:
         reads as a protocol or with an ABCMeta metaclass (Types.structural), one whose MRO holds such an outside type,
         or an outside type under collections.abc / numbers / typing, abc.ABC or os.PathLike."""
         if isinstance(one, OutsideType):
-            return one.fqname in _STRUCTURAL or one.fqname.startswith(_STRUCTURAL_HEADS)
+            return one.fqname in STRUCTURAL or one.fqname.startswith(STRUCTURAL_HEADS)
         if isinstance(one, DefKey):
             if one in getattr(self.typed, "structural", frozenset()):  # is_protocol / ABCMeta (R1012 1)
                 return True

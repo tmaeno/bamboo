@@ -33,8 +33,8 @@ writers_of is open only where a store may truly write any attribute:
   is known.
 
 A method runs as its class and as every corpus class below it, each with its own column list: a birth / load / fill
-(and a listed store on the method's own object) is read per class -- a class whose list is not read, or whose MRO does
-not resolve while a base's name leads to the method's class, is ``open`` for that class.  A computed-name Write keeps
+(and a listed store on the method's own object) is read per class -- a class whose list is not read, or that may be
+below the method's class (core.bases.ClassBases.below), is ``open`` for that class.  A computed-name Write keeps
 its class in ``owner`` (v0.45.1).  writers_of answers the attribute-known, birth, listed and open Writes; setattr-impl,
 pickle-load and fill stay in the dump, no writer of it and nothing kept open (R741 2).
 """
@@ -46,6 +46,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
 from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.bases import ClassBases
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import UNSET
 from bamboo.codemap.core.keys import (
@@ -152,23 +153,24 @@ class Write:
 
 class WriteBuilder:
     """The Writes of a corpus.  *view*: the FlowView (statement_of, function_of, node_of, constant_value, expr_of);
-    *trees*: the corpus's modules; *classes*: its classes by name; *types*: mypy's receiver classes by Span, or
-    None; *constant*: a class constant as the census reads it, or None where not read
-    (panda/columnmethods.ColumnMethods.constant); *mro*: a class's MRO over the corpus, or None; *read_only*: whether
-    every reference to a name over the corpus reads it only (ColumnMethods.read_only; R740 2)."""
+    *trees*: the corpus's modules; *classes*: its classes by name; *types*: the classes a store's object may be by Span
+    (core.types_mypy.Types.store_classes), or None; *constant*: a class constant as the census reads it, or None
+    where not read (panda/columnmethods.ColumnMethods.constant); *bases*: the classes' orders and what is below each
+    when Python runs them (core.bases.ClassBases), :attr:`mro` and :attr:`runs_as` for every reader of this build's
+    Writes; *read_only*: whether every reference to a name over the corpus reads it only (ColumnMethods.read_only;
+    R740 2)."""
 
     def __init__(self, view: Any, trees: dict, classes: dict[str, DefKey], types: Optional[Callable[[Any], Any]],
-                 constant: Optional[Callable[[DefKey, str], Any]] = None,
-                 mro: Optional[Callable[[DefKey], Optional[list[DefKey]]]] = None,
+                 bases: ClassBases, constant: Optional[Callable[[DefKey, str], Any]] = None,
                  read_only: Optional[Callable[[str], bool]] = None) -> None:  # fmt: skip
         self.view = view
         self.trees = trees
         self.classes = classes
         self.types = types
         self.constant = constant
-        self.mro = mro
+        self.mro = bases.order
+        self.bases = bases
         self.read_only = read_only
-        self._all: Optional[list[tuple[DefKey, list[str]]]] = None
         self._runs: dict[DefKey, tuple[list[DefKey], list[DefKey]]] = {}
         self._stored: Optional[set[str]] = None
         #: The stores of a form the reader does not read (R742 2), as (module path, line, form): each an open Write.
@@ -203,7 +205,7 @@ class WriteBuilder:
             owner = one.attribute.owner if one.attribute is not None else None
             if one.via is None and isinstance(owner, DefKey) and one.role is None:
                 assert one.attribute is not None
-                order = (self.mro(owner) if self.mro is not None else None) or [owner]
+                order = self.mro(owner) or [owner]
                 for cls in order:
                     found = sides.get(cls, {}).get(one.attribute.name)
                     if found:
@@ -285,8 +287,8 @@ class WriteBuilder:
                       value: WriteValue, role: str, owner_class: DefKey,
                       names_of: Callable[[DefKey], Optional[tuple[str, ...]]]) -> Optional[list[Write]]:  # fmt: skip
         """A store on the method's own object over names that may differ by class: per class the method runs as, a
-        Write per name of that class (*names_of*), or an ``open`` Write where its names are not read or its MRO does
-        not resolve; None where no class's names are read (the store is open, on its own class)."""
+        Write per name of that class (*names_of*), or an ``open`` Write where its names are not read or it only may be
+        below; None where no class's names are read (the store is open, on its own class)."""
         out: list[Write] = []
         read = False
         below, unresolved = self.runs_as(owner_class)
@@ -301,40 +303,15 @@ class WriteBuilder:
         return out if read else None
 
     def runs_as(self, cls: DefKey) -> tuple[list[DefKey], list[DefKey]]:
-        """The classes a method of *cls* may run as: *cls* and the corpus classes whose MRO holds it; and those whose
-        MRO does not resolve while a base's name leads, by names, to *cls* (they may hold it)."""
+        """The classes a method of *cls* may run as, *cls* first; and those that may be below it (ClassBases.below)."""
         if cls not in self._runs:
-            self._runs[cls] = self._runs_as_read(cls)
+            self._runs[cls] = self.bases.below(cls)
         return self._runs[cls]
-
-    def _runs_as_read(self, cls: DefKey) -> tuple[list[DefKey], list[DefKey]]:
-        if self._all is None:
-            self._all = [
-                (DefKey(module, node.name), [ast.unparse(base).rsplit(".", 1)[-1] for base in node.bases])
-                for module, tree in self.trees.items() for node in tree.body if isinstance(node, ast.ClassDef)
-            ]  # fmt: skip
-        names = {cls.qualname}
-        grew = True
-        while grew:
-            grew = False
-            for one, bases in self._all:
-                if one.qualname not in names and any(base in names for base in bases):
-                    names.add(one.qualname)
-                    grew = True
-        below, unresolved = [cls], []
-        for one, _bases in self._all:
-            if one == cls or one.qualname not in names:
-                continue
-            order = self.mro(one) if self.mro is not None else None
-            if order is None:
-                unresolved.append(one)
-            elif cls in order:
-                below.append(one)
-        return below, unresolved
 
     def _classes_of(self, module: Any, receiver: Optional[ast.expr], owner_class: Optional[DefKey]) -> Optional[list[Any]]:
         """The classes the object *receiver* may be: the method's own class for self / cls / super() (None), a class
-        named, mypy's classes (corpus DefKeys and outside types) -- None where none is known."""
+        named, mypy's classes (corpus DefKeys and outside types; Types.store_classes) -- None where none is known, or
+        where the type says nothing of the class (FactoryBase._stamp(impl: object), which sets vo by name)."""
         if receiver is None or (isinstance(receiver, ast.Name) and receiver.id in ("self", "cls")):
             return [owner_class] if owner_class is not None else None
         if isinstance(receiver, ast.Name) and receiver.id in self.classes:
@@ -802,15 +779,9 @@ def _statement(node: ast.AST, parents: dict[int, ast.AST]) -> ast.AST:
 
 
 def _owner_class(view: Any, func: Optional[DefKey]) -> Optional[DefKey]:
-    """The class whose method *func* is (``C.m``'s ``C``), where that is a class."""
-    if func is None or "." not in func.qualname:
-        return None
-    owner = DefKey(func.module, func.qualname.rsplit(".", 1)[0])
-    try:
-        node = view.node_of(owner)
-    except Exception:  # noqa: BLE001
-        return None
-    return owner if isinstance(node, ast.ClassDef) else None
+    """The class whose method *func* is (``C.m``'s ``C``), by the index's own key, a nested class's too; else None."""
+    record = view.index.records.get(func) if func is not None else None
+    return record.cls if record is not None else None
 
 
 # --- writers_of (11.3) ---
@@ -826,8 +797,8 @@ class Writers:
     complete: bool
     premises: tuple[str, ...]
     opened: tuple[str, ...] = ()
-    #: the classes that make it not complete by the class order (R755 4): those of the family whose MRO is not read,
-    #: and the classes below whose MRO is not read while a base's name leads to the attribute's class
+    #: the classes that make it not complete by the class order (R755 4): those of the family whose MRO is not read (a
+    #: base outside the corpus, or not surely one class), and those that may be below the attribute's class
     unresolved: tuple[Any, ...] = ()
     #: the tables (lowered) the SQL Writes were read on, the SpecColumn records': moving_off reads the DELETEs on them
     tables: frozenset[str] = frozenset()
@@ -874,18 +845,17 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
     class below it (*runs_as*: WriteBuilder.runs_as), so the classes read are the MROs of the class and of each class
     below it; then the Writes whose attribute is the name on one of them; a store of no known class with the name; an
     ``open`` computed-name store of one of them or of none known.  Not complete where one of the last two is there, or
-    an MRO does not resolve, or a class below may not be known (its MRO not resolved while a base's name leads to the
-    class).  Without *runs_as* the classes below a corpus class are not known: not complete (R744 1); the owner is then
-    in ``unresolved`` (R756).  *columns* (M3 row 1): the SpecColumn records; an SQL Write comes in where its table is
-    one the family's rows are in, or a side table keeping this attribute's value, and its column is the attribute's
-    name, or with no column where it is open (it may write any column: not complete).  A side table's other columns are
-    its own row's, and its key names the class's row (panda.speccolumns): no writers of A.  A DELETE is moving_off's,
-    not a writer (R760 8).  Without *columns* the
-    SQL Writes are not read: not complete, "sql writes not read" in ``opened``.  *premises*: the
-    build's census (panda/premises.py); a premise whose hit may write the attribute makes it not complete, and is
-    named in ``opened``; without them nothing checked the premises: not complete (step 2b).  A ``setattr-impl``
-    / ``pickle-load`` / ``fill`` Write is none of them; birth and listed Writes come in by their attribute, or by their
-    name where their class is not known."""
+    an MRO is not read (core.bases.ClassBases.order), or a class may be below without surely being so
+    (ClassBases.below).  Without *runs_as* the classes below a corpus class are not known: not complete (R744 1); the
+    owner is then in ``unresolved`` (R756).  *columns* (M3 row 1): the SpecColumn records; an SQL Write comes in where
+    its table is one the family's rows are in, or a side table keeping this attribute's value, and its column is the
+    attribute's name, or with no column where it is open (it may write any column: not complete). A side table's
+    other columns are its own row's, and its key names the class's row (panda.speccolumns): no writers of A. A
+    DELETE is moving_off's, not a writer (R760 8). Without *columns* the SQL Writes are not read: not complete, "sql
+    writes not read" in ``opened``. *premises*: the build's census (panda/premises.py); a premise whose hit may
+    write the attribute makes it not complete, and is named in ``opened``; without them nothing checked the
+    premises: not complete (step 2b). A ``setattr-impl`` / ``pickle-load`` / ``fill`` Write is none of them; birth
+    and listed Writes come in by their attribute, or by their name where their class is not known."""
     owner = attribute.owner
     below: list[Any] = [owner]
     open_writes: list[Write] = []  # each may be of the attribute, or not

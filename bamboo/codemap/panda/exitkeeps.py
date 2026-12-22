@@ -35,12 +35,13 @@ import ast
 import builtins
 import collections
 import logging
-from typing import Any, Callable, NamedTuple, Optional, Sequence
+from typing import NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel
 
 from bamboo.codemap.core import callfacts, pathcond, reach, view
 from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.bases import ClassBases
 from bamboo.codemap.core.calls import def_name, def_named, own_nodes
 from bamboo.codemap.core.models import (
     TURN_ENDS_LOOP,
@@ -98,15 +99,17 @@ class _Function:
 
 
 def attach(
-    fragment: MapFragment, modules: Sequence[SourceModule], record: Optional[reach.ReachGraph] = None, calls=None
-) -> int:
+    fragment: MapFragment, modules: Sequence[SourceModule], record: Optional[reach.ReachGraph] = None, calls=None,
+    bases: Optional[ClassBases] = None,
+) -> int:  # fmt: skip
     """Fill *fragment*'s :attr:`~bamboo.codemap.core.models.MapFragment.exit_keeps`,
     :attr:`~bamboo.codemap.core.models.MapFragment.print_loops`, :attr:`~bamboo.codemap.core.models.MapFragment.fall_offs` and
     :attr:`~bamboo.codemap.core.models.MapFragment.loop_targets`; the calls into arms from *record*, none without it.
     *calls*, the corpus's, resolves the classes a caught raise's handler tests (:func:`_class_arms`), none without
-    it.  Returns how many exits keep a run from an arm."""
+    it; *bases*, the build's class orders, places the arms (:func:`bamboo.codemap.panda.arms.home_arms`).  Returns how
+    many exits keep a run from an arm."""
     trees = {module.rel_path: module.tree for module in modules}
-    home = arms_mod.home_arms(fragment, trees, _mro_of(calls))
+    home = arms_mod.home_arms(fragment, trees, bases)
     functions = _functions(home, fragment.function_prints, trees)
     _check_owners(functions)
     if record is not None:
@@ -131,17 +134,6 @@ def attach(
     fragment.function_arms = _function_arms(functions, home, record, trees)
     fragment.exit_keeps_stops = _stops(fragment, home, trees, record)
     return sum(1 for one in found if one.arms)
-
-
-def _mro_of(calls: object) -> Callable[[Any], Optional[list[Any]]]:
-    """writers_of's class order from the corpus's typed view: a DefKey's MRO as a list, None where not read."""
-    typed = getattr(calls, "typed", None)
-
-    def mro(cls: Any) -> Optional[list[Any]]:
-        got = typed.mro(cls) if typed is not None else None
-        return list(got) if isinstance(got, tuple) else None
-
-    return mro
 
 
 def attach_turn_runs(fragment: MapFragment, modules: Sequence[SourceModule], calls, reader=None) -> int:

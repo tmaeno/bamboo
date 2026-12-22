@@ -24,6 +24,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Optional, cast
 
+from bamboo.codemap.core import bases as core_bases
 from bamboo.codemap.core import bounds as core_bounds
 from bamboo.codemap.core import (
     byname,
@@ -900,10 +901,16 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # computed name placed by where it sits (R737: setattr-impl / birth / pickle-load / fill; R740: listed; else
             # open).
             # A store of a form the reader does not read (R742 2) is an open Write, named in the log.
+            # The classes' orders and what is below each, by the names Python binds when it runs the corpus (core.bases;
+            # R1657): one reading for the Writes, the write premises, the class families, persisted_by and the arms.
+            self._bases = core_bases.ClassBases(index, past_trees, self._module_stores)
+            not_sure = self._bases.not_sure()
+            logger.log(logging.WARNING if not_sure else logging.INFO,
+                       "PandaCodeMapPlugin: %d base clause(s) that are not surely one class: %s", len(not_sure),
+                       not_sure)  # fmt: skip
             store_builder = store_writes.WriteBuilder(
                 flow_view, index.trees, renderedtexts.classes_by_name(index.trees),
-                self._calls.typed.receiver_classes, rendered.columns.constant, rendered.columns.mro,
-                rendered.columns.read_only,
+                self._calls.typed.store_classes, self._bases, rendered.columns.constant, rendered.columns.read_only,
             )  # fmt: skip
             store_list = store_builder.writes()
             # The SQL Writes (M2 step 3): one per (run, write statement, set), the run's call its site; an open one
@@ -932,7 +939,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # The premises writers_of rests on, each checked by its census over the corpus and the walked-past files
             # (spec v0.45.2; M2 step 2b, R745-R754): walked-past stores, walked-past SQL texts, the plugin interface.
             write_premises = premises_mod.Census(
-                index.trees, past_trees, rendered.columns.mro, store_builder.runs_as
+                index.trees, past_trees, store_builder.mro, store_builder.runs_as
             ).premises()
             fragment.write_premises.extend(premises_mod.premise_json(one) for one in write_premises)
             logger.info("PandaCodeMapPlugin: write premises %s",
@@ -989,7 +996,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger_consumers = loggerbuild.LoggerConsumers(consumer_walk, flow_view, typed.receiver_classes)
             measure = persisted.Persisted(
                 flow_view, view.of(fragment).sites.calls_from, sql_list,
-                tables_of=persisted.family_tables(store_builder.runs_as, column_census.mro, self._spec_columns),
+                tables_of=persisted.family_tables(store_builder.runs_as, store_builder.mro, self._spec_columns),
                 statement_runs=statement_runs, values_map=column_census.values_map,
                 callers_of=view.of(fragment).sites.callers_of,
                 store_plain=lambda owner, attr: column_census.store_plain(owner, attr, typed.mro),
@@ -1441,9 +1448,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             store_list, bind_counts, unheld_binds = sqlwrites.with_bind_values(store_list, fragment.set_froms,
                                                                               flow_view)  # fmt: skip
             fragment.writes.extend(store_writes.write_json(one) for one in store_list)
-            # The class families writers_of asks (M3 row 2, panda.writesreader): mypy's orders and the classes below,
-            # for every class that owns a Write's attribute, every spec class with a column, and every class below one
-            # of those -- what a dump's reader cannot read again.
+            # The class families writers_of asks (M3 row 2, panda.writesreader): the orders and the classes below as
+            # core.bases reads them, for every class that owns a Write's attribute, every spec class with a column, and
+            # every class below one of those -- what a dump's reader cannot read again.
             asked = [one.attribute.owner for one in store_list if one.attribute is not None]
             asked += [one.attribute.owner for one in self._spec_columns.records]
             built_families = writesreader.families(asked, store_builder.mro, store_builder.runs_as)
@@ -1716,7 +1723,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             len(fragment.log_rotations),
         )
         # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
-        kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls)
+        kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls,
+                                bases=getattr(self, "_bases", None))  # fmt: skip
         # The random draws deciding the order of each container a function builds.
         drawn = orderdraw.attach(fragment, self._modules, values, self._calls)
         logger.info("PandaCodeMapPlugin: %d container(s) in an order drawn at random", drawn)

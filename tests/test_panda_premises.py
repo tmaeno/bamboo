@@ -8,8 +8,9 @@ from __future__ import annotations
 import ast
 import textwrap
 
+from bamboo.codemap.core.bases import ClassBases
+from bamboo.codemap.core.corpus import DefIndex
 from bamboo.codemap.core.keys import DefKey, Module
-from bamboo.codemap.panda import columnmethods as CM
 from bamboo.codemap.panda import premises as P
 from bamboo.codemap.panda import writes as W
 from tests.codemap_roots import FIXTURE
@@ -75,13 +76,11 @@ class _Census:
         self.corpus = {CORE: tree}
         nodes = {DefKey(CORE, n.name): n for n in tree.body if isinstance(n, ast.ClassDef)}
         classes = {key.qualname: key for key in nodes}
-        cm = CM.ColumnMethods(nodes.__getitem__, lambda m: tree if m == CORE else None, classes, lambda s: [],
-                              trees=self.corpus)  # fmt: skip
-        self.mro = cm.mro
-        builder = W.WriteBuilder(None, self.corpus, classes, None, None, cm.mro)
-        self.runs_as = builder.runs_as
         self.past = [(Module(FIXTURE, path), ast.parse(textwrap.dedent(src))) for path, src in past.items()]
-        self.premises = {one.premise: one for one in P.Census(self.corpus, self.past, cm.mro, builder.runs_as).premises()}
+        builder = W.WriteBuilder(None, self.corpus, classes, None, ClassBases(DefIndex(self.corpus.items()), self.past))
+        self.mro, self.runs_as = builder.mro, builder.runs_as
+        census = P.Census(self.corpus, self.past, self.mro, self.runs_as)
+        self.premises = {one.premise: one for one in census.premises()}
 
     def hits(self, premise: str = P.WALKED_PAST_STORES) -> list[P.Hit]:
         return list(self.premises[premise].hits)

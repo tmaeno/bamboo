@@ -5549,7 +5549,11 @@ DUMP_FORMAT_PUTS = 2
 #: assume:stored-callable-called-later.  callers_of takes no stop from it.  With it, a load handed on that its own site
 #: settles on a definition is no reference to another one of the name (the stamp's references), and an SQL Write of a
 #: computed column names the columns it may be (panda.columnnames), if_changed, where every name is read.
-KEYS_SCHEMA = "0.45.28"
+#: 0.45.29: the class families read by what binds each base's name when Python runs the corpus (core.bases; R1657), in
+#: place of the bases' last names, which miss a nested class, a base by an alias or with a subscript, a way through a
+#: file walked past, and tell no two classes of one name apart.  ``below`` is what is below, ``unresolved`` what may be.
+#: The records' form does not move; WritesReader refuses the older versions' families.
+KEYS_SCHEMA = "0.45.29"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

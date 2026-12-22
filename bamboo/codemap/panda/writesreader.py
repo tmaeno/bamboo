@@ -1,7 +1,7 @@
 """writers_of and moving_off asked of a fragment, a build's or a dump's (spec 11.3; M3 row 2): :class:`WritesReader`
 reads back what the build handed the two views -- the Writes, the statements, the write premises -- and the one thing no
-other record holds, each class's order and the classes below it (:class:`ClassFamily`, mypy's reading), and gives the
-build's own answers.
+other record holds, each class's order and the classes below it (:class:`ClassFamily`), and gives the build's own
+answers.
 
 A class with no record is refused (:class:`ClassFamilyMissing`), never read by its name: writers_of would call a list
 complete that the build does not.  *mro* None says the order is not read, which writers_of keeps open; it is not "no
@@ -24,15 +24,16 @@ from bamboo.codemap.panda.speccolumns import SpecColumns
 from bamboo.codemap.sql.keys import StatementKey
 from bamboo.codemap.sql.statement import Statement, statement_from_json
 
-#: The keys-schema versions whose fragments carry the class families, and the records they are read with.
-FAMILY_KEYS = ("0.45.27", "0.45.28")
+#: The keys-schema versions whose fragments carry the class families as core.bases reads them.  0.45.27 and 0.45.28
+#: carry families read by the bases' names, which can miss a class below with nothing in *unresolved*: refused.
+FAMILY_KEYS = ("0.45.29",)
 
 
 @dataclass(frozen=True)
 class ClassFamily:
-    """What the build read of *cls*: its order over the corpus (*mro*, itself first; None: not read), the classes one of
-    its methods may run as (*below*, itself first), and those that may be below it, their order not read
-    (*unresolved*) -- WriteBuilder.mro and WriteBuilder.runs_as."""
+    """What the build read of *cls* (core.bases.ClassBases): its order when Python runs it (*mro*, itself first; None:
+    not read, a base outside the corpus or not surely one class), the classes one of its methods may run as (*below*,
+    itself first), and those that may be below it (*unresolved*)."""
 
     cls: DefKey
     mro: Optional[tuple[DefKey, ...]] = field()  # field(): dataclass would else read type.mro as its default

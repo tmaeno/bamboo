@@ -94,8 +94,8 @@ class Premise:
 
 class Census:
     """The census over one build: *corpus*: the index's trees by Module; *past*: the walked-past (Module, tree) pairs;
-    *mro*: a class's MRO over the corpus or None (ColumnMethods.mro); *runs_as*: a class's classes below and those
-    unresolved (WriteBuilder.runs_as)."""
+    *mro*: a class's MRO over the corpus or None, *runs_as*: the classes below one and those that may be
+    (core.bases.ClassBases' order and below)."""
 
     def __init__(self, corpus: dict[Any, ast.Module], past: list[tuple[Any, ast.Module]],
                  mro: Callable[[DefKey], Optional[list[DefKey]]],

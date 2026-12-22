@@ -113,7 +113,8 @@ class Unknown:
     - ``generated``: a method mypy makes for a corpus class (a dataclass's ``__init__``);
     - ``no-definition``: a callable value mypy knows by its signature only (a ``Callable`` parameter, a lambda);
     - ``overload-without-implementation``: ``@overload`` items in the corpus with no implementation after them;
-    - ``span-of-two``: two expressions of the corpus share the Span asked of.
+    - ``span-of-two``: two expressions of the corpus share the Span asked of;
+    - ``any-class``: a type that says nothing of its object's class (:meth:`Types.store_classes` alone).
     """
 
     reason: str
@@ -125,6 +126,11 @@ class ClassObject:
 
     cls: Union[DefKey, OutsideType]
 
+
+#: Outside types whose instances need not carry them in their MRO -- protocols (structural), and ABCs (a class may be
+#: registered, or match a __subclasshook__).
+STRUCTURAL_HEADS = ("collections.abc.", "numbers.", "typing.", "typing_extensions.", "_collections_abc.")
+STRUCTURAL = frozenset({"os.PathLike", "abc.ABC", "typing.Protocol", "typing_extensions.Protocol"})
 
 Receiver = Union[DefKey, OutsideType, ClassObject]
 Callee = Union[DefKey, OutsideType]
@@ -269,6 +275,24 @@ class Types:
             if bound is not None:
                 return bound
         return found if found is not None else self._unchecked(span)
+
+    def any_class(self, one: Receiver) -> bool:
+        """Whether an object typed as *one* may be of any class.  ``object``, ``type`` and a metaclass outside the
+        corpus say nothing of it; a type variable with no bound, or bound to one of these, is read as it.  A protocol or
+        an ABC, of the corpus or not, is no base its objects must have: a class matches a protocol by its members, an
+        ABC by ``register()`` or a ``__subclasshook__``."""
+        held = one.cls if isinstance(one, ClassObject) else one
+        if isinstance(held, OutsideType):
+            return (held.fqname in ("builtins.object", "builtins.type") or held.fqname in self.metaclasses
+                    or held.fqname in STRUCTURAL or held.fqname.startswith(STRUCTURAL_HEADS))  # fmt: skip
+        return held in self.structural
+
+    def store_classes(self, span: Span) -> Receivers:
+        """:meth:`receiver_classes` for a store: the classes whose attribute a store on the object at *span* may write,
+        by what a class's order holds; ``Unknown("any-class")`` where one of them is no such bound
+        (:meth:`any_class`)."""
+        found = self.receiver_classes(span)
+        return ANY_CLASS if isinstance(found, tuple) and any(self.any_class(one) for one in found) else found
 
     def bound_receivers(self, span: Span) -> Optional[Receivers]:
         """In code mypy finds unreachable (it checks none of it), the classes of the name or attribute at *span* by the
@@ -919,6 +943,7 @@ class _Reader:
 
 
 NO_DEFINITION = Unknown("no-definition")
+ANY_CLASS = Unknown("any-class")
 #: A class call's methods: not what outside code calls on an object it is handed (:meth:`Types.overrides`).
 _CONSTRUCTION = frozenset({"__init__", "__new__", "__init_subclass__", "__class_getitem__"})
 

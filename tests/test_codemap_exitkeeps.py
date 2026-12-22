@@ -288,7 +288,7 @@ def _home(monkeypatch, tmp_path):  # type: ignore[no-untyped-def]
     rows = {owner: SimpleNamespace(owner=owner, edges=[edge] if owner.endswith("::caller") else []) for owner in spans}
     record = SimpleNamespace(function_at=function_at, rows=rows)
     monkeypatch.setattr(exitkeeps.view, "edges_of", lambda row: row.edges)
-    home = arms_mod.home_arms(fragment, trees, lambda cls: None)
+    home = arms_mod.home_arms(fragment, trees, None)
     functions = exitkeeps._functions(home, prints, trees)
     exitkeeps._calls(functions, home, record, set())  # type: ignore[arg-type]
     return fragment, home, functions, record, trees
@@ -324,7 +324,7 @@ def test_a_write_no_def_holds_is_no_arm_and_a_nested_def_holds_its_own() -> None
     at = {held.rsplit("# ", 1)[1]: number for number, held in enumerate(source.splitlines(), 1) if "  # " in held}
     fragment = MapFragment(map_id="m", derived_from="v", tables=[TableRecord(name="jobs", rows_of="Task")])
     fragment.writes = [_sql(at[marker], "update", ["status"]) for marker in ("M1", "K1", "N1")]
-    home = arms_mod.home_arms(fragment, {FILE: ast.parse(source)}, lambda cls: None)
+    home = arms_mod.home_arms(fragment, {FILE: ast.parse(source)}, None)
     found = [(arm.func.name, sorted(arm.lines)) for arm in home.arms.values()]  # type: ignore[attr-defined]
     assert found == [("inner", [at["N1"]])]
     assert home.unread == {}
