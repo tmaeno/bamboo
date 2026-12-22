@@ -95,6 +95,9 @@ from bamboo.codemap.panda import (
 from bamboo.codemap.panda import dispatch as _dispatch
 from bamboo.codemap.panda import sql as _sql
 from bamboo.codemap.panda import writes as _writes
+from bamboo.codemap.panda.bindfills import BindFills as BindFills
+from bamboo.codemap.panda.bindfills import Fill as Fill
+from bamboo.codemap.panda.bindfills import Fills as Fills
 from bamboo.codemap.panda.changedsets import ChangedSet as ChangedSet
 from bamboo.codemap.panda.changedsets import ChangedSets as ChangedSets
 from bamboo.codemap.panda.changedsets import ChangedSetsMissing as ChangedSetsMissing
