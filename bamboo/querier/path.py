@@ -268,13 +268,14 @@ class Path:
                     continue
         return tuple(found)
 
-    def last_before(self, target: StmtKey, statements: Sequence[StmtKey],
-                    ends: Sequence[StmtKey]) -> tuple[StmtKey, ...]:
-        """Those of *statements* that may be the last of them to run before *target* in its transaction (design
-        3.15.121): some way from the statement, once it ran, reaches *target* and passes no other of them and none of
-        *ends* (the def's commits and rollbacks, the map's transactions record, by called name).  Within one turn of
-        the innermost loop that holds both, else the def: a loop's next turn is another row's.  All are statements of
-        *target*'s def.  Whether every way to *target* passes one is not said."""
+    def last_before(self, target: StmtKey, statements: Sequence[StmtKey], ends: Sequence[StmtKey], *,
+                    sure: Collection[StmtKey]) -> tuple[StmtKey, ...]:
+        """Those of *statements* that may be the last of them to write before *target* in its transaction (designs
+        3.15.121, 3.15.130): some way from the statement, once it ran, reaches *target* and passes no other of *sure*
+        and none of *ends* (the def's commits and rollbacks, the map's transactions record, by called name).  *sure*:
+        those of them that write whenever they run; one that may leave the attribute out of its text hides nothing
+        before it.  Within one turn of the innermost loop that holds both, else the def: a loop's next turn is another
+        row's.  All are statements of *target*'s def.  Whether every way to *target* passes one is not said."""
         def_ = self._def_of(target)
         held = self._def(def_)
         around = held.loops.get(target) or []
@@ -285,32 +286,35 @@ class Path:
             if self.view.cannot_pass([one], target, region=region):
                 continue
             # a start inside a loop is not held to one turn by the region, so the loop's header counts as passed
-            others = [stmt for stmt in (*statements, *ends, *shared[-1:]) if stmt not in (one, target)]
+            others = [stmt for stmt in (*(two for two in statements if two in sure), *ends, *shared[-1:])
+                      if stmt not in (one, target)]  # fmt: skip
             if not self.view.must_pass(others, to=target, region=region, start=one):
                 found.append(one)
         return tuple(found)
 
     def alone(self, call: SiteKey, statements: Sequence[StmtKey], ends: Sequence[StmtKey],
-              writers: Collection[DefKey], *, handed: bool) -> Optional[tuple[str, ...]]:
+              writers: Collection[DefKey], *, sure: Collection[StmtKey], handed: bool) -> Optional[tuple[str, ...]]:
         """Whether, of all the writes of an attribute, only those of *call*'s own def may be the last before *call* in
         its transaction (design 3.15.128; the auditor's R1781): None where another's may, else the assumptions the
         answer rests on, by the names of the rules that closed the calls read (core.closing), () for none.
-        *statements* and *ends* are what :meth:`last_before` is asked with; *writers*: every def with a statement that
-        writes the attribute; *handed*: *call* hands the value over, and does not leave it to be read off the row.
+        *statements*, *ends* and *sure* are what :meth:`last_before` is asked with; *writers*: every def with a
+        statement that writes the attribute; *handed*: *call* hands the value over, and does not leave it to be read
+        off the row.
 
-        - Every way from the def's start to *call* passes one of last_before's answer.  So what a caller wrote, or a
-          run that left its transaction open on this connection, comes before it.
-        - No call that may run between the last of those, or of *ends*, and *call* reaches a def of *writers* or, there
-          or deeper, a call whose target is not known.  The other calls of their own statements and of *call*'s count
-          too: which runs first within a statement is not read.  What *call* itself runs is :meth:`quiet`'s.
+        - Every way from the def's start to *call* passes one of last_before's answer that is *sure*.  So what a
+          caller wrote, or a run that left its transaction open on this connection, comes before it.
+        - No call that may run between the last of those sure ones, or of *ends*, and *call* reaches a def of *writers*
+          or, there or deeper, a call whose target is not known.  The other calls of their own statements and of
+          *call*'s count too: which runs first within a statement is not read.  What *call* itself runs is
+          :meth:`quiet`'s.
         - Where the value is *handed*, no statement of the def follows *call* in the transaction: it might write only
           then what *call* recorded.
 
-        It says which statement ran last, not that it matched the row: no view reads a row count.  Not read: code the
+        It says which statement wrote last, if it matched the row: that is ownwrite.matched's.  Not read: code the
         language runs with no call written (a property, a dunder method)."""
         target = self._statement(call)
         def_ = self._def_of(target)
-        last = self.last_before(target, statements, ends)
+        last = [one for one in self.last_before(target, statements, ends, sure=sure) if one in sure]
         if not self.view.must_pass(last, target, region=def_):
             return None
         around = self._def(def_).loops.get(target) or []

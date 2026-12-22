@@ -4,7 +4,6 @@ test_codemap_view.py builds them; the FlowView reads the same index."""
 
 from __future__ import annotations
 
-import datetime
 import textwrap
 from collections.abc import Sequence
 from pathlib import Path as FsPath
@@ -15,12 +14,11 @@ import pytest
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import closing, view
 from bamboo.codemap.core.callsites import Builder
-from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span
+from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span, StmtKey
 from bamboo.codemap.core.view import FlowView, ViewError
 from bamboo.codemap.panda.view import StandIn
 from bamboo.querier import path as path_mod
 from bamboo.querier.path import FALL_OFF, Path, Shown, Way
-from bamboo.querier.stays import Call, Pass, Recorded
 from tests.codemap_roots import FIXTURE, fixture_roots
 
 PACKAGE = "pkg"
@@ -402,16 +400,6 @@ def al_skips(cur, rows):
         sql("OWN skips rest")
 
 
-def al_no_row(cur):
-    sql("OWN no_row")
-    note("no_row")
-
-
-def calls_no_row(cur):
-    sql("A CALLER'S")
-    al_no_row(cur)
-
-
 def record_like(cur, now):
     plain()
     if now:
@@ -467,6 +455,20 @@ def al_two(cur, c):
         reaches()
         sql("OWN two arm")
     note("two")
+
+
+def al_over(cur):
+    sql("OWN over first")
+    plain()
+    sql("OWN over second")
+    note("over")
+
+
+def al_between(cur):
+    sql("OWN between first")
+    reaches()
+    sql("OWN between second")
+    note("between")
 """
 
 
@@ -803,7 +805,7 @@ def test_last_before_holds_the_statements_whose_write_a_call_may_record(path):
     assert (len(statements), len(ends)) == (6, 3)
 
     def of(call: str) -> list[str]:
-        got = path.last_before(_stmt(path, _line(f'record("{call}")')), statements, ends)
+        got = path.last_before(_stmt(path, _line(f'record("{call}")')), statements, ends, sure=statements)
         return [lines[one.line - 1].split("UPDATE ")[1].split('"')[0] for one in got]
 
     assert of("two") == ["base", "arm"]  # the arm's own commit is not on every way from it
@@ -811,11 +813,11 @@ def test_last_before_holds_the_statements_whose_write_a_call_may_record(path):
     assert of("turn") == ["row"]  # what is rolled back is not recorded
     # UPDATE skipped reaches the call of the next turn alone without UPDATE over between: that is another row's
     both = [_stmt(path, _line(f'"UPDATE {name}"')) for name in ("skipped", "over")]
-    assert path.last_before(_stmt(path, _line('record("skip")')), both, []) == (both[1],)
+    assert path.last_before(_stmt(path, _line('record("skip")')), both, [], sure=both) == (both[1],)
     whole = _stmt(path, _line('"UPDATE all"'))
-    assert path.last_before(_stmt(path, _line('record("each")')), [whole], []) == (whole,)
+    assert path.last_before(_stmt(path, _line('record("each")')), [whole], [], sure=[whole]) == (whole,)
     alone = _stmt(path, _line('"UPDATE base"'))
-    assert path.last_before(alone, [alone], []) == ()
+    assert path.last_before(alone, [alone], [], sure=[alone]) == ()
 
 
 def _note(path: Path, name: str) -> SiteKey:
@@ -824,12 +826,20 @@ def _note(path: Path, name: str) -> SiteKey:
                 and one.callee is not None and one.callee.get("id") == "note")  # fmt: skip
 
 
-def _alone(path: Path, name: str, ends: Sequence[str] = (), handed: bool = False) -> Optional[tuple[str, ...]]:
+def _own(path: Path, name: str, word: str = "") -> list[StmtKey]:
+    """The statements of al_<name> that write the attribute; those with *word* in their text."""
     lines, first = _SOURCE.splitlines(), _line(f"def al_{name}(")
     last = path.view.index.records[_key(f"al_{name}")].span.end_line
-    own = [_stmt(path, n) for n in range(first, last + 1) if 'sql("OWN' in lines[n - 1]]
+    return [_stmt(path, n) for n in range(first, last + 1) if 'sql("OWN' in lines[n - 1] and word in lines[n - 1]]
+
+
+def _alone(path: Path, name: str, ends: Sequence[str] = (), handed: bool = False,
+           sure: Optional[str] = "") -> Optional[tuple[str, ...]]:  # fmt: skip
+    lines, first = _SOURCE.splitlines(), _line(f"def al_{name}(")
+    last = path.view.index.records[_key(f"al_{name}")].span.end_line
     stops = [_stmt(path, n) for n in range(first, last + 1) if lines[n - 1].strip() in ends]
-    return path.alone(_note(path, name), own, stops, {_key("writes_too")}, handed=handed)
+    return path.alone(_note(path, name), _own(path, name), stops, {_key("writes_too")},
+                      sure=[] if sure is None else _own(path, name, sure), handed=handed)  # fmt: skip
 
 
 def test_alone_only_where_no_other_def_may_write_last(path):
@@ -850,7 +860,23 @@ def test_alone_only_where_no_other_def_may_write_last(path):
     assert _alone(path, "turns") == ()  # the next turn has a statement of its own again
     assert _alone(path, "bulk") is None  # and here it has none
     assert _alone(path, "two") == ()  # overwritten by a statement of its own
-    assert path.alone(_note(path, "straight"), [], [], set(), handed=False) is None
+    assert path.alone(_note(path, "straight"), [], [], set(), sure=[], handed=False) is None
+
+
+def test_a_statement_that_may_leave_the_attribute_out_hides_nothing_before_it(path):
+    """3.15.130: its SET list is built from what the object changed.  What was written before it may be what the call
+    recorded, so it stops no way and does not make the call the def's own; it stays one that may be the last."""
+    at = _stmt(path, _line('note("over")'))
+    both, first, second = _own(path, "over"), _own(path, "over", "first"), _own(path, "over", "second")
+    assert path.last_before(at, both, [], sure=both) == tuple(second) == path.last_before(at, both, [], sure=second)
+    assert path.last_before(at, both, [], sure=first) == tuple(both) == path.last_before(at, both, [], sure=[])
+    assert _alone(path, "over") == () == _alone(path, "over", sure="first") == _alone(path, "over", sure="second")
+    assert _alone(path, "over", sure=None) is None and _alone(path, "straight", sure=None) is None
+    # another def's write before the second: hidden by it where it surely writes, by the first never
+    assert _alone(path, "between") == () == _alone(path, "between", sure="second")
+    assert _alone(path, "between", sure="first") is None
+    # what may be written after the call counts though it may write nothing
+    assert _alone(path, "late", handed=True, sure="first") is None
 
 
 def test_alone_names_the_assumptions_that_closed_a_call(path):
@@ -867,15 +893,6 @@ def test_a_value_handed_over_may_be_written_after_the_call(path):
     assert _alone(path, "turns", handed=True) == ()  # the next turn's
     # in this turn after the commit alone, and with no commit in the next turn alone
     assert _alone(path, "skips", ["plain()"], handed=True) == () and _alone(path, "skips", handed=True) is None
-
-
-@pytest.mark.xfail(strict=True, reason="nothing reads whether a statement matched a row (design 3.15.128, R1783)")
-def test_a_statement_that_may_have_matched_no_row_is_not_named(path):
-    """The def's UPDATE may match no row; then a caller's write, before it in the transaction, is what the call
-    recorded.  A statement counts only where every way from it to the call passes a guard that leaves on no row."""
-    seen = Pass("a pass", datetime.datetime(2026, 12, 1), None)
-    call = Call("the recorder's call", ("OWN no_row",), (seen,), _alone(path, "no_row"))
-    assert Recorded((call,), True).one is None
 
 
 def test_quiet_reads_what_runs_before_a_statement_and_no_other_arm(path):
