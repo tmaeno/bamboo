@@ -30,6 +30,7 @@ from bamboo.codemap.core.keys import AttributeKey
 from bamboo.codemap.panda import ddlwriters
 from bamboo.codemap.panda import persisted as PR
 from bamboo.codemap.panda import writes as W
+from bamboo.codemap.sql.statement import filled_where
 
 #: The types a value fit closes on (R1076 / R1077): any other opens the set.
 FIVE_TYPES = (bool, str, int, float, type(None))
@@ -177,6 +178,9 @@ def values_of(write: W.Write, table: Optional[str] = None,
 
 # --- chain_truth -----------------------------------------------------------------------------------------------------
 
+#: Why a term false for the row does not decide the statement (Verdict.reasons).
+FILLED = "the WHERE has a part the code fills, which may hold an OR"
+
 
 @dataclass(frozen=True)
 class Verdict:
@@ -267,7 +271,8 @@ def _term_verdict(value: object, excluding: bool, listed: list[Any]) -> Optional
 def chain_truth(statement: Any, env: Mapping[Any, object], binds: Optional[Mapping[str, Any]] = None) -> Verdict:
     """*statement*'s where on its root AND chain with *env* ({ColumnKey: value}, None for NULL; a column absent is
     unknown).  *binds*: a where bind's values where known (writes.BindValues), else the bind is open (design_step6 d3
-    1.2)."""
+    1.2).  True where every leaf of the chain is; False where one is, and the code fills no part of the WHERE
+    (statement.filled_where)."""
     where = statement.where
     terms: dict[int, list[Any]] = {}
     for pair in statement.pairs:
@@ -334,6 +339,8 @@ def chain_truth(statement: Any, env: Mapping[Any, object], binds: Optional[Mappi
             trues += 1
         else:
             falses.append(f"{said} with {value!r}")
+    if falses and filled_where(statement):
+        return Verdict(None, (*undecided, *(f"{one}: {FILLED}" for one in falses)))
     if falses:
         return Verdict(False, tuple(falses), tuple(dict.fromkeys(false_premises)))
     if trues and not undecided and trues == _chain_size(where):

@@ -137,6 +137,8 @@ from bamboo.codemap.panda.writes import Writers as Writers
 from bamboo.codemap.panda.writes import on_tables as on_tables
 from bamboo.codemap.panda.writes import writers_of as writers_of
 from bamboo.codemap.panda.writesreader import WritesReader as WritesReader
+from bamboo.codemap.sql.view import WhereNotKept as WhereNotKept
+from bamboo.codemap.sql.view import whole_where as whole_where
 
 #: The write premises' keys, Writers.premises: which of an answer's premises are writers_of's own.
 WRITE_PREMISES = _writes.PREMISES

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Optional
+
+import pytest
 
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
 from bamboo.codemap.core.keys import (
@@ -15,12 +18,18 @@ from bamboo.codemap.core.keys import (
     SiteKey,
     Span,
 )
+from bamboo.codemap.core.models import KEYS_SCHEMA
+from bamboo.codemap.panda import view
 from bamboo.codemap.sql import keys as K
+from bamboo.codemap.sql import view as sql_view
 from bamboo.codemap.sql.statement import (
+    Cond,
     Piece,
     Statement,
     TextSpan,
+    filled_where,
     read_statement,
+    reads_whole,
     statement_from_json,
     statement_json,
 )
@@ -180,3 +189,139 @@ def test_the_where_holds_every_conjunct_and_each_row_pair_points_into_it():
         ("jedi_tasks.usejumbo", "row", "NOT tabT.useJumbo='D'"),
         ("jedi_tasks.jeditaskid", "row", "tabT.jediTaskID IN (SELECT jediTaskID FROM JEDI_Datasets WHERE type=:type)"),
     ]
+
+
+# --- what the reading of the WHERE leaves out (0.45.35; design_where) -------------------------------------------------
+
+
+def _said(statement: Statement, node: Cond):  # noqa: ANN202 -- nested lists of the tree's words
+    if node.node in ("any", "all"):
+        items = [_said(statement, one) for one in node.items]
+        return items[0] if node.node == "any" and len(items) == 1 else [node.node, *items]
+    said = f"{node.node} {_at(statement, node.text)}"
+    return said if node.rows is None or node.rows.tree is None else [said, _said(statement, node.rows.tree)]
+
+
+#: A WHERE, its tree -- each ``any`` of one branch and ``all`` of one term as what it holds --, whether it is whole.
+_TREES = [
+    ("id=:id {}", ["equal id=:id", "other {}"], False),
+    ("{}", ["other {}"], False),
+    ("{} id=:id", ["other None"], False),  # does not parse
+    ("{} AND a=:a", ["equal a=:a", "other {}"], False),
+    ("a=:a AND {}", ["equal a=:a", "other {}"], False),
+    ("NOT (a=:a AND {})", ["other NOT (a=:a AND {})"], False),
+    ("NOT a=:a", ["other NOT a=:a"], False),
+    ("(a=:a AND {}) OR b=:b", [["any", "equal a=:a", "equal b=:b"], "other {}"], False),
+    ("a=:a OR {}", [["any", "equal a=:a", "other {}"]], False),
+    ("a=:a AND rownum<2", ["equal a=:a", "other rownum<2"], False),
+    ("a=:a AND 1=1", ["equal a=:a", "other 1=1"], False),
+    ("a={}", ["equal a={}"], False),
+    ("a=:a_{}", ["equal a=:a_{}"], False),
+    ("{}=:a", ["other {}=:a"], False),
+    ("\ue000k=:k{} AND \ue001a=:a", ["equal a=:a", "other \ue000k=:k{} AND \ue001"], False),
+    ("(id=:id)", ["equal id=:id"], True),
+    ("id=:id AND (a=:a OR b IS NULL)", ["equal id=:id", ["any", "equal a=:a", "null b IS NULL"]], True),
+    ("id=:id AND a IN (:a1,:a2)", ["equal id=:id", "equal a IN (:a1,:a2)"], True),
+]
+
+
+def _flat(tree):  # noqa: ANN001, ANN202
+    if isinstance(tree, str):
+        return tree
+    if tree[0] == "all" and len(tree) == 2:
+        return _flat(tree[1])
+    return [_flat(one) if not isinstance(one, str) else one for one in tree]
+
+
+@pytest.mark.parametrize(("clause", "tree", "whole"), _TREES)
+def test_what_a_where_leaves_out_stands_in_it(clause, tree, whole):
+    statement = _read(f"UPDATE t SET s=:s WHERE {clause}")
+    assert [_flat(one) for one in _said(statement, statement.where)[1:]] == tree
+    assert reads_whole(statement) is whole
+    back = statement_from_json(json.loads(json.dumps(statement_json(statement))))
+    assert back == statement and reads_whole(back) is whole
+
+
+def test_a_join_is_a_leaf_and_a_subquery_is_read_through():
+    joined = _read("SELECT t.a FROM t,u WHERE t.x=u.x AND t.a=:a")
+    assert [_flat(one) for one in _said(joined, joined.where)[1:]] == ["equal t.a=:a", "equal t.x=u.x"]
+    assert reads_whole(joined)
+    inner = "UPDATE t SET s=:s WHERE id=:id AND x IN (SELECT y FROM u WHERE y=:y{})"
+    whole, not_whole = _read(inner.format("")), _read(inner.format(" AND {}"))
+    assert reads_whole(whole) and not reads_whole(not_whole)
+    (_id, leaf) = [_flat(one) for one in _said(not_whole, not_whole.where)[1:]]
+    assert leaf[1] == ["all", "equal y=:y", "other {}"]
+    # what ties the subquery's rows to the statement's is Rows.correlated's, and left out of nothing
+    tied = _read("UPDATE t SET s=:s WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.x=t.x AND u.y=:y)")
+    ((_other, tree),) = [_flat(one) for one in _said(tied, tied.where)[1:]]
+    assert tree == "equal u.y=:y" and reads_whole(tied)
+    # a subquery that asks by another one, and what is no WHERE's: a join's ON, a HAVING, what a MINUS takes away
+    for text in ("UPDATE t SET s=:s WHERE x IN (SELECT y FROM (SELECT y FROM u WHERE z=:z) WHERE y=:y)",
+                 "UPDATE t SET s=:s WHERE x IN (SELECT v.y FROM v,(SELECT y FROM u WHERE z=:z) w WHERE v.y=:y)",
+                 "UPDATE t SET s=:s WHERE x IN (SELECT y FROM u WHERE y=:y AND rownum<2)",
+                 "SELECT t.a FROM t JOIN u ON t.x=u.x WHERE t.a=:a", "SELECT a FROM t WHERE a=:a GROUP BY a HAVING a>1",
+                 "SELECT a FROM t WHERE a=:a MINUS SELECT a FROM u WHERE b=:b", "SELECT a FROM t WHERE a=:a LIMIT 1",
+                 "DELETE FROM t WHERE a=:a LIMIT 5", "SELECT a FROM t WHERE a=:a FETCH FIRST 1 ROWS ONLY",
+                 "SELECT LEVEL FROM t WHERE a=:a CONNECT BY LEVEL<3", "SET TRANSACTION READ ONLY",
+                 "MERGE INTO t USING u ON (t.a=u.a) WHEN MATCHED THEN UPDATE SET t.b=u.b"):  # fmt: skip
+        assert not reads_whole(_read(text)), text
+    either = _read("SELECT a FROM t WHERE a=:a UNION SELECT u.a FROM u,v WHERE u.a=:a AND u.x=v.x")
+    assert [_flat(one) for one in _said(either, either.where)[1:]] == [
+        ["any", "equal a=:a", "equal u.a=:a"], ["any", ["all"], "equal u.x=v.x"]]
+    assert reads_whole(either)  # what each side asks beside what both do
+    assert reads_whole(_read("UPDATE t SET s=:s")) is True
+
+
+def test_a_leaf_is_where_its_own_term_is():
+    """The words of a term may stand in the SET too: the WHERE's is the WHERE's (28 UPDATEs on each pin)."""
+    statement = _read("UPDATE t SET vuid=:vuid,name=:name WHERE vuid=:vuid")
+    (leaf,) = statement.where.items[0].items[0].items
+    assert leaf.text is not None and leaf.text.start == statement.text.index("WHERE ") + 6
+    assert leaf.values[0].at == TextSpan(leaf.text.start + 5, leaf.text.end)
+    (pair,) = [one for one in statement.pairs if one.scope == "row"]
+    assert pair.leaf == (0, 0, 0)
+    looped = _read("UPDATE t SET \ue000{}=:{},\ue001a=:a WHERE a=:a AND \ue000b=:b{} AND \ue001c=:c")
+    assert [_at(looped, one.text) for one in (item.items[0].items[0] for item in looped.where.items)] == [
+        "a=:a", "c=:c", "\ue000b=:b{} AND \ue001"]  # fmt: skip
+    # a bind of the SET's loop is where the text has it first, as before
+    (bind,) = [one for one in _read("UPDATE t SET \ue000a=:a,\ue001b=1 WHERE a=:a").binds if one.name == ":a"]
+    assert bind.at is not None and bind.at.start == len("UPDATE t SET \ue000a=")
+
+
+def test_a_word_is_placed_as_a_word_and_a_set_value_at_its_own_name():
+    statement = _read("UPDATE t4 SET a=:now,b=4,c=:now,d='run',e=run WHERE f IN (:p10,:p1)")
+    at = {K.display(one.column).split(".")[1]: one.value.start for one in statement.sets if one.value is not None}
+    assert at == {name: statement.text.index(f"{name}=") + 2 + (name == "d") for name in "abcde"}
+    (long, short) = statement.pairs[-2:]
+    assert (_at(statement, long.value), _at(statement, short.value)) == (":p10", ":p1")
+    assert short.value is not None and short.value.start == statement.text.index(":p1)")
+    (hs,) = [one for one in _read("INSERT INTO t (x,y) VALUES(:hs06sec,:hs06)").binds if one.name == ":hs06"]
+    assert hs.at is not None and hs.at.start == len("INSERT INTO t (x,y) VALUES(:hs06sec,")
+    digit = _read("UPDATE t SET s=:s WHERE a4=4")
+    assert digit.where.items[0].items[0].items[0].values[0].at == TextSpan(len(digit.text) - 1, len(digit.text))
+    looped = _read("UPDATE t SET \ue000a=:a,\ue001b=1 WHERE c=:c")  # a value only the loop's part has: no place yet
+    assert [(K.display(one.column), one.value is None) for one in looped.sets] == [("t.a", True), ("t.b", False)]
+
+
+def test_the_entries_of_today_do_not_move_by_what_is_left_out():
+    text = "SELECT a FROM t,u WHERE t.x=u.x AND (t.a=:a AND {} OR t.b IS NULL) AND t.c>:c AND rownum<2"
+    statement = _read(text)
+    entries = [one.entry for one in statement.where.items]
+    assert entries == ["t.a=:a OR t.b IS NULL", "t.c>:c", "", "", ""]
+    assert [one.entry for one in sql_view.conditions_of(statement)] == entries[:2]
+
+
+def test_a_part_the_code_fills_in_the_where_but_a_schema_s_name():
+    for clause in ("a=:a AND {}", "a={}", "a=:a_{}", "a=:a AND ({} OR b=:b)",
+                   "a=:a AND b IN (SELECT b FROM {}.u WHERE {})"):  # fmt: skip
+        assert filled_where(_read(f"UPDATE t SET s=:s WHERE {clause}")), clause
+    assert not filled_where(_read("UPDATE {}.t SET {}=:s WHERE a=:a AND b IN (SELECT b FROM {}.u WHERE c=:c)"))
+    assert not filled_where(_read("UPDATE t SET {}"))
+
+
+def test_whole_where_refuses_a_dump_whose_trees_leave_parts_out():
+    statement = _read("UPDATE t SET s=:s WHERE id=:id")
+    assert view.whole_where(SimpleNamespace(keys_schema=KEYS_SCHEMA), statement) is True
+    for older in ("0.45.34", None):
+        with pytest.raises(view.WhereNotKept):
+            view.whole_where(SimpleNamespace(keys_schema=older), statement)

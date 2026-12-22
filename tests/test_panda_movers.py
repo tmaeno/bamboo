@@ -221,6 +221,22 @@ def test_a_number_asked_against_a_closed_bind_list_holding_it_is_not_false():
     assert MV.chain_truth(alone, env, other).value is False
 
 
+def test_a_part_the_code_fills_in_the_where_leaves_a_false_term_undecided():
+    """R1797 1: ``AND`` binds tighter than ``OR``: what fills the part may let in a row the term does not."""
+    for where in ("jobStatus='sent' AND {}", "{} AND jobStatus='sent'", "jobStatus='sent' AND a=:a_{}",
+                  "(jobStatus='sent') AND ({})", "jobStatus='sent' {}", "jobStatus IS NULL AND {}"):  # fmt: skip
+        got = _verdict(_TABLE + where, "running")
+        assert got.value is None and any(MV.FILLED in one for one in got.reasons), where
+    where = "jobStatus='sent' AND a IN (SELECT a FROM {}.JEDI_Tasks WHERE b=:b)"
+    assert _verdict(_TABLE + where, "running").value is False  # a schema's name
+
+
+def test_a_part_left_out_never_reads_true():
+    """0.45.35: the chain held no trace of it, and a term true alone read as the statement."""
+    for where in ("jobStatus='sent' AND {}", "jobStatus='sent' {}", "jobStatus='sent' AND rownum<2"):
+        assert _verdict(f"UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus='holding' WHERE {where}", "sent").value is None
+
+
 def test_a_null_literal_never_reads_true():
     """`A <> NULL` takes no row in SQL; the reader gives it no value, so it is not decided -- never True."""
     assert _verdict(_TABLE + "jobStatus<>NULL", "sent").value is not True

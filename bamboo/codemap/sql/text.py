@@ -1549,6 +1549,11 @@ def plain(sql: str) -> str:
     return text
 
 
+def repeated_parts(sql: str) -> list[tuple[int, int]]:
+    """Where each part a loop repeats is in *sql*, its marks in: what :func:`plain` puts a ``{}`` for."""
+    return [match.span() for match in _REPEATED.finditer(sql)]
+
+
 def unmarked(sql: str) -> str:
     """*sql* with one pass of each text a loop repeats in place and the marks gone: what a stop names."""
     return sql.replace(REPEAT_OPEN, "").replace(REPEAT_CLOSE, "")
@@ -1768,7 +1773,7 @@ def with_schema(
     condition_twins.cache_clear()
     conjoined_twins.cache_clear()
     condition_spans.cache_clear()
-    _readings.cache_clear()
+    _where_read.cache_clear()
     term_spans.cache_clear()
     _terms_read.cache_clear()
     select_items.cache_clear()
@@ -1788,7 +1793,7 @@ def with_schema(
         condition_twins.cache_clear()
         conjoined_twins.cache_clear()
         condition_spans.cache_clear()
-        _readings.cache_clear()
+        _where_read.cache_clear()
         term_spans.cache_clear()
         _terms_read.cache_clear()
         select_items.cache_clear()
@@ -2815,6 +2820,8 @@ class Rows(NamedTuple):
     #: :attr:`tables` must meet to count.  ``None`` where the clause does not read; an ``all`` of nothing where it
     #: asks nothing more.
     tree: Optional[Twin] = None
+    #: What the clause asks that :attr:`tree` and :attr:`correlated` do not hold (:func:`left_out`).
+    left: tuple[Twin, ...] = ()
 
 
 class Test(NamedTuple):
@@ -2835,6 +2842,8 @@ class Test(NamedTuple):
     sides: tuple[Side, ...] = ()
     #: An ``other`` term that asks about other rows: ``EXISTS``, ``IN (SELECT ...)`` and their negations.
     rows: Optional[Rows] = None
+    #: Where the term is in the statement (:func:`_plain_span`); ``None`` where that is not read.
+    at: Optional[tuple[int, int]] = None
 
 
 class Twin(NamedTuple):
@@ -3165,6 +3174,55 @@ def _prune(node, in_or: bool, held: bool = False):
     return (kind, kept) if kept else None
 
 
+def _left_out(node, through: frozenset[int], in_or: bool = False) -> list:
+    """What :func:`_prune` drops of *node* with a compared column held: each term, and a disjunction that lost a branch,
+    whole; not a term of *through*, which another reading holds (a subquery's correlation)."""
+    if node[0] == "term":
+        kept = _prune(node, in_or, True) is not None or (node[3] is not None and id(node[3]) in through)
+        return [] if kept else [node]
+    kind, body = node
+    if kind == "or" and _prune(node, in_or, True) is None:
+        return [node]
+    return [one for child in body for one in _left_out(child, through, in_or or kind == "or")]
+
+
+def _holes_beside(tree, where: exp.Where, read: Parsed, sql: str, tokens: list) -> list:
+    """The parts the code fills in *where*'s clause that no term of *tree* spans, each as a term nothing reads:
+    ``WHERE id=:id {}``, where the parser takes the ``{}`` for nothing."""
+    span = _where_span(where, tokens)
+    if span is None:
+        return []
+    text = plain(sql)
+    start = _plain_at(read, sql, tokens[span[0] - 1].end + 1)
+    end = _plain_at(read, sql, tokens[span[1]].start) if span[1] < len(tokens) else len(text)
+    held = _spans_of(tree)
+    return [
+        ("term", match.group(0), _DROP, None, match.span())
+        for match in _HOLE.finditer(text, start, end)
+        if not any(a <= match.start() < b for a, b in held)
+    ]
+
+
+def _beyond(clause, where: exp.Where, scope, root, read: Parsed, sql: str, tokens: list,
+            through: frozenset[int] = frozenset()) -> tuple[Twin, ...]:  # fmt: skip
+    """What *where* asks that the pruned reading of *clause* does not say, each as an entry of its own."""
+    if clause is None:
+        span = _where_span(where, tokens)
+        if span is None or span[0] >= span[1]:
+            return (_unread(),)
+        at = _plain_span(read, sql, tokens[span[0]].start, tokens[span[1] - 1].end + 1)
+        return (_unread(plain(sql)[at[0] : at[1]], at),)
+    return tuple(
+        _as_twin(one, scope, root, sql)
+        for one in (*_left_out(clause, through), *_holes_beside(clause, where, read, sql, tokens))
+    )
+
+
+def _unread(text: str = "", at: Optional[tuple[int, int]] = None) -> Twin:
+    """What is asked of a row and not read, as an entry."""
+    return Twin("any", (Twin("all", (Twin("test", test=Test("other", text, at=at)),)),))
+
+
 def _terms_of(node) -> tuple[str, ...]:
     """A branch's terms, with a nested disjunction kept whole as one term.
 
@@ -3400,14 +3458,25 @@ def _rows(op: str, query: exp.Expression, scope, root, sql: str, column: tuple[s
     picked = list(projections[0].find_all(exp.Column)) if len(projections) == 1 else []
     selected = _owned(picked[0], inner, root) if len(picked) == 1 else ("", "")
     tree: Optional[Twin] = Twin("all")
+    left: tuple[Twin, ...] = ()
     if where is not None:
         clause = _where_tree(where, inner, root, parsed(sql), sql, tokens)
         if clause is None:
             tree = None
         else:
-            kept = _prune(_correlation_off(clause, through, outside), False, True)
+            clause = _correlation_off(clause, through, outside)
+            kept = _prune(clause, False, True)
             tree = _as_twin(kept, inner, root, sql) if kept is not None else Twin("all")
-    return Rows(op, tables, tuple(correlated), column, selected, tree)
+        left = _beyond(clause, where, inner, root, parsed(sql), sql, tokens, frozenset(through))
+    return Rows(op, tables, tuple(correlated), column, selected, tree, (*left, *_elsewhere(query)))
+
+
+def _elsewhere(node: exp.Expression) -> list[Twin]:
+    """What keeps a row of *node* back outside its ``WHERE``: a join's ``ON`` or ``USING``, a ``HAVING``,
+    a limit, a ``CONNECT BY``."""
+    asked = [node.args.get(one) for one in ("having", "limit", "offset", "fetch", "connect")]
+    asked += [join.args.get("on") or join.args.get("using") for join in node.args.get("joins") or ()]
+    return [_unread() for one in asked if one]
 
 
 def _correlation_off(node, through: set[int], outside):
@@ -3481,9 +3550,16 @@ def _test(node: Optional[exp.Expression], text: str, scope, root, sql: str) -> T
 def _twin(node, scope, root, sql: str) -> Twin:
     """A pruned clause tree as a :class:`Twin`: ``or`` an ``any``, ``and`` an ``all``."""
     if node[0] == "term":
-        return _test(node[3], node[1], scope, root, sql)
+        return _placed(_test(node[3], node[1], scope, root, sql), node[4])
     kind, body = node
     return Twin("any" if kind == "or" else "all", tuple(_twin(child, scope, root, sql) for child in body))
+
+
+def _placed(twin: Twin, at: Optional[tuple[int, int]]) -> Twin:
+    """*twin*, a term's, with where the term is."""
+    if twin.test is None:
+        return twin._replace(items=tuple(_placed(one, at) for one in twin.items))
+    return twin._replace(test=twin.test._replace(at=at))
 
 
 def _as_twin(node, scope, root, sql: str) -> Twin:
@@ -3678,39 +3754,62 @@ def condition_spans(sql: str) -> tuple[tuple[tuple[tuple[int, int], ...], ...], 
     return tuple(read[2] for read in _readings(sql, False))
 
 
-@functools.lru_cache(maxsize=None)
 def _readings(sql: str, held: bool) -> tuple[_Read, ...]:
     """:func:`_required` with each condition's :class:`Twin` and where it is."""
+    return _where_read(sql, held)[0]
+
+
+def left_out(sql: str) -> tuple[Twin, ...]:
+    """What *sql* asks of its rows that :func:`conjoined_twins` does not hold, each as an entry of the same form: a
+    part the code fills, a join of two tables, ``ROWNUM``, a disjunction with such a branch, a clause that does not
+    split; a join's ``ON``, a ``HAVING``, a limit, what a ``MINUS`` takes away; all of a statement of another kind, a
+    ``MERGE``.  A term that reads as a comparison is one, any other an ``other``.  Of a ``UNION``: an ``any`` over what
+    each operand's leaves out.  So :func:`conjoined_twins` and this together say no less than the statement asks.
+
+    What is left out stands beside the tree, not at its place in it, and the tree alone is weaker than the ``WHERE``:
+    every row the statement takes meets it.  That is the rule every form of :func:`_prune` has to keep.  A reader who
+    needs the structure opens on any ``other``."""
+    return _where_read(sql, True)[1]
+
+
+@functools.lru_cache(maxsize=None)
+def _where_read(sql: str, held: bool) -> tuple[tuple[_Read, ...], tuple[Twin, ...]]:
     read = parsed(sql)
     if read.tree is None:
-        return ()
+        return (), (_unread(),)
     scope_of, root, tokens = _scoped(sql)
     ctes: dict[str, exp.Expression] = {}
     entered: set[int] = set()
 
-    def required(node: Optional[exp.Expr]) -> list[_Read]:
+    def required(node: Optional[exp.Expr]) -> tuple[list[_Read], list[Twin]]:
         if node is None or id(node) in entered:
-            return []
+            return [], []
         entered.add(id(node))
         if isinstance(node, exp.Subquery):
             return required(node.this)
         if isinstance(node, exp.Union):
-            return _either([required(one) for one in _set_operands(node, type(node))])
+            parts = [required(one) for one in _set_operands(node, type(node))]
+            left = tuple(Twin("all", tuple(part[1])) for part in parts)
+            return _either([part[0] for part in parts]), [Twin("any", left)] if any(part[1] for part in parts) else []
         if isinstance(node, exp.Intersect):
-            return [one for operand in _set_operands(node, exp.Intersect) for one in required(operand)]
+            parts = [required(operand) for operand in _set_operands(node, exp.Intersect)]
+            return [one for part in parts for one in part[0]], [one for part in parts for one in part[1]]
         if isinstance(node, exp.Except):
             # ``A MINUS B``: what came back met ``A``; ``B`` only took rows away.
-            return required(node.this)
+            found, left_of = required(node.this)
+            return found, [*left_of, _unread()]
         if isinstance(node, exp.Insert):
-            return required(node.expression) if isinstance(node.expression, (exp.Query, exp.Subquery)) else []
+            return required(node.expression) if isinstance(node.expression, (exp.Query, exp.Subquery)) else ([], [])
         if not isinstance(node, (exp.Select, exp.Update, exp.Delete)):
-            return []
+            return [], [_unread()]
         for cte in (node.args.get("with_") or exp.With()).expressions:
             ctes[cte.alias_or_name.lower()] = cte.this
-        found: list[_Read] = []
+        found, beyond = [], _elsewhere(node)
         where = node.args.get("where")
         scope = root if isinstance(node, (exp.Update, exp.Delete)) else scope_of.get(id(node))
-        if where is not None and scope is not None:
+        if where is not None and scope is None:
+            beyond.append(_unread())
+        elif where is not None:
             clause = _where_tree(where, scope, root, read, sql, tokens)
             kept = _prune(clause, False, held) if clause is not None else None
             if kept is not None:
@@ -3718,26 +3817,32 @@ def _readings(sql: str, held: bool) -> tuple[_Read, ...]:
                     (_as_condition(child), _as_twin(child, scope, root, sql), (_spans_of(child),))
                     for child in (kept[1] if kept[0] == "and" else [kept])
                 )
+            beyond.extend(_beyond(clause, where, scope, root, read, sql, tokens))
         sources = [node.args.get("from_")] + list(node.args.get("joins") or [])
         for source in (one.this for one in sources if one is not None):
             if isinstance(source, exp.Subquery):
-                found.extend(required(source))
+                more = required(source)
             elif isinstance(source, exp.Table) and source.name.lower() in ctes:
-                found.extend(required(ctes[source.name.lower()]))
-        return found
+                more = required(ctes[source.name.lower()])
+            else:
+                continue
+            found.extend(more[0])
+            beyond.extend(more[1])
+        return found, beyond
 
     if isinstance(read.tree, exp.Query):
         for cte in (read.tree.args.get("with_") or exp.With()).expressions:
             ctes[cte.alias_or_name.lower()] = cte.this
     found: list[_Read] = []
-    for one, twin, at in required(read.tree):
+    reads, left = required(read.tree)
+    for one, twin, at in reads:
         same = [index for index, read in enumerate(found) if read[0] == one]
         if same:
             # Read off two clauses -- the statement's and a derived table's: either one holding it is enough.
             found[same[0]] = (one, found[same[0]][1], found[same[0]][2] + at)
         else:
             found.append((one, twin, at))
-    return tuple(found)
+    return tuple(found), tuple(left)
 
 
 def _spans_of(node) -> tuple[tuple[int, int], ...]:

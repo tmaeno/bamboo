@@ -5571,7 +5571,10 @@ DUMP_FORMAT_PUTS = 2
 #: 0.45.34: a SpecColumn's ``row`` table is one a statement of the corpus names or the archive's jobs copy into
 #: (panda.speccolumns.held; R1718 2): GLOBAL_SHARES_AUDIT and jobsWaiting4 are no longer Share's and JobSpec's.  The
 #: record's form does not move.
-KEYS_SCHEMA = "0.45.34"
+#: 0.45.35: Statement.where holds what its reading left out (a part the code fills, a join of two tables, ROWNUM, an OR
+#: with such a branch; sql.text.left_out), and a leaf's place is its own term's, not the first with its words.  No form
+#: moves.  Readers: panda.view.whole_where, which refuses the older versions, and chain_truth.
+KEYS_SCHEMA = "0.45.35"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

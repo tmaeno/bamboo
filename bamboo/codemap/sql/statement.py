@@ -12,7 +12,10 @@ name.
   Nothing evaluated is here either (tmaeno's Q4 with the auditor's Q301 1, Q308 1): a value's kind, its place, its
   binds and a column it names, but not a clock's base and offset, which the reader reads off the value's place.
 - **The WHERE is :attr:`Statement.where`, whole** (spec 11.1, 7.5; the auditor's Q308 2): an ``all`` of every term
-  the rows' ``WHERE`` s ``AND`` together (:func:`bamboo.codemap.sql.text.conjoined_twins`), each a tree.  The pairs
+  the rows' ``WHERE`` s ``AND`` together (:func:`bamboo.codemap.sql.text.conjoined_twins`), each a tree, and after them
+  of what that reading leaves out (:func:`bamboo.codemap.sql.text.left_out`: a part the code fills, a join, ``ROWNUM``),
+  each an entry whose text is empty and, where it reads as no comparison, a leaf ``other``.  :func:`reads_whole` says
+  whether every part is read.  The pairs
   (:attr:`Statement.pairs`: the terms that compare a column with values) are leaves of it, each with its leaf's
   path (:attr:`Pair.leaf`, a :class:`~bamboo.codemap.sql.keys.CondKey`'s).  Today's ``conditions``, the entries
   ``selects`` does not say, is a call's field, and the per-call fold derives it (:mod:`bamboo.codemap.sql.view`).
@@ -234,28 +237,65 @@ class _Text:
     def __init__(self, reading: str) -> None:
         self.text = sql_keys.normalized(reading)
         self.plain = sqltext.plain(self.text)
+        self._regions = sqltext.repeated_parts(self.text)
 
     def span(self, start: int, end: int) -> Optional[TextSpan]:
-        """The text's stretch at *start*..*end* of the plain text: the same offsets where no part repeats, else
-        where that stretch is found in the text."""
+        """The text's stretch at *start*..*end* of the plain text; a part a loop repeats, ``{}`` there, is whole."""
         if self.plain == self.text:
             return TextSpan(start, end)
-        found = self.text.find(self.plain[start:end]) if end > start else -1
-        return TextSpan(found, found + end - start) if found >= 0 else None
+        if end <= start:
+            return None
+        return TextSpan(self._at(start), self._at(end, end=True))
+
+    def _at(self, offset: int, end: bool = False) -> int:
+        shift = 0
+        for a, b in self._regions:
+            at = a - shift
+            if offset < at or (end and offset == at):
+                break
+            if offset < at + 2 or (end and offset == at + 2):
+                return b if end else a
+            shift += b - a - 2
+        return offset + shift
 
     def find(self, needle: str, within: Optional[tuple[int, int]] = None) -> Optional[TextSpan]:
-        """Where *needle* is in the plain text, inside *within* where given, as a span of the text."""
+        """Where *needle* is in the plain text as words of its own (``:hs06``, not in ``:hs06sec``), inside *within*
+        where given, as a span of the text; with none given, the first place the text itself has it, a part a loop
+        repeats (a SET's items) among them."""
         if not needle:
             return None
         lo, hi = within if within is not None else (0, len(self.plain))
-        at = self.plain.find(needle, lo, hi)
-        if at >= 0:
-            return self.span(at, at + len(needle))
+        words = re.compile(_alone(re.escape(needle), needle))
+        spot = words.search(self.plain, lo, hi)
+        if spot is not None and within is None:
+            spot = words.search(self.text)
+            return TextSpan(*spot.span()) if spot is not None else None
+        if spot is not None:
+            return self.span(*spot.span())
         # The reading may spell a value as sqlglot renders it (``CURRENT_DATE - 3`` for ``CURRENT_DATE-3``): the
         # same tokens, other blanks and case.
-        loose = re.compile(r"\s*".join(re.escape(token) for token in needle.split()), re.IGNORECASE)
+        loose = re.compile(_loose(needle), re.IGNORECASE)
         found = loose.search(self.plain, lo, hi)
         return self.span(found.start(), found.end()) if found else None
+
+    def set_to(self, name: str, needle: str) -> Optional[TextSpan]:
+        """Where *needle* is as what a SET gives *name*: after its own ``name =`` where the text has that, else as
+        :meth:`find` has it; None where that finds none (a value only a loop's part has)."""
+        held = self.find(needle)
+        if held is None:
+            return None
+        spot = re.search(rf"(?i)(?<![\w:.]){re.escape(name)}\s*=\s*\(*\s*'?({_loose(needle)})", self.text)
+        return TextSpan(*spot.span(1)) if spot is not None else held
+
+
+def _loose(needle: str) -> str:
+    """A pattern of *needle*'s words with any blanks between, as words of their own."""
+    return _alone(r"\s*".join(re.escape(token) for token in needle.split()), needle)
+
+
+def _alone(pattern: str, needle: str) -> str:
+    """*pattern*, of *needle*, as no part of a longer word."""
+    return (r"(?<!\w)" if needle[0].isalnum() else "") + pattern + (r"(?!\w)" if re.match(r"\w", needle[-1]) else "")
 
 
 def _column(table: str, column: str) -> Optional[ColumnKey]:
@@ -306,8 +346,7 @@ def _cond(twin: sqltext.Twin, text: _Text, subject_of: SubjectOf, entry: str = "
     if twin.test is None:
         return Cond(node=twin.node, items=tuple(_cond(one, text, subject_of) for one in twin.items), entry=entry)
     test = twin.test
-    place = text.plain.find(test.text) if test.text else -1
-    within = (place, place + len(test.text)) if place >= 0 else None
+    within = test.at  # where the reading took it: the same words may stand in the SET, or in another branch
     column = _column(test.table, test.column)
     return Cond(
         node=test.kind,
@@ -333,8 +372,17 @@ def _rows(rows: sqltext.Rows, text: _Text, subject_of: SubjectOf) -> Rows:
         correlated=tuple(correlated),
         column=_column(*rows.column),
         selected=_column(*rows.selected),
-        tree=_cond(rows.tree, text, subject_of) if rows.tree is not None else None,
+        tree=(_with_left(_cond(rows.tree, text, subject_of), rows.left, text, subject_of)
+              if rows.tree is not None else None),  # fmt: skip
     )
+
+
+def _with_left(tree: Cond, left: tuple[sqltext.Twin, ...], text: _Text, subject_of: SubjectOf) -> Cond:
+    """*tree* and what its clause asks beside it."""
+    if not left:
+        return tree
+    kept = tree.items if tree.node == "all" else (tree,)
+    return Cond(node="all", items=(*kept, *(_cond(one, text, subject_of) for one in left)))
 
 
 def _pairs(
@@ -396,6 +444,43 @@ def _leaf_of(where: Cond, pair: Pair, place: Optional[TextSpan]) -> Optional[tup
     return None
 
 
+#: A part the code fills; not the schema's name before a table's (``{}.JEDI_Tasks``).
+_FILLED = re.compile(r"\{\d*\}(?!\.)")
+
+
+def reads_whole(statement: Statement) -> bool:
+    """Whether :attr:`Statement.where` says all the statement asks of a row: every leaf reads as a comparison, or asks
+    by a subquery that does, and no part of a leaf is one the code fills (``a={}`` may be filled with ``1 OR 1=1``).
+
+    It says that nothing is left out, not what is asked: ``id=:id AND status=:old`` is whole.  A term under a ``NOT``
+    is one leaf ``other``, and so not whole, though all of it is written."""
+    return all(_reads(leaf, statement.text) for _path, leaf in _leaves(statement.where))
+
+
+def _reads(leaf: Cond, text: str) -> bool:
+    if leaf.text is None:
+        return False
+    said = text[leaf.text.start : leaf.text.end]
+    if _FILLED.search(said) or sqltext.REPEAT_OPEN in said:
+        return False
+    if leaf.node != "other":
+        return True
+    if leaf.rows is None or leaf.rows.tree is None or len(re.findall(r"(?i)\bselect\b", said)) != 1:
+        return False  # a subquery of a subquery: its own rows are in no record
+    return all(_reads(one, text) for _path, one in _leaves(leaf.rows.tree))
+
+
+def filled_where(statement: Statement) -> bool:
+    """Whether the ``WHERE`` has a part the code fills, a schema's name apart: a term false for a row is then not
+    false of the statement.  ``AND`` binds tighter than ``OR``, and ``a=:a AND {}`` filled with ``b=1 OR c=2`` takes
+    rows with another ``a``.
+
+    What :func:`reads_whole` and this rest on, and nothing checks: a part filled elsewhere stays in its place -- a
+    schema's name is a name, what a ``SET`` is given ends no ``SET``."""
+    first = re.search(r"(?i)\bwhere\b", statement.text)
+    return first is not None and _FILLED.search(statement.text, first.end()) is not None
+
+
 def entry_text(condition: sqltext.Condition) -> str:
     """One entry of ``conditions`` as the statement writes it: its branches joined by ``OR``, a branch of several
     terms parenthesised.  Where a run fills a bind (``@<line>``) is the per-call matching's to add."""
@@ -442,7 +527,8 @@ def _sets(reading: str, text: _Text, subject_of: SubjectOf) -> tuple[SetItem, ..
             column = _column(write.table, name)
             if column is None:
                 continue
-            at = text.find(value.text)
+            at = text.set_to(name, value.text) if isinstance(sqltext.parsed(reading).tree, sqltext.exp.Update) else (
+                text.find(value.text))  # fmt: skip
             may = False
             if repeated and set_part is not None:
                 # an UPDATE's set is may where every `name =` of its SET part stands in a repeated part
@@ -497,12 +583,13 @@ def read_statement(
     found, unresolved, places = _pairs(reading, text, subject_of)
     entries = sqltext.conjoined(reading)
     twins = sqltext.conjoined_twins(reading)
-    where = Cond(
+    held = Cond(
         node="all",
         items=tuple(
             _cond(twin, text, subject_of, entry_text(entry)) for entry, twin in zip(entries, twins, strict=True)
         ),
     )
+    where = _with_left(held, sqltext.left_out(reading), text, subject_of)
     pairs = tuple(replace(pair, leaf=_leaf_of(where, pair, places.get(pair.term))) for pair in found)
     _orders, _limits_read = sqltext.ordering(reading)
     return Statement(
