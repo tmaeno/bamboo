@@ -212,6 +212,8 @@ class _Census:
         self._inits: dict[object, tuple[DefKey, ...]] = {}
         self._kept: dict[Span, set[DefKey]] = {}
         self._kept_calls: dict[Span, set[DefKey]] = {}
+        #: a handed value's definitions where its site leaves nothing open (M3 row 3): the load is of these alone
+        self._settled: dict[Span, set[DefKey]] = {}
         self.local_stores_held = 0
         for site in sites:
             if site.site.kind == "call":
@@ -222,6 +224,10 @@ class _Census:
                 for outcome in site.outcomes:
                     for target in outcome.targets:
                         held.update(self._as_called(target.def_))
+                if site.outcomes and all(
+                        one.targets and one.open is None and one.raised is None for one in site.outcomes):  # fmt: skip
+                    self._settled[site.site.span] = {
+                        target.def_ for one in site.outcomes for target in one.targets}  # fmt: skip
         self._nothing = {one.span for one in handed_nothing}
 
     # --- one module ---
@@ -280,6 +286,9 @@ class _Census:
                 return
             kept = self._kept.get(span, set())
             targets = [one for one in targets if one not in kept]
+            settled = self._settled.get(span) if isinstance(node, ast.Attribute) else None
+            if settled:
+                targets = [one for one in targets if self._may_run_as(one, settled)]
             form = form or "handed"
         if not targets:
             return
@@ -298,6 +307,21 @@ class _Census:
         line = getattr(node, "lineno", 0)
         for key in targets:
             self.hits.append(Unheld(key, self._module, line, form, name))
+
+    def _may_run_as(self, one: DefKey, settled: set[DefKey]) -> bool:
+        """Whether the load of a method the site settles on (*settled*) may run *one* of the same name: a class below
+        the settled method's class defines it, or an order is not read (kept, the upper bound).  Any other definition
+        of the name belongs to another object: TaskBuffer's ``updateJobStatus`` handed on is no load of DBProxy's."""
+        record = self.index.records.get(one)
+        owner = record.parent.cls if record is not None and isinstance(record.parent, ClassBody) else None
+        if owner is None:
+            return False  # a module's function, reached by no attribute of an object
+        order = self.mro(owner)
+        if not isinstance(order, tuple):
+            return True
+        owners = {held.parent.cls for each in settled if (held := self.index.records.get(each)) is not None
+                  and isinstance(held.parent, ClassBody)}  # fmt: skip
+        return any(each in order for each in owners)
 
     def _local_store_held(self, node: ast.AST, target: DefKey) -> bool:
         """Whether a store of *target*'s reference is read only by calls the records already place at it (the

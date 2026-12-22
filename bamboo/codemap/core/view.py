@@ -774,6 +774,8 @@ class Sites:
         stops: list[str] = []
         for site, _outcome, target in self._callers.get(key, ()):
             launched = target.rule == C.RULE_LAUNCHED
+            if site.site.kind == "handed" and target.rule == C.RULE_BUILT_INTO:
+                continue  # run by the calls on the object it is built into, each a caller here, and by nothing else
             if site.site.kind == "call" and target.mode == MODE_REQUEST:
                 stop = "request"
             elif site.site.kind != "call" and not launched:

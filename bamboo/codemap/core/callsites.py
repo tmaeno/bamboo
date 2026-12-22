@@ -1237,6 +1237,8 @@ class Builder:
             if placed.unplaced == C.UNPLACED_OUTSIDE:
                 return [("callback", "assume:outside-handed-callback")]
             return [("unread", None)]
+        if self.calls.built_into_its_runner(file, func, call, value):
+            return [("callback", C.RULE_BUILT_INTO)]  # the calls on the object it builds run it, and only they
         site = C.CallSite(file, func, call)  # type: ignore[arg-type]
         ways: list[tuple[str, Optional[str]]] = []
         for target in placed.targets:

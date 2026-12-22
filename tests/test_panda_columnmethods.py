@@ -166,6 +166,18 @@ class FileSpec(object):
         return ret
 
 
+class DatasetSpec(object):
+    _attributes = ("vuid", "name", "status")
+
+    @classmethod
+    def bindUpdateExpression(cls) -> str:
+        ret = ""
+        for attr in cls._attributes:
+            ret += f"{attr}=:{attr},"
+        ret = ret[:-1]
+        return ret
+
+
 class JediCacheSpec(object):
     attributes = ("main_key", "sub_key")
 
@@ -262,6 +274,12 @@ def test_the_changed_columns_are_a_repeat_over_the_classs_columns() -> None:
     assert isinstance(tail, T.Literal) and tail.text == " "
     assert _text(census.call("JediCacheSpec", "bindUpdateChangesExpression",
                              "JediCacheSpec.bindUpdateChangesExpression")) == "main_key=:main_key,sub_key=:sub_key"  # fmt: skip
+
+
+def test_an_update_of_every_column_names_each() -> None:
+    """updateDataset's SET, DatasetSpec.bindUpdateExpression (M3 row 3): no loop is left to be read."""
+    got = _Census().call("DatasetSpec", "bindUpdateExpression", "DatasetSpec.bindUpdateExpression")
+    assert _text(got) == "vuid=:vuid,name=:name,status=:status"
 
 
 def test_no_answer_where_the_census_cannot_be_sure() -> None:

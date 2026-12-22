@@ -154,6 +154,10 @@ RULE_FORWARDED_IN_PROCESS = "panda:forwarded-in-process"
 RULE_READ_OUTSIDE = "panda:read-outside"  # a corpus definition read as outside (callfacts.READ_OUTSIDE)
 RULE_OVERRIDE_INHERITED = "python:override-inherited"  # an outside base's start() runs the corpus's run
 RULE_BUILT_WITH = "python:runs-what-it-was-built-with"  # TimedMethod(f, t).run() runs f (Calls._handed_on)
+#: The hand-over of a definition to the construction of an object that runs it (``TimedMethod(f, t)``), where the calls
+#: made on the object are the only ones that do and each is placed by :data:`RULE_BUILT_WITH`
+#: (:meth:`Calls.built_into_its_runner`; M3 row 3, R1642 / R1643): it is no caller and hides none.
+RULE_BUILT_INTO = "python:built-into-what-runs-it"
 RULE_HANDED_IN = "python:handed-in"  # a parameter called, every caller handing it one definition
 RULE_CONSTRUCTED = "python:constructed"  # a local or a field holding a class, called
 RULE_CACHE_WRAPPED = "python:functools-cache-runs-the-wrapped"  # stdlib_facts.RUNS_THE_WRAPPED
@@ -2614,7 +2618,8 @@ class Calls:
         Every binding of *name* in *func* is ``name = C(...)``, ``C`` a class
         of the corpus with a method :meth:`forwarding` reads; every other use
         is an attribute read off it -- a call of such a method, or a field that
-        does not hold the function; it is not a parameter, not declared
+        does not hold the function, never one of its methods as a value
+        (``keep(name.run)`` hands the calls on); it is not a parameter, not declared
         ``global`` or ``nonlocal``, and no nested scope uses it.  So the
         function the object was built with is called by those calls alone.
         ``None`` otherwise.
@@ -2657,7 +2662,9 @@ class Calls:
             return None
         for cls, _construction in built:
             methods = self._forwarding_methods(cls)
-            fields = {field for field, _parameter, _kept in methods.values()}
+            fields = {field for field, _parameter, _kept in methods.values()} | {
+                one.name for _where, holder in self.types.mro(*cls) for one in holder.body
+                if isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef))}  # fmt: skip
             if any((attr not in methods) if call is not None else (attr in fields) for attr, call in read):
                 return None
         found = (built, [call for _attr, call in read if call is not None])
@@ -2701,6 +2708,25 @@ class Calls:
             kept_at=kept.pop() if len(kept) == 1 else "",
             rule=RULE_BUILT_WITH,
         )
+
+    def built_into_its_runner(self, file: str, func: Optional[ast.AST], call: ast.Call, value: ast.expr) -> bool:
+        """Whether *value*, handed to the construction *call*, is run by the calls made on the object it makes and by
+        nothing else, each of them placed (M3 row 3): the object is bound to a local :meth:`_wrapped` reads whole --
+        never handed on, stored or returned; its class calls what it stored, with the arguments it is given, and reads
+        it nowhere else --, and every call made on it lands by what it was built with, with *value* what this
+        construction hands.  At least one such call: an object nothing runs says nothing of who does."""
+        name = getattr(call, "parent", None)
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or not isinstance(name, ast.Assign):
+            return False
+        if name.value is not call or len(name.targets) != 1 or not isinstance(name.targets[0], ast.Name):
+            return False
+        wrapped = self._wrapped(file, func, name.targets[0].id)
+        if wrapped is None or not wrapped[1]:
+            return False
+        classes = [cls for cls, construction in wrapped[0] if construction is call]
+        return len(classes) == 1 and all(
+            isinstance(one.func, ast.Attribute) and self._built_with(classes[0], call, one.func.attr) is value
+            and self._handed_on(file, func, one) is not None for one in wrapped[1])  # fmt: skip
 
     def _built_with(self, cls: tuple[str, ast.ClassDef], construction: ast.Call, method: str) -> Optional[ast.expr]:
         """What *construction* hands the parameter whose function *cls*'s *method* calls; ``None`` where it does not say."""

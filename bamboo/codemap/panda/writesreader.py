@@ -25,7 +25,7 @@ from bamboo.codemap.sql.keys import StatementKey
 from bamboo.codemap.sql.statement import Statement, statement_from_json
 
 #: The keys-schema versions whose fragments carry the class families, and the records they are read with.
-FAMILY_KEYS = ("0.45.27",)
+FAMILY_KEYS = ("0.45.27", "0.45.28")
 
 
 @dataclass(frozen=True)

@@ -5544,7 +5544,12 @@ DUMP_FORMAT_PUTS = 2
 #: class writers_of can be asked about -- the owner of a Write's attribute, a spec class with a SpecColumn, a class
 #: below one of those -- with its order over the corpus (null: not read), the classes below it and those that may be.
 #: Readers: panda.view.WritesReader and, through it, the querier's WRITES and RAN.
-KEYS_SCHEMA = "0.45.27"
+#: 0.45.28: a Target's rule python:built-into-what-runs-it (M3 row 3, plan_row3 d1, R1642): the hand-over of a
+#: definition to the construction of an object whose placed calls alone run it (TimedMethod(f, t)), before
+#: assume:stored-callable-called-later.  callers_of takes no stop from it.  With it, a load handed on that its own site
+#: settles on a definition is no reference to another one of the name (the stamp's references), and an SQL Write of a
+#: computed column names the columns it may be (panda.columnnames), if_changed, where every name is read.
+KEYS_SCHEMA = "0.45.28"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

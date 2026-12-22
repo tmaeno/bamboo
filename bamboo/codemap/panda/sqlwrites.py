@@ -12,13 +12,15 @@ holds alternatives that do not happen together), so an SQL Write carries no co_w
   SYSTIMESTAMP, LOCALTIMESTAMP, NOW()) with ``clock`` "db" and ``offset`` its added term; a column is runtime with
   it.
 - if_changed: the set stands in a repeated part of the text (SetItem.may: the census's changed columns, a loop).
-- Open, fail-closed (role ``open``, no column: every column of its table): a SET whose column is a hole (``{}=``,
-  R761 B), an INSERT's column list with a hole (R763 2), a SET form the reader does not read (``SET (a, b) = (SELECT ...)``), a MERGE (its clauses not read), an
-  INSERT with no column list on a table the DDL does not hold.  A table the text names by a hole is read from the
-  filling parameter's default where every call passes none and the callers are every one (R767 2); else the Write is
-  open with no table, which writers_of reads as every table.  An INSERT with no column list on a known table writes
-  each of its DDL columns (d4's premise: it leaves no column unset).  ``UPDATE ... SET WHERE`` (an empty changed set)
-  writes nothing: the DB refuses the text.
+- A SET whose column is a hole (``{}=``, R761 B) writes the columns the hole's name may be, each if_changed, its value
+  runtime (panda.columnnames; M3 row 3).
+- Open, fail-closed (role ``open``, no column: every column of its table): such a SET whose names are not every one, an
+  INSERT's column list with a hole (R763 2), a SET form the reader does not read (``SET (a, b) = (SELECT ...)``), a
+  MERGE (its clauses not read), an INSERT with no column list on a table the DDL does not hold.  A table the text names
+  by a hole is read from the filling parameter's default where every call passes none and the callers are every one
+  (R767 2); else the Write is open with no table, which writers_of reads as every table.  An INSERT with no column list
+  on a known table writes each of its DDL columns (d4's premise: it leaves no column unset).  ``UPDATE ... SET WHERE``
+  (an empty changed set) writes nothing: the DB refuses the text.
 - A DELETE is one Write on its table with no column: it ends the row.
 - persisted_by / persisted_open are empty: an SQL Write is its own flush.
 - records_history (W7, R760 7, R762 4): the call sites in the Write's scope whose callees reach, within four hops and
@@ -39,10 +41,11 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.keys import DefKey, ModuleBody, SiteKey, StmtKey
 from bamboo.codemap.panda.columnmethods import apply_kinds, flush_kinds
+from bamboo.codemap.panda.columnnames import ColumnNames
 from bamboo.codemap.panda.writes import BindValues, Write, WriteValue
 from bamboo.codemap.sql import statement as sqlstatement
 from bamboo.codemap.sql import text as sqltext
-from bamboo.codemap.sql.keys import StatementKey, TableKey
+from bamboo.codemap.sql.keys import ColumnKey, StatementKey, TableKey
 from bamboo.codemap.sql.statement import SetItem, Statement
 
 WRITE_OPS = ("insert", "update", "delete", "merge")
@@ -57,6 +60,8 @@ _CLOCK = re.compile(r"^\s*(current_date|sysdate|current_timestamp|systimestamp|l
                     r"(?:([-+])\s*(.+?))?\s*$", re.I | re.S)  # fmt: skip
 _EMPTY_SET = re.compile(r"\bset\s+where\b", re.I)
 _HOLE_COLUMN = re.compile(r"\{\}\s*=")
+#: One item of a SET whose column is computed and whose value holds no comma: ``merge{}=:{}``, ``{}={}+{}``.
+_HOLE_ITEM = re.compile(r"\s*[\w$#]*\{\}\s*=[^,()]*$")
 _COPY = re.compile(r"^\s*insert\s+into\s+\S+\s*(\([^)]*\))?\s*select\b", re.I | re.S)
 _MARKS = re.compile(f"[{sqltext.REPEAT_OPEN}{sqltext.REPEAT_CLOSE}]")
 #: A write whose table the text names by a hole (``INSERT INTO {}``), not a schema (``{}.T``).
@@ -80,6 +85,9 @@ class SqlWriteBuilder:
         self.table_columns = table_columns
         self.calls_from = calls_from
         self.callers_of = callers_of
+        #: the names a computed column may have (M3 row 3); None without the CallSites
+        self.columns = ColumnNames(view, calls_from, callers_of) if calls_from is not None and callers_of is not None \
+            else None  # fmt: skip
         self._recorders: Optional[set[DefKey]] = None
         self._history: dict[Any, tuple[SiteKey, ...]] = {}
 
@@ -130,7 +138,12 @@ class SqlWriteBuilder:
             out.append(write((one.column,), _value(marked, one), None, one.column.table, one.may))
         set_part = _set_part(text) if op == "update" else ""
         if op == "update" and _HOLE_COLUMN.search(set_part):
-            out.append(write((), WriteValue("runtime"), "open"))  # a column the text does not name (R761 B)
+            named, closed = self._computed(statement, table)
+            out.extend(write((one,), WriteValue("runtime"), None, one.table, True) for one in named)
+            if not closed:
+                out.append(write((), WriteValue("runtime"), "open"))  # a column the text does not name (R761 B)
+            elif not sets and all(_HOLE_ITEM.match(one) for one in set_part.strip().strip(",").split(",")):
+                return out  # the SET is its computed columns alone, every name read: nothing of it is left unread
         if op == "insert" and "{}" in _column_list(text):
             out.append(write((), WriteValue("runtime"), "open"))  # an INSERT's column list with a hole (R763 2)
         if not sets:
@@ -139,11 +152,20 @@ class SqlWriteBuilder:
             if op == "insert" and table is not None and not _COPY.search(text):
                 columns = sorted(self.table_columns(table.name))
                 if columns:
-                    from bamboo.codemap.sql.keys import ColumnKey
-
                     return [write((ColumnKey(table, one),), WriteValue("runtime")) for one in columns]
             out.append(write((), WriteValue("runtime"), "open"))  # a write the reader does not read
         return out
+
+    def _computed(self, statement: Statement, table: Optional[TableKey]) -> tuple[list[ColumnKey], bool]:
+        """The columns *statement*'s SET may name by its holes, and whether they are every one (panda.columnnames).  A
+        name the table has no column for is none: the database refuses the statement.  Where the DDL does not hold the
+        table, every name stays."""
+        read = self.columns.of_statement(statement) if self.columns is not None and table is not None else None
+        if read is None or table is None:
+            return [], False
+        held = self.table_columns(table.name)
+        names = {one.lower() for one in read.names}
+        return [ColumnKey(table, one) for one in sorted(names & held if held else names)], read.closed
 
     # --- a table named by a parameter's default (R767 2) ---
 

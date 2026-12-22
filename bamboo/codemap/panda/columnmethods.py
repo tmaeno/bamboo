@@ -3,7 +3,8 @@
 
 A class with columns keeps its data as class constants -- ``_attributes`` (or ``attributes``, or the SpecBase family's
 ``attributes = tuple([attr.attribute for attr in attributes_with_types])``), ``_seqAttrMap`` -- and builds its SQL
-text in a few methods: ``columnNames``, ``bindValuesExpression``, ``bindUpdateChangesExpression``.  The methods differ
+text in a few methods: ``columnNames``, ``bindValuesExpression``, ``bindUpdateChangesExpression`` (and one
+``bindUpdateExpression``).  The methods differ
 by class in a dozen ways (a prefix, ``withMod``, ``useSeq`` and its default, a copy's defaults, a trailing blank, ...),
 so each body this census has read is known by its hash (:func:`body_hash`), with what it does as a :class:`Shape`.
 
@@ -39,7 +40,7 @@ from bamboo.codemap.core.keys import DefKey, Span
 from bamboo.codemap.panda import stores
 
 #: The methods whose text the census answers.
-TEXT_METHODS = ("columnNames", "bindValuesExpression", "bindUpdateChangesExpression")
+TEXT_METHODS = ("columnNames", "bindValuesExpression", "bindUpdateChangesExpression", "bindUpdateExpression")
 #: A hole where a sequence's value goes: the body writes the sequence's text, or NULL on mysql (spec v0.45: neither).
 DB_ASSIGNED = "a DB-assigned value: the sequence's next value, or NULL for an auto-increment column"
 #: A hole where a copy's defaults may stand at a position the census cannot read.
@@ -139,6 +140,8 @@ KNOWN: dict[tuple[str, str], Shape] = {
     ("bindUpdateChangesExpression", "36a961e5"): Shape("bindUpdateChangesExpression", "attributes"),  # JediCacheSpec
     ("bindUpdateChangesExpression", "0f8fbe39"): Shape("bindUpdateChangesExpression", "attributes", changed=True,
                                                        trailing=" "),  # JediTaskSpec  # fmt: skip
+    # bindUpdateExpression: every column of the class (M3 row 3; updateDataset's, the one the corpus calls)
+    ("bindUpdateExpression", "852adccf"): Shape("bindUpdateExpression", "_attributes"),  # DatasetSpec
     # valuesMap (1b): what a flush carries -- skips, the override, the value transforms in body order
     ("valuesMap", "97ae2821"): Shape("valuesMap", "_attributes", skip_seq=True, skip_unchanged=True,
                                      override=("_suppAttrs", None), transforms=(NULL_SENTINEL, TRUNCATE)),  # JobSpec
