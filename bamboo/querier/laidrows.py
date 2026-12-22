@@ -182,7 +182,7 @@ def live_bound(m: datetime.datetime, archive: ArchiveRuleLike) -> datetime.datet
     return day + datetime.timedelta(days=1 + archive.copy_days + archive.drop_days) - MARGIN
 
 
-def _when(text: Any) -> datetime.datetime | None:
+def when(text: Any) -> datetime.datetime | None:
     """A laid time as naive UTC (R1583 2): an ISO text with a zone converted to UTC, one with none taken as UTC."""
     if not text:
         return None
@@ -222,8 +222,8 @@ def value(rows: Mapping[str, Any], tables: Iterable[RowsTableLike], key: ColumnK
                      for a in t.partitioned_by_attrs if "." in a}
             part = next(iter(parts)) if len(parts) == 1 else None
             stamp = columns.get(by_lower.get(part.lower(), "")) if part else None
-            m = _when(stamp.get("value") if isinstance(stamp, Mapping) else None)
-            fetched = _when(entry.get("as_of") if isinstance(entry, Mapping) else None)
+            m = when(stamp.get("value") if isinstance(stamp, Mapping) else None)
+            fetched = when(entry.get("as_of") if isinstance(entry, Mapping) else None)
             if m is None or fetched is None:
                 return ValueAnswer(None, why=NO_TIME)
             if fetched < live_bound(m, archive):
@@ -246,3 +246,93 @@ def group_by_identity(rows: Iterable[Mapping[str, Any]], identity: str, read: Se
         else:
             objects[one] = row
     return objects, tuple(dict.fromkeys(broken))
+
+
+# --- R2: the raw laid value and the history rows (designs 3.15.104 and 3.15.105) --------------------------------------
+#
+# The rows file lays the asked row's status log as ``statuslog.states``, each state under the file's own names, not the
+# table's: ``status`` (the followed attribute's value), ``time_extended`` (the finest clock the table has; the partition
+# time where that is NULL), ``time`` (the partition time cut to its second), and the other columns by their names.  So
+# the followed attribute is read from ``status`` and any other by its lowered name.  Rows are ordered by the fine time.
+# A time with no fraction is a whole second (the file cannot say which clock it came from), and two rows of one second
+# whose order it cannot settle are refused where their values differ: an order guessed there would be a stay invented.
+
+NO_HISTORY_LAID, NO_ROW_TIME = "no status log laid for the class", "a history row with no time"
+NO_SUCH_STATE, UNORDERED = "the history rows lay no such column", "two rows of one second have no order"
+STATES, STATE_VALUE, STATE_TIME = "states", "status", "time_extended"
+
+
+class HistoryLike(Protocol):
+    """What R2 and INTAKE read of the map's HistoryOf: the attribute, and *followed* -- the key of the premise that
+    makes the table the attribute's status log, empty or None where it only holds the attribute's value at times."""
+
+    @property
+    def attribute(self) -> Any: ...
+    @property
+    def followed(self) -> str | None: ...
+
+
+@dataclass(frozen=True)
+class HistoryRow:
+    value: Any
+    time: datetime.datetime
+    token: RowsToken
+
+
+@dataclass(frozen=True)
+class HistoryRows:
+    """The laid history rows of one attribute in time order, or none and why."""
+
+    rows: tuple[HistoryRow, ...]
+    why: str | None = None
+
+
+@dataclass(frozen=True)
+class RawValue:
+    """A laid value as the file holds it, with its fetch time and that time's clock: what the file says, before R1
+    judges whether the copy it came from was the live one."""
+
+    laid: Laid
+    as_of: str | None
+    clock: str | None
+
+
+def raw_value(rows: Mapping[str, Any], spec_class: str, column: str, round_: int, file: str) -> RawValue | None:
+    """The laid value of *column* (lowered) in the row of *spec_class*; None where the row or the column is not laid."""
+    classes = rows.get("classes") or {}
+    for laid_class, columns in sorted((rows.get("rows") or {}).items()):
+        if classes.get(laid_class) != spec_class:
+            continue
+        name = {str(c).lower(): str(c) for c in columns}.get(column.lower())
+        if name is None:
+            return None
+        entry = columns[name]
+        held = entry if isinstance(entry, Mapping) else {"value": entry}
+        return RawValue(Laid(held.get("value"), RowsToken(round_, file, _pointer("rows", laid_class, name, "value"))),
+                        held.get("as_of"), held.get("clock"))
+    return None
+
+
+def history_rows(rows: Mapping[str, Any], spec_class: str, history: HistoryLike, round_: int, file: str) -> HistoryRows:
+    """The laid history rows of *history*'s attribute for the asked row of *spec_class*, in time order (above)."""
+    section = rows.get("statuslog")
+    states = section.get(STATES) if isinstance(section, Mapping) else None
+    if not states or spec_class not in (rows.get("classes") or {}).values():
+        return HistoryRows((), NO_HISTORY_LAID)
+    wanted = STATE_VALUE if history.followed else str(history.attribute.name).lower()
+    out: list[HistoryRow] = []
+    for n, state in enumerate(states):
+        name = {str(c).lower(): str(c) for c in state}.get(wanted)
+        if name is None:
+            return HistoryRows((), f"{NO_SUCH_STATE}: {wanted}")
+        at = when(state.get(STATE_TIME))
+        if at is None:
+            return HistoryRows((), NO_ROW_TIME)
+        out.append(HistoryRow(state[name], at, RowsToken(round_, file, _pointer("statuslog", STATES, str(n), name))))
+    out.sort(key=lambda one: one.time)
+    for a, b in zip(out, out[1:], strict=False):
+        whole = not a.time.microsecond or not b.time.microsecond
+        same = a.time.replace(microsecond=0) == b.time.replace(microsecond=0)
+        if a.value != b.value and (a.time == b.time or (same and whole)):
+            return HistoryRows((), f"{UNORDERED}: {a.time.replace(microsecond=0).isoformat(sep=' ')}")
+    return HistoryRows(tuple(out))
