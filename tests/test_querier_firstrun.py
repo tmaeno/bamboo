@@ -310,6 +310,13 @@ def test_a_run_wrote_between_its_last_print_before_and_the_first_that_shows_it_r
     assert _runs(_line(1, BEFORE), _line(2, DONE), _line(3, BEFORE), _line(5, REACHED)) == [(1, 2, True), (3, 5, False)]
 
 
+def test_a_run_shown_to_have_committed_carries_what_that_rests_on() -> None:
+    aim, rests = replace(AIM, committed_rests=(("a rule", None),)), (("a rule", None),)
+    whose: Callable[[Any], Any] = lambda one: (one.row, None)  # noqa: E731
+    lines = [_line(1, BEFORE), _line(2, DONE), _line(3, BEFORE), _line(5, REACHED)]
+    assert [(one.persisted, one.rests) for one in F.runs_of(aim, lines, whose)] == [(True, rests), (False, ())]
+
+
 def test_a_line_of_a_run_not_told_from_another_gives_no_beginning_and_no_commit() -> None:
     mixed = (_line(1, BEFORE), _line(2, BEFORE), _line(3, REACHED), _line(4, DONE))
     assert _runs(*mixed) == [(None, 3, False), (None, 4, False)]

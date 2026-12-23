@@ -36,8 +36,9 @@ then call the same function.  It reads only placed records and what the asks sea
 
 A reached answer carries ``write`` (B.11's Out; design 3.15.103, R1596 2 / R1599 / R1603): ``persisted`` where a
 record of a committed print (PATH.committed_by: a print every way to which passes a commit that itself runs only after
-the target completed, in the same loop turn) in the span is tied to the row -- its transaction committed, which covers
-a run that matched no row, so the write says "rows matched unknown" and is never "V is the row's value now".
+the target completed, in the same loop turn, and with no other end of the transaction before it; what that rests on is
+its caller's to name) in the span is tied to the row -- its transaction committed, which covers a run that matched no
+row, so the write says "rows matched unknown" and is never "V is the row's value now".
 Otherwise ``unknown``, naming why: no committed print, one tied to another row, its tie refused or no identity hole,
 or none placed in the span.  came, not-seen and unknown answers carry no ``write``.
 

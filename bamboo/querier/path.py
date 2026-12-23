@@ -44,9 +44,18 @@ from dataclasses import dataclass
 from typing import Collection, Literal, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core.keys import DefKey, SiteKey, Span, StmtKey, display
-from bamboo.codemap.core.view import CallSite, FlowView, Sites, StmtRef, ViewError
+from bamboo.codemap.core.view import (
+    CENSUS_ASSUMED,
+    CallSite,
+    FlowView,
+    Sites,
+    StmtRef,
+    ViewError,
+    premise_key,
+)
 from bamboo.codemap.panda.view import StandIn, runner_names
 from bamboo.codemap.sql.view import runs_fed_by
+from bamboo.querier.place import PremisePair
 
 #: :attr:`Way.kind` of a way off the end of a body.  The only kind :meth:`Path.ways_out` returns in increment (i).
 FALL_OFF = "fall-off"
@@ -149,6 +158,14 @@ def _way(view: FlowView, start: StmtKey, to: StmtKey, avoiding: Sequence[StmtKey
         [*avoiding, *([] if turn is None else [turn])], to=to, start=start)  # fmt: skip
 
 
+def premises_of(names: Collection[str]) -> tuple[PremisePair, ...]:
+    """What an answer rests on whose assumptions are the *names* of closing rules (:meth:`Path.alone`,
+    :meth:`Path.committed_by`): each by its premise key, assumed, and one that has none by its own name with no verdict,
+    so that a claim on it is withheld."""
+    return tuple((key, CENSUS_ASSUMED) if (key := premise_key(name)) is not None else (name, None)
+                 for name in sorted(names))  # fmt: skip
+
+
 def _inside(key: Span, outer: Span) -> bool:
     return (outer.line, outer.col) <= (key.line, key.col) and (
         key.end_line,
@@ -226,18 +243,31 @@ class Path:
             found.append(site)
         return tuple(found)
 
-    def committed_by(self, target: StmtKey, commits: Sequence[StmtKey]) -> tuple[SiteKey, ...]:
+    def committed_by(self, target: StmtKey, commits: Sequence[StmtKey], ends: Optional[Collection[StmtKey]]
+                     ) -> tuple[tuple[SiteKey, ...], tuple[str, ...]]:  # fmt: skip
         """The print sites a run prints only after a commit that itself runs only after *target* completed (design
         3.15.103; the auditor's R1596 2 / R1599): for each of *commits* (the map's transactions record, by called name)
         that every way to it passes *target* -- from *target*'s completed edge, reached_by's same-body-arm rule -- the
         prints every way to which passes that commit, both within the same loop turn (the innermost loop holding
         *target*, else the def).  A commit or print outside that turn, or one the views cannot place, counts for
         nothing.  "Committed" is the statement's transaction committing, not the row's value now, and it covers a run
-        that matched no row."""
+        that matched no row.
+
+        Nor does a commit count where one of *ends* may stand from *target* to it, their own statements included, since
+        which runs first within a statement is not read (design 3.15.137): the def's own rollbacks, and its statements
+        with a call that may end the transaction below it (None: not known which, and nothing counts).  What was written
+        may be undone there, and the commit and its print follow all the same: updateTask_JEDI's do.  A call that may
+        only commit is refused too, and so is one whose target is not known.
+
+        Second: the names of the rules that closed a call from *target* to a commit counted (core.closing), as
+        :meth:`alone` gives them: that none of these ends the transaction rests on them (:func:`premises_of`)."""
+        if ends is None:
+            return (), ()
         def_ = self._def_of(target)
         held = self._def(def_)
         loops = held.loops.get(target) or []
-        region: Body = loops[-1] if loops else def_
+        turn = loops[-1] if loops else None
+        region: Body = turn if turn is not None else def_
         inner = next(
             (
                 arm.key
@@ -246,7 +276,13 @@ class Path:
             ),
             None,
         )
-        kept = []
+
+        def between(stmt: StmtKey, commit: StmtKey) -> bool:
+            return stmt in (target, commit) or (
+                leads(self.view, target, stmt, turn) and leads(self.view, stmt, commit, turn))  # fmt: skip
+
+        calls = self.sites.calls_from(def_)
+        kept: dict[StmtKey, tuple[str, ...]] = {}
         for commit in commits:
             try:
                 if commit == target or not self.view.must_pass([target], to=commit, region=region):
@@ -255,18 +291,24 @@ class Path:
                 continue
             if inner is not None and not any(arm.key == inner for arm in self.view.arms_of(commit)):
                 continue
-            kept.append(commit)
+            if any(between(end, commit) for end in ends):
+                continue
+            closed = self._writes_nothing([one for one in calls if between(self._statement(one.site), commit)], ())
+            if closed is not None:
+                kept[commit] = closed
         found = []
+        names: set[str] = set()
         for site in self.stand_in.prints_of(def_):
             stmt = self._statement(site)
             for commit in kept:
                 try:
                     if stmt != commit and self.view.must_pass([commit], to=stmt, region=region):
                         found.append(site)
+                        names.update(kept[commit])
                         break
                 except ViewError:
                     continue
-        return tuple(found)
+        return tuple(found), tuple(sorted(names))
 
     def last_before(self, target: StmtKey, statements: Sequence[StmtKey], ends: Sequence[StmtKey], *,
                     sure: Collection[StmtKey]) -> tuple[StmtKey, ...]:

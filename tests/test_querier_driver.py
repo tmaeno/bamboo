@@ -217,6 +217,14 @@ def test_a_run_seen_never_makes_the_claim_weaker():
     assert ("host-clocks-in-step", "assumed") not in seen.premises
     assert seen.said(stands) == D.ELIMINATION  # host-clocks-in-step is not listed
     assert seen.said(lambda premises: positive.stand(premises, None, {}, "0.10.10").stands) == D.SEEN
+    # nor where the commit seen rests on a rule with no key (3.15.137): "seen" goes, and the claim stays
+    clocked = lambda premises: positive.stand(premises, None, {}, "0.10.10").stands  # noqa: E731
+    kept, keyless = ("outside-calls-back-only-handed", "assumed"), ("runner_runs_only_sql", None)
+    for rests, said in (((kept,), D.SEEN), ((kept, keyless), D.ELIMINATION)):
+        run = D.Run(_t(12), _t(13), True, rests=rests)
+        got = _settle(_told(fits, D.Looked(_seen(R.REACHED), (run,))), _told(out))
+        assert got.way == D.SEEN and got.way_premises == (("values-key", "holds"), *CLOCKS, *rests)
+        assert got.premises == seen.premises and got.said(clocked) == said
     # another candidate set aside by its absence: the claim itself rests on the clocks, and does not stand
     absent = D.statements(_answer(unknown=[_write("s3")]), flushed=())[0]
     told = D.Looked(_seen(R.NOT_SEEN))
