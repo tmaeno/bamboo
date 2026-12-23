@@ -433,7 +433,7 @@ class Movers:
     unresolved: tuple[Any, ...] = ()
     #: the Writes dropped as writing only V, for the reader to name
     dropped: tuple[W.Write, ...] = field(default=())
-    #: the Writes that make it not complete: writers_of's, and the DELETEs on a table not read
+    #: the Writes that make it not complete: writers_of's, and the DELETEs on a table not read or not of the DDL
     open_writes: tuple[W.Write, ...] = ()
     #: whether the Python conditions were read (a FlowView was given): where not, a store's empty ``conditions`` says
     #: nothing of what it runs under
@@ -498,8 +498,9 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
     column = attribute.name.lower()
     tables = set(writers.tables)
     deletes = [one for one in writes
-               if one.statement is not None and one.kind == "delete" and W.on_tables(one, tables) in (True, None)]
-    unread = [one for one in deletes if W.on_tables(one, tables) is None]
+               if one.statement is not None and one.kind == "delete"
+               and W.on_tables(one, tables, writers.undeclared) in (True, None)]  # fmt: skip
+    unread = [one for one in deletes if W.on_tables(one, tables, writers.undeclared) is None]
     complete = writers.complete and not unread
     assumed: list[tuple[str, str]] = list(writers.assumed)
     movers: list[Mover] = []

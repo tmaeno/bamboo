@@ -134,22 +134,31 @@ def refuse_writing_functions(functions: Mapping[str, tuple[str, ...]]) -> None:
 @dataclass(frozen=True)
 class Outside:
     """The tables (bare, lowered) keeping a class's rows whose rows the corpus does not make: *tables*, written from
-    outside; *unknown*, those of a fragment with no archive facts: the archive's jobs may make them, or some client."""
+    outside; *unknown*, those of a fragment with no archive facts: the archive's jobs may make them, or some client.
+    *undeclared*: the tables of any use the corpus writes that the stamped DDL does not create.  Which class's rows such
+    a one keeps is not known, for that is read off its columns (TASKS_COMMANDLOG, of a schema newer than the stamp)."""
 
     tables: frozenset[str] = frozenset()
     unknown: frozenset[str] = frozenset()
+    undeclared: frozenset[str] = frozenset()
+
+
+def declared(records: Iterable[Any]) -> frozenset[str]:
+    """The tables (bare, lowered) of *records*, a fragment's TableRecords, that the stamped DDL creates."""
+    return frozenset(_bare(str(one.name)) for one in records if one.schema_names)
 
 
 def written_outside(writes: Iterable[Any], statements: Iterable[Any], columns: Any,
-                    archived: Optional[Mapping[str, Any]]) -> Outside:  # fmt: skip
+                    archived: Optional[Mapping[str, Any]], records: Iterable[Any]) -> Outside:  # fmt: skip
     """The tables keeping a class's rows, or one of its attributes' values in rows of their own (a side table; not one
     that holds the class's key alone), that no SQL Write of *writes* inserts into, that no archive fact of *archived*
     copies into, and that a Statement of *statements* names (:class:`Outside`).  An INSERT whose table is not read
-    counts for none."""
+    counts for none.  And every table of *writes* that none of *records*, the TableRecords, says the DDL creates."""
+    writes = [one for one in writes if one.statement is not None and getattr(one.table, "name", None)]
+    undeclared = frozenset(_bare(one.table.name) for one in writes) - declared(records)
     rows = {_bare(one.column.table.name) for one in columns.records if one.role != "key"}
-    made = {_bare(one.table.name) for one in writes
-            if one.statement is not None and one.kind in _INSERTS and getattr(one.table, "name", None)}  # fmt: skip
+    made = {_bare(one.table.name) for one in writes if one.kind in _INSERTS}
     made |= {_bare(str(one["target"])) for one in (archived or {}).get("tables", ())}
     named = {_bare(used.table.name) for one in statements for used in one.tables}
     found = frozenset((rows & named) - made)
-    return Outside(found) if archived else Outside(unknown=found)
+    return Outside(found, undeclared=undeclared) if archived else Outside(unknown=found, undeclared=undeclared)

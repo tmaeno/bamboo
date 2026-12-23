@@ -113,12 +113,14 @@ class _Built:
         self.premises = [P.Premise(P.NO_WALKED_PAST_STORES, "fails", 1, (hit,)),
                          P.Premise(P.NO_WALKED_PAST_SQL, "holds", 1),
                          P.Premise(P.PLUGIN_INTERFACE, "holds", 0)]  # fmt: skip
+        self.tables = [SimpleNamespace(name="specs", schema_names=["S"])]
         self.columns = SC.SpecColumns([SC.SpecColumn(_STATUS, K.ColumnKey(_TABLE, "status"), SC.ROW)])
         self.asked = [one.attribute.owner for one in self.writes if one.attribute is not None]
         self.families = R.families(self.asked, self.builder.mro, self.builder.runs_as)
 
     def fragment(self, **more: Any) -> SimpleNamespace:
-        """What a dump of it holds, through JSON's text."""
+        """What a dump of it holds, through JSON's text, and its TableRecords."""
+        tables = more.pop("tables", self.tables)
         held = {
             "writes": [W.write_json(one) for one in self.writes],
             "write_premises": [P.premise_json(one) for one in self.premises],
@@ -126,11 +128,11 @@ class _Built:
             "class_families": [R.family_json(one) for one in self.families],
             "statements": [statement_json(one) for one in self.statements], "archive": _ARCHIVED, **more,
         }  # fmt: skip
-        return SimpleNamespace(keys_schema=KEYS_SCHEMA, **json.loads(json.dumps(held)))
+        return SimpleNamespace(keys_schema=KEYS_SCHEMA, tables=tables, **json.loads(json.dumps(held)))
 
     def writers_of(self, attribute: AttributeKey) -> W.Writers:
         assert self.builder.mro is not None
-        outside = D.written_outside(self.writes, self.statements, self.columns, _ARCHIVED)
+        outside = D.written_outside(self.writes, self.statements, self.columns, _ARCHIVED, self.tables)
         return W.writers_of(self.writes, attribute, self.builder.mro, self.builder.runs_as, self.premises, self.columns,
                             outside)  # fmt: skip
 
@@ -215,6 +217,46 @@ def test_a_table_no_corpus_statement_inserts_into_is_written_from_outside(built:
     assert blind.statements_open[0] == W.OUTSIDE_UNKNOWN and W.OUTSIDE_NOT_READ in blind.opened
     unnamed = view.WritesReader.of_fragment(built.fragment(writes=writes, statements=[]))
     assert unnamed.writers_of(_STATUS).written_outside == ()  # no corpus statement reads a row of it
+
+
+def test_a_write_on_a_table_the_ddl_does_not_create_may_be_of_any_class(built: _Built) -> None:
+    """TASKS_COMMANDLOG on pin j: the DDL of the stamp is older than the code, so which class's rows the table keeps is
+    not known.  The write is named where it sets a column of the attribute's name, or none that is read."""
+    site = SiteKey(Span(MODULE, 95, 0, 95, 9), "call")
+    log = K.TableKey("commandlog")
+    of_status = W.Write(site, DefKey(MODULE, "anywhere"), None, None, "update", W.WriteValue("runtime", bind=":s"),
+                        columns=(K.ColumnKey(log, "status"),), table=log, statement=built.statements[0].key,
+                        persisted_open=())  # fmt: skip
+    of_both = dataclasses.replace(of_status, columns=(K.ColumnKey(log, "note"), *of_status.columns))
+    not_read = dataclasses.replace(of_status, columns=())
+    ends = dataclasses.replace(not_read, kind="delete")
+    late = AttributeKey(_SPEC, "id")
+    created = [*built.tables, SimpleNamespace(name="CommandLog", schema_names=["S"])]
+    empty = [*built.tables, SimpleNamespace(name="commandlog", schema_names=[])]
+
+    def asked(write: W.Write, attribute: AttributeKey, tables: list[Any]) -> tuple[W.Writers, MV.Movers]:
+        rows = [W.write_json(one) for one in (*built.writes, write)]
+        reader = view.WritesReader.of_fragment(built.fragment(writes=rows, tables=tables))
+        return reader.writers_of(attribute), reader.moving_off(attribute, "new")
+
+    for tables in (built.tables, empty):
+        for write, opens in ((of_status, (_STATUS,)), (of_both, (_STATUS,)), (not_read, (_STATUS, late))):
+            for attribute in (_STATUS, late):
+                known, moved = asked(write, attribute, created)
+                got, moving = asked(write, attribute, tables)
+                assert write not in known.open_writes and not known.undeclared and got.undeclared == {"commandlog"}
+                if attribute in opens:
+                    assert write in got.writes and got.open_writes == (*known.open_writes, write)
+                    assert W.OPEN_SQL_WRITE in got.statements_open and not got.complete
+                    assert write in moving.open_writes and W.OPEN_SQL_WRITE in moving.statements_open
+                else:
+                    assert dataclasses.replace(got, undeclared=frozenset()) == known and moving == moved
+        # a DELETE writes no value, and may end the row
+        known, moved = asked(ends, _STATUS, created)
+        got, moving = asked(ends, _STATUS, tables)
+        assert dataclasses.replace(got, undeclared=frozenset()) == known
+        assert ends in moving.open_writes and ends not in moved.open_writes and not moving.complete
+        assert W.OPEN_SQL_WRITE in moving.statements_open and W.OPEN_SQL_WRITE not in moved.statements_open
 
 
 def test_a_planted_difference_is_seen_in_the_answer(built: _Built) -> None:

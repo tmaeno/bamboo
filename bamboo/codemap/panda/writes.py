@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterable, Mapping, Optional, Union
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.bases import ClassBases
@@ -808,8 +808,9 @@ class Writers:
     unresolved: tuple[Any, ...] = ()
     #: the tables (lowered) the SQL Writes were read on, the SpecColumn records': moving_off reads the DELETEs on them
     tables: frozenset[str] = frozenset()
-    #: the Writes that make it not complete, each also among *writes*: a write of a table not read, an SQL Write with no
-    #: column read, a store of the name on an object of no known class, a computed-name store
+    #: the Writes that make it not complete, each also among *writes*: a write of a table not read, or of one the DDL
+    #: does not create (*undeclared*), an SQL Write with no column read, a store of the name on an object of no known
+    #: class, a computed-name store
     open_writes: tuple[Write, ...] = ()
     #: the assumptions no census checks, as (key, verdict) pairs, each assumed (core.census.ASSUMED; R1658): the
     #: classes below are all in the corpus (core.classes); and, where a store of the name was left out for its object's
@@ -821,6 +822,9 @@ class Writers:
     #: the write premises nothing checked: the reader was given none of them, or not this one.  ``opened`` then says
     #: :data:`NOT_CHECKED`, never the key, which would read as a premise found broken
     unchecked: tuple[str, ...] = ()
+    #: the tables the corpus writes that the DDL does not create (ddlwriters.Outside): any class's rows may be in one.
+    #: moving_off reads the DELETEs on them
+    undeclared: frozenset[str] = frozenset()
 
     @property
     def statements_open(self) -> tuple[str, ...]:
@@ -910,12 +914,15 @@ ROW_WRITES = ("insert", "copy", "update", "delete", "merge")
 NOT_WRITERS = ("setattr-impl", "pickle-load", "fill")
 
 
-def on_tables(one: Write, tables: set[str]) -> Optional[bool]:
+def on_tables(one: Write, tables: set[str], undeclared: Collection[str] = ()) -> Optional[bool]:
     """Whether the SQL Write *one* writes a row of one of *tables* (lowered names): True or False, or None where its
     table is not read -- a hole no parameter's default fills (panda.sqlwrites): any table, so writers_of reads it as
-    a writer of every class's columns, and moving_off a DELETE of it as one on A's table (R768, R770 3)."""
+    a writer of every class's columns, and moving_off a DELETE of it as one on A's table (R768, R770 3) -- or is of
+    *undeclared*: the DDL that says which class's rows a table keeps does not have it."""
     name = getattr(one.table, "name", None)
-    return None if name is None else name in tables
+    if name is None or (name not in tables and name in undeclared):
+        return None
+    return name in tables
 
 
 def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[DefKey], Optional[list[DefKey]]],
@@ -940,8 +947,10 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
     ``pickle-load`` / ``fill`` Write is none of them; birth and listed Writes come in by their attribute, or by their
     name where their class is not known.  *outside*
     (ddlwriters.written_outside): the tables whose rows some other client writes; where one of them holds A the Writes
-    are not all.  Where it is not known of a table of A -- the fragment holds no archive facts, or *outside* is not
-    given -- not complete either, "tables written from outside not read" in ``opened``."""
+    are not all; and the tables the DDL does not create, a Write of which may be of A where it writes a column of A's
+    name, or none that is read (``open_writes``).  Where it is not known of a table of A -- the fragment holds no
+    archive facts, or *outside* is not given -- not complete either, "tables written from outside not read" in
+    ``opened``."""
     owner = attribute.owner
     below: list[Any] = [owner]
     open_writes: list[Write] = []  # each may be of the attribute, or not
@@ -966,6 +975,7 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
     if columns is not None:
         tables = columns.tables_of((one for one in family if isinstance(one, DefKey)), attribute.name)
     sql_unread = False
+    undeclared = outside.undeclared if outside is not None else frozenset()
     for one in writes:
         if one.role in NOT_WRITERS:
             continue
@@ -973,9 +983,12 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
             if tables is None:
                 sql_unread = True
                 continue
-            on = on_tables(one, tables)
+            on = on_tables(one, tables, undeclared)
             if on is False or one.kind == "delete":
                 continue  # another table's; a delete ends the row: moving_off's, not A's writer (R760 8)
+            if on is None and one.table is not None and one.columns and all(
+                    getattr(col, "column", None) != attribute.name.lower() for col in one.columns):  # fmt: skip
+                continue  # whosever rows the table keeps, this writes another column
             if on is None:
                 found.append(one)  # a table not read: any table, so any column (the querier's step 3 note, R768)
                 open_writes.append(one)
@@ -1018,7 +1031,7 @@ def writers_of(writes: Iterable[Write], attribute: AttributeKey, mro: Callable[[
         [ddlwriters.ROWS_WRITTEN_BY_CORPUS] if tables else [])  # fmt: skip
     return Writers(tuple(found), not (open_writes or opened or unread or elsewhere), PREMISES, opened,
                    tuple(dict.fromkeys(unread)), frozenset(tables or ()), tuple(open_writes),
-                   tuple((key, ASSUMED) for key in assumed), elsewhere, unchecked)  # fmt: skip
+                   tuple((key, ASSUMED) for key in assumed), elsewhere, unchecked, undeclared)  # fmt: skip
 
 
 # --- JSON ---

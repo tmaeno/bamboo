@@ -11,7 +11,9 @@ The parts, each with the premises it rests on (R1546 1: a reader of one part nev
   schema-is-stamped-ddl;
 - ``moves``: the closed candidates, each with its own premises (schema-is-stamped-ddl, identity-names-one-object);
 - ``open``: each candidate M1 - M3 left open, with the rules it failed, and each stray DELETE run (on a path to a
-  family INSERT whose identity did not match, R1559 1); no premises -- nothing is shown of them;
+  family INSERT whose identity did not match, R1559 1); and each INSERT or DELETE run on a table the stamped DDL does
+  not create, which may keep the class's rows: every DELETE, an INSERT that writes an identity column of the family or
+  whose columns are not all read.  No premises -- nothing is shown of them, so births and deletions are not surely all;
 - ``deletions``: every family DELETE run in no candidate and no stray; on schema-is-stamped-ddl;
 - ``archive``: each family table the stamped DDL archives -- the copy's and the drop's jobs, their schedule and their
   delays in days, lower bounds only (a reader may say both copies exist at least until the copy plus the drop delay,
@@ -56,6 +58,8 @@ ARCHIVE_PREMISES = ((archive_mod.ARCHIVE_AS_STAMPED_DDL, ASSUMED), (IDENTITY_NAM
 ARCHIVE_VALUES_PREMISES = ((archive_mod.ARCHIVE_COPIES_KEEP_VALUES, ASSUMED),)
 #: The reason an open record of a stray DELETE run gives.
 STRAY = "on a path to a family INSERT, identity not matched"
+#: The reason an open record of a run on a table the stamped DDL does not create gives.
+UNDECLARED = "on a table the stamped DDL does not create"
 _UPDATES = ("update", "merge")
 
 
@@ -104,7 +108,8 @@ class Deletion:
 @dataclass(frozen=True)
 class OpenRuns:
     """DELETE and INSERT runs nothing is shown of: a candidate M1 - M3 left open (*rules* its failures), or a stray
-    DELETE run (*rules* empty, *reason* :data:`STRAY`, *inserts* the INSERT runs it has a path to)."""
+    DELETE run (*rules* empty, *reason* :data:`STRAY`, *inserts* the INSERT runs it has a path to), or a run of either
+    on a table the stamped DDL does not create (*rules* empty, *reason* :data:`UNDECLARED`)."""
 
     owner: str
     deletes: tuple[SiteKey, ...]
@@ -230,6 +235,26 @@ def _archive(stamp: Mapping[str, Any], family: Iterable[str], updated: Mapping[s
     return out
 
 
+def _undeclared(writes: Iterable[Mapping[str, Any]], records: Iterable[Any], cls: str,
+                family: Iterable[FamilyTable]) -> list[OpenRuns]:  # fmt: skip
+    """The INSERT and DELETE runs that may make or end a row of *cls*, whose tables are *family*, on another table that
+    none of *records*, the TableRecords, says the DDL creates."""
+    writes, family = list(writes), list(family)
+    identity = {name for one in family for name in (one.identity or one.key)}
+    known = ddlwriters.declared(records) | {one.name for one in family}
+    named = {moves_mod._write_table(one) for one in writes} - {""} - known
+    unread = {_write_key(one) for one in writes if not one.get("columns")}
+    columns = _columns_set(writes)[0]
+    found = []
+    for run in moves_mod.runs_of(writes, dict.fromkeys(named, cls)):
+        key = (run.path, run.line, run.col, run.kind)
+        if run.kind in moves_mod.DELETE_KINDS:
+            found.append(OpenRuns(run.owner, (run.site,), (), (), UNDECLARED))
+        elif key in unread or columns.get(key, set()) & identity:
+            found.append(OpenRuns(run.owner, (), (run.site,), (), UNDECLARED))
+    return found
+
+
 def life_of(fragment: Any, cls: str) -> Life:
     """Where *cls*'s rows are born, moved, deleted and archived (module docstring), read off *fragment* -- a build's
     or a dump's.  Raises :class:`LifeRecordsMissing` on a fragment of another keys schema."""
@@ -272,6 +297,7 @@ def life_of(fragment: Any, cls: str) -> Life:
     opened = [OpenRuns(one.owner, one.deletes, (one.insert,), one.open, "rules")
               for one in candidates if not one.closed]  # fmt: skip
     opened.extend(OpenRuns(one.owner, (one.delete,), one.inserts, (), STRAY) for one in strays)
+    opened.extend(_undeclared(fragment.writes, records, cls, tables))
     stamp_held = dict(getattr(fragment, "archive", None) or {})
     facts = getattr(fragment, "ddl_writers", None)
     return Life(

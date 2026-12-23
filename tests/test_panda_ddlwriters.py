@@ -106,24 +106,44 @@ _ARCHIVED = {"tables": [{"target": "ARCH.Kept"}]}
 _HELD = tuple(P.Premise(key, "holds", 0) for key in W.PREMISES)
 
 
+def _table(name: str, *schemas: str) -> Any:
+    return SimpleNamespace(name=name, schema_names=list(schemas))
+
+
+_TABLES = [_table(one, "P") for one in ("jobs", "shares", "side", "notes", "jobsarchived")]
+
+
 def _outside(*tables: str) -> D.Outside:
     return D.Outside(frozenset(tables))
 
 
 def test_a_table_is_written_from_outside_where_the_corpus_reads_it_and_nothing_known_makes_its_rows() -> None:
     columns, read = _columns(("shares", ROW), ("jobs", ROW), ("side", KEY)), [_statement("shares", "jobs", "side", "x")]
-    assert D.written_outside([_insert("jobs")], read, columns, _ARCHIVED) == _outside("shares")
-    assert D.written_outside([_insert("jobs"), _insert("shares")], read, columns, _ARCHIVED) == _outside()
+    both = _outside("shares", "jobs")
+    assert D.written_outside([_insert("jobs")], read, columns, _ARCHIVED, _TABLES) == _outside("shares")
+    assert D.written_outside([_insert("jobs"), _insert("shares")], read, columns, _ARCHIVED, _TABLES) == _outside()
     for kind in ("copy", "merge"):
-        assert D.written_outside([_insert("shares", kind)], read, columns, _ARCHIVED) == _outside("jobs")
+        assert D.written_outside([_insert("shares", kind)], read, columns, _ARCHIVED, _TABLES) == _outside("jobs")
     for kind in ("update", "delete"):  # it changes a row some other client made
-        assert D.written_outside([_insert("shares", kind)], read, columns, _ARCHIVED) == _outside("shares", "jobs")
-    assert D.written_outside([_insert(None)], read, columns, _ARCHIVED) == _outside("shares", "jobs")  # not read: none
-    assert D.written_outside([], read, columns, {"tables": [{"target": "ARCH.Jobs"}]}) == _outside("shares")
-    assert D.written_outside([], [_statement("x")], columns, _ARCHIVED) == _outside()  # JOBSWAITING4: nothing names it
+        assert D.written_outside([_insert("shares", kind)], read, columns, _ARCHIVED, _TABLES) == both
+    assert D.written_outside([_insert(None)], read, columns, _ARCHIVED, _TABLES) == both  # not read: none
+    assert D.written_outside([], read, columns, {"tables": [{"target": "ARCH.Jobs"}]}, _TABLES) == _outside("shares")
+    # JOBSWAITING4: nothing names it
+    assert D.written_outside([], [_statement("x")], columns, _ARCHIVED, _TABLES) == _outside()
     beside, use = _columns(("jobs", ROW), ("notes", SIDE)), [_statement("notes")]  # it keeps an attribute's value too
-    assert D.written_outside([_insert("jobs")], use, beside, _ARCHIVED) == _outside("notes")
-    assert D.written_outside([_insert("jobs"), _insert("notes")], use, beside, _ARCHIVED) == _outside()
+    assert D.written_outside([_insert("jobs")], use, beside, _ARCHIVED, _TABLES) == _outside("notes")
+    assert D.written_outside([_insert("jobs"), _insert("notes")], use, beside, _ARCHIVED, _TABLES) == _outside()
+
+
+def test_a_table_the_corpus_writes_and_the_ddl_does_not_create_is_named() -> None:
+    """TASKS_COMMANDLOG on pin j: its record says no schema, and which class's rows it keeps is not known."""
+    columns, writes = _columns(("jobs", ROW)), [_insert("jobs"), _insert("commandlog", "update"), _insert(None)]
+    for records in (_TABLES, [*_TABLES, _table("commandlog")]):
+        got = D.written_outside(writes, [], columns, _ARCHIVED, records)
+        assert got == D.Outside(undeclared=frozenset({"commandlog"}))
+    assert D.written_outside(writes, [], columns, _ARCHIVED, [*_TABLES, _table("CommandLog", "P")]) == D.Outside()
+    assert D.written_outside(writes, [], columns, _ARCHIVED, []).undeclared == {"jobs", "commandlog"}  # none is known
+    assert D.written_outside(writes, [], columns, None, _TABLES).undeclared == {"commandlog"}
 
 
 def test_without_the_archive_facts_it_is_not_known_who_makes_a_table_s_rows() -> None:
@@ -131,7 +151,7 @@ def test_without_the_archive_facts_it_is_not_known_who_makes_a_table_s_rows() ->
     columns, read = _columns(("jobsarchived", ROW), ("jobs", ROW)), [_statement("jobsarchived", "jobs")]
     absent: tuple[Optional[dict[str, Any]], ...] = (None, {})
     for archived in absent:
-        got = D.written_outside([_insert("jobs")], read, columns, archived)
+        got = D.written_outside([_insert("jobs")], read, columns, archived, _TABLES)
         assert got == D.Outside(unknown=frozenset({"jobsarchived"}))
     answer = _answer(D.Outside(unknown=frozenset({"jobs"})))
     assert answer.written_outside == () and answer.statements_open == (W.OUTSIDE_UNKNOWN,) and not answer.complete

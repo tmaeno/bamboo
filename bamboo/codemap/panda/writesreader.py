@@ -74,7 +74,7 @@ class WritesReader:
     def __init__(self, writes: Iterable[W.Write], premises: Iterable[Premise], columns: SpecColumns,
                  class_families: Iterable[ClassFamily], statements: Mapping[StatementKey, Statement],
                  view: Any = None, archived: Optional[Mapping[str, Any]] = None,
-                 facts: Optional[Mapping[str, Any]] = None) -> None:  # fmt: skip
+                 facts: Optional[Mapping[str, Any]] = None, tables: Iterable[Any] = ()) -> None:  # fmt: skip
         self.writes = tuple(writes)
         #: the facts of the database's own writers, None where the fragment holds none
         self.facts = facts or None
@@ -82,8 +82,9 @@ class WritesReader:
         self.columns = columns
         self.statements = statements
         self.view = view
-        #: the tables some other client writes, or may (ddlwriters.Outside)
-        self.written_outside = ddlwriters.written_outside(self.writes, statements.values(), columns, archived)
+        #: the tables some other client writes, or may, and those the DDL does not create (ddlwriters.Outside);
+        #: *tables*: the TableRecords, with none of which no table is known to be the DDL's
+        self.written_outside = ddlwriters.written_outside(self.writes, statements.values(), columns, archived, tables)
         self._families = {one.cls: one for one in class_families}
         self._answers: dict[AttributeKey, W.Writers] = {}
 
@@ -99,7 +100,7 @@ class WritesReader:
                    (premise_from_json(one) for one in fragment.write_premises), SpecColumns.of_fragment(fragment),
                    (family_from_json(one) for one in fragment.class_families),
                    {one.key: one for one in statements}, view, getattr(fragment, "archive", None),
-                   getattr(fragment, "ddl_writers", None))  # fmt: skip
+                   getattr(fragment, "ddl_writers", None), getattr(fragment, "tables", None) or ())  # fmt: skip
 
     @property
     def conditions_read(self) -> bool:

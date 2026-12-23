@@ -1005,6 +1005,37 @@ def test_an_open_move_s_insert_is_no_birth_and_a_stray_is_no_deletion():
     assert reasons == sorted(["rules", life.STRAY])
 
 
+@pytest.mark.parametrize(("kind", "columns", "held"), [
+    ("INSERT", ["pandaid", "command"], True), ("INSERT", ["command"], False), ("INSERT", [], True),
+    ("INSERT", ["command", None], True),  # a part of its columns is not read
+    ("INSERT", ["modificationtime"], False),  # in a table's DDL key, and no identity
+    ("INSERT", ["filed"], True),  # the key of a table of the family whose identity is not known
+    ("DELETE", [], True), ("UPDATE", ["pandaid"], False),
+])  # fmt: skip
+def test_a_run_on_a_table_the_ddl_does_not_create_may_make_or_end_a_row(kind: str, columns: list[Optional[str]],
+                                                                        held: bool) -> None:  # fmt: skip
+    """TASKS_COMMANDLOG on pin j, of a schema newer than the stamp: which class's rows it keeps is not known."""
+    log = {"name": "commandlog"}
+    site = {"span": _span(90, 8), "kind": "call"}
+    row = {"kind": kind.lower(), "table": log, "scope": {"module": _MODULE, "qualname": "Proxy.log", "ordinal": 0},
+           "site": site}  # fmt: skip
+    rows = tuple({**row, "columns": [{"table": log, "column": one}] if one else []} for one in columns or [None])
+    fragment = _fragment(_OWNED, extra=rows)
+    ours = [*TABLES, TableRecord(name="jobswaiting4", schema_names=["P"], rows_of="JobSpec", key=["filed"])]
+    before = life.life_of(_fragment(_OWNED), "JobSpec")
+    for tables in (ours, [*ours, TableRecord(name="commandlog")]):
+        fragment.tables = tables
+        answer = life.life_of(fragment, "JobSpec")
+        assert (answer.births, answer.moves, answer.deletions) == (before.births, before.moves, before.deletions)
+        opened = [(one.owner.rpartition("::")[2], len(one.deletes), len(one.inserts), one.rules, one.reason)
+                  for one in answer.open]  # fmt: skip
+        deletes = int(kind == "DELETE")
+        reason = "on a table the stamped DDL does not create"
+        assert opened == ([("Proxy.log", deletes, 1 - deletes, (), reason)] if held else [])
+    fragment.tables = [*ours, TableRecord(name="commandlog", schema_names=["ATLAS_PANDA"])]
+    assert life.life_of(fragment, "JobSpec").open == ()
+
+
 def test_life_of_refuses_a_fragment_of_another_keys_schema():
     for stamp in ("0.45.24", "0.45.36"):  # 0.45.36: its moves close with no call read as an end
         with pytest.raises(life.LifeRecordsMissing):
