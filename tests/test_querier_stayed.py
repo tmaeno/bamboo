@@ -42,6 +42,7 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import archive
 from bamboo.codemap.panda import histories as HM
 from bamboo.codemap.panda import premises as MP
+from bamboo.codemap.panda import recorded as RD
 from bamboo.codemap.panda import speccolumns as SC
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.panda import writes as MW
@@ -535,6 +536,14 @@ def test_a_history_is_taken_at_its_word_only_where_no_write_is_excepted(pin: Pin
     assert views.record_holds(_record(views, **undone)) == "assumed"
     assert views.record_holds(_record(views, HANDED, **undone)) == "broken"
     assert views.record_holds(_record(views, COPIED + HANDED, **undone)) == "broken"
+
+
+@pytest.mark.parametrize("why", RD.WHYS)
+def test_a_write_whose_ways_are_not_read_is_excepted_whatever_the_reason(pin: Pin, why: str) -> None:
+    """One on a table the DDL does not create among them (keys 0.45.41): its rows may be the class's."""
+    views = pin.views()
+    unread = RD.NotRead(pin.runs["STRAIGHT"][0].site, None, why)
+    assert views.record_holds(_record(views, not_read=(unread,))) == "broken"
 
 
 def test_a_history_whose_writes_are_not_all_read_is_not_taken_at_its_word(pin: Pin) -> None:
