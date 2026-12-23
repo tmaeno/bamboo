@@ -52,7 +52,7 @@ from bamboo.querier.path import premises_of
 from bamboo.querier.pinviews import PinViews
 from bamboo.querier.place import PremisePair
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW, Placement
-from bamboo.querier.targetholds import TargetHolds, Value, row_said, value_of
+from bamboo.querier.targetholds import TargetHolds, Value, filled_by, row_said, value_of
 
 #: no client but the corpus puts a row into a history's table (R1853 1); what the database itself does there is to drop
 #: old partitions (the map's ddl_writers)
@@ -190,23 +190,10 @@ class Recorders:
         """The value that names the row in every INSERT of a recorder that runs where it stands: a name, by its
         bindings; None where one is not read, or two differ.  With it, whether every row they write is named so: no
         constant may stand there as well."""
-        values: set[Value] = set()
-        only = True
-        premises: list[PremisePair] = []
-        for insert in inserts:
-            if insert.aside:
-                continue
-            got = self.pin.fills_of(insert.text, insert.bind) if insert.bind is not None else None
-            if got is None or not got.whole:
-                return None, False, []
-            read = [self.pin.flow.expr_of(one.value) for one in got.fills]
-            named = [value for one in read if (value := value_of(one)) is not None]
-            if len(named) != 1 or any(value_of(one) is None and not isinstance(one, E.Constant) for one in read):
-                return None, False, []
-            values.add(named[0])
-            only = only and len(read) == 1
-            premises += [*insert.rests, *got.premises]
-        return (next(iter(values)), only, premises) if len(values) == 1 else (None, False, [])
+        got = filled_by(self.pin.flow, [
+            (one.rests, self.pin.fills_of(one.text, one.bind) if one.bind is not None else None)
+            for one in inserts if not one.aside])  # fmt: skip
+        return (None, False, []) if got is None else (got.value, got.only, list(got.rests))
 
     def _target(self, def_: DefKey, statement: StmtKey, value: Optional[Value], only: bool) -> Target:
         path = self.pin.path

@@ -24,7 +24,7 @@ surely names it, and may be this one's where one of the target's own prints name
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Collection, Optional, Sequence
+from typing import Any, Collection, Iterable, Optional, Sequence
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import StmtKey
@@ -53,6 +53,62 @@ def value_of(expr: Any) -> Optional[Value]:
     if not isinstance(base, E.Name) or not base.bindings:
         return None
     return Value(base.id, attribute, frozenset(base.bindings))
+
+
+@dataclass(frozen=True)
+class Filled:
+    """The one *value* that stands under the binds a target takes its row by, *only* where it is so whichever text runs
+    and whatever ways lead there, and what that *rests* on."""
+
+    value: Value
+    only: bool
+    rests: tuple[PremisePair, ...] = ()
+
+
+def filled_by(view: FlowView, binds: Iterable[tuple[Sequence[PremisePair], Any]]) -> Optional[Filled]:
+    """What fills *binds*, one for each text the target may run: with what taking the row by it rests on, the map's
+    answer on what may stand there (PinViews.fills_of), None where there is none.  None where one is not known whole,
+    is filled by no one name, or two texts take theirs by two.  A constant beside the name (a way that stores one over
+    it) leaves the name, and *only* False."""
+    values: set[Value] = set()
+    only = True
+    rests: list[PremisePair] = []
+    for taken, got in binds:
+        if got is None or not got.whole:
+            return None
+        read = [view.expr_of(one.value) for one in got.fills]
+        named = [value for one in read if (value := value_of(one)) is not None]
+        if len(named) != 1 or any(value_of(one) is None and not isinstance(one, E.Constant) for one in read):
+            return None
+        values.add(named[0])
+        only = only and len(read) == 1
+        rests += [*taken, *got.premises]
+    return Filled(next(iter(values)), only, tuple(dict.fromkeys(rests))) if len(values) == 1 else None
+
+
+@dataclass(frozen=True)
+class _Hole:
+    """A hole of a template, by its region and its place there (core.texts' HoleKey, as :func:`hole_expr` reads it)."""
+
+    in_prefix: bool
+    in_suffix: bool
+    index: int
+
+
+def names_the_row(prints: Sequence[Any], holds: TargetHolds, column: Any) -> bool:
+    """Whether every line of a log call names the row *holds*' target takes, surely: each of *prints*, the records of
+    the call (one for each logger and template), has a hole that holds the target's value (design 3.15.139).  A value of
+    the row's class is not enough: it may be another object's id, and a run on this row would be read as one on that."""
+    # as a line of it would be placed, with nothing read off the line
+    lines = [Placed(one, None, {}, 0, "", template=one.template) for one in prints]
+    return holds.sure and bool(lines) and all(
+        any(holds(line, hole, column) is not None for hole in _holes(line.template)) for line in lines)  # fmt: skip
+
+
+def _holes(template: Any) -> list[_Hole]:
+    regions = ((True, False, template.prefix), (False, False, template.parts), (False, True, template.suffix))
+    return [_Hole(prefix, suffix, index) for prefix, suffix, region in regions
+            for index in range(sum(isinstance(part, E.Hole) for part in region or ()))]  # fmt: skip
 
 
 class TargetHolds:

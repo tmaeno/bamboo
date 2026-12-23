@@ -198,6 +198,70 @@ def test_an_attribute_names_its_own_objects_and_never_surely(view: FlowView) -> 
         assert not T.TargetHolds(view, where, held, only=False).sure  # it may take another row
 
 
+# --- a print whose every line names the row (3.15.139) ---
+
+
+def _record(view: FlowView, def_: str, *holes: tuple[str, str], prefix: Optional[str] = None) -> Any:
+    """A PrintSite: its message's *holes*, each at the first line with its marker holding its name, and *prefix*: the
+    marker of the call that made its logger, whose mark holds ``tid``."""
+    read = [_call(view, def_, marker, name) for marker, name in holes]
+    mark = None if prefix is None else _call(view, def_, prefix, "tid")
+    template = E.Template("fstring", tuple(E.Hole(value) for value, _ in read), None,
+                          () if mark is None else (E.Hole(mark[0]),))  # fmt: skip
+    logger = None if mark is None else SiteKey(mark[1], "call")
+    at = read[0][1] if read else _call(view, def_, "log.info(tid)", "tid")[1]
+    return SimpleNamespace(key=SimpleNamespace(site=SiteKey(at, "call"), logger=logger), template=template)
+
+
+def _named(view: FlowView, def_: str, prints: Any, takes: str = "tid", only: bool = True) -> bool:
+    want, where = _call(view, def_, "record(", takes)
+    held = T.value_of(want)
+    assert held is not None
+    return T.names_the_row(prints, T.TargetHolds(view, where, held, only=only), COLUMN)
+
+
+def test_a_print_names_the_row_where_each_of_its_lines_holds_the_targets_own_value(view: FlowView) -> None:
+    here, other = ("log.info(tid)", "tid"), ("log.info(other)", "other")
+    assert _named(view, "plain", [_record(view, "plain", here)])
+    assert _named(view, "plain", [_record(view, "plain", other, here)])  # in one of its holes
+    assert _named(view, "plain", [_record(view, "plain", prefix="make(tid)")])  # in the logger's mark
+    # another object's id, though it is of the row's class: a run on our row would print that one
+    assert not _named(view, "plain", [_record(view, "plain", other)])
+    # through another logger, or by another template, a line of the call names no row
+    assert not _named(view, "plain", [_record(view, "plain", here), _record(view, "plain")])
+    assert not _named(view, "plain", [])
+
+
+def test_a_print_does_not_surely_name_the_row_where_the_value_may_be_another_by_then(view: FlowView) -> None:
+    assert not _named(view, "rebound", [_record(view, "rebound", ('"first"', "tid"))])
+    assert not _named(view, "between", [_record(view, "between", ('"top"', "tid"))])
+    assert not _named(view, "attribute", [_record(view, "attribute", ("log.info(spec.tid)", "spec.tid"))], "spec.tid")
+    # a target that may take a row by a constant too
+    assert not _named(view, "plain", [_record(view, "plain", ("log.info(tid)", "tid"))], only=False)
+
+
+def test_the_value_a_target_takes_its_row_by_is_the_one_name_under_its_binds(view: FlowView) -> None:
+    def fills(*names: str, def_: str = "plain", why: tuple[str, ...] = (), rests: Any = ()) -> Any:
+        spans = [_call(view, def_, "log.info(" + name if name != "tid" else "record(", name)[0] for name in names]
+        return SimpleNamespace(whole=not why, premises=rests, fills=[SimpleNamespace(value=one) for one in spans])
+
+    reading = SimpleNamespace(expr_of=lambda value: value)  # the fills hold what the view reads there
+    want, _ = _call(view, "plain", "record(", "tid")
+    tid = T.value_of(want)
+    assert tid is not None
+    filled: Any = lambda *binds: T.filled_by(reading, binds)  # type: ignore[arg-type]  # noqa: E731
+    assert filled(((("a", "assumed"),), fills("tid", rests=(("b", "holds"),)))) == T.Filled(
+        tid, True, (("a", "assumed"), ("b", "holds")))  # fmt: skip
+    assert filled(((), fills("tid")), ((), fills("tid"))) == T.Filled(tid, True, ())  # two texts, one value
+    assert filled(((), fills("tid")), ((), fills("other"))) is None  # and by two names
+    assert filled(((), fills("tid", "other"))) is None is filled(((), fills("int(tid)")))
+    assert filled(((), fills("tid", why=("not whole",)))) is None is filled(((), None))
+    assert filled() is None
+    constant = SimpleNamespace(whole=True, premises=(), fills=[SimpleNamespace(value=want),
+                                                               SimpleNamespace(value=E.Constant(None, "NoneType"))])
+    assert filled(((), constant)) == T.Filled(tid, False, ())
+
+
 def test_a_form_that_is_no_name_is_no_value() -> None:
     for expr in (E.Constant(1, "int"), E.Name("free"), E.Attribute(E.Constant(1, "int"), "a"), None):
         assert T.value_of(expr) is None
