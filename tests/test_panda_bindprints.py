@@ -251,8 +251,9 @@ def test_a_line_gives_each_column_its_value_and_names_those_whose_value_it_does_
             " /* f */{':a': None, ':n': 1, ':x': 5, ':k': 2}")  # fmt: skip
     shown = _read(line, texts=("UPDATE s.t SET {} WHERE {}",))
     assert shown is not None
-    assert {one.column: value for one, value in shown.written.items()} == {"a": None, "b": "x y", "c": 5}
-    assert {one.column for one in shown.computed} == {"d", "e", "g", "h", "i", "j"}
+    assert {one.column: value for one, value in shown.written.items()} == {"a": None, "b": "x y", "c": 5,
+                                                                             "h": None, "i": "None"}  # fmt: skip
+    assert {one.column for one in shown.computed} == {"d", "e", "g", "j"}
     assert shown.unread == ()
     shown = _read("DELETE FROM s.t WHERE x=:x /* f */{':x': 5}", texts=("DELETE FROM s.t WHERE x=:x",))
     assert shown is not None and shown.binds == {":x": 5}

@@ -104,6 +104,8 @@ def summed(job, items, flag):
     _logger.debug(comment + late)
     _logger.debug(HEAD + comment)
     _logger.debug(job.text + str(items))
+    _logger.debug(job.text + HEAD + repr(items))
+    _logger.debug(job.text + len(items))
     _logger.debug(job + flag + 1)
     whole = sql + comment
     _logger.debug(whole + job.text)
@@ -164,6 +166,10 @@ def scoped_message(parts):
 
 def shadowed_print(writers):
     return [print("not the builtin") for print in writers]
+
+
+def shadowed_text(job, items):
+    return [_logger.debug(job.more + str(items)) for str in items]
 """
 
 
@@ -330,7 +336,9 @@ def test_a_print_name_an_inner_scope_binds_is_no_builtin_print(built) -> None:
     # bound twice, or in one arm over an earlier value: a hole; so is a module's name, an attribute and a call
     ("comment + twice", [" /* Proxy.summed */", "hole"]), ("comment + late", [" /* Proxy.summed */", "hole"]),
     ("HEAD + comment", ["hole", " /* Proxy.summed */"]),
-    ("job.text + str(items)", ["hole"]), ("job + flag + 1", ["hole"]),  # no part surely a string: one hole, as before
+    # what str() or repr() gives is a string, so each of the others is one; with none surely one: one hole
+    ("job.text + str(items)", ["hole", "hole"]), ("job.text + HEAD + repr(items)", ["hole", "hole", "hole"]),
+    ("job + flag + 1", ["hole"]), ("job.text + len(items)", ["hole"]),
     ("whole + job.text", ["SELECT a FROM t WHERE b=:b  /* Proxy.summed */", "hole"]),  # a name of names
     ("grown + comment", ["hole", " /* Proxy.summed */"]),  # a step each turn of a loop
     ("tried + comment", ["hole", " /* Proxy.summed */"]),  # a step a raise may leave out
@@ -344,6 +352,13 @@ def test_a_part_of_a_sum_that_is_surely_one_string_is_a_literal(built, text: str
     _flow, found, _loggers, _noted = built
     (one,) = _at(found, f"_logger.debug({text})")
     assert [part if isinstance(part, str) else "hole" for part in _parts(one.template.parts)] == said
+
+
+def test_what_a_name_that_hides_the_builtin_gives_is_no_text(built) -> None:
+    """``str`` is a comprehension's target there: what it gives is not read, so the message is one hole."""
+    _flow, found, _loggers, _noted = built
+    (one,) = _at(found, "_logger.debug(job.more + str(items))")
+    assert len(one.template.parts) == 1 and isinstance(one.template.parts[0], E.Hole)
 
 
 def test_a_call_whose_receiver_mypy_types_as_no_logger_is_no_print(built) -> None:

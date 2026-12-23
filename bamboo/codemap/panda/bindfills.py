@@ -38,7 +38,7 @@ from bamboo.codemap.core.keys import Binding, SiteKey, Span, StmtKey, from_json
 from bamboo.codemap.core.reaching import is_the_builtin
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda.movers import RUNNER_READS_ONLY
-from bamboo.codemap.sql.statement import Statement, statement_from_json
+from bamboo.codemap.sql.statement import SetItem, Statement, statement_from_json
 from bamboo.codemap.sql.view import keys_changed
 
 #: What leaves a list open (closed, in this order).
@@ -109,7 +109,8 @@ class BindFills:
 
     def of(self, statement: Statement, bind: str) -> Fills:
         """What may stand under *bind* (``:jediTaskID``) when *statement* runs."""
-        if bind not in {one.name for one in statement.binds}:
+        sets = {_name(statement.text, one) for one in statement.sets if one.kind == "bind"}
+        if bind not in sets and bind not in {one.name for one in statement.binds}:
             raise ValueError(f"no bind of the statement: {bind!r}")
         site = statement.key.site.span
         call = self.flow._expr(site)
@@ -245,6 +246,11 @@ class BindFills:
             node, up = up, getattr(up, "parent", None)
         tested = isinstance(up, (ast.If, ast.While, ast.Assert, ast.IfExp)) and up.test is node
         return False if tested or isinstance(up, (ast.Compare, ast.UnaryOp, ast.FormattedValue)) else None
+
+
+def _name(text: str, one: SetItem) -> Optional[str]:
+    """The bind a set gives its column, as *text* names it."""
+    return text[one.value.start : one.value.end] if one.value is not None else None
 
 
 def _said_inside(one: ast.Name, around: ast.AST) -> bool:

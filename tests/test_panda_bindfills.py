@@ -189,7 +189,15 @@ def test_a_name_in_a_fill_is_read_where_it_is_stored() -> None:
 
 def test_a_statement_put_aside_and_a_bind_that_is_none_of_its() -> None:
     answers, asked, _lines = _build(NEW + "varMap[':x'] = a\n" + RUN)
-    aside = SimpleNamespace(key=asked[0].key, binds=asked[0].binds, deferred="k", queued=None)
+    aside = SimpleNamespace(key=asked[0].key, binds=asked[0].binds, sets=(), deferred="k", queued=None)
     assert answers.of(aside, ":x") == Fills((), (BF.PUT_ASIDE,))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="no bind"):
         answers.of(asked[0], ":y")
+
+
+def test_the_bind_of_a_set_in_a_repeated_part_is_one_of_the_statement_s() -> None:
+    """A run's text may not hold it, so Statement.binds leaves it out; a Write names it, and a reader asks by it."""
+    text = "UPDATE t SET \ue000a=:a,b=:b\ue001 WHERE x=:x"
+    answers, asked, _lines = _build(NEW + "varMap[':a'] = a\n" + RUN, text=text)
+    assert [one.name for one in asked[0].binds] == [":x"]
+    assert len(answers.of(asked[0], ":a").fills) == 1 and not answers.of(asked[0], ":b").whole

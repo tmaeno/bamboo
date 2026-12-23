@@ -1647,9 +1647,37 @@ def test_a_foreign_key_is_read_in_each_form_the_schema_states_it(tmp_path):
         '\t  REFERENCES "ATLAS_PANDA"."JEDI_TASKS" ("JEDITASKID") ENABLE;\n'
     )
     assert panda_ddl.read_references(tmp_path) == {
-        "jedi_datasets": [(("jeditaskid",), "jedi_tasks", ("jeditaskid",))],
-        "jedi_dataset_contents": [(("jeditaskid", "datasetid"), "jedi_datasets", ("jeditaskid", "datasetid"))],
+        "jedi_datasets": [(("jeditaskid",), "jedi_tasks", ("jeditaskid",), "")],
+        "jedi_dataset_contents": [(("jeditaskid", "datasetid"), "jedi_datasets", ("jeditaskid", "datasetid"), "")],
     }
+
+
+_REFERS = 'ALTER TABLE "P"."A" ADD CONSTRAINT "A_FK" FOREIGN KEY ("X")\n\t  REFERENCES "P"."B" ("Y")'
+
+
+@pytest.mark.parametrize(("says", "on_delete"), [
+    (" ENABLE;", ""), (";", ""), (" ENABLE NOVALIDATE;", ""), (" ON DELETE CASCADE ENABLE;", "cascade"),
+    (" on delete cascade enable novalidate;", "cascade"),
+    (" ON DELETE CASCADE;", "cascade"), ("\n ON  DELETE\n SET  NULL ENABLE;", "set null"),
+])  # fmt: skip
+def test_a_foreign_key_says_what_a_delete_of_its_row_does(tmp_path, says, on_delete):
+    """JOBSDEBUG's row goes with its JOBSACTIVE4 row: ``ON DELETE CASCADE``."""
+    (tmp_path / "a.sql").write_text(_REFERS + says + '\nCREATE TABLE "P"."C" ("Z" NUMBER);\n')
+    assert panda_ddl.read_references(tmp_path) == {"a": [(("x",), "b", ("y",), on_delete)]}
+    body = _REFERS.partition("ADD ")[2] + says.rstrip(";")
+    (tmp_path / "a.sql").write_text(f'CREATE TABLE "P"."A" ("X" NUMBER,\n {body}\n);\n')
+    assert panda_ddl.read_references(tmp_path) == {"a": [(("x",), "b", ("y",), on_delete)]}
+
+
+@pytest.mark.parametrize("text", [
+    _REFERS + " DISABLE;", _REFERS + " ON DELETE CASCADE DISABLE;", _REFERS + " ON DELETE NO ACTION;",
+    _REFERS + " DEFERRABLE INITIALLY DEFERRED ENABLE;", _REFERS + " ON UPDATE CASCADE;",
+    _REFERS.replace('"P"."B"', "B") + " ON DELETE CASCADE ENABLE;",  # not of the forms read: its ON DELETE is of none
+])  # fmt: skip
+def test_a_foreign_key_that_is_not_read_stops_the_build(tmp_path, text):
+    (tmp_path / "a.sql").write_text(text + "\n")
+    with pytest.raises(panda_ddl.UnreadReference):
+        panda_ddl.read_references(tmp_path)
 
 
 _COUNTING = (

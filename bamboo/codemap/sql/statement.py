@@ -278,15 +278,6 @@ class _Text:
         found = loose.search(self.plain, lo, hi)
         return self.span(found.start(), found.end()) if found else None
 
-    def set_to(self, name: str, needle: str) -> Optional[TextSpan]:
-        """Where *needle* is as what a SET gives *name*: after its own ``name =`` where the text has that, else as
-        :meth:`find` has it; None where that finds none (a value only a loop's part has)."""
-        held = self.find(needle)
-        if held is None:
-            return None
-        spot = re.search(rf"(?i)(?<![\w:.]){re.escape(name)}\s*=\s*\(*\s*'?({_loose(needle)})", self.text)
-        return TextSpan(*spot.span(1)) if spot is not None else held
-
 
 def _loose(needle: str) -> str:
     """A pattern of *needle*'s words with any blanks between, as words of their own."""
@@ -537,8 +528,8 @@ def _sets(reading: str, text: _Text, subject_of: SubjectOf) -> tuple[SetItem, ..
             column = _column(write.table, name)
             if column is None:
                 continue
-            at = text.set_to(name, value.text) if isinstance(sqltext.parsed(reading).tree, sqltext.exp.Update) else (
-                text.find(value.text))  # fmt: skip
+            place = write.places.get(name)
+            at = _value_at(reading, place, value.kind) if place is not None else text.find(value.text)
             may = False
             if repeated and set_part is not None:
                 # an UPDATE's set is may where every `name =` of its SET part stands in a repeated part
@@ -549,6 +540,13 @@ def _sets(reading: str, text: _Text, subject_of: SubjectOf) -> tuple[SetItem, ..
                 may = any(lo <= at.start < hi for lo, hi in repeated)
             found.append(SetItem(_subject(column, subject_of), column, value.kind, at, may))
     return tuple(found)
+
+
+def _value_at(reading: str, place: tuple[int, int], kind: str) -> TextSpan:
+    """The span of a value the reader read at *place*: of a quoted string, what the quotes hold."""
+    start, end = place
+    quoted = kind == "literal" and reading[start] == "'"
+    return TextSpan(start + 1, end - 1) if quoted else TextSpan(start, end)
 
 
 def _repeated(text: str) -> list[tuple[int, int]]:

@@ -54,10 +54,12 @@ KINDS = (COMMIT, ROLLBACK)
 #: Why the ways of a write are not read: another def runs the statement (``insertNewJob`` hands its INSERT on to
 #: ``bulk_insert_new_jobs``); the def has an end that comes as a ``with`` is left, at no statement; the statement is not
 #: found in a def; or it is not read whether it sets the status: it writes a table of the class and the columns it sets
-#: are not read, or its table is not.
+#: are not read, or its table is not; or it sets a column of the status's name on a table the stamped DDL does not
+#: create, whose rows may be the class's.
 ELSEWHERE, WHERE_LEFT, NO_STATEMENT = "runs in another def", "an end as a with is left", "no statement of a def"
 NO_COLUMNS, NO_TABLE = "its columns are not read", "its table is not read"
-WHYS = (ELSEWHERE, WHERE_LEFT, NO_STATEMENT, NO_COLUMNS, NO_TABLE)
+UNDECLARED = "its table is not one the DDL creates"
+WHYS = (ELSEWHERE, WHERE_LEFT, NO_STATEMENT, NO_COLUMNS, NO_TABLE, UNDECLARED)
 #: Why a call is no record of the write at all, beside what :mod:`panda.rowids` says of one that is.
 LATER_LOOP = "the call of another loop"
 ROW_WHYS = (*rowids.WHYS, LATER_LOOP)
@@ -136,8 +138,8 @@ class Recorded:
 @dataclass(frozen=True)
 class Write:
     """A statement that sets the status: its *site*, its def, that def's node, and where it *runs* if elsewhere.
-    *open*: why it may not be one (:data:`NO_COLUMNS`, :data:`NO_TABLE`), "" for one that is.  *one_row*: it changes one
-    at most."""
+    *open*: why it may not be one (:data:`NO_COLUMNS`, :data:`NO_TABLE`, :data:`UNDECLARED`), "" for one that is.
+    *one_row*: it changes one at most."""
 
     site: SiteKey
     def_: Optional[DefKey]

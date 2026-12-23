@@ -415,6 +415,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the tables keeping an attribute's past values (spec 1.4), keyed by attribute and table: compared across pins "
         "with the other records once step 9 gives them keys (read through panda.histories)"
     ),
+    "write_backs": (
+        "the runs that leave a column as its row held it, keyed by the run and the column: compared across pins with "
+        "the other records once step 9 gives them keys (read through panda.readback)"
+    ),
     "moves": (
         "the candidate moves (M2b step 10), keyed by the INSERT run's site: compared across pins with the other "
         "records once step 9 gives them keys (read through panda.moves / panda.view.life_of)"

@@ -61,8 +61,11 @@ _COLUMNS = SpecColumns([
     *(SpecColumn(AttributeKey(_TASK, name), ColumnKey(TableKey("jedi_tasks"), name.lower()), ROW)
       for name in ("jediTaskID", "status", "attemptNr", "errorDialog")),
 ])  # fmt: skip
-_TABLES = [SimpleNamespace(rows_of="JobSpec", identity=["pandaid"]),
-           SimpleNamespace(rows_of="JediTaskSpec", identity=["jeditaskid"])]  # fmt: skip
+_TABLES = [SimpleNamespace(name="jobsactive4", schema_names=["S"], rows_of="JobSpec", identity=["pandaid"]),
+           SimpleNamespace(name="jedi_tasks", schema_names=["S"], rows_of="JediTaskSpec", identity=["jeditaskid"]),
+           *(SimpleNamespace(name=one, schema_names=["S"], rows_of="", identity=[])
+             for one in ("jobs_statuslog", "tasks_statuslog", "Shares")),
+           SimpleNamespace(name="commandlog", schema_names=[], rows_of="", identity=[])]  # fmt: skip
 _TYPES = {"jobs_statuslog": {"modificationtime": "DATE", "modiftime_extended": "TIMESTAMP (6)"},
           "tasks_statuslog": {"modificationtime": "TIMESTAMP (6)"}}  # fmt: skip
 _SOLID = {"jobs_statuslog": frozenset({"pandaid", "modificationtime"}),
@@ -100,6 +103,12 @@ def _tasks(status: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
               "status": status or {"value": {"text": "status"}}, "attemptnr": {"value": {"text": "attemptNr"}},
               "errordialog": {"value": {"text": "SUBSTR(errorDialog,0,255)"}}}  # fmt: skip
     return [_write("tasks_statuslog", name, value, 50, "copy", "M.record_task", "c") for name, value in values.items()]
+
+
+def _on(write: dict[str, Any], line: int, table: str, column: str) -> dict[str, Any]:
+    """*write* at another line, on another table, of one column or of none that is read."""
+    return {**write, "site": to_json(SiteKey(Span(_M, line, 0, line, 1), "call")), "table": {"name": table},
+            "columns": [{"table": {"name": table}, "column": column}] if column else []}  # fmt: skip
 
 
 def _build(writes: list[dict[str, Any]], source: str | ast.Module = _RECORDERS, known: bool = True, own: bool = False,
@@ -201,8 +210,13 @@ def test_a_followed_history_says_where_its_status_is_written_and_no_row_may_say_
               {**write(second, **unread), "site": to_json(SiteKey(Span(_M, 91, 0, 91, 1), "call")),
                "columns": [{"table": {"name": ""}, "column": "attemptnr"}]},
               {**write(second), "site": to_json(SiteKey(Span(_M, 92, 0, 92, 1), "call")),
-               "columns": [{"table": {"name": "jobsactive4"}, "column": "cloud"}]}]  # fmt: skip
-    for one in writes[len(_jobs()):-7]:  # the recorder's other callers write the status too, in a statement not found
+               "columns": [{"table": {"name": "jobsactive4"}, "column": "cloud"}]},
+              # of a table the DDL creates, a class's or none's; of one it does not, a column of the status's name, none
+              # read, another one
+              *(_on(write(second), line, table, column) for line, table, column in (
+                  (93, "shares", "jobstatus"), (94, "shares", ""), (95, "commandlog", "jobstatus"),
+                  (96, "commandlog", ""), (97, "commandlog", "cloud"), (98, "unheard", "jobstatus")))]  # fmt: skip
+    for one in writes[len(_jobs()):-13]:  # the recorder's other callers write the status too, in a statement not found
         one["site"] = to_json(SiteKey(Span(_M, one["site"]["line"], 0, one["site"]["line"], 1), "call"))
         one["scope"] = to_json(DefKey(_M, one["scope"]["qualname"]))
     built = _build(writes, tree, below=lambda def_: [(calls[loads], end)] if def_.qualname == "M.moves" else [])
@@ -212,8 +226,9 @@ def test_a_followed_history_says_where_its_status_is_written_and_no_row_may_say_
     assert [(one.write.span.line, one.commits) for one in got.unrecorded] == [(first, (loads,))]
     assert [(one.write.span.line, one.why) for one in got.not_read] == [
         (second, "its columns are not read"), (30, "no statement of a def"), (31, "no statement of a def"),
-        (90, "its table is not read")]  # fmt: skip
-    assert len(got.writes) == 5
+        (90, "its table is not read"),
+        *((line, "its table is not one the DDL creates") for line in (95, 96, 98))]  # fmt: skip
+    assert len(got.writes) == 8
     # each statement is asked whether it changes one row
     asked: set[int] = set()
 
@@ -222,7 +237,7 @@ def test_a_followed_history_says_where_its_status_is_written_and_no_row_may_say_
         return True
 
     _build(writes, tree, below=lambda _def: [], one_row=one_row)
-    assert asked == {30, 31, first, second, 90}
+    assert asked == {30, 31, first, second, 90, 95, 96, 98}
     held = json.loads(json.dumps(H.history_json(built["jobs_statuslog.jobstatus"])))
     assert H.history_from_json(held) == built["jobs_statuslog.jobstatus"]
     # not read: the calls that may end a transaction are not handed in, or the class's rows are named by no one column
@@ -283,8 +298,9 @@ def test_the_records_come_back_from_a_dump_by_attribute_and_by_class() -> None:
     assert [one.value.column for one in held.of(AttributeKey(_TASK, "status"))] == ["status"]
     assert held.of(AttributeKey(_JOB, "PandaID")) == ()
     assert {one.attribute.name for one in held.of_class("JobSpec")} == {"jobStatus", "cloud"}
-    # 0.45.36: followed with no call of the recorder read as an end; 0.45.37: no recorded; 0.45.38: no row_not_shown
-    for stamp in ("0.45.25", "0.45.36", "0.45.37", "0.45.38"):
+    # 0.45.36: followed with no call of the recorder read as an end; 0.45.37: no recorded; 0.45.38: no row_not_shown;
+    # 0.45.39: silent on a write on a table the DDL does not create
+    for stamp in ("0.45.25", "0.45.36", "0.45.37", "0.45.38", "0.45.39"):
         with pytest.raises(H.HistoriesMissing):
             H.Histories.of_fragment(SimpleNamespace(keys_schema=stamp, histories=rows))
     for broken in ({**rows[0], "followed": "other"}, {**rows[0], "extra": 1},

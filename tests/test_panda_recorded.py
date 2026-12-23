@@ -264,7 +264,9 @@ def test_a_write_whose_ways_are_not_read_says_why() -> None:
     site = SiteKey(Span(_M, 1, 0, 1, 9), "call")
     for one, why in ((recorded.Write(site, None, None), "no statement of a def"),
                      (recorded.Write(site, _DEF, None, None, recorded.NO_COLUMNS), "its columns are not read"),
-                     (recorded.Write(site, _DEF, None, None, recorded.NO_TABLE), "its table is not read")):  # fmt: skip
+                     (recorded.Write(site, _DEF, None, None, recorded.NO_TABLE), "its table is not read"),
+                     (recorded.Write(site, _DEF, None, None, recorded.UNDECLARED),
+                      "its table is not one the DDL creates")):  # fmt: skip
         assert recorded.read([one, one], {}, lambda def_: [], lambda *_: "") == recorded.Recorded(
             (site,), (), (), (recorded.NotRead(site, one.def_, why),), ())  # fmt: skip
         if one.open:  # one Write of it that does set the status is enough

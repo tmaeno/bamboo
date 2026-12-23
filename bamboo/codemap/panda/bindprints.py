@@ -36,7 +36,7 @@ from bamboo.codemap.core.flowview import (
 )
 from bamboo.codemap.core.keys import DefKey, Scope, SiteKey, Span, from_json
 from bamboo.codemap.core.prints import Part, PrintSite, print_site_from_json
-from bamboo.codemap.core.reaching import is_the_builtin, reaching
+from bamboo.codemap.core.reaching import reaching
 from bamboo.codemap.core.texts import HoleKey, match, sole_holes
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda.bindfills import BindFills
@@ -161,10 +161,8 @@ class BindPrints:
     def _whole(self, value: Optional[E.Expr]) -> Optional[str]:
         """The name *value* prints whole: ``varMap``, or ``str(varMap)`` by the builtin."""
         if isinstance(value, E.Call) and isinstance(value.func, E.Name) and value.func.id in _SPELLED \
-                and len(value.args) == 1 and not value.keywords and value.func.span is not None:  # fmt: skip
-            func = value.func.span
-            if is_the_builtin(self.flow._expr(func), value.func.id) and self.flow.name_stop(func) is None:
-                value = value.args[0]
+                and len(value.args) == 1 and not value.keywords and self.flow.is_python_s(value.func):  # fmt: skip
+            value = value.args[0]
         return value.id if isinstance(value, E.Name) else None
 
     def _hole_of(self, template: E.Template, name: str) -> Optional[int]:
@@ -326,14 +324,13 @@ def _bare(part: Part) -> object:
 
 
 def _set_to(statement: Statement, binds: Mapping[str, object]) -> tuple[dict[ColumnKey, object], frozenset[ColumnKey]]:
-    """The value of each column *statement* sets to a bind of *binds* or to a literal; and the other columns it sets.
-    A literal None is among the others: the record does not tell NULL from the string yet."""
+    """The value of each column *statement* sets to a bind of *binds* or to a literal; and the other columns it sets."""
     said: dict[ColumnKey, object] = {}
     for one in statement.sets:
         value = _value(statement.text, one)
         if value.bind in binds:
             said[one.column] = binds[str(value.bind)]
-        elif isinstance(value.value, E.Constant) and value.value.value not in (None, "None"):
+        elif isinstance(value.value, E.Constant):
             said[one.column] = value.value.value
     return said, frozenset(one.column for one in statement.sets) - said.keys()
 

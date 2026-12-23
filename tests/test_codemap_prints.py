@@ -221,3 +221,13 @@ def test_a_format_message_has_no_record_only_where_python_raises(text: str, call
         assert outcomes == {None}, source
     for printed in outcomes - {None}:
         assert _prints(template, printed), (source, printed)
+
+
+def test_a_sum_is_a_text_where_one_operand_is_said_to_be_one() -> None:
+    """``a + b + str(c)``: core sees no names, so the reader that does says whether ``str`` is the builtin."""
+    a, b = E.Name("a"), E.Name("b")
+    call = E.Call(E.Name("str"), (E.Name("c"),), ())
+    message = E.BinOp("Add", E.BinOp("Add", a, b), call)
+    whole, parted = P.message_template(message), P.message_template(message, is_text=lambda one: one is call)
+    assert whole is not None and whole.parts == (E.Hole(message),)
+    assert parted is not None and parted.parts == (E.Hole(a), E.Hole(b), E.Hole(call))

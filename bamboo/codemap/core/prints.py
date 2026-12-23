@@ -27,7 +27,7 @@ import json
 import re
 import string
 from dataclasses import dataclass
-from typing import Any, Optional, Protocol, Sequence, Union
+from typing import Any, Callable, Optional, Protocol, Sequence, Union
 
 from bamboo.codemap.core import census, store
 from bamboo.codemap.core import expr as E
@@ -104,13 +104,15 @@ def _conversions(text: str) -> Optional[list[_Conversion]]:
         at = k + 1
 
 
-def message_template(x: E.Expr, args: Sequence[E.Expr] = ()) -> Optional[E.Template]:
+def message_template(x: E.Expr, args: Sequence[E.Expr] = (), is_text: Callable[[E.Expr], bool] = lambda one: False
+                     ) -> Optional[E.Template]:  # fmt: skip
     """The message *x* of a log call as a Template, read as the module says; None where Python raises on the text and
     what it is handed -- the call prints no line, so no record (the auditor's R502 4).  *args*: what the call passes
     after the message -- stdlib logging prints ``msg % args`` where there are any (LogRecord.getMessage: one non-empty
     mapping is the operand itself), so a str message with them is read as style ``percent`` on them; another message
     with them is one hole (the querier's 1c6ff4ed 1), and so is any message where every one of them is a spread: they
-    may hand nothing, and logging then prints the message as written (R506 1)."""
+    may hand nothing, and logging then prints the message as written (R506 1).  *is_text*: which other expression is
+    surely a string, by the reader that sees its names (``str(..)``, where nothing hides the builtin)."""
     if args:
         if all(_spread(one) for one in args):
             return E.Template("concat", (E.Hole(x),), x.span)  # they may hand nothing: the message unformatted, or not
@@ -132,7 +134,7 @@ def message_template(x: E.Expr, args: Sequence[E.Expr] = ()) -> Optional[E.Templ
         return None if parts is None else E.Template("format", parts, x.span)
     if isinstance(x, E.BinOp) and x.op == "Add":
         operands = _added(x)
-        if any(_texty(one) for one in operands):
+        if any(_texty(one) or is_text(one) for one in operands):
             return E.Template("concat", _joined(part for one in operands for part in _concat_part(one)), x.span)
     return E.Template("concat", (E.Hole(x),), x.span)
 
@@ -328,6 +330,7 @@ def _added(x: E.Expr) -> list[E.Expr]:
 
 
 def _texty(x: E.Expr) -> bool:
+    """Whether *x* is a string by its own form, so a ``+`` chain it stands in joins strings."""
     return (isinstance(x, E.Constant) and isinstance(x.value, str)) or (
         isinstance(x, E.Template) and x.style == "fstring"
     )

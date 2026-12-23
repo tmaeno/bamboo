@@ -54,6 +54,7 @@ from bamboo.codemap.core.calls import is_test_module, left_out
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, span_of
 from bamboo.codemap.core.expr import Builder as ExprBuilder
 from bamboo.codemap.core.expr import Expr
+from bamboo.codemap.core.expr import Name as ReadName
 from bamboo.codemap.core.keys import (
     ArmKey,
     AttributeKey,
@@ -915,6 +916,13 @@ class FlowView:
         A reader that takes a Name with no bindings (``()``) as a module global or a builtin asks this first."""
         node = self._expr(span)
         return self._scope_stop(node) if isinstance(node, ast.Name) else None
+
+    def is_python_s(self, name: Expr) -> bool:
+        """Whether *name*, a name read, is Python's own builtin: nothing of the scopes around it, nor of its
+        file, binds the name (:func:`bamboo.codemap.core.reaching.is_the_builtin`; :meth:`name_stop`)."""
+        if not isinstance(name, ReadName) or name.span is None or self.name_stop(name.span) is not None:
+            return False
+        return is_the_builtin(self._expr(name.span), name.id)
 
     def _scope_stop(self, node: ast.Name) -> Optional[str]:
         name = node.id

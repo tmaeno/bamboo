@@ -235,11 +235,16 @@ class PrintBuilder:
     def _messages(self, message: E.Expr, args: Sequence[E.Expr], depth: int = 0) -> list[E.Template]:
         if isinstance(message, E.Name) and not args:
             return self._named(message, depth)
-        read = P.message_template(message if args else self._with_texts(message), args)
+        read = P.message_template(message if args else self._with_texts(message), args, self._is_text)
         if read is None:
             self._note("message: Python raises")
             return []
         return [read]
+
+    def _is_text(self, x: E.Expr) -> bool:
+        """Whether *x* is what the builtin ``str`` or ``repr`` gives: a string, whatever it is handed."""
+        return isinstance(x, E.Call) and isinstance(x.func, E.Name) and x.func.id in ("str", "repr") \
+            and self.flow.is_python_s(x.func)  # fmt: skip
 
     def _with_texts(self, message: E.Expr, depth: int = 0) -> E.Expr:
         """*message*, a ``+`` of parts, with each operand that is a name surely one string (:meth:`_one_text`) put in as
@@ -376,7 +381,7 @@ class PrintBuilder:
         if any(one.write == binding for one in earlier):
             self._note("message: grown (a binding reaching its own read)")
             return [hole]
-        operand = P.message_template(self.flow.expr_of(value.value))
+        operand = P.message_template(self.flow.expr_of(value.value), is_text=self._is_text)
         if operand is None:
             self._note("message: Python raises")
             return []

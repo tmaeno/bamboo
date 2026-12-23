@@ -13,12 +13,15 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from typing import Any, Optional
 
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import view
+from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.keys import Module, SiteKey, to_json
 from bamboo.codemap.core.models import (
     Anchor,
     Branch,
@@ -30,14 +33,16 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import attribution, heldfrom, readback, sql, transactions
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
+from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql import text as sqltext
-from tests.codemap_roots import fixture_roots
+from tests.codemap_roots import FIXTURE, fixture_roots
 from tests.test_codemap_rg import RG_REL, RG_SPEC, RG_SPEC_REL, _rg_line, _rg_modules
 from tests.test_codemap_rn import RN_CHECK_OWNER, RN_SKIP_TEST, RN_TASKS
 
 RB_ARM = 'var_map[":status"] = original_task_spec.status'
 RB_ARM_BIND = 'var_map[":status"] = '
 RB_LOCK = "# lock task"
+RB_MODULE = Module(FIXTURE, RG_REL)
 
 
 def _rb_value(text: str, line: int) -> str:
@@ -80,10 +85,12 @@ def _rb_modules(text: str, spec: str, tmp_path: Path) -> list[SourceModule]:
 
 
 def _rb_arms(
-    text: str, tmp_path: Path, spec: str = RG_SPEC, prefix: str = RB_ARM_BIND, outcome: str = ""
-) -> list[Branch]:
+    text: str, tmp_path: Path, spec: str = RG_SPEC, prefix: str = RB_ARM_BIND, outcome: str = "",
+    incomplete: str = "", into: Optional[list[MapFragment]] = None,
+) -> list[Branch]:  # fmt: skip
     """The two write-back arms of _check_task, read_back attached as the plugin attaches it: the statements starting
-    with *prefix*, each branch's outcome *outcome* or the value its bind store binds."""
+    with *prefix*, each branch's outcome *outcome* or the value its bind store binds.  *incomplete*: the run on a line
+    that holds it has a text not read; *into* gets the fragment."""
     modules = _rb_modules(text, spec, tmp_path)
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
     calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
@@ -110,15 +117,22 @@ def _rb_arms(
         attributor = attribution.SpecAttributor(progress.spec_attributes(modules), attribution.class_bases(modules))
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
         record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
-        trees = {module.rel_path: module.tree for module in modules}
+        trees, lines_of = {module.rel_path: module.tree for module in modules}, text.splitlines()
         values = heldfrom.value_reader([junction], sites, trees, calls, record)
         _guards, parameters, _sets, writes, _fields = heldfrom.guard_froms(
             [junction], sites, trees, calls, record, reader=values
         )
         fragment = MapFragment(
-            map_id="m", derived_from="v", junctions=[junction], read_sites=sites, parameter_froms=parameters, write_froms=writes
-        )
+            map_id="m", derived_from="v", junctions=[junction], read_sites=sites, parameter_froms=parameters,
+            write_froms=writes,
+            statement_runs=[{"site": to_json(SiteKey(span_of(RB_MODULE, one), "call")),
+                             "complete": not incomplete or incomplete not in lines_of[one.lineno - 1]}
+                            for one in ast.walk(trees[RG_REL])
+                            if isinstance(one, ast.Call) and ast.unparse(one.func) == "self.cur.execute"],
+        )  # fmt: skip
         readback.attach(fragment, modules, calls, values, record)
+    if into is not None:
+        into.append(fragment)
     return junction.branches
 
 
@@ -142,6 +156,116 @@ def test_an_arm_writing_back_the_status_its_task_was_read_with_is_a_locked_read_
         assert back.keys == [f"jediTaskID at {RG_REL}:{min(calls)} and {RG_REL}:{max(calls)}"]
         assert back.locked and back.between == [], (back.locked, back.between)
         assert not writes_its_value(branch)
+
+
+def _rb_display(text: str, more: str = "") -> str:
+    """*text* with each arm's map written as one display, as pin j writes it (2364, 2400): ``var_map = {":jediTaskID":
+    jedi_task_id, ":status": original_task_spec.status}``; *more*: what the display holds after them."""
+    lines, out = text.splitlines(), []
+    for number, line in enumerate(lines):
+        if line.strip() != RB_ARM:
+            out.append(line)
+            continue
+        assert [one.strip() for one in out[-2:]] == ["var_map = {}", 'var_map[":jediTaskID"] = jedi_task_id'], number
+        del out[-2:]
+        indent = line.partition(RB_ARM)[0]
+        shown = f'":jediTaskID": jedi_task_id, ":status": original_task_spec.status{more}'
+        out += [f"{indent}var_map = {{{shown}}}", "", ""]
+    return "\n".join(out) + "\n"
+
+
+RB_RUN = "self.cur.execute(sql_update_task_status + comment, var_map)"
+
+
+def _rb_backs(text: str, tmp_path: Path, **how: Any) -> list[tuple[int, str, list[int]]]:
+    """What the records say: the run's line, the column, the reads' lines."""
+    held: list[MapFragment] = []
+    _rb_arms(text, tmp_path, into=held, **how)
+    held[0].keys_schema = readback.WRITE_BACK_KEYS[-1]
+    found = readback.write_backs_of(held[0])
+    assert all(key == (one.write, one.column) for key, one in found.items())
+    return [(one.write.span.line, sql_keys.display(one.column), [at.span.line for at in one.reads])
+            for one in found.values()]  # fmt: skip
+
+
+def _rb_runs(text: str) -> list[int]:
+    return [number for number, line in enumerate(text.splitlines(), 1) if line.strip() == RB_RUN][-2:]
+
+
+@pytest.mark.parametrize("display", [False, True])
+def test_a_run_whose_every_store_writes_back_leaves_its_column_as_it_was(display: bool, tmp_path: Path) -> None:
+    text = _rb_display(RN_TASKS) if display else RN_TASKS
+    how = {"prefix": RB_DISPLAY, "outcome": "runtime(original_task_spec.status)"} if display else {}
+    reads = [_rg_line(text, "self.cur.execute(sql_read_task + comment, var_map)"),
+             _rg_line(text, "self.cur.execute(sql_read_locked_task + comment, var_map)")]  # fmt: skip
+    assert _rb_backs(text, tmp_path, **how) == [(line, "jedi_tasks.status", sorted(reads)) for line in _rb_runs(text)]
+
+
+@pytest.mark.parametrize(("what", "left"), [
+    ("another store", 1), ("a commit", 1), ("a text not read", 0), ("no lock", 0), ("the read's text not read", 0),
+    ("a text that sets it otherwise", 1), ("a text that sets it by another bind", 1),
+    ("a text that leaves it alone", 2),
+])  # fmt: skip
+def test_a_run_with_anything_else_is_not_said_to_leave_its_column(what: str, left: int, tmp_path: Path) -> None:
+    """What breaks the first of the two runs alone leaves the other said."""
+    lines, how = RN_TASKS.splitlines(), {}
+    at = next(number for number, line in enumerate(lines) if line.strip() == RB_ARM)
+    if what == "another store":  # one more value may stand under the bind
+        more = ["if tmp_num_hpo_jobs > 5:", "    var_map[':status'] = 'x'"]
+        lines[at + 1 : at + 1] = [RB_ARM_INDENT + one for one in more]
+    elif what == "a commit":
+        lines.insert(at, f"{RB_ARM_INDENT}self._commit()")
+    elif what.startswith("a text that"):  # the first run may have another text
+        put = "status='x'," if "otherwise" in what else "status=:err," if "another bind" in what else ""
+        lines[at:at] = [f"{RB_ARM_INDENT}if tmp_num_hpo_jobs > 5:",
+                        f'{RB_ARM_INDENT}    sql_update_task_status = '
+                        f'"UPDATE ATLAS_PANDA.JEDI_Tasks SET {put}errorDialog=:err '
+                        'WHERE jediTaskID=:jediTaskID "']  # fmt: skip
+        after = next(number for number, line in enumerate(lines) if line.strip() == RB_RUN and number > at)
+        lines[after + 1 : after + 1] = [f"{RB_ARM_INDENT}return True, 0, 0"]
+    elif what == "the read's text not read":
+        how = {"incomplete": "self.cur.execute(sql_read_task + comment, var_map)"}
+    elif what == "no lock":
+        lines = [line.replace("FOR UPDATE NOWAIT", "") for line in lines]
+    else:
+        how = {"incomplete": RB_RUN}
+    text = "\n".join(lines) + "\n"
+    said = [line for line, _column, _reads in _rb_backs(text, tmp_path, **how)]
+    assert said == _rb_runs(text)[2 - left :]
+
+
+def test_a_dump_before_the_records_says_nothing_of_write_backs() -> None:
+    old = MapFragment(map_id="m", derived_from="v")
+    old.keys_schema = "0.45.39"
+    with pytest.raises(readback.WriteBacksMissing, match="0.45.39"):
+        readback.write_backs_of(old)
+
+
+RB_DISPLAY = 'var_map = {":jediTaskID": jedi_task_id, ":status": '
+
+
+def _rb_display_arms(text: str, tmp_path: Path) -> list[Branch]:
+    return _rb_arms(text, tmp_path, prefix=RB_DISPLAY, outcome="runtime(original_task_spec.status)")
+
+
+def test_a_map_written_as_one_display_is_read_as_one_filled_key_by_key(tmp_path: Path) -> None:
+    """Pin j's two arms had no read_back: only ``var_map[":status"] = ..`` was read as a bind store."""
+    stored = [branch.read_back for branch in _rb_arms(RN_TASKS, tmp_path / "s")]
+    shown = [branch.read_back for branch in _rb_display_arms(_rb_display(RN_TASKS), tmp_path / "j")]
+    assert None not in stored and shown == stored
+    # what comes before the key writes over nothing of it
+    more = RB_DISPLAY.replace("{", "{**other_map, ")
+    before = _rb_arms(_rb_display(RN_TASKS).replace(RB_DISPLAY, more), tmp_path / "b", prefix=more,
+                      outcome="runtime(original_task_spec.status)")  # fmt: skip
+    assert [branch.read_back for branch in before] == stored
+
+
+@pytest.mark.parametrize("more", [
+    ', ":status": "pending"',  # the last one of a key is the one
+    ', **other_map', ', given_key: "pending"', ', f":{given}": "pending"',  # it may be the key again
+])  # fmt: skip
+def test_a_display_that_may_give_the_column_another_value_is_no_read_back(more: str, tmp_path: Path) -> None:
+    assert [branch.read_back for branch in _rb_display_arms(_rb_display(RN_TASKS, more), tmp_path)] == [None, None]
 
 
 @pytest.mark.parametrize(

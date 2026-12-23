@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 from typing import Optional
 
@@ -299,8 +300,39 @@ def test_a_word_is_placed_as_a_word_and_a_set_value_at_its_own_name():
     assert hs.at is not None and hs.at.start == len("INSERT INTO t (x,y) VALUES(:hs06sec,")
     digit = _read("UPDATE t SET s=:s WHERE a4=4")
     assert digit.where.items[0].items[0].items[0].values[0].at == TextSpan(len(digit.text) - 1, len(digit.text))
-    looped = _read("UPDATE t SET \ue000a=:a,\ue001b=1 WHERE c=:c")  # a value only the loop's part has: no place yet
-    assert [(K.display(one.column), one.value is None) for one in looped.sets] == [("t.a", True), ("t.b", False)]
+
+
+@pytest.mark.parametrize(("text", "values"), [
+    # a part a loop repeats, alone and beside others, with the marks in the text
+    ("UPDATE t SET \ue000a=:a,\ue001b=1 WHERE c=:c", {"a": ":a", "b": "1"}),
+    ("UPDATE t SET c=:c,\ue000a=:a,b=:b\ue001 WHERE a=:old", {"a": ":a", "b": ":b", "c": ":c"}),
+    ("UPDATE t SET \ue000a=:a\ue001,b=:b,\ue000c=:c\ue001,d=:d WHERE \ue000e=:e\ue001", dict.fromkeys("abcd")),
+    # a value that fills a repeated part whole, begins right after one, or ends where one begins
+    ("UPDATE t SET a=:a\ue000,b=:b\ue001 WHERE x=:x", {"a": ":a", "b": ":b"}),
+    ("UPDATE t SET a=\ue000:a\ue001 WHERE x=:x", {"a": ":a"}),
+    ("UPDATE t SET \ue000b=:b,a=\ue001:a,c=:c", dict.fromkeys("abc")),
+    # NULL, and a string that spells what the reader calls it by
+    ("UPDATE t SET a=NULL WHERE b IS NULL", {"a": "NULL"}), ("UPDATE t SET a = null", {"a": "null"}),
+    ("UPDATE t SET a=NULL,b='None'", {"a": "NULL", "b": "None"}),
+    ("INSERT INTO t (a,b) VALUES ('None',NULL)", {"a": "None", "b": "NULL"}),
+    # the same value elsewhere in the text, before it and after
+    ("UPDATE t SET a=5,b=5 WHERE c=5", {"a": "5", "b": "5"}),
+    ("INSERT INTO t (a,b) VALUES (:a,:a)", {"a": ":a", "b": ":a"}),
+    ("INSERT INTO t (a,b) SELECT a,b FROM u", {"a": "a", "b": "b"}),
+    ("UPDATE t SET a='it''s',b=''", {"a": "it''s", "b": ""}),
+    ("UPDATE t SET a = CURRENT_DATE - 3", {"a": "CURRENT_DATE - 3"}),
+    ("UPDATE t SET a=NVL(NULL,:x)", {"a": "NVL(NULL,:x)"}),
+])  # fmt: skip
+def test_a_set_s_value_is_placed_where_the_reader_read_it(text: str, values: dict) -> None:
+    statement = _read(text)
+    placed = {K.display(one.column).split(".")[1]: one.value for one in statement.sets}
+    assert all(place is not None for place in placed.values()) and placed.keys() == values.keys()
+    said = {name: statement.text[place.start : place.end] for name, place in placed.items() if place is not None}
+    assert said == {name: value if value is not None else f":{name}" for name, value in values.items()}
+    for name, place in placed.items():  # its own, not another's of the same word
+        head = re.split(r"(?i)\bwhere\b", statement.text)[0]
+        assert place is not None and (statement.op == "insert" or re.search(
+            rf"(?<!\w){name}\s*=\s*'?$", re.sub("[\ue000\ue001]", "", head[: place.start])) is not None)  # fmt: skip
 
 
 def test_the_entries_of_today_do_not_move_by_what_is_left_out():

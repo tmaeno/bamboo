@@ -5596,7 +5596,12 @@ DUMP_FORMAT_PUTS = 2
 #: 0.45.39: HistoryOf.recorded names each recorder's call not shown to be handed the row its write changes
 #: (``row_not_shown``, panda.rowids; R1929, R1935), and takes no call of another loop for a write's record.  Histories
 #: refuses the older versions.  A statement whose WHERE the code fills in part changes one row for nobody (R1932).
-KEYS_SCHEMA = "0.45.39"
+#: 0.45.41 (0.45.40 is the spec's alone: three premise keys): a set's value is placed where the reader of the text read
+#: it (Statement.sets, sql.text.SqlWrite.places): one in a repeated part has its bind, in Write.value too, and ``SET
+#: a=NULL`` is the literal None.  A message ``a + b + str(x)`` is a template of its parts (print_sites).  New:
+#: MapFragment.write_backs, the runs that leave a column as their row held it (panda.readback.write_backs_of refuses
+#: the older versions), and TableReference.on_delete, what the schema says a delete of the row referred to does.
+KEYS_SCHEMA = "0.45.41"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -6449,6 +6454,16 @@ class TableReference(BaseModel):
     table_attrs: list[str] = Field(
         default_factory=list,
         description="Each of *table_columns* as the referenced table's rows' class's attribute, as *attrs*.",
+    )
+    on_delete: str = Field(
+        default="",
+        exclude_if=lambda value: not value,
+        description=(
+            "What a delete of the row referred to does to the row that refers, by the schema's ``ON DELETE``: "
+            "``cascade`` deletes it (``jobsdebug``'s, of its ``jobsactive4`` row), ``set null`` empties *columns*; "
+            "empty where the schema says nothing, so the database refuses the delete.  No write of the map lists such "
+            "a row as written."
+        ),
     )
 
 
@@ -7906,6 +7921,9 @@ class MapFragment(BaseModel):
     #: The tables keeping an attribute's past values (spec 1.4 HistoryOf; M3 row 1), as JSON; read through
     #: bamboo.codemap.panda.histories (Histories.of_fragment).
     histories: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The runs that give a column the value its row held, read in the same transaction under the row's lock
+    #: (design_v45 D), as JSON; read through bamboo.codemap.panda.readback (write_backs_of).
+    write_backs: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The candidate moves (M2b step 10, design_life d2, R1559 / R1564; panda.moves): per family INSERT run, the
     #: family DELETE runs of its function matched to it, closed by M1 - M3 with their premises or open with each rule
     #: failed; ``sources`` / ``targets`` of more than one table mean one of them per run, never all.  As JSON

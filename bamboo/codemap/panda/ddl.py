@@ -49,13 +49,24 @@ _INLINE_PRIMARY_KEY = re.compile(r'^\s*(?:CONSTRAINT\s+"?\w+"?\s+)?PRIMARY\s+KEY
 _COLUMN_PRIMARY_KEY = re.compile(r"\bPRIMARY\s+KEY\b(?!\s*\()", re.IGNORECASE)
 _FOREIGN_KEY = re.compile(
     r'ALTER\s+TABLE\s+"(\w+)"\."(\w+)"\s+ADD\s+(?:CONSTRAINT\s+"?\w+"?\s+)?FOREIGN\s+KEY\s*\(([^)]*)\)\s*'
-    r'REFERENCES\s+"(\w+)"\."(\w+)"\s*\(([^)]*)\)',
+    r'REFERENCES\s+"(\w+)"\."(\w+)"\s*\(([^)]*)\)([^;]*)',
     re.IGNORECASE,
 )
 _INLINE_FOREIGN_KEY = re.compile(
-    r'^\s*(?:CONSTRAINT\s+"?\w+"?\s+)?FOREIGN\s+KEY\s*\(([^)]*)\)\s*REFERENCES\s+"(\w+)"\."(\w+)"\s*\(([^)]*)\)',
-    re.IGNORECASE,
+    r'^\s*(?:CONSTRAINT\s+"?\w+"?\s+)?FOREIGN\s+KEY\s*\(([^)]*)\)\s*REFERENCES\s+"(\w+)"\."(\w+)"\s*\(([^)]*)\)(.*)',
+    re.IGNORECASE | re.DOTALL,
 )
+#: What a foreign key says after the columns it refers to: what a delete of the row referred to does, and that it holds.
+_REFERENCE_SAYS = re.compile(
+    r"\s*(?:ON\s+DELETE\s+(CASCADE|SET\s+NULL)\s*)?(?:ENABLE(?:\s+(?:NO)?VALIDATE)?\s*)?", re.IGNORECASE)  # fmt: skip
+_ON_DELETE = re.compile(r"\bON\s+DELETE\b", re.IGNORECASE)
+#: What a delete of the row referred to does to the row that refers (:attr:`TableReference.on_delete`): nothing said, so
+#: the database refuses it; deletes it as well; empties the columns.
+REFUSED, CASCADE, SET_NULL = ON_DELETE = ("", "cascade", "set null")
+
+
+class UnreadReference(ValueError):
+    """A foreign key the schema declares in a way that is not read."""
 
 
 def read_dated(directory: Path) -> dict[str, frozenset[str]]:
@@ -207,8 +218,8 @@ def read_keys(directory: Path) -> dict[str, frozenset[str]]:
 
 
 #: A foreign key: its table's columns, the table it references and that table's columns, each lowered, the columns in
-#: the order declared -- the first of one with the first of the other.
-Reference = tuple[tuple[str, ...], str, tuple[str, ...]]
+#: the order declared -- the first of one with the first of the other --, and one of :data:`ON_DELETE`.
+Reference = tuple[tuple[str, ...], str, tuple[str, ...], str]
 
 
 def read_references(directory: Path) -> dict[str, list[Reference]]:
@@ -218,26 +229,41 @@ def read_references(directory: Path) -> dict[str, list[Reference]]:
     ADD CONSTRAINT "JEDI_DATASETS_JEDITASKID_FK" FOREIGN KEY ("JEDITASKID") REFERENCES "ATLAS_PANDA"."JEDI_TASKS"
     ("JEDITASKID")`` after the table, or a ``CONSTRAINT ... FOREIGN KEY (...) REFERENCES ...`` part of its body
     (``ASYNC_RESULTS``).  A composite one is one reference, its columns together.  A join the corpus writes is a use,
-    not a declaration, and is not read here.
+    not a declaration, and is not read here.  Raises :class:`UnreadReference` where one says anything else after its
+    columns (``DISABLE``, ``DEFERRABLE``), or an ``ON DELETE`` of the files is of none that is read.
     """
     found: dict[str, set[Reference]] = {}
+    acting = stated = 0
+
+    def says(rest: str, table: str) -> str:
+        nonlocal acting
+        said = _REFERENCE_SAYS.fullmatch(rest)
+        if said is None:
+            raise UnreadReference(f"a foreign key of {table}: {' '.join(rest.split())!r} is not read")
+        acting += said.group(1) is not None
+        return " ".join(said.group(1).lower().split()) if said.group(1) is not None else REFUSED
 
     def columns(listed: str) -> tuple[str, ...]:
         return tuple(one.strip().strip('"').lower() for one in listed.split(","))
 
     for path in sorted(Path(directory).glob("*.sql")):
         text = path.read_text()
+        stated += len(_ON_DELETE.findall(text))
         for match in _CREATE_TABLE.finditer(text):
             for part in _top_level_parts(text, match.end()):
                 inline = _INLINE_FOREIGN_KEY.match(part)
                 if inline is not None:
+                    mine, _schema, other, theirs, rest = inline.groups()
                     found.setdefault(match.group(2).lower(), set()).add(
-                        (columns(inline.group(1)), inline.group(3).lower(), columns(inline.group(4)))
+                        (columns(mine), other.lower(), columns(theirs), says(rest, match.group(2)))
                     )
         for match in _FOREIGN_KEY.finditer(text):
-            found.setdefault(match.group(2).lower(), set()).add(
-                (columns(match.group(3)), match.group(5).lower(), columns(match.group(6)))
+            _schema, table, mine, _schema, other, theirs, rest = match.groups()
+            found.setdefault(table.lower(), set()).add(
+                (columns(mine), other.lower(), columns(theirs), says(rest, table))
             )
+    if acting != stated:
+        raise UnreadReference(f"{stated} ON DELETE in the files, {acting} of them of a foreign key that is read")
     return {table: sorted(references) for table, references in found.items()}
 
 

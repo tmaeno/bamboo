@@ -142,6 +142,9 @@ from bamboo.codemap.panda.movers import identity_unique as identity_unique
 from bamboo.codemap.panda.movers import identity_unique_answer as identity_unique_answer
 from bamboo.codemap.panda.movers import moving_off as moving_off
 from bamboo.codemap.panda.movers import values_of as values_of
+from bamboo.codemap.panda.readback import WriteBack as WriteBack
+from bamboo.codemap.panda.readback import WriteBacksMissing as WriteBacksMissing
+from bamboo.codemap.panda.readback import write_backs_of as write_backs_of
 from bamboo.codemap.panda.recorded import COMMIT as COMMIT
 from bamboo.codemap.panda.recorded import ROLLBACK as ROLLBACK
 from bamboo.codemap.panda.recorded import Between as Between

@@ -204,6 +204,13 @@ class SqlWrite(BaseModel):
             "names its row (``sql.map_key``), and that is the run's to read."
         ),
     )
+    places: dict[str, tuple[int, int]] = Field(
+        default_factory=dict,
+        description=(
+            "Column -> where the value it is given stands in the text handed in, its marks (:data:`REPEAT_OPEN`) in, "
+            "as start and end offsets.  Empty for a statement read off its text rather than its tree."
+        ),
+    )
     column_holes: list[tuple[int, str, tuple[int, ...]]] = Field(
         default_factory=list,
         description=(
@@ -925,14 +932,29 @@ def _supplied(node: exp.Expression, spelled: str, insert: bool) -> ColumnValue:
     return value
 
 
+def _stands(tokens: list, lo: int, hi: int) -> tuple[int, int]:
+    """Where ``tokens[lo:hi]`` start and end, in :func:`_source`'s text."""
+    return (tokens[lo].start, tokens[hi - 1].end + 1) if lo < hi else (0, 0)
+
+
+def _in_marks(sql: str, place: tuple[int, int]) -> tuple[int, int]:
+    """*place*, a start and an end in :func:`_source`'s text of *sql*, in *sql* itself: past each mark before it, and
+    inside the marks of a repeated part it fills."""
+    start, end = place
+    regions = _source(sql)[1]
+    before = sum((a <= start) + (b <= start) for a, b in regions)
+    return start + before, end + sum((a < end) + (b < end) for a, b in regions)
+
+
 def _update_pairs(
     node: exp.Update,
     sql: str,
     tokens: list,
     passed: Optional[list[tuple[str, str]]] = None,
     holes: Optional[list[tuple[int, str, tuple[int, ...]]]] = None,
-) -> Optional[list[tuple[str, int, ColumnValue]]]:
-    """``(column, end offset, value)`` for each ``SET`` item of *node*, or ``None`` where the two readings disagree.
+) -> Optional[list[tuple[str, tuple[int, int], ColumnValue]]]:
+    """``(column, the value's start and end offsets, value)`` for each ``SET`` item of *node*, or ``None`` where the
+    two readings disagree.
 
     An item it cannot pair goes into *passed*, where given, as ``(the item as
     the statement spells it, why)`` -- see :func:`unread_columns`; one whose
@@ -948,7 +970,7 @@ def _update_pairs(
     spans = _items(tokens, assign + 1, len(tokens) if end is None else end)
     if len(spans) != len(node.expressions):
         return None
-    found: list[tuple[str, int, ColumnValue]] = []
+    found: list[tuple[str, tuple[int, int], ColumnValue]] = []
     for (lo, hi), item in zip(spans, node.expressions, strict=True):
         if not isinstance(item, exp.EQ) or not isinstance(item.this, exp.Column):
             if passed is not None:
@@ -970,14 +992,16 @@ def _update_pairs(
             if holes is not None and equals is not None and (held := _key_hole(item) or _counted_hole(item)) is not None:
                 holes.append(held)
             continue
-        found.append((name, tokens[hi - 1].end + 1, _supplied(item.expression, _spelled(sql, tokens, equals + 1, hi, written=True), False)))
+        value = _supplied(item.expression, _spelled(sql, tokens, equals + 1, hi, written=True), False)
+        found.append((name, _stands(tokens, equals + 1, hi), value))
     return found
 
 
 def _insert_pairs(
     node: exp.Insert, sql: str, tokens: list, passed: Optional[list[tuple[str, str]]] = None
-) -> Optional[list[tuple[str, int, ColumnValue]]]:
-    """``(column, end offset, value)`` for each column *node* names, or ``None`` where it names none.
+) -> Optional[list[tuple[str, tuple[int, int], ColumnValue]]]:
+    """``(column, the value's start and end offsets, value)`` for each column *node* names, or ``None`` where it names
+    none.
 
     Paired by position, the names in one parenthesised run and the values in
     another.  ``INSERT ... SELECT`` pairs a column with the select list's item
@@ -1022,11 +1046,12 @@ def _insert_pairs(
         values = [item.unalias() for item in source.expressions]
     else:
         return None
-    found: list[tuple[str, int, ColumnValue]] = []
+    found: list[tuple[str, tuple[int, int], ColumnValue]] = []
     for name, (lo, hi), value in zip(names, spans, values, strict=False):
         if not _IDENTIFIER.fullmatch(name) or _NAMED_HOLE.search(name):
             continue
-        found.append((name, tokens[hi - 1].end + 1, _supplied(value, _spelled(sql, tokens, lo, hi, written=True), True)))
+        supplied = _supplied(value, _spelled(sql, tokens, lo, hi, written=True), True)
+        found.append((name, _stands(tokens, lo, hi), supplied))
     if passed is not None:
         paired = min(len(spans), len(values))
         unpaired = [name for name in names[paired:] if _IDENTIFIER.fullmatch(name) and not _NAMED_HOLE.search(name)]
@@ -1278,7 +1303,7 @@ def writes(sql: str) -> list[SqlWrite]:
         pairs = _update_pairs(node, sql, tokens, holes=column_holes)
         if pairs is None:
             return _writes_in_text(plain(sql))
-        columns = {name: value for name, _end, value in pairs}
+        columns = {name: value for name, _place, value in pairs}
         if table is None:
             return []
         guarded = _guards(node, sql, tokens, set(columns))
@@ -1290,6 +1315,7 @@ def writes(sql: str) -> list[SqlWrite]:
                 kind="update",
                 table=table,
                 columns=columns,
+                places={name: _in_marks(sql, place) for name, place, _value in pairs},
                 preconditions=preconditions,
                 keys=keys,
                 key_holes=key_holes,
@@ -1305,8 +1331,11 @@ def writes(sql: str) -> list[SqlWrite]:
     pairs = _insert_pairs(node, sql, tokens)
     if pairs is None:
         return _writes_in_text(plain(sql))
-    columns = {name: value for name, _end, value in pairs}
-    return [SqlWrite(kind="insert", table=table, columns=columns)] if columns and table is not None else []
+    columns = {name: value for name, _place, value in pairs}
+    if not columns or table is None:
+        return []
+    places = {name: _in_marks(sql, place) for name, place, _value in pairs}
+    return [SqlWrite(kind="insert", table=table, columns=columns, places=places)]
 
 
 def deleted(sql: str) -> list[SqlWrite]:
@@ -1385,7 +1414,7 @@ def supplied_at(
         pairs = _update_pairs(node, statement, tokens) if isinstance(node, exp.Update) else []
     if pairs is None:
         return _supplied_at_in_text(plain(statement), kind, column, supplied)
-    for name, end, value in pairs:
+    for name, (_start, end), value in pairs:
         if name == column and value == supplied:
             return _at_plain(statement, end, end=True)
     return None

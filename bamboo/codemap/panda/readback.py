@@ -27,16 +27,26 @@ What is read, on the records once they settle (the value reader of :mod:`bamboo.
   database -- in the read's function from the read to the return the way left by, in the caller between the two
   calls, in the arm's function up to the arm -- unless the literals a way holds decide an ``if`` holding the arm
   against it (``runs._decided_against``).
+
+**Said of a statement** (:class:`WriteBack`; design_v45 D): a run that leaves the column as its row held it.  Every text
+the run may have gives the column the one bind or leaves it alone, and every store that may fill the bind for it is of
+an arm read back so, locked and with nothing between.  One arm among others says nothing of the statement.
+
+**Not read of the stores yet**: a map that comes from outside the def, a key computed at run time, and a map another
+name holds or a call is handed between the store and the run (panda.bindfills reads all of them): a store so made is
+not seen.  No reader is to close an answer on these records before it is.
 """
 
 from __future__ import annotations
 
 import ast
 import re
+from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.astwalk import walk
+from bamboo.codemap.core.keys import SiteKey, from_json, to_json
 from bamboo.codemap.core.models import (
     KEY_PARAMETER,
     KEY_ROWS,
@@ -48,13 +58,54 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.core.reaching import reaching, reaching_from
 from bamboo.codemap.panda import heldfrom, mustprints, sql, transactions
+from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql import text as sqltext
+from bamboo.codemap.sql.keys import ColumnKey, TableKey
 
 _FOR_UPDATE = re.compile(r"\bFOR\s+UPDATE\b", re.I)
 
 
+#: The keys-schema versions whose dumps say of a statement that it leaves a column as it was: an older one's silence
+#: says nothing.
+WRITE_BACK_KEYS = ("0.45.41",)
+
+
+class WriteBacksMissing(ValueError):
+    """A dump older than :data:`WRITE_BACK_KEYS`."""
+
+
+@dataclass(frozen=True)
+class WriteBack:
+    """A run, *write*, that gives *column* the value its row held: *reads* read it in the same transaction, under the
+    row's lock, with no other write of the column between."""
+
+    write: SiteKey
+    column: ColumnKey
+    reads: tuple[SiteKey, ...]
+
+
+def write_back_json(one: WriteBack) -> dict[str, Any]:
+    return {"write": to_json(one.write), "column": sql_keys.to_json(one.column),
+            "reads": [to_json(at) for at in one.reads]}  # fmt: skip
+
+
+def write_backs_of(fragment: Any) -> dict[tuple[SiteKey, ColumnKey], WriteBack]:
+    """The fragment's records, by the run and the column."""
+    version = getattr(fragment, "keys_schema", None)
+    if version not in WRITE_BACK_KEYS:
+        raise WriteBacksMissing(f"keys schema {version!r} says of no statement that it writes back ({WRITE_BACK_KEYS})")
+    found: dict[tuple[SiteKey, ColumnKey], WriteBack] = {}
+    for one in fragment.write_backs:
+        write, column = from_json(one["write"], "SiteKey"), sql_keys.from_json(one["column"], "ColumnKey")
+        reads = tuple(from_json(at, "SiteKey") for at in one["reads"])
+        assert isinstance(write, SiteKey) and isinstance(column, ColumnKey)
+        found[write, column] = WriteBack(write, column, tuple(at for at in reads if isinstance(at, SiteKey)))
+    return found
+
+
 def attach(fragment: MapFragment, modules: Iterable[Any], calls: Any, reader: Any, record: Any) -> int:
-    """Set :attr:`Branch.read_back` on each SQL arm writing back its row's column; the count set."""
+    """Set :attr:`Branch.read_back` on each SQL arm writing back its row's column, and the fragment's ``write_backs``;
+    the count of arms."""
     if reader is None or calls is None or record is None:
         return 0
     trees = {module.rel_path: module.tree for module in modules}
@@ -66,6 +117,7 @@ def attach(fragment: MapFragment, modules: Iterable[Any], calls: Any, reader: An
             if found is not None:
                 branch.read_back = found
                 count += 1
+    fragment.write_backs = [write_back_json(one) for one in judge.write_backs()]
     return count
 
 
@@ -80,6 +132,12 @@ class _Judge:
     def __init__(self, fragment: MapFragment, trees: dict[str, ast.AST], calls: Any, reader: Any, record: Any) -> None:
         self.trees, self.calls, self.reader, self.record = trees, calls, reader, record
         self.parameters = {(one.owner, one.parameter): one for one in fragment.parameter_froms}
+        #: Each run whose text is every one it may have, by its place.
+        self.whole_runs = {_at(site.span): site for one in fragment.statement_runs if one["complete"]
+                           and isinstance(site := from_json(one["site"], "SiteKey"), SiteKey)}  # fmt: skip
+        #: What the arms read back say of each run they fill: (file, the call, column) -> its def, the bind, and the
+        #: reads by the store.
+        self.filled: dict[tuple[str, ast.Call, str], tuple[Any, str, str, dict[ast.AST, ReadBack]]] = {}
 
     # -- the arm ------------------------------------------------------------------------------------------------
 
@@ -99,15 +157,19 @@ class _Judge:
         # updateJobStatus' ``jobStatus = oldJobStatus`` (227, pin s; its branch's outcome the literal its test
         # decides) and ``varMap[":jobStatus"] = jobStatus`` (240) for the UPDATE at 241.
         store: Optional[ast.Assign] = None
-        value = _bound(statement, branch.outcome) if branch.outcome.startswith("runtime(") else None
-        if value is not None:
-            arm_runs = _arm_runs(func, statement, column)
-        else:
+        value: Optional[ast.expr] = None
+        arm_runs: list[tuple[sql.Execution, sqltext.SqlWrite]] = []
+        bound = _bound(statement, branch.outcome)
+        for bind, given in bound:
+            value, arm_runs = given, _arm_runs(func, statement, bind, column)
+            if arm_runs:
+                break
+        if value is None:
             named = _named_store(func, statement)
             if named is None:
                 return None
-            value, store = named
-            arm_runs = _arm_runs(func, store, column)
+            value, store, handed_on = named
+            arm_runs = [run for bind in handed_on for run in _arm_runs(func, store, bind, column)]
         # The value read as it is: a name or a field of one, not something made of it (``','.join(newItems)``),
         # which the reader may read to the column again.
         if not _direct(value) or not arm_runs:
@@ -146,9 +208,46 @@ class _Judge:
                 ties.add(tie)
                 locked = locked and way_locked
                 between |= way_between
-        return ReadBack(
+        back = ReadBack(
             reads=sorted(reads), column=f"{table}.{column}", keys=sorted(ties), locked=locked, between=sorted(between)
         )
+        for run, write in arm_runs:
+            put = {name.lower(): one.text for name, one in write.columns.items()}[column]
+            assert run.varmap is not None
+            held = self.filled.setdefault((file, run.call, back.column), (func, run.varmap, put, {}))
+            held[3][handing.statement] = back
+        return back
+
+    def write_backs(self) -> list[WriteBack]:
+        """The runs every store of whose bind is of an arm read back, locked and with nothing between."""
+        found = []
+        for (file, call, named), (func, varmap, bind, backs) in self.filled.items():
+            site = self.whole_runs.get(_at_node(file, call))
+            table, _dot, column = named.partition(".")
+            runs = [run for run in sql.executions(func) if run.call is call]
+            stores = {one.site for one in sql.bound_values(func, varmap, bind, at=call)}  # whatever its text
+            if site is None or not stores or not all(
+                    one in backs and backs[one].locked and not backs[one].between for one in stores):  # fmt: skip
+                continue
+            given = [one for run in runs for write in sqltext.writes(run.sql) for name, one in write.columns.items()
+                     if name.lower() == column]  # fmt: skip
+            if any(one.kind != "bind" or one.text != bind for one in given):
+                continue
+            reads = {self._read_site(name) for one in stores for name in backs[one].reads}
+            if None in reads:
+                continue
+            found.append(WriteBack(site, ColumnKey(TableKey(table), column),
+                                   tuple(sorted((one for one in reads if one is not None), key=str))))  # fmt: skip
+        return sorted(found, key=lambda one: (str(one.write), str(one.column)))
+
+    def _read_site(self, name: str) -> Optional[SiteKey]:
+        """The run a read's ``file::function@line`` names; None where the line has none, or several."""
+        owner, _sep, line = name.rpartition("@")
+        file = owner.partition("::")[0]
+        func = self._function_at(file, int(line))
+        runs = sql.executions(func) if func is not None else []
+        calls = {run.call for run in runs if run.call.lineno == int(line)}
+        return self.whole_runs.get(_at_node(file, next(iter(calls)))) if len(calls) == 1 else None
 
     def _readings(self, arm: _Point, value: ast.expr) -> list[tuple[_Point, list[HeldSource], Optional[ast.Call]]]:
         """Where the arm's value is read to its ways: at the arm, or at each call handing the parameter it ends at
@@ -433,21 +532,38 @@ class _Judge:
 # -- helpers --------------------------------------------------------------------------------------------------------
 
 
-def _bound(statement: ast.stmt, outcome: str) -> Optional[ast.expr]:
-    """The value an SQL arm's statement binds, where the arm's runtime outcome is that value: ``original_task_spec.status``
-    for ``var_map[":status"] = original_task_spec.status`` with the outcome ``runtime(original_task_spec.status)``;
-    None for any other statement."""
+def _at(span: Any) -> tuple[str, int, int, int, int]:
+    return span.module.path, span.line, span.col, span.end_line, span.end_col
+
+
+def _at_node(file: str, node: ast.Call) -> tuple[str, int, int, int, int]:
+    return file, node.lineno, node.col_offset, node.end_lineno or 0, node.end_col_offset or 0
+
+
+def _binds(statement: ast.stmt) -> list[tuple[str, ast.expr]]:
+    """What *statement* puts into a map of binds, by the bind: ``var_map[":status"] = v``, or each such entry of the
+    display bound to the name (``var_map = {":jediTaskID": i, ":status": v}``) that no later one may write over: the
+    last of a key, with no ``**`` and no key computed after it."""
     if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
-        return None
-    target = statement.targets[0]
-    if not (
-        isinstance(target, ast.Subscript)
-        and isinstance(target.slice, ast.Constant)
-        and isinstance(target.slice.value, str)
-        and target.slice.value.startswith(":")
-    ):
-        return None
-    return statement.value if outcome == f"runtime({ast.unparse(statement.value)})" else None
+        return []
+    target, value = statement.targets[0], statement.value
+    if isinstance(target, ast.Subscript):
+        given: list[tuple[Optional[ast.expr], ast.expr]] = [(target.slice, value)]
+    else:
+        given = list(zip(value.keys, value.values, strict=True)) if isinstance(value, ast.Dict) else []
+    found: dict[object, ast.expr] = {}
+    for key, one in given:
+        if not isinstance(key, ast.Constant):
+            found.clear()  # it may be any of those before it
+        else:
+            found[key.value] = one
+    return [(key, one) for key, one in found.items() if isinstance(key, str) and key.startswith(":")]
+
+
+def _bound(statement: ast.stmt, outcome: str) -> list[tuple[str, ast.expr]]:
+    """The binds of an SQL arm's statement whose value is the arm's runtime outcome, each with it: ``:status`` with
+    ``original_task_spec.status`` where the outcome is ``runtime(original_task_spec.status)``."""
+    return [(bind, value) for bind, value in _binds(statement) if outcome == f"runtime({ast.unparse(value)})"]
 
 
 def runs_decided_against(func: ast.AST, point: ast.stmt, site: ast.stmt) -> bool:
@@ -465,31 +581,27 @@ def _file_of(trees: dict[str, ast.AST], func: ast.AST) -> str:
 
 def _named_store(
     func: ast.FunctionDef | ast.AsyncFunctionDef, statement: ast.Assign
-) -> Optional[tuple[ast.expr, ast.Assign]]:
-    """For an arm binding a name (``jobStatus = oldJobStatus``), its value and the one bind store of *func* handing
+) -> Optional[tuple[ast.expr, ast.Assign, list[str]]]:
+    """For an arm binding a name (``jobStatus = oldJobStatus``), its value, the one bind store of *func* handing
     the name on (``varMap[":jobStatus"] = jobStatus``) that the arm's binding reaches with the name bound again on no
-    way between; None where the arm binds no name or no such store, or several, is found."""
+    way between, and the binds it hands it on as; None where the arm binds no name or no such store, or several, is
+    found."""
     if len(statement.targets) != 1 or not isinstance(statement.targets[0], ast.Name):
         return None
     name = statement.targets[0].id
     sites = [one.site for one in pathcond.bindings(func, name) if not one.nested]
     stores = [
-        node
+        (node, binds)
         for node in walk(func)
         if isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Subscript)
-        and isinstance(node.targets[0].slice, ast.Constant)
-        and isinstance(node.targets[0].slice.value, str)
-        and node.targets[0].slice.value.startswith(":")
-        and isinstance(node.value, ast.Name)
-        and node.value.id == name
+        and (binds := [bind for bind, value in _binds(node) if isinstance(value, ast.Name) and value.id == name])
         and pathcond.leads_to(statement, node)
         and all(one is statement for one in reaching_from(statement, node, sites))
     ]
     if len(stores) != 1:
         return None
-    return statement.value, stores[0]
+    ((store, binds),) = stores
+    return statement.value, store, binds
 
 
 def _direct(value: ast.expr) -> bool:
@@ -521,19 +633,15 @@ def _statement_of(node: Optional[ast.AST]) -> Optional[ast.stmt]:
 
 
 def _arm_runs(
-    func: ast.FunctionDef | ast.AsyncFunctionDef, statement: ast.Assign, column: str
+    func: ast.FunctionDef | ast.AsyncFunctionDef, statement: ast.Assign, bind: str, column: str
 ) -> list[tuple[sql.Execution, sqltext.SqlWrite]]:
-    """Each run *statement*'s bind store fills, with its write of *column*: the bind store ``m[":c"] = v`` reaching
-    the run, the run's ``SET`` giving *column* that bind."""
+    """Each run *statement* fills *bind* for (:func:`_binds`), with its write of *column*: the store reaching the run,
+    the run's ``SET`` giving *column* that bind."""
     target = statement.targets[0]
-    if not (
-        isinstance(target, ast.Subscript)
-        and isinstance(target.value, ast.Name)
-        and isinstance(target.slice, ast.Constant)
-        and isinstance(target.slice.value, str)
-    ):
+    held = target.value if isinstance(target, ast.Subscript) else target
+    if not isinstance(held, ast.Name):
         return []
-    varmap, bind = target.value.id, target.slice.value
+    varmap = held.id
     found = []
     for run in sql.executions(func):
         if run.varmap != varmap:

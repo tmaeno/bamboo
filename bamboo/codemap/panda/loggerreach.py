@@ -305,7 +305,7 @@ def _said(one: Any) -> str:
 # --- the record ---
 
 #: The keys-schema versions whose fragments carry the reading.
-LOGGER_REACH_KEYS = ("0.45.36", "0.45.37", "0.45.38", "0.45.39")
+LOGGER_REACH_KEYS = ("0.45.36", "0.45.37", "0.45.38", "0.45.39", "0.45.41")
 #: What the census counts: a source whose logger is followed whole, one that is lost; of both, those that are of no
 #: listed form, whose names may be any (unlisted).
 FORMS = ("followed", "lost", "unlisted")

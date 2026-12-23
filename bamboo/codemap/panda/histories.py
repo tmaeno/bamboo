@@ -85,9 +85,10 @@ PREMISE_TEXTS = {
 }
 
 #: The keys-schema versions whose fragments carry the HistoryOf records in this meaning.  Those of 0.45.26 - 0.45.36
-#: read a recorder's own transaction ends alone, not a call that may end it, that of 0.45.37 holds no *recorded*, and
-#: that of 0.45.38 does not say whether a recorder is handed the write's own row: refused.
-HISTORY_KEYS = ("0.45.39",)
+#: read a recorder's own transaction ends alone, not a call that may end it, that of 0.45.37 holds no *recorded*, that
+#: of 0.45.38 does not say whether a recorder is handed the write's own row, and that of 0.45.39 leaves out of its
+#: writes, and says nothing of, one on a table the stamped DDL does not create: refused.
+HISTORY_KEYS = ("0.45.41",)
 
 
 @dataclass(frozen=True)
@@ -224,12 +225,13 @@ def _scope(write: Mapping[str, Any]) -> Optional[tuple[str, str, int]]:
 
 def build(writes: Iterable[Mapping[str, Any]], tables: Iterable[Any], columns: SpecColumns,
           statements: Mapping[str, frozenset[str]], ctx: Context) -> list[HistoryOf]:  # fmt: skip
-    """The records.  *writes*: the Write records as JSON; *tables*: the TableRecords (each class's identities);
+    """The records.  *writes*: the Write records as JSON; *tables*: the TableRecords (each class's identities, and which
+    tables the stamped DDL creates);
     *statements*: the tables each statement names, lowered, by the text digest of its key.  Raises
     :class:`HistoryNotFound` where a pair of :data:`FOLLOWED` is written and not found."""
     by_table: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     attribute_writers: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
-    writes = list(writes)
+    writes, tables = list(writes), list(tables)
     for write in writes:
         if "statement" not in write:
             continue
@@ -253,7 +255,8 @@ def build(writes: Iterable[Mapping[str, Any]], tables: Iterable[Any], columns: S
             if table in columns.tables_of([cls], "") or any(
                     one.role == KEY and one.column.table.name == table for one in columns.records):  # fmt: skip
                 continue  # the class's own rows, or a side table's
-            found += _of_class(table, cls, held, identities[cls], columns, statements, attribute_writers, ctx, writes)
+            found += _of_class(table, cls, held, identities[cls], columns, statements, attribute_writers, ctx, writes,
+                               ddlwriters.declared(tables))  # fmt: skip
     held_pairs = {(one.table.name, one.value.column) for one in found}
     for pair, named in FOLLOWED.items():
         if by_table.get(pair[0]) and pair not in held_pairs:
@@ -265,7 +268,7 @@ def build(writes: Iterable[Mapping[str, Any]], tables: Iterable[Any], columns: S
 def _of_class(table: str, cls: str, held: list[Mapping[str, Any]], identities: set[frozenset[str]],
               columns: SpecColumns, statements: Mapping[str, frozenset[str]],
               writers: Mapping[tuple[str, str], set[tuple[str, str]]],
-              ctx: Context, writes: list[Mapping[str, Any]]) -> list[HistoryOf]:  # fmt: skip
+              ctx: Context, writes: list[Mapping[str, Any]], declared: frozenset[str]) -> list[HistoryOf]:  # fmt: skip
     sites: dict[str, dict[str, Mapping[str, Any]]] = defaultdict(dict)  # an INSERT's site -> its Writes by column
     for write in held:
         for one in write["columns"]:
@@ -304,17 +307,18 @@ def _of_class(table: str, cls: str, held: list[Mapping[str, Any]], identities: s
                 timed[0], timed[1], tuple(ColumnKey(TableKey(table), one) for one in sorted(keys[0])),
                 STATUS_LOG_RECORDS_COMMITS if followed else None,
                 _recorded(writes, {(one.column.table.name, one.column.column) for one in columns.records
-                                   if one.role == ROW and one.attribute == attribute}, recorders, ctx, ctx.rows(cls))
-                if followed else None,
+                                   if one.role == ROW and one.attribute == attribute}, declared, recorders, ctx,
+                          ctx.rows(cls)) if followed else None,
             ))  # fmt: skip
     return found
 
 
-def _recorded(writes: list[Mapping[str, Any]], columns: set[tuple[str, str]],
+def _recorded(writes: list[Mapping[str, Any]], columns: set[tuple[str, str]], declared: frozenset[str],
               recorders: Iterable[tuple[str, str, int]], ctx: Context,
               rows: Optional[recorded_mod.Rows]) -> Optional[Recorded]:  # fmt: skip
     """The reading of every statement that sets one of *columns*, (table, column) lowered, and of one that may: on
-    such a table with its columns not read, or on a table not read (:mod:`panda.recorded`)."""
+    such a table with its columns not read, or on a table not read or not of *declared*, the DDL's
+    (:mod:`panda.recorded`)."""
     if ctx.below is None or rows is None:
         return None
     records: dict[DefKey, list[tuple[SiteKey, ast.Call]]] = defaultdict(list)
@@ -336,8 +340,8 @@ def _recorded(writes: list[Mapping[str, Any]], columns: set[tuple[str, str]],
             why = ""
         elif table in tables and not named:
             why = recorded_mod.NO_COLUMNS
-        elif not table and (not named or names & {column for _table, column in named}):
-            why = recorded_mod.NO_TABLE
+        elif table not in declared and (not named or names & {column for _table, column in named}):
+            why = recorded_mod.UNDECLARED if table else recorded_mod.NO_TABLE
         else:
             continue
         site, scope = key_from_json(write["site"], "SiteKey"), _scope(write)

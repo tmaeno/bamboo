@@ -134,8 +134,9 @@ def records(
                         table=other,
                         table_columns=list(theirs),
                         table_attrs=as_attrs(other, theirs),
+                        on_delete=on_delete,
                     )
-                    for mine, other, theirs in (references or {}).get(table, ())
+                    for mine, other, theirs, on_delete in (references or {}).get(table, ())
                 ],
             )
         )
