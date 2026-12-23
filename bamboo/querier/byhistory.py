@@ -12,8 +12,8 @@ that an INSERT gives its table's columns, where one of these is laid and earlier
 prints: where that day before lies before the time since when every machine runs the pin's code, a run of an older one
 may have printed something else, and nothing is read.
 
-**What it rests on** is named whole, with the verdicts; whether that is enough is positive.stand's to say.  One of them
-has none yet, and withholds: that the code Python runs with no call written writes no such row (stayed.UNCALLED)."""
+**What it rests on** is named whole, with the verdicts, a census key's to be read off the stamp (PinViews.judged);
+whether that is enough is positive.stand's to say."""
 
 from __future__ import annotations
 
