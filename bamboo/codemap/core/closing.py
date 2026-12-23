@@ -78,8 +78,9 @@ BUILTIN_RUNS_NO_CORPUS_CODE = register(
 OUTSIDE_RETURNS_OUTSIDE = register(
     "outside_returns_outside",
     ASSUMPTION,
-    "a value of a class outside the corpus by its declared type, or from a library whose types are not known, is no "
-    "object of a class of the corpus, even where the library was handed one, so a call on it runs no corpus code",
+    "A value that is of a class outside the corpus by its declared type, or by the source that makes it, or that "
+    "comes from a library whose types are not known, is no object of a class of the corpus, even where the library "
+    "was handed one.  So a call on it runs no code of the corpus.",
 ).name
 NO_RUNTIME_METHODS = register(
     "no_runtime_methods",

@@ -94,15 +94,19 @@ ASSUMPTIONS: dict[str, str] = {
         "No method is added to a class at run time: a call of a name no class "
         "of the corpus defines lands in no corpus code."
     ),
-    "runner_runs_only_sql": "A call the map reads a SQL statement at runs the statement and nothing of the corpus.",
+    "runner_runs_only_sql": (
+        "A call the map reads a SQL statement at runs the statement.  Where a function of the corpus hands it on to "
+        "the cursor, that function may take or renew the connection, begin, commit or roll back besides.  The rule a "
+        "CallSite and a premise key speak of is panda.closing's, in full."
+    ),
     "runner_runs_callers_sql": (
-        "A call running the statement its function was handed runs its callers' statement, read where they "
-        "run it, and nothing of the corpus."
+        "A call running the statement its function was handed runs its callers' statement, read where they run it; "
+        "what else it runs of the corpus is as for runner_runs_only_sql."
     ),
     "runner_runs_callees_sql": (
         "A call running the statements its function's callees put into a container it handed them, each beside a "
-        "run of the same text the callee makes itself, runs those statements, read where the callees run them, "
-        "and nothing of the corpus."
+        "run of the same text the callee makes itself, runs those statements, read where the callees run them; what "
+        "else it runs of the corpus is as for runner_runs_only_sql."
     ),
     "driver_talks_only_to_db": "A call on the database driver -- a cursor, a connection -- goes only to the database.",
     "select_reads_only": (

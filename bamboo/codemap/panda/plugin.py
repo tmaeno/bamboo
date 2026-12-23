@@ -137,6 +137,7 @@ from bamboo.codemap.panda import (
     rowgates,
     rowids,
     runnable,
+    runnerbodies,
     runs,
     settle,
     speccolumns,
@@ -909,6 +910,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             sqlqueue.refuse_unread_writer_calls(self._queue)
             leading = leads.LeadingWords(flow_view, view.of(fragment).sites)
             only_read = sqlqueue.refuse_unread_runs(statement_runs, run_list, index, corpus_span_of, leading.of)
+            logger.info("PandaCodeMapPlugin: the statement runners of the corpus reach %d function(s), and none does "
+                        "more than its rule says", runnerbodies.check(view.of(fragment).sites))  # fmt: skip
             held_to = leading.held_to(leads.verbs_of(statements, statement_runs))
             # a fetch in the region of a put or a queued call would be read as the stored statement's rows (R1488 1)
             later_functions = sqlqueue.refuse_fetch_in_later_regions(run_list)

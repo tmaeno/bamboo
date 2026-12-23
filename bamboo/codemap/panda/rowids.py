@@ -14,11 +14,14 @@ the value the statement binds to the identity column with the value handed on, a
 
 A value read in one place is that of another only where, on every way there, nothing of the def bound the name or the
 object again, or stored its identity, since the last reading (:meth:`RowIds._kept`): a dict or an object filled in an
-earlier turn of a loop does not pass, nor does a call after a loop each turn of which wrote another row.  **Not read**:
-a store of the identity by a function the object is handed to (of the pairs shown on pins s and j, 81 / 81 calls hand it
-on and none stores it); a statement that a function called between a run and its fetch runs on the same cursor (3 / 3
-fetches, no call between).  The id is taken to be the recorder's first argument, as both take it; were it another,
-the values compared would be two and the pair not shown.  All else is not shown, with why.
+earlier turn of a loop does not pass, nor does a call after a loop each turn of which wrote another row.
+
+Taken as it stands in PanDA: ``valuesMap`` gives a new dict that holds the identity under its own key, and the id is the
+recorder's first argument; were it another, the values compared would be two and the pair not shown.  **Not read**, with
+what the pairs shown on pins s and j have of it: a store of the identity by a function the object is handed to (81 / 81
+calls hand it on, none stores it); a statement that a function called between a run and its fetch runs on that cursor
+(3 / 3 fetches, no call between); a store through another name the def binds to the object (18 / 18 pairs have an
+object, none has such a name).  All else is not shown, with why.
 """
 
 from __future__ import annotations

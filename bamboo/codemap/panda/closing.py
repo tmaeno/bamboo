@@ -16,15 +16,30 @@ from typing import Any, Optional
 
 from bamboo.codemap.core import callfacts, closing
 
+#: The next two texts, and that of core.closing's outside_returns_outside, are worded to be premise keys: each stands
+#: in the code word for word as it is asked (tests/test_codemap_closing.py holds the hashes).
 DRIVER_TALKS_ONLY_TO_DB = closing.register(
-    "driver_talks_only_to_db", closing.ASSUMPTION, "a call on a cursor or a connection goes only to the database"
+    "driver_talks_only_to_db",
+    closing.ASSUMPTION,
+    "Any call on a database cursor or connection other than execute and executemany goes only to the database: it "
+    "writes no row, and runs no code of the corpus but that of the four classes that wrap the driver's "
+    "(WrappedCursor, SQLDumper, WrappedOracleConn, WrappedPostgresConn).  A transaction ends by the connection's "
+    "commit, rollback or close, by leaving a `with` on the connection, or by a statement that ends one; a call the "
+    "build does not know by name is read as if it might end it.",
 ).name
 RUNNER_RUNS_ONLY_SQL = closing.register(
     "runner_runs_only_sql",
     closing.ASSUMPTION,
-    "a call that runs an SQL statement runs that statement; besides, it may take a connection, begin, commit or roll "
-    "back a transaction and write to the log, and it writes no other row and changes no object of a class of the "
-    "corpus -- read in the body of each runner of the corpus, assumed of the driver's own execute and executemany",
+    "A database cursor's execute or executemany runs the statement it is handed, on the cursor's own connection, "
+    "for the database production runs on (Oracle).  Two classes of the corpus stand around the driver's cursor and "
+    "are taken to do no more than this: WrappedCursor puts the configured names of the schemas into the statement, "
+    "in execute takes backticks out as well, and hands it on; SQLDumper, where the configuration asks for it, logs "
+    "the statement and hands it on.  Besides the rows the statement names it writes those alone that the database "
+    "changes with them by the stamped DDL, its triggers and its ON DELETE CASCADE constraints; and it changes no "
+    "object of a class of the corpus but the cursor itself.  What any other function of the corpus that hands its "
+    "statement on to a cursor does besides is not assumed: each build reads that it runs no other statement and "
+    "changes no object of a class of the corpus but those that hold the connection.  Such a function may take or "
+    "renew a connection, begin, commit or roll back.",
 ).name
 RUNNER_RUNS_CALLERS_SQL = closing.register(
     "runner_runs_callers_sql",
