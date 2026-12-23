@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import ast
 import textwrap
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
-from bamboo.codemap.core.callsites import CallSite, Closed, Outcome
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core.callsites import (
+    Builder,
+    CallSite,
+    Closed,
+    Outcome,
+    Target,
+)
 from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span, to_json
 from bamboo.codemap.core.view import Sites
@@ -17,7 +25,7 @@ from bamboo.codemap.panda import bindfills as BF
 from bamboo.codemap.panda.view import BindFills, Fills
 from bamboo.codemap.sql import keys as K
 from bamboo.codemap.sql.statement import read_statement, statement_json
-from tests.codemap_roots import FIXTURE
+from tests.codemap_roots import FIXTURE, fixture_roots
 
 M = Module(FIXTURE, "pkg/m.py")
 _OWN = Outcome(closed=Closed("premise", "builtin_runs_no_corpus_code", "python:no-corpus-dunder"))
@@ -26,10 +34,14 @@ RUN = "self.cur.execute(S, varMap)\n"
 
 
 def _build(body: str, text: str = TEXT, first: str = "SELECT b FROM u WHERE x=:x",
-           complete: bool = True) -> tuple[BindFills, list, list[str]]:  # fmt: skip
+           complete: bool = True, maker: str = "", ways: Optional[tuple[Outcome, ...]] = None
+           ) -> tuple[BindFills, list, list[str]]:  # fmt: skip
     """The answers over one method with *body*: its ``self.cur.execute(S, ..)`` runs *text*, an ``execute(T, ..)``
-    before it *first*, every text of it where *complete*; ``str`` and ``print`` run no corpus code."""
+    before it *first*, every text of it where *complete*; ``str`` and ``print`` run no corpus code.  *maker*: the body
+    of a method ``make`` that ``self.make(..)`` calls, or ends as *ways* say."""
     source = "class P:\n    def f(self, a, b, given, keys, held):\n" + textwrap.indent(textwrap.dedent(body), " " * 8)
+    if maker:
+        source += "\n" + textwrap.indent(textwrap.dedent(maker), " " * 4)
     index = read_modules([(M, source.encode())])
     sites, statements, runs = [], [], []
     for node in ast.walk(index.trees[M]):
@@ -40,6 +52,9 @@ def _build(body: str, text: str = TEXT, first: str = "SELECT b FROM u WHERE x=:x
         callee = {"node": "Attribute", "attr": "execute"} if runner else {"node": "Name", "id": said}
         if runner or said in ("str", "print"):
             sites.append(CallSite(key, DefKey(M, "P.f"), (_OWN,), callee))
+        if said == "self.make" and maker:
+            target = Outcome(targets=(Target(DefKey(M, "P.make")),))
+            sites.append(CallSite(key, DefKey(M, "P.f"), ways or (target,), {"node": "Attribute", "attr": "make"}))
         if runner:
             what = text if ast.unparse(node.args[0]) == "S" else first
             one = read_statement(K.StatementKey(key, K.digest(what)), what, (), lambda column: None)
@@ -166,6 +181,118 @@ def test_every_expression_that_may_stand_under_the_bind(body: str, fills: list[s
 ])  # fmt: skip
 def test_what_leaves_the_list_open_is_named(body: str, why: tuple[str, ...]) -> None:
     assert _ask(body)[1] == why
+
+
+MADE = "varMap = self.make(b)\nvarMap[':x'] = a\n" + RUN
+#: JobSpec.valuesMap's form: a dict of the method's own, filled in a loop, handed back.
+VALUES = """
+def make(self, b):
+    ret = {}
+    for attr in self.names:
+        if attr in b:
+            continue
+        ret[f":{attr}"] = getattr(self, attr)
+    return ret
+"""
+
+
+@pytest.mark.parametrize("maker", [
+    VALUES, "def make(self, b):\n    return {':x': b}\n", "def make(self, b):\n    return {k: b for k in self.names}\n",
+    "def make(self, b):\n    if b:\n        return dict()\n    ret = {}\n    return ret\n",
+    "def make(self, b):\n    ret = {}\n    print(ret)\n    b = ret.get(':x')\n    return ret\n",
+])  # fmt: skip
+def test_a_dict_a_call_surely_makes_is_this_name_s_alone(maker: str) -> None:
+    """updateJob: ``varMap = job.valuesMap(..)`` and then ``varMap[":PandaID"] = job.PandaID``: the store after the
+    making stands on every way to the run, whatever the making put under the key."""
+    assert _ask(MADE, maker=maker) == (["a"], (), False)
+    # what the making put there is not read
+    assert _ask("varMap = self.make(b)\n" + RUN, maker=maker)[1] == (BF.NO_WRITE,)
+    assert _ask("varMap = self.make(b)\nif given:\n    varMap[':x'] = a\n" + RUN, maker=maker)[1] == (BF.HOLE,)
+
+
+@pytest.mark.parametrize("maker", [
+    "def make(self, b):\n    ret = {}\n    self.held = ret\n    return ret\n",  # kept
+    "def make(self, b):\n    ret = {}\n    self.keep(ret)\n    return ret\n",
+    "def make(self, b):\n    ret = {}\n    def g():\n        ret[':x'] = b\n    self.run(g)\n    return ret\n",
+    "def make(self, b):\n    return self.held\n", "def make(self, b):\n    return b\n",  # another's
+    "def make(self, b):\n    ret = b\n    return ret\n",
+    "def make(self, b):\n    ret = {}\n    if b:\n        ret = b\n    return ret\n",
+    "def make(self, b):\n    if b:\n        return self.held\n    return {}\n",
+    "def make(self, b):\n    return self.make(b)\n",
+    "def make(self, b):\n    ret = {}\n    yield ret\n    return ret\n",
+    "def make(self, b):\n    yield 1\n    return {}\n",  # what it gives is a generator, whatever it returns
+    "async def make(self, b):\n    return {}\n",
+    "@kept\ndef make(self, b):\n    return {}\n", "def make(self, b):\n    pass\n",
+])  # fmt: skip
+def test_a_dict_a_call_may_share_is_not(maker: str) -> None:
+    assert _ask(MADE, maker=maker)[1] == (BF.NOT_NEW,)
+
+
+def test_a_call_with_a_way_not_read_may_give_any_dict() -> None:
+    target = Outcome(targets=(Target(DefKey(M, "P.make")),))
+    for other in (Outcome(open="receiver-undeclared"), _OWN, Outcome(raised="PlacedNowhere")):  # the last goes nowhere
+        assert _ask(MADE, maker=VALUES, ways=(target, other))[1] == (BF.NOT_NEW,)
+
+
+_FAMILY = """
+class Spec:
+    def valuesMap(self):
+        ret = {}
+        for name in ("a", "x"):
+            ret[f":{name}"] = getattr(self, name)
+        return ret
+
+    def one(self):
+        return self.other()
+
+    def other(self):
+        return self.one()
+
+    def twice(self):
+        return self.valuesMap()
+
+
+class Late(Spec):
+    pass
+
+
+%s
+class Proxy:
+    def run(self, spec: Spec, a):
+        varMap = spec.%s()
+        varMap[":x"] = a
+        self.cur.execute("SELECT b FROM u WHERE x=:x", varMap)
+"""
+_KEEPS = """class Kept(Late):
+    def valuesMap(self):
+        self.held = {}
+        return self.held
+
+
+"""
+
+
+@pytest.mark.parametrize(("more", "called", "why"), [
+    ("", "valuesMap", ()), ("", "twice", ()),
+    (_KEEPS, "valuesMap", (BF.NOT_NEW,)), (_KEEPS, "twice", (BF.NOT_NEW,)),  # the object may be a Kept
+    (_KEEPS.replace("self.held", "ret").replace("ret = {}", "ret = {}", 1), "valuesMap", ()),  # it makes one of its own
+    ("", "one", (BF.NOT_NEW,)), ("", "other", (BF.NOT_NEW,)),  # each gives what the other gives
+])  # fmt: skip
+def test_every_class_the_object_may_be_has_to_make_a_new_dict(more: str, called: str, why: tuple[str, ...],
+                                                              tmp_path: Path) -> None:  # fmt: skip
+    """The auditor's two conditions, through the resolver's own ways: an override that keeps its dict, below a class
+    below; and two methods that call each other."""
+    root = tmp_path / "pandaserver"
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "m.py").write_text(_FAMILY % (more, called))
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pandaserver": root}), {}))
+    sites = Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
+    (run,) = [one.site for one in sites.found if (one.callee or {}).get("attr") == "execute"]
+    text = "SELECT b FROM u WHERE x=:x"
+    statement = read_statement(K.StatementKey(run, K.digest(text)), text, (), lambda column: None)
+    answers = BindFills(sites, {run: [statement]}, frozenset({run}))
+    assert answers.of(statement, ":x").why == why
 
 
 def test_an_earlier_run_of_the_same_dict_rests_on_what_a_runner_changes() -> None:

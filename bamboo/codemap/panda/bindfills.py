@@ -10,7 +10,9 @@ the stores into the dict handed to the run, as its second argument, that may be 
   ``varMap`` to those rules.  So every use of the dict before the run has to be one of a closed list that keeps it
   apart: an item read or stored, a method called, the runs and builtins whose changes are known, a loop over it, a
   test, a text made of it.  Any other use -- bound to a name, stored, put in a display, read by a def inside -- leaves
-  the list open, and so does a dict not made in the def.
+  the list open, and so does a dict that may be another's as well: one not made in the def, nor by a call that surely
+  gives a new one (:meth:`BindFills._gives_new`: ``varMap = job.valuesMap(..)``).  What such a call put under the key
+  is not read, so a key no later write surely puts in stays open.
 - Every way to the run counts, not only those of the statement's own text.
 
 :attr:`Fills.whole` says the list is every expression that may stand there; :attr:`Fills.why` names what leaves it open.
@@ -23,6 +25,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from bamboo.codemap.core.calls import own_nodes
 from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.declared import bound_in
 from bamboo.codemap.core.flowview import (
@@ -34,7 +37,14 @@ from bamboo.codemap.core.flowview import (
     ViewError,
     _runs_outside,
 )
-from bamboo.codemap.core.keys import Binding, SiteKey, Span, StmtKey, from_json
+from bamboo.codemap.core.keys import (
+    Binding,
+    DefKey,
+    SiteKey,
+    Span,
+    StmtKey,
+    from_json,
+)
 from bamboo.codemap.core.reaching import is_the_builtin
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda.movers import RUNNER_READS_ONLY
@@ -92,6 +102,8 @@ class BindFills:
         self._changed = keys_changed(placed, lambda site: statements.get(site) if site in whole_runs else None)
         self.flow = FlowView(sites.index, keys_changed=self._changed)
         self._runs = frozenset(statements)
+        self._placed = {one.site.span: one for one in placed}
+        self._new: dict[DefKey, bool] = {}
         self._along: dict[StmtKey, Any] = {}
         self._bound: dict[Any, dict[Binding, BindingRef]] = {}
         self._held: dict[tuple[StmtKey, str], tuple[set[str], bool]] = {}
@@ -215,12 +227,37 @@ class BindFills:
 
     def _made(self, binding: Binding) -> bool:
         """Whether *binding* gives its name a dict no other name has: a display, a comprehension, what ``dict(..)``
-        makes."""
+        makes, or what a call gives that surely gives a new one."""
         value = self.flow.value_of(binding)
-        node = self.flow._expr(value) if isinstance(value, Span) else None
-        if isinstance(node, ast.Call):
-            return isinstance(node.func, ast.Name) and node.func.id == "dict" and is_the_builtin(node.func, "dict")
-        return isinstance(node, (ast.Dict, ast.DictComp))
+        return isinstance(value, Span) and self._is_new(value)
+
+    def _is_new(self, value: Span) -> bool:
+        node = self.flow._expr(value)
+        if not isinstance(node, ast.Call):
+            return isinstance(node, (ast.Dict, ast.DictComp))
+        if isinstance(node.func, ast.Name) and node.func.id == "dict":
+            return is_the_builtin(node.func, "dict")
+        site = self._placed.get(value)
+        ways = site.outcomes if site is not None else ()
+        return bool(ways) and all(one.closed is None and one.open is None and one.targets for one in ways) and all(
+            self._gives_new(target.def_) for one in ways for target in one.targets)  # fmt: skip
+
+    def _gives_new(self, def_: DefKey) -> bool:
+        """Whether *def_* gives its caller a dict made in it that nothing else holds: each ``return`` hands one written
+        there, or a name of one that every use before keeps apart (:meth:`_apart`)."""
+        if def_ not in self._new:
+            self._new[def_] = False  # one that comes back to itself
+            node = self.flow.node_of(def_)
+            given = [one for one in own_nodes(node) if isinstance(one, ast.Return)]
+            plain = isinstance(node, ast.FunctionDef) and not node.decorator_list and not any(
+                isinstance(one, (ast.Yield, ast.YieldFrom)) for one in own_nodes(node))  # fmt: skip
+            self._new[def_] = plain and bool(given) and all(self._hands_new(one.value) for one in given)
+        return self._new[def_]
+
+    def _hands_new(self, value: Optional[ast.expr]) -> bool:
+        if isinstance(value, ast.Name):
+            return not self._apart(value, self.flow.statement_of(self.flow._span(value)))[0]
+        return value is not None and self._is_new(self.flow._span(value))
 
     def _use(self, node: ast.expr) -> Optional[bool]:
         """Whether the read *node* of the dict keeps it this name's alone: True where a run is handed it, False for
