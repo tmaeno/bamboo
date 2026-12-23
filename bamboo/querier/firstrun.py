@@ -371,7 +371,7 @@ class FirstRun:
             self._recorders[question.attribute] = Recorders(self.pin, question.attribute, history)
         excepted = self._excepted(question.attribute, begins, lines, keys, never, candidates, identity, fetched)
         got: Stayed = self._recorders[question.attribute].of_row(
-            begins, lines, self.skew, keys, ruled_out=never, missing=lambda _prints, _span: (NO_ASK,))  # fmt: skip
+            begins, lines, self.skew, keys, ruled_out=never, missing=lambda _prints, _until: (NO_ASK,))  # fmt: skip
         broken = [f"{PREMISE}: {key}" for key, verdict in begins.premises if verdict == CENSUS_BROKEN]
         told = [] if isinstance(got.recorded.made, str) else [MADE_IF_HELD if got.recorded.gaps else MADE]
         return (BEGINS, *broken, *lacks(got.recorded), *told, *[BY_VALUE] * len(got.by_value),

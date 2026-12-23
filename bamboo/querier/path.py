@@ -333,6 +333,9 @@ class Path:
                     continue
         return tuple(found), tuple(sorted(names))
 
+    def in_a_loop(self, stmt: StmtKey) -> bool:
+        return bool(self._def(self._def_of(stmt)).loops.get(stmt))
+
     def may_follow(self, target: StmtKey, stmt: StmtKey) -> bool:
         """Whether a run may come from *target* to *stmt* within one turn of the innermost loop that holds *target*."""
         around = self._def(self._def_of(target)).loops.get(target) or []
@@ -428,24 +431,25 @@ class Path:
     def past_lock(self, target: StmtKey, stmt: StmtKey, locks: Collection[StmtKey], ends: Collection[StmtKey],
                   runs: Collection[StmtKey], runners: Collection[DefKey]) -> Optional[tuple[str, ...]]:  # fmt: skip
         """Whether *stmt* runs while the transaction holds the row, and *target* is the next thing it does to any
-        (design 3.15.142): every way to *target* passes *stmt*, and every way to that one of *locks*, with none of
-        *ends*, the def's commits and rollbacks and its statements with a call that may end the transaction, from the
-        lock to *target*; and from *stmt* to *target* runs no other SQL, by one of *runs*, the def's own statements that
-        do, or by a call that may reach a def of *runners* or whose target is not known.  Without the last the run may
-        have put a row into a history, or another value into this one, past *stmt* and before *target*.  None where not;
-        else the assumptions the calls read rest on, as :meth:`quiet` gives them."""
+        (design 3.15.142): every way to *target* passes *stmt*, and every way to that one of *locks*, with none of *ends*,
+        the def's commits and rollbacks and its statements with a call that may end the transaction, from the lock to
+        *target*; and from *stmt* to *target* runs no other SQL, by one of *runs*, the def's own statements that do, or
+        by a call that may reach a def of *runners* or whose target is not known.  Without the last the run may have put
+        a row into a history, or another value into this one, past *stmt* and before *target*.  The ways are those that
+        the def's own flags allow: that a lock failed is often told by one.  None where not; else the assumptions the
+        calls read rest on, as :meth:`quiet` gives them."""
         def_ = self._def_of(target)
         held = self._def(def_)
         around = held.loops.get(target) or []
         turn = around[-1] if around else None
         region: Body = def_ if turn is None else turn
-        if not self.view.must_pass([stmt], to=target, region=region):
+        if not self.view.must_pass([stmt], to=target, region=region, flags=True):
             return None
 
         def between(start: StmtKey, one: StmtKey) -> bool:
             return leads(self.view, start, one, turn) and leads(self.view, one, target, turn)
 
-        if not any(self.view.must_pass([lock], to=stmt, region=region) and not any(
+        if not any(self.view.must_pass([lock], to=stmt, region=region, flags=True) and not any(
                 one in (lock, target) or between(lock, one) for one in ends) for lock in locks):  # fmt: skip
             return None
         if any(one not in (stmt, target) and between(stmt, one) for one in runs):
