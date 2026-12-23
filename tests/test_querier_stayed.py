@@ -748,7 +748,8 @@ def test_the_pass_that_made_the_row_is_shown_by_its_own_lines_and_the_recorders(
 def test_the_maker_rests_on_every_line_of_the_two_defs_being_held(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
     """A pass of the recorder that is not held may be the one the call led to, or make a wrong match."""
     got = _only(pin, "straight", "counted")
-    kept = {(LINES_KEPT, "assumed"), (ONE_RUN, "assumed"), (stayed.UNCALLED, None)}  # the last has no census yet
+    kept = {(LINES_KEPT, "assumed"), (ONE_RUN, "assumed"), (stayed.UNCALLED, None)}
+    assert stayed.UNCALLED == C.UNCALLED_WRITES_NOT  # its verdict is the stamp's (PinViews.judged)
     lines = _Lines(pin, monkeypatch, ("S1", -9, THIS_ROW), *OWN, S[1])
     whole = _of_row(got, lines)
     assert whole.recorded.one is not None and whole.recorded.gaps == () and kept <= set(whole.premises)
