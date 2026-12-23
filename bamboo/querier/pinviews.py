@@ -25,9 +25,10 @@ value may be a copy's, from the archive.
 
 And whether an attribute's history can be taken at its word (:meth:`PinViews.record_holds`): the premise it is followed
 on is not said of a write whose history row may be missing, or say what the row does not hold (design 3.15.136).  A
-write is **excepted** where the map's record names it so (HistoryOf.recorded: between, unrecorded, not_read).  One whose
-only entries are ends that can only roll back is not, where the history copies the row: after them too it records what
-the row holds.  Which excepted write matters to which row is not told apart, so one is enough to withhold them all."""
+write is **excepted** where the map's record names it so (HistoryOf.recorded: between, unrecorded, not_read, and
+row_not_shown, whose recorder may have been handed another row).  One whose only entries are ends that can only roll
+back is not, where the history copies the row: after them too it records what the row holds.  Which excepted write
+matters to which row is not told apart, so one is enough to withhold them all."""
 
 from __future__ import annotations
 
@@ -57,13 +58,11 @@ from bamboo.querier.place import PrintIndex
 from bamboo.querier.tieholds import TieHolds
 
 #: The keys versions of a dump these parts read (B.14).  One: it moves with the map's builds, by a commit here.
-KEYS = frozenset({"0.45.38"})
+KEYS = frozenset({"0.45.39"})
 #: why a dump is refused
 NO_DUMP, SECOND_DUMP, NO_PIN = "no dump", "a second dump", "the dump names no pin"
 ANOTHER_PIN, ANOTHER_KEYS = "the dump was built on another pin", "the dump's keys version is not read here"
 
-#: how a history row comes by its value, and what a call may do to the transaction (the map's words, by a test)
-_COPIED, _ROLLBACK = "copied", "rollback"
 _BUILT_ON = "source-root:"
 _Answer = TypeVar("_Answer")
 
@@ -143,9 +142,10 @@ class PinViews:
         sites = {one.site for one in writers.writes if one.statement is not None}
         if said is None or not writers.statements_complete or not sites <= set(said.writes):
             return CENSUS_BROKEN
-        copied = {one.kind for one in history.derivations} == {_COPIED}
-        undone = [one for one in said.between if not (copied and set(one.kinds) == {_ROLLBACK})]
-        return CENSUS_BROKEN if undone or said.unrecorded or said.not_read else CENSUS_ASSUMED
+        copied = {one.kind for one in history.derivations} == {PV.COPIED}
+        undone = [one for one in said.between if not (copied and set(one.kinds) == {PV.ROLLBACK})]
+        excepted = (*undone, *said.unrecorded, *said.not_read, *said.row_not_shown)
+        return CENSUS_BROKEN if excepted else CENSUS_ASSUMED
 
     def family_of(self, spec_class: str) -> Sequence[str]:
         return [table.name for table in self.life_of(spec_class).tables]
