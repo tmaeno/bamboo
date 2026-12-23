@@ -19,6 +19,8 @@ the rows file, the map's views (:class:`Views`) and ROWS (laidrows).  It decides
 - ``held`` is ROWS' own answer for the laid value (R1): the claim "the row holds V at the fetch" rests on it.  A copy
   that may be ARCH-only types V all the same, and withholds that claim: a step that needs it withholds where ``held``
   does, and the reading's FETCH does not stand for it (DRIVER's to keep; R1628).
+- ``premises``: where V, or the later row that ends the window, is read off a history row, the question rests on the
+  premise the history is followed on, by the verdict the views give it (PinViews.record_holds); on nothing else.
 - The window ends at a MOVE for late, at the FETCH for stuck.  For INTO it is MOVE where the followed history shows a
   later row with another value after the stay asked about, else FETCH; with no followed history FETCH says only that
   the row holds V at the fetch, never that it did not move (R1625 3).
@@ -67,6 +69,7 @@ class Views(Protocol):
     def columns_of(self, attribute: AttributeKey) -> Sequence[ColumnKey]: ...
     def histories_of(self, spec_class: str) -> Sequence[R.HistoryLike]: ...
     def family_of(self, spec_class: str) -> Sequence[str]: ...
+    def record_holds(self, history: Any) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -85,7 +88,8 @@ class Stop:
 
 @dataclass(frozen=True)
 class Question:
-    """The question in the parts' terms (module docstring).  *token* is where V was read, *since* the time asked."""
+    """The question in the parts' terms (module docstring).  *token* is where V was read, *since* the time asked;
+    *premises*: what reading it so rests on."""
 
     reading: str
     window_end: str
@@ -97,6 +101,11 @@ class Question:
     since: Optional[datetime.datetime] = None
     since_shows_value: bool = True
     held: Optional[R.ValueAnswer] = None
+    premises: tuple[tuple[str, Optional[str]], ...] = ()
+
+
+def _off_the_history(views: Views, own: R.HistoryLike) -> tuple[tuple[str, Optional[str]], ...]:
+    return ((str(own.followed), views.record_holds(own)),)
 
 
 def _class_name(attribute: AttributeKey) -> str:
@@ -178,7 +187,8 @@ def intake(question: Mapping[str, Any], rows: Mapping[str, Any], views: Views, t
             if str(row.value) != observed:
                 return Stop(VALUE_NOT_HELD, "the row at the since holds another value", found=row.value,
                             found_at=str(row.time), token=row.token)
-            return made(row.value, row.token, MOVE if _moved_after(read.rows, n) else FETCH, since=at)
+            return made(row.value, row.token, MOVE if _moved_after(read.rows, n) else FETCH, since=at,
+                        premises=_off_the_history(views, own))  # fmt: skip
 
     columns = [c for c in views.columns_of(attribute)
                if any(t.rows_of == spec and t.name.lower() == c.table.name for t in tables)]
@@ -192,7 +202,8 @@ def intake(question: Mapping[str, Any], rows: Mapping[str, Any], views: Views, t
                  and (not n or read.rows[n - 1].value != one.value)]
         if stays:
             row = read.rows[stays[-1]]
-            return made(row.value, row.token, MOVE if _moved_after(read.rows, stays[-1]) else FETCH)
+            return made(row.value, row.token, MOVE if _moved_after(read.rows, stays[-1]) else FETCH,
+                        premises=_off_the_history(views, own))  # fmt: skip
     if laid is None:
         return Stop(ROW_MISSING, f"the row lays no {attribute.name}", need=ROW)
     return Stop(VALUE_NOT_HELD, "the row at the fetch holds another value", found=laid.laid.value, found_at=laid.as_of,

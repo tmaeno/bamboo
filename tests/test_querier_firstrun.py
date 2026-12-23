@@ -109,7 +109,8 @@ def test_each_candidate_left_says_what_is_known_of_it_and_what_holds_it_back(pin
     assert got.candidate == {F.VALUE_OPEN: 11, ELSEWHERE: 1, D.NOT_LOOKED: 1, F.NO_BEFORE: 6, R.NO_BEFORE_PRINT: 6,
                              F.NO_LINE: 10, F.FILES_UNKNOWN: 4, R.NOT_ASKED: 4}  # fmt: skip
     assert got.question == (F.NO_RECORDS, F.NO_LOWER_END)
-    assert got.stay == (F.BEGINS, F.NONE_SEEN, F.A_CALL_UNSEEN)
+    # this history's record of its writes was not made, so nothing read off its rows stands
+    assert got.stay == (F.BEGINS, f"{F.PREMISE}: status-log-records-commits", F.NONE_SEEN, F.A_CALL_UNSEEN)
     # what the statement's own values say is its value's, and no reason D1 adds
     assert (got.asks, got.unsaid, got.untold, got.lines, got.unnamed) == (0, 0, 0, 0, 0)
 
@@ -227,6 +228,26 @@ def test_the_history_that_is_followed_is_read_beside_one_that_is_not(pin: Pin) -
     run = F.FirstRun(lambda: pin.views(tables=TABLES, histories=[_history(None), _history()]),
                      stands_from=AT - datetime.timedelta(days=9), skew=datetime.timedelta(seconds=1), seconds=60)
     assert run.of(_asked()).stay[0] == F.BEGINS
+
+
+@pytest.mark.parametrize("holds", ["assumed", "broken"])
+def test_a_history_not_taken_at_its_word_is_told_with_the_stay_and_the_question(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch, holds: str) -> None:  # fmt: skip
+    """3.15.136: the premise's verdict is the views', for the row that begins the stay and for a V read off a row."""
+    monkeypatch.setattr(pinviews.PinViews, "record_holds", lambda self, history: holds)
+    asked: list[Any] = []
+    real = positive.stand
+
+    def stand(premises: Any, *more: Any) -> positive.Standing:
+        asked.append(premises)
+        return real(premises, *more)
+
+    monkeypatch.setattr(positive, "stand", stand)
+    key, told = "status-log-records-commits", f"{F.PREMISE}: status-log-records-commits"
+    assert (told in _run(pin).of(_asked()).stay) == (holds == "broken") and (key, holds) not in asked[-1]
+    # the row holds another value by now, so the question's is one of its history
+    _run(pin).of(_asked(rows=_rows("running"), observed="done"))
+    assert (key, holds) in asked[-1]
 
 
 def test_the_stay_is_told_by_its_reason_without_what_it_was_said_of(pin: Pin) -> None:

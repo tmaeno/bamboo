@@ -40,7 +40,8 @@ class History:
 def _begins(log: Any = LOG, *, value: Any = "pending", laid: Any = "pending", state: Optional[int] = None,
             row_read: Optional[str] = READ, log_read: Optional[str] = READ, kept: Optional[str] = KEPT,
             born: Optional[datetime.datetime] = BORN, stands_from: Optional[datetime.datetime] = CODE_FROM,
-            attribute: AttributeKey = STATUS, followed: Optional[str] = KEY) -> Any:  # fmt: skip
+            attribute: AttributeKey = STATUS, followed: Optional[str] = KEY,
+            holds: str = CENSUS_ASSUMED) -> Any:  # fmt: skip
     """``beginning``'s answer; *state*: the history row INTAKE read V from, None where it read the laid row."""
     states = [{"status": s, "time_extended": t, "host": h, "oldstatus": s} for s, t, h in log]
     rows = {"classes": {"task": "JediTaskSpec"}, "statuslog": {"states": states, "as_of": log_read,
@@ -53,7 +54,7 @@ def _begins(log: Any = LOG, *, value: Any = "pending", laid: Any = "pending", st
     question = Question("INTO", "FETCH", STATUS, ((AttributeKey(TASK, "jediTaskID"), 7),), (TableKey("jedi_tasks"),),
                         value, R.RowsToken(1, "rows.json", at))
     return S.beginning(question, history, raw, R.history_rows(rows, "JediTaskSpec", history, 1, "rows.json"),
-                       born=born, stands_from=stands_from)
+                       holds=holds, born=born, stands_from=stands_from)
 
 
 def test_the_stay_of_the_laid_value_begins_at_its_first_row_with_its_host_and_premise():
@@ -62,6 +63,7 @@ def test_the_stay_of_the_laid_value_begins_at_its_first_row_with_its_host_and_pr
     assert got.row.time == datetime.datetime(2026, 12, 2, 9, 0, 0, 400000)
     assert [one.host for one in got.rows] == ["m1", "m2", "m1", "m1", "m3"]
     assert got.premises == ((KEY, CENSUS_ASSUMED),)
+    assert _begins(holds="broken").premises == ((KEY, "broken"),)  # as the views say of the attribute's writes
     again = _begins([*LOG, ("pending", "2026-12-02 10:00:00.500000", "m9")])
     assert (again.n, again.row.host) == (4, "m3")  # a row that repeats the value begins none
 

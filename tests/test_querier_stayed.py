@@ -19,11 +19,19 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import store, view
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core.callsites import Builder, def_json, defs_in_order, site_json
-from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, ModuleBody, SiteKey
+from bamboo.codemap.core.keys import (
+    AttributeKey,
+    DefKey,
+    Module,
+    ModuleBody,
+    SiteKey,
+    Span,
+)
 from bamboo.codemap.core.models import (
     KEYS_SCHEMA,
     Anchor,
     DistributionStamp,
+    EndWay,
     FunctionPrintsNode,
     FunctionTransactions,
     MapFragment,
@@ -31,13 +39,16 @@ from bamboo.codemap.core.models import (
     ThroughEnd,
 )
 from bamboo.codemap.panda import archive
+from bamboo.codemap.panda import histories as HM
 from bamboo.codemap.panda import premises as MP
+from bamboo.codemap.panda import recorded as RM
 from bamboo.codemap.panda import speccolumns as SC
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.panda import writesreader as WR
 from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import Deferred, read_statement, statement_json
+from bamboo.querier import contract as CT
 from bamboo.querier import ownwrite, pinviews, positive, stayed, stays
 from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
@@ -400,8 +411,8 @@ def test_an_insert_put_aside_leaves_no_call_alone(pin: Pin, how: str) -> None:
 
 
 def _through(def_: str, line: int, **more: Any) -> FunctionTransactions:
-    return FunctionTransactions(owner=f"pkg/m.py::Proxy.{def_}",
-                                through=[ThroughEnd(line=line, ends="commit", way=("f:1",), **more)])  # fmt: skip
+    end = ThroughEnd(line=line, ends=(EndWay(kind="commit", way=("f:1",)),), **more)
+    return FunctionTransactions(owner=f"pkg/m.py::Proxy.{def_}", through=[end])
 
 
 def test_a_call_that_may_end_the_transaction_opens_who_wrote_last_and_drops_no_statement(pin: Pin) -> None:
@@ -483,6 +494,62 @@ def test_what_the_calls_kept_rest_on_is_in_the_answers_premises(pin: Pin, monkey
         assert (stays_put in answer.premises) == bool(filled) and ("no_runtime_methods", None) in answer.premises
         # a rule's name is no premise's key: a claim on it is withheld
         assert ("no_runtime_methods", positive.NO_VERDICT) in positive.stand(answer.premises, None, {}).withheld
+
+
+COPIED, HANDED = (HM.Derivation(HM.COPIED),), (HM.Derivation(HM.PARAMETER),)
+
+
+def _record(views: pinviews.PinViews, derived: tuple[HM.Derivation, ...] = COPIED, **parts: Any) -> Any:
+    """A followed history of the status whose record names every write of it, but for *parts*; one ``between`` entry is
+    its kinds."""
+    writes = tuple({one.site for one in views.writes.writers_of(STATUS).writes})
+    between = tuple(SimpleNamespace(write=writes[0], kinds=kinds) for kinds in parts.pop("between", ()))
+    said = {"writes": writes, "between": between, "unrecorded": (), "not_read": (), **parts}
+    return SimpleNamespace(attribute=STATUS, derivations=derived, recorded=SimpleNamespace(**said))
+
+
+def test_a_history_is_taken_at_its_word_only_where_no_write_is_excepted(pin: Pin) -> None:
+    """3.15.136: one write whose row may be missing or false is enough, whichever row is asked about."""
+    views = pin.views()
+    assert views.record_holds(_record(views)) == "assumed" == views.record_holds(_record(views, HANDED))
+    for more in ({"unrecorded": ("a write",)}, {"not_read": ("a write",)}, {"between": [("commit",)]},
+                 {"between": [("commit", "rollback")]}, {"between": [("rollback",), ("commit",)]}):
+        assert views.record_holds(_record(views, **more)) == "broken"
+    # undone and then copied from the row, the history says what the row holds; handed over, it says what was undone
+    undone: dict[str, Any] = {"between": [("rollback",)]}
+    assert views.record_holds(_record(views, **undone)) == "assumed"
+    assert views.record_holds(_record(views, HANDED, **undone)) == "broken"
+    assert views.record_holds(_record(views, COPIED + HANDED, **undone)) == "broken"
+    assert (pinviews._COPIED, pinviews._ROLLBACK) == (HM.COPIED, RM.ROLLBACK)
+
+
+def test_a_history_whose_writes_are_not_all_read_is_not_taken_at_its_word(pin: Pin) -> None:
+    views = pin.views()
+    named = _record(views).recorded.writes
+    assert len(named) > 1 and views.record_holds(_record(views, writes=named[1:])) == "broken"
+    unread = SimpleNamespace(attribute=STATUS, derivations=COPIED, recorded=None)
+    assert views.record_holds(unread) == "broken"
+    # a store into the object is no statement: the one that flushes it is, and stands in the list
+    history, more, writers = _record(views), pin.views(), views.writes.writers_of(STATUS)
+    store = replace(writers.writes[0], site=SiteKey(Span(M, 1, 0, 1, 1), "call"), statement=None)
+    held = SimpleNamespace(writes=(*writers.writes, store), statements_complete=True)
+    more.writes = SimpleNamespace(writers_of=lambda attribute: held)  # type: ignore[assignment]
+    assert more.record_holds(history) == "assumed"
+    views = pin.views(born=UPDATE)  # no INSERT into the tasks is known: the list of statements is open
+    assert not views.writes.writers_of(STATUS).statements_complete
+    assert views.record_holds(_record(views)) == "broken"
+
+
+def test_a_broken_history_withholds_the_whole_answer(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What names the call and the statement rests on the row that begins the stay, so the one pair withholds both."""
+    begins = replace(_begins(), premises=(("status-log-records-commits", "broken"),))
+    lines: Any = _Lines(pin, monkeypatch, *S)
+    answer = _only(pin, "straight").of_row(begins, lines, datetime.timedelta(seconds=1), ())
+    assert answer.recorded.one is not None
+    withheld = positive.stand(answer.premises, None, {}).withheld
+    assert ("status-log-records-commits", positive.BROKEN) in withheld
+    stop = positive.stop("TIMELINE", (), [("status-log-records-commits", positive.BROKEN)])
+    assert stop is not None and stop["stop"]["form"] == CT.PREMISE_NOT_HELD
 
 
 def test_what_a_calls_match_rests_on_goes_with_the_call(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
