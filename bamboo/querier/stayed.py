@@ -43,11 +43,12 @@ from typing import Any, Optional
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import AttributeKey, DefKey, SiteKey, StmtKey
-from bamboo.codemap.core.view import CENSUS_ASSUMED, premise_key
+from bamboo.codemap.core.view import CENSUS_ASSUMED
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey, StatementKey
 from bamboo.querier import ownwrite, stays
 from bamboo.querier.heldlines import Held, HeldLines
+from bamboo.querier.path import premises_of
 from bamboo.querier.pinviews import PinViews
 from bamboo.querier.place import PremisePair
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW, Placement
@@ -250,9 +251,7 @@ class Recorders:
         held = [part for part in parts if part is not None]
         if len(held) != len(parts):
             return None
-        names = sorted({name for part in held for name in part})
-        return tuple((key, CENSUS_ASSUMED) if (key := premise_key(name)) is not None else (name, None)
-                     for name in names)  # fmt: skip
+        return premises_of({name for part in held for name in part})
 
     # --- the lines ---
 

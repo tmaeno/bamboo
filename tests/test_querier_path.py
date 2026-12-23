@@ -230,19 +230,19 @@ def straight(cur):
 
 def committed(cur):
     log.info("committed start")
-    cur.commit()
+    commits()
     log.info("committed early")
-    cur.execute("UPDATE committed")
-    cur.commit()
+    sql("UPDATE committed")
+    commits()
     log.info("committed done")
 
 
 def swallowed(cur):
     try:
-        cur.execute("UPDATE swallowed")
+        sql("UPDATE swallowed")
     except Exception:
         pass
-    cur.commit()
+    commits()
     log.info("swallowed done")
 
 
@@ -292,14 +292,82 @@ def bulk(cur, rows):
 
 def looped(cur, rows):
     for row in rows:
-        cur.execute("UPDATE looped")
+        sql("UPDATE looped")
         log.info("looped turn")
-    cur.commit()
+    commits()
     log.info("looped after")
 
 
 def sql(text):
     pass
+
+
+def commits(value=None):
+    pass
+
+
+def undoes():
+    pass
+
+
+def cb_arm(c):
+    sql("UPDATE arm of it")
+    if c:
+        undoes()
+    commits()
+    log.info("arm done")
+
+
+def cb_around():
+    undoes()
+    sql("UPDATE around")
+    commits()
+    undoes()
+    log.info("around done")
+
+
+def cb_own_line():
+    sql("UPDATE own line")
+    commits(undoes())
+    log.info("own line done")
+
+
+def cb_beside():
+    sql("UPDATE beside"), undoes()
+    commits()
+    log.info("beside done")
+
+
+def cb_twice():
+    sql("UPDATE twice")
+    commits()
+    undoes()
+    commits()
+    log.info("twice done")
+
+
+def cb_turns(rows):
+    for row in rows:
+        sql("UPDATE in turns")
+        commits()
+        log.info("turns done")
+        undoes()
+
+
+def cb_open(thing):
+    sql("UPDATE open")
+    len(thing)
+    commits()
+    log.info("open done")
+
+
+def cb_assumed(thing):
+    thing.no_def_has_this_name()
+    sql("UPDATE assumed")
+    thing.no_def_has_this_name()
+    commits()
+    log.info("assumed done")
+    thing.no_def_has_this_name()
 
 
 def note(text, value=None):
@@ -783,23 +851,52 @@ def test_reached_by_holds_the_prints_only_a_completed_target_reaches(path):
                                                                      _line('"straight maybe"')]
 
 
+def _committed(path: Path, name: str, ends: Optional[Sequence[str]] = ("undoes()",)
+               ) -> tuple[list[str], tuple[str, ...]]:  # fmt: skip
+    """committed_by of the def's one UPDATE: what the prints it gives say, and the assumptions; *ends*: the texts in the
+    lines of the def's statements that are an end beside its commits."""
+    lines, record = _SOURCE.splitlines(), path.view.index.records[_key(name)].span
+    of = {n: lines[n - 1] for n in range(record.line, record.end_line + 1)}
+    (target,) = [_stmt(path, n) for n, text in of.items() if "UPDATE" in text]
+    prints, names = path.committed_by(target, [_stmt(path, n) for n, text in of.items() if "commits(" in text],
+                                      None if ends is None else [_stmt(path, n) for n, text in of.items()
+                                                                 if any(one in text for one in ends)])  # fmt: skip
+    return [lines[site.span.line - 1].split('"')[1] for site in prints], names
+
+
 def test_committed_by_holds_the_prints_after_a_commit_the_completed_target_reaches(path):
     """3.15.103 / R1599: a commit counts where every way to it passes the target, from the target's completed edge and
     within its loop turn; its prints are those every way to which passes that commit."""
-    target = _stmt(path, _line('cur.execute("UPDATE committed")'))
-    commits = [_stmt(path, n) for n in range(_line('def committed('), _line('"committed done"'))
-               if "cur.commit()" in _SOURCE.splitlines()[n - 1]]
-    assert len(commits) == 2  # one before the target (not dominated by it), one after
-    assert [site.span.line for site in path.committed_by(target, commits)] == [_line('"committed done"')]
+    # the commit before the target is not dominated by it
+    assert _committed(path, "committed") == (["committed done"], ())
     # a target inside a try whose handler swallows the raise: the commit after the try is reached by a raised target
     # too, so it is not taken (R1599 2)
-    swallowed = _stmt(path, _line('cur.execute("UPDATE swallowed")'))
-    commit = _stmt(path, _line('"swallowed done"') - 1)
-    assert path.committed_by(swallowed, [commit]) == ()
+    assert _committed(path, "swallowed") == ([], ())
     # a commit after the loop is outside the target's turn
-    looped = _stmt(path, _line('cur.execute("UPDATE looped")'))
-    after = _stmt(path, _line('"looped after"') - 1)
-    assert path.committed_by(looped, [after]) == ()
+    assert _committed(path, "looped") == ([], ())
+
+
+def test_a_commit_shows_nothing_where_another_end_may_stand_before_it(path):
+    """3.15.137: what was written may be undone there, and the commit and its print follow all the same."""
+    assert _committed(path, "cb_arm") == ([], ())  # on one way alone
+    assert _committed(path, "cb_arm", ()) == (["arm done"], ())
+    assert _committed(path, "cb_around") == (["around done"], ())  # before the target, or after the commit
+    for name in ("cb_own_line", "cb_beside"):  # on the commit's or the target's own line: which runs first is not read
+        assert _committed(path, name) == ([], ()) and _committed(path, name, ())[0]
+    assert _committed(path, "cb_twice") == (["twice done"], ())  # what the first of two commits ended stands
+    assert _committed(path, "cb_turns") == (["turns done"], ())  # the end of the turn before
+    assert _committed(path, "committed", None) == ([], ())  # which calls may end it is not known
+    assert _committed(path, "cb_open") == ([], ())  # nor what this call runs
+
+
+def test_committed_by_names_the_assumptions_that_closed_a_call_up_to_the_commit(path):
+    assert _committed(path, "cb_assumed") == (["assumed done"], ("no_runtime_methods",))
+    assert _committed(path, "cb_assumed", ["thing."]) == ([], ())
+
+
+def test_an_assumption_with_no_key_is_told_by_its_own_name_and_withheld() -> None:
+    assert path_mod.premises_of({"outside_calls_back_only_handed", "no_runtime_methods"}) == (
+        ("no_runtime_methods", None), ("outside-calls-back-only-handed", "assumed"))
 
 
 def test_last_before_holds_the_statements_whose_write_a_call_may_record(path):
@@ -939,7 +1036,7 @@ def test_past_holds_the_prints_after_which_the_target_cannot_run(path):
     got = [lines[site.span.line - 1].split('"')[1] for site in path.past(target)]
     assert got == ["skip left", "skip done", "skip after"]
     assert [lines[site.span.line - 1].split('"')[1] for site in path.reached_by(target)] == ["skip done"]
-    straight = _stmt(path, _line('cur.execute("UPDATE committed")'))
+    straight = _stmt(path, _line('sql("UPDATE committed")'))
     assert _lines(path.past(straight)) == [_line('"committed done"')]
 
 
@@ -950,13 +1047,13 @@ def test_committed_by_reads_its_commits_through_the_maps_transactions_reader(pat
     from bamboo.codemap.panda import view as PV
 
     lines = [n for n in range(_line("def committed("), _line('"committed done"'))
-             if "cur.commit()" in _SOURCE.splitlines()[n - 1]]
+             if "commits()" in _SOURCE.splitlines()[n - 1]]
     owner = f"{FILE}::committed"
     fragment = MapFragment(map_id="panda", derived_from="source-root:/pin", transactions=[
         {"owner": owner, "begins": [], "commits": lines, "rollbacks": [], "runs": []}])
     got = PV.transactions_of(fragment, owner)
     assert got is not None and list(got.commits) == lines
-    target = _stmt(path, _line('cur.execute("UPDATE committed")'))
+    target = _stmt(path, _line('sql("UPDATE committed")'))
     commits = [_stmt(path, n) for n in got.commits]
-    assert [site.span.line for site in path.committed_by(target, commits)] == [_line('"committed done"')]
+    assert [site.span.line for site in path.committed_by(target, commits, ())[0]] == [_line('"committed done"')]
     assert PV.transactions_of(fragment, f"{FILE}::straight") is None

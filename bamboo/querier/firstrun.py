@@ -9,9 +9,9 @@ and the calls that may have written it (T-1 to T-3).  It decides nothing of its 
   read: a run on the row may stand unseen however far back.  So a candidate is set aside by its value alone.
 - **A run of a candidate** (``runs_of``) is read in one file, from the lines that are surely the row's.  It wrote
   between the last print before the statement and the first that shows it ran, and counts as committed where a print
-  after its commit follows and no run of the def was begun in between.  Once two are open at one time in a file,
-  which of them a later line is of is not known: from there on a line that shows the statement ran says when it had,
-  and nothing of when that run began.
+  after its commit follows and no run of the def was begun in between; what that rests on goes with it.  Once two are
+  open at one time in a file, which of them a later line is of is not known: from there on a line that shows the
+  statement ran says when it had, and nothing of when that run began.
 - **What holds a question back** (``Found``) is a list and never the first reason alone: per candidate left, per
   question, and for T-3's one statement.  Only counts and names written in the code go out: no key, host, value, time
   or line.
@@ -173,7 +173,7 @@ def runs_of(target: Aim, lines: Iterable[Held], whose: Whose) -> tuple[D.Run, ..
                 inside = own is not None
                 out.append(D.Run(own.after if own is not None else NO_ROW_BEFORE, line.at, False, line.evidence))
             if inside and line.site in target.committed:
-                out[-1] = replace(out[-1], persisted=True)
+                out[-1] = replace(out[-1], persisted=True, rests=target.committed_rests)
     return tuple(out)
 
 
