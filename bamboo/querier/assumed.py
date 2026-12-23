@@ -1,0 +1,43 @@
+"""The assumptions that readings of the querier's rest on and that no list names yet, each in whole sentences.
+
+A claim that rests on one is withheld until a version of the output contract lists its key (positive.LISTED; design
+3.15.144).  The sentences are what is asked of the one who can say whether they hold, and an answer is given for the
+very words: so a text that changes needs a new answer, and a test holds each to its hash.
+
+What the map's records rest on has its text with the map (its tables of premise texts).  These four speak of what no
+code shows: the files, the machines, the values and the connections that the code runs with."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+#: a line that the code came to print is still in its file, or in the one a rotation made of it (design 3.15.139)
+LINES_KEPT = "log-lines-not-lost"
+#: the machines asked are every one that ran the services
+MACHINES_LISTED = "log-machines-listed"
+#: an identity is printed as its digits (design 3.15.143)
+ID_DIGITS = "row-ids-as-digits"
+#: else another run's commit would let the row go, and another's write could stand between a run's own and what it did
+#: next
+ONE_RUN = "one-run-a-connection"
+
+TEXTS: Mapping[str, str] = {
+    LINES_KEPT: "Where a process of panda_httpd.service, panda_daemon.service or panda_jedi.service comes to a "
+                "statement that prints a line through a logger whose file is under /var/log/panda, and the logger's "
+                "level lets the line through, the line is written to that file whole, and it stays there, or in the "
+                "file that a rotation makes of it, for as long as that one is kept.  So making the line's message, and "
+                "making the logger it goes through, raises no error; no write of it fails, for want of room or "
+                "otherwise; a process is not stopped between the database's commit of its transaction and the line "
+                "that the code prints next after it; and neither a rotation nor another process that writes the same "
+                "file removes a line, cuts one or writes over one.",
+    MACHINES_LISTED: "The machines whose log files are searched for a question are every machine on which a process of "
+                     "panda_httpd.service, panda_daemon.service or panda_jedi.service ran in the time that the search "
+                     "covers.  They are the machines that the PanDA server gives a request to list log files to: those "
+                     "that reported themselves alive to it within the hour before the request.",
+    ID_DIGITS: "A value by which PanDA takes a row of the database by its identity is a whole number, or a text that "
+               "spells it by its decimal digits alone, with no leading zero; so where the code prints it as it is, the "
+               "text begins with those digits.",
+    ONE_RUN: "While a run's transaction is open, from its first statement to its commit or rollback, no other run "
+             "executes a statement on that run's database connection.  A run is one execution of a function of PanDA, "
+             "with all that it calls.",
+}  # fmt: skip

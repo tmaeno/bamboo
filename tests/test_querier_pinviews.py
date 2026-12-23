@@ -31,7 +31,7 @@ from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.panda.logfiles import LogFile, LogFiles
 from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import Deferred, read_statement, statement_json
-from bamboo.querier import aims, driver, laidrows, positive
+from bamboo.querier import aims, assumed, driver, laidrows
 from bamboo.querier import pinviews as V
 from bamboo.querier import ran as R
 from bamboo.querier.path import premises_of
@@ -471,12 +471,12 @@ def test_no_other_sql_runs_past_a_line_that_tells_past_the_lock(
     assert _sides(pin, "held").get(R.LOCKED) == (None if said is None else [HELD])
     before, *locked = made
     assert [set(one.rests) - set(before.rests) for one in locked] == (
-        [] if said is None else [{*premises_of(said), (aims.ONE_RUN, "assumed")}])  # fmt: skip
+        [] if said is None else [{*premises_of(said), (assumed.ONE_RUN, "assumed")}])  # fmt: skip
     # the same on the side after the write, and not before it
     made.clear()
     _sides(pin, "one", "other")
-    assert [(one.side, (aims.ONE_RUN, "assumed") in one.rests) for one in made] == [(R.AFTER, True)]
-    assert (aims.ONE_RUN, "assumed") not in before.rests
+    assert [(one.side, (assumed.ONE_RUN, "assumed") in one.rests) for one in made] == [(R.AFTER, True)]
+    assert (assumed.ONE_RUN, "assumed") not in before.rests
     assert asked == [(_lines('"SELECT locked"') + _lines('"UPDATE locked"'), ["Proxy.locked"])]
 
 
@@ -522,12 +522,8 @@ def test_a_print_of_the_writes_own_binds_names_the_row_by_the_text_it_shows(pin:
     assert _sides(pin, own="held?") == {}  # the message holds no text of the run's
 
 
-def test_the_two_keys_an_absence_rests_on_are_listed_by_no_contract_yet() -> None:
-    """tmaeno has not been asked for them: until then a claim on an absence is withheld."""
-    for key in (aims.LINES_KEPT, aims.MACHINES_LISTED):
-        assert not any(key in one.assumed | one.facts for one in positive.LISTED.values())
-    held = positive.stand(aims.EVERY_LINE, None, {}).withheld
-    assert held == tuple((key, positive.UNLISTED_ASSUMED) for key in (aims.LINES_KEPT, aims.MACHINES_LISTED))
+def test_an_absence_rests_on_the_two_keys_of_the_log_files() -> None:
+    assert aims.EVERY_LINE == ((assumed.LINES_KEPT, "assumed"), (assumed.MACHINES_LISTED, "assumed"))
 
 
 def test_a_statement_put_aside_is_not_looked_for_where_it_stands(pin: Pin) -> None:

@@ -80,7 +80,7 @@ from bamboo.codemap.core.view import CENSUS_ASSUMED, ViewError
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey, StatementKey
 from bamboo.querier import ownwrite, stays
-from bamboo.querier.aims import LINES_KEPT, ONE_RUN
+from bamboo.querier.assumed import LINES_KEPT, ONE_RUN
 from bamboo.querier.heldlines import Held, HeldLines
 from bamboo.querier.laidrows import HistoryRow
 from bamboo.querier.ownline import Said
