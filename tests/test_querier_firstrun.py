@@ -25,6 +25,7 @@ from bamboo.codemap.sql import keys as SK
 from bamboo.querier import driver as D
 from bamboo.querier import firstrun as F
 from bamboo.querier import pinviews, positive, stays
+from bamboo.querier import ran as R
 from bamboo.querier.aims import ELSEWHERE, Aim
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
 from tests.test_querier_stayed import LOG, STATUS, M, Pin
@@ -105,10 +106,12 @@ def test_each_candidate_left_says_what_is_known_of_it_and_what_holds_it_back(pin
     """No records are held.  11 statements write the status; four stand in a def with a print before them."""
     got = _run(pin, runs_at="BORN").of(_asked())
     assert (got.ended, got.left, got.aside) == (D.POSSIBILITIES, 11, 0)
-    assert got.candidate == {F.VALUE_OPEN: 11, ELSEWHERE: 1, F.NO_BEFORE: 6, F.NO_LINE: 10, F.FILES_UNKNOWN: 4}
+    assert got.candidate == {F.VALUE_OPEN: 11, ELSEWHERE: 1, D.NOT_LOOKED: 1, F.NO_BEFORE: 6, R.NO_BEFORE_PRINT: 6,
+                             F.NO_LINE: 10, F.FILES_UNKNOWN: 4, R.NOT_ASKED: 4}  # fmt: skip
     assert got.question == (F.NO_RECORDS, F.NO_LOWER_END)
     assert got.stay == (F.BEGINS, F.NONE_SEEN, F.A_CALL_UNSEEN)
-    assert (got.asks, got.lines, got.unnamed) == (0, 0, 0)
+    # what the statement's own values say is its value's, and no reason D1 adds
+    assert (got.asks, got.unsaid, got.untold, got.lines, got.unnamed) == (0, 0, 0, 0, 0)
 
 
 WORDS = ("STRAIGHT", "MAYBE", "OUTER", "COUNTED", "FIRST", "SECOND", "ENDED", "NESTED", "AFTER", "BORN")
@@ -118,7 +121,7 @@ def test_the_value_alone_sets_a_candidate_aside(pin: Pin, monkeypatch: pytest.Mo
     others = {word: _literal("running") for word in WORDS if word != "MAYBE"}
     one = _run(pin, values={**others, "MAYBE": _literal("done")}).of(_asked())
     assert (one.ended, one.left, one.aside) == (D.SETTLED, 1, 10)
-    assert one.candidate == {F.VALUE_FITS: 1, F.NO_LINE: 1, F.FILES_UNKNOWN: 1}
+    assert one.candidate == {F.VALUE_FITS: 1, F.NO_LINE: 1, F.FILES_UNKNOWN: 1, R.NOT_ASKED: 1}
     # a list the map does not have whole settles nothing, and its cause is told
     opened = _run(pin, values={**others, "MAYBE": _literal("done"), "BORN": _literal("running")},
                   born="UPDATE tasks SET status=:s WHERE id=:id").of(_asked())  # fmt: skip
@@ -334,11 +337,12 @@ class _Lines:
 
 
 @pytest.mark.parametrize(("lines", "holds"), [
-    ([(-2, "S1", THIS_ROW)], ()),
-    ([(-2, "S1", THIS_ROW), (-1, "S2", THIS_ROW)], (F.NOT_COMMITTED,)),
-    ([(-2, "S1+S2", THIS_ROW)], (F.ANOTHER_PRINTS,)),
-    ([(-2, "S1", "no hole")], (F.NAMES_NO_ROW,)),
-    ([(-2, "S1", "no hole"), (-1, "S1+M1", THIS_ROW)], (F.NAMES_NO_ROW, F.ANOTHER_PRINTS)),
+    ([(-2, "S1", THIS_ROW)], (D.CAME_ONLY,)),
+    ([(-1, "S2", THIS_ROW)], (D.ACROSS,)),  # with no print before it held, when that run began is not known
+    ([(-2, "S1", THIS_ROW), (-1, "S2", THIS_ROW)], (D.NOT_COMMITTED,)),
+    ([(-2, "S1+S2", THIS_ROW)], (F.ANOTHER_PRINTS, R.NOT_ASKED)),
+    ([(-2, "S1", "a refusal")], (F.NAMES_NO_ROW, "a refusal")),  # the tie's own words, by RAN and D1
+    ([(-2, "S1", R.NO_ID_HOLE), (-1, "S1+M1", THIS_ROW)], (F.NAMES_NO_ROW, F.ANOTHER_PRINTS, D.NAMES_NO_ROW)),
 ])  # fmt: skip
 def test_what_holds_a_candidate_back_is_told_by_the_lines_at_its_prints(
         pin: Pin, monkeypatch: pytest.MonkeyPatch, lines: Any, holds: tuple[str, ...]) -> None:  # fmt: skip
@@ -347,7 +351,7 @@ def test_what_holds_a_candidate_back_is_told_by_the_lines_at_its_prints(
     monkeypatch.setattr(run, "_lines", lambda *_: held)
     monkeypatch.setattr(run, "_stay", lambda *_: ())
     got = run.of(_asked())
-    assert got.ended == D.SETTLED and got.lines == len(lines)
+    assert got.ended == D.SETTLED and got.lines == len(lines) and (got.unsaid, got.untold) == (0, 0)
     assert got.candidate == dict.fromkeys((F.VALUE_FITS, F.FILES_UNKNOWN, *holds), 1)
     assert {site.span.line for site in held.wanted} == {pin.line('"S1"'), pin.line('"S2"')}
     assert [key for key, _ in held.keys] == ["schema-is-stamped-ddl"]
@@ -357,10 +361,11 @@ def test_a_line_is_told_of_the_candidate_whose_print_it_stands_at_alone(
         pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     others = {word: _literal("running") for word in WORDS if word not in ("STRAIGHT", "MAYBE")}
     run = _run(pin, values=others)
-    monkeypatch.setattr(run, "_lines", lambda *_: _Lines(pin, (-2, "S1", "no hole"), (-1, "S1", THIS_ROW), unnamed=3))
+    monkeypatch.setattr(run, "_lines", lambda *_: _Lines(pin, (-2, "S1", "a refusal"), (-1, "S1", THIS_ROW), unnamed=3))
     monkeypatch.setattr(run, "_stay", lambda *_: ())
     got = run.of(_asked())
-    assert got.candidate == {F.VALUE_OPEN: 2, F.FILES_UNKNOWN: 2, F.NAMES_NO_ROW: 1, F.NO_LINE: 1}
+    assert got.candidate == {F.VALUE_OPEN: 2, F.FILES_UNKNOWN: 2, F.NAMES_NO_ROW: 1, F.NO_LINE: 1, D.CAME_ONLY: 1,
+                             R.NOT_ASKED: 1}  # fmt: skip
     assert (got.lines, got.unnamed) == (2, 1)  # a line counts once, however many prints were dropped for it
 
 
@@ -372,15 +377,63 @@ def test_a_run_past_its_commit_is_seen(pin: Pin, monkeypatch: pytest.MonkeyPatch
     assert run.of(_asked()).candidate == dict.fromkeys((F.VALUE_FITS, F.FILES_UNKNOWN, F.RUN_SEEN), 1)
 
 
+def test_a_candidate_with_no_reason_told_is_counted(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R1868: a control over the report itself.  A settled question's one is not held back, and is not counted."""
+    others = {word: _literal("running") for word in WORDS if word not in ("STRAIGHT", "MAYBE")}
+    settled = {**others, "STRAIGHT": _literal("done"), "MAYBE": _literal("running")}
+    monkeypatch.setattr(F.FirstRun, "_holds", staticmethod(lambda one, looked: (F.VALUE_OPEN,)))
+    for values, want in ((others, (D.POSSIBILITIES, 2, 2, 2)), (settled, (D.SETTLED, 1, 0, 1))):
+        got = _run(pin, values=values).of(_asked())
+        assert (got.ended, got.left, got.unsaid, got.untold) == want  # nor is D1's own reason told of any
+
+
+SPAN = (AT - datetime.timedelta(hours=1), AT + datetime.timedelta(hours=1))
+LATE = datetime.timedelta(hours=9)
+
+
+def _answer(kind: str, *reasons: str) -> R.SpanAnswer:
+    return R.SpanAnswer(SPAN, kind, None, reasons=reasons)
+
+
+@pytest.mark.parametrize(("looked", "state", "said"), [
+    (None, D.UNTOLD, (D.NOT_LOOKED,)),
+    (D.Looked(_answer(R.REACHED), (D.Run(AT, AT, True),)), D.RAN, (F.RUN_SEEN,)),
+    (D.Looked(_answer(R.REACHED), (D.Run(AT, AT, False),)), D.MAY, (D.NOT_COMMITTED,)),
+    (D.Looked(_answer(R.REACHED), (D.Run(AT - LATE, AT, True), D.Run(AT, AT, False))), D.MAY,
+     (D.NOT_COMMITTED, D.ACROSS)),
+    (D.Looked(_answer(R.REACHED), (D.Run(AT - 2 * LATE, AT - LATE, True),)), D.UNTOLD, (D.ELSEWHERE,)),
+    (D.Looked(_answer(R.CAME)), D.MAY, (D.CAME_ONLY,)),
+    (D.Looked(_answer(R.UNKNOWN, R.NO_ID_HOLE)), D.MAY, (D.NAMES_NO_ROW,)),
+    (D.Looked(_answer(R.UNKNOWN, R.RUN_BEFORE_SPAN)), D.MAY, (R.RUN_BEFORE_SPAN,)),
+    (D.Looked(_answer(R.UNKNOWN, "a refusal", "not asked: a file", "f.log: m1: a gap")), D.UNTOLD,
+     ("a refusal", "not asked", "f.log")),
+])  # fmt: skip
+def test_every_reason_d1_adds_is_told_by_its_words(looked: Any, state: str, said: tuple[str, ...]) -> None:
+    """R1869: one candidate for each way told() leaves a candidate, with no list between.  What a reason was said of, a
+    machine among it, is not told."""
+    statement = D.Statement("site", (), D.OPEN, ("the statement's own",))
+    told = D.told(statement, SPAN, looked, born=SPAN[0], skew=datetime.timedelta(0), clocks=(), verdicts={})
+    assert told.state == state and F.FirstRun._holds(told, ("a line's",)) == (F.VALUE_OPEN, "a line's", *said)
+
+
+def test_every_end_the_run_can_give_has_a_name_and_another_is_counted(pin: Pin) -> None:
+    ends = [F.Found("a case", "default", end) for end in (*F.ENDS, f"{F.INTAKE_STOPS}: row-missing")]
+    assert F.counts(ends)[F.NO_END] == 0
+    assert F.counts([*ends, F.Found("a case", "default", "something else"), F.Found("a case", "default", "")])[
+        F.NO_END] == 2  # fmt: skip
+    outcomes = {D.SETTLED, D.POSSIBILITIES, D.WRITERS_OPEN, D.NONE_LEFT, D.CARRIER}
+    assert outcomes < F.ENDS and _run(pin).of(_asked()).ended in F.ENDS
+
+
 # --- the report -------------------------------------------------------------------------------------------------------
 
 
 def test_the_report_sets_each_count_beside_the_number_expected_the_kinds_not_tried_first() -> None:
     found = [F.Found("case-a", "late", F.ANOTHER_KIND), F.Found("case-b", "stuck", F.ANOTHER_KIND),
              F.Found("case-c", "default", D.POSSIBILITIES, 3, 2, {F.NO_LINE: 2, F.VALUE_OPEN: 3}, (F.NO_LOWER_END,),
-                     (F.BEGINS, F.NONE_SEEN), 4, 9, 1),
+                     (F.BEGINS, F.NONE_SEEN), 4, 0, 1, 9, 1),
              F.Found("case-d", "default", D.POSSIBILITIES, 1, 0, {F.VALUE_OPEN: 1}, (F.NO_LOWER_END,),
-                     (stays.NOT_FOLLOWED,), 1, 2, 0),
+                     (stays.NOT_FOLLOWED,), 1, 1, 1, 2, 0),
              F.Found("case-e", "default", F.DEADLINE),
              F.Found("case-f", "default", "INTAKE stops: row-missing")]  # fmt: skip
     got = F.counts(found)
@@ -389,7 +442,8 @@ def test_the_report_sets_each_count_beside_the_number_expected_the_kinds_not_tri
         ("INTO questions", 4), ("they end: possibilities", 2), ("they end: INTAKE stops: row-missing", 1),
         ("they end: the deadline passed", 1), ("candidates left", 4), ("candidates set aside", 2),
         (f"left: {F.VALUE_OPEN}", 4), (f"left: {F.NO_LINE}", 2), (f"question: {F.NO_LOWER_END}", 2),
-        (f"stay: {F.BEGINS}", 1), (f"stay: {F.NONE_SEEN}", 1), (f"stay: {stays.NOT_FOLLOWED}", 1), ("asks", 5),
+        (f"stay: {F.BEGINS}", 1), (f"stay: {F.NONE_SEEN}", 1), (f"stay: {stays.NOT_FOLLOWED}", 1), (F.UNSAID, 1),
+        (F.UNTOLD, 2), (F.NO_END, 0), ("asks", 5),
         ("held lines read", 11), (F.DROPPED_BY_NAME, 1)]  # fmt: skip
     said = F.report(found, {"questions": 6, "candidates left": 5, "they end: settled": 0})
     assert said[0] == "questions: 6 (expected 6)" and "candidates left: 4 (expected 5)" in said
