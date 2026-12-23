@@ -143,6 +143,9 @@ def test_of_two_prints_only_both_together_may_show_every_write(tmp_path: FsPath)
      "    except Exception:\n        self.rollback()\n", True),
     ("for one in xs:\n    try:\n        " + S + "        g(one)\n        " + P +
      "    except Exception:\n        pass\n", False),
+    # killChildTasks_JEDI: the line comes right after the write, and only its own print may raise before it is written
+    ("try:\n    for one in xs:\n        " + S + "        " + P + "        g(one)\n"
+     "except Exception:\n    if x:\n        self.rollback()\n    return False\n", True),
 ])  # fmt: skip
 def test_what_an_exception_past_the_write_leaves_standing_has_no_line(
         tmp_path: FsPath, body: str, shown: bool) -> None:  # fmt: skip

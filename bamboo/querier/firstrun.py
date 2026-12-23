@@ -13,8 +13,9 @@ and the calls that may have written it (T-1 to T-3).  It decides nothing of its 
   open at one time in a file, which of them a later line is of is not known: from there on a line that shows the
   statement ran says when it had, and nothing of when that run began.
 - **What holds a question back** (``Found``) is a list and never the first reason alone: per candidate left, per
-  question, and for T-3's one statement.  Only counts and names written in the code go out: no key, host, value, time
-  or line.
+  question, and for T-3's one statement; and per write excepted from the history's word, why it is not set aside
+  (ASIDE): with no ask sent, and no maker of an earlier row shown, only what the code and the value say sets one aside.
+  Only counts and names written in the code go out: no key, host, value, time or line.
 
 A question has *seconds* of wall clock.  One that takes more ends as ``DEADLINE``: an alarm raises in the process,
 wherever it stands.  No reader here starts a thread, and none holds a lock past an exception, so all a reader stopped
@@ -42,6 +43,7 @@ from bamboo.querier import intake as I
 from bamboo.querier import laidrows as R
 from bamboo.querier import positive, stays, writes
 from bamboo.querier.aims import Aim, NoAim, aim
+from bamboo.querier.aside import Asides, ForRow, Stretch
 from bamboo.querier.ask import log_asks
 from bamboo.querier.heldlines import Held, HeldLines, Whose, placements
 from bamboo.querier.logrecords import RecordsError, read_records
@@ -88,8 +90,11 @@ NO_ASK = "no ask shows every line of the time to be held"
 #: what the code and a pass's own line say of the calls (design 3.15.141).  What a line sets aside rests on a key that
 #: no contract lists, so nothing settles by it yet
 MADE = "a pass is shown to have made the row"
+MADE_IF_HELD = "a pass would be the row's maker, were every line held"
 BY_VALUE = "calls set aside, since no value of theirs is the row's"
 BY_LINE = "passes set aside by their own line, held by a key not listed (log-lines-not-lost)"
+#: of a write excepted from the history's word: it is set aside for the question, by the code or the value
+AWAY = "away by the code or the value"
 #: a line a print was dropped for (R1832), with what that rests on: the map's premise, and the boundary it names
 DROPPED_BY_NAME = ("held lines with a print dropped by the logger's name (loggers-followed, whose boundary is "
                    "untyped-outside-loggers)")  # fmt: skip
@@ -131,7 +136,8 @@ class Asked:
 class Found:
     """How a question ended, and what holds it back (module docstring): *left* and *aside* count its candidates,
     *candidate* what holds each one left, by name, *question* the question, and *stay* T-1 to T-3: where the row that
-    begins the stay is had, BEGINS and what its one statement lacks.  *asks*: the asks A1 would make; *unsaid*: how
+    begins the stay is had, BEGINS and what its one statement lacks; *excepted* what is known of each write excepted from
+    the history's word.  *asks*: the asks A1 would make; *unsaid*: how
     many of the candidates left have no reason told but their value, where the question is not settled, and *untold* how
     many a reason D1 gave that is not told; *lines*: the held lines read, *unnamed* those a print was dropped for as no
     logger of the line's name comes to it."""
@@ -149,6 +155,7 @@ class Found:
     untold: int = 0
     lines: int = 0
     unnamed: int = 0
+    excepted: Mapping[str, int] = field(default_factory=dict)
 
 
 def runs_of(target: Aim, lines: Iterable[Held], whose: Whose) -> tuple[D.Run, ...]:
@@ -217,6 +224,7 @@ class FirstRun:
         self.pin = self._open()
         self._aims: dict[Any, Union[Aim, NoAim]] = {}
         self._recorders: dict[Any, Recorders] = {}
+        self._asides: dict[Any, Asides] = {}
 
     def of(self, asked: Asked) -> Found:
         """How *asked* ends (module docstring)."""
@@ -290,10 +298,12 @@ class FirstRun:
                             one.template for one in pin.logs.records.get(site, ())])  # fmt: skip
         history = next((one for one in pin.histories_of(spec) if one.followed and one.attribute == attribute), None)
         never = {one.site: one.premises for one in candidates if one.fit == D.RULED_OUT}
-        stay = (stays.NOT_FOLLOWED,) if history is None else self._stay(
-            question, history, laid, R.history_rows(rows, spec, history, *at), lines, keys, never)  # fmt: skip
+        stay, excepted = ((stays.NOT_FOLLOWED,), {}) if history is None else self._stay(
+            question, history, laid, R.history_rows(rows, spec, history, *at), lines, keys, never,
+            {one.site: one for one in candidates}, alone, fetched)  # fmt: skip
         return Found(asked.name, kind, ended, len(got.left), len(got.aside), dict(candidate), tuple(back), stay,
-                     len(asks.asks), unsaid, untold, len(lines.placed), sum(one.unnamed > 0 for one in lines.placed))
+                     len(asks.asks), unsaid, untold, len(lines.placed), sum(one.unnamed > 0 for one in lines.placed),
+                     excepted)
 
     def _status(self) -> Mapping[str, str]:
         """Each premise key's status as the build read it, off the view that reads the dump's list of them."""
@@ -348,20 +358,38 @@ class FirstRun:
         return tuple(dict.fromkeys((value, *looked, *((RUN_SEEN,) if one.state == D.RAN else ()), *added)))
 
     def _stay(self, question: I.Question, history: Any, laid: R.RawValue, read: R.HistoryRows, lines: HeldLines,
-              keys: Sequence[PremisePair],
-              never: Mapping[SiteKey, Sequence[PremisePair]]) -> tuple[str, ...]:  # fmt: skip
-        """T-1 to T-3 (module docstring); *never*: the runs whose value is ruled out, with what that rests on."""
+              keys: Sequence[PremisePair], never: Mapping[SiteKey, Sequence[PremisePair]],
+              candidates: Mapping[Any, D.Statement], identity: frozenset[ColumnKey], fetched: datetime.datetime
+              ) -> tuple[tuple[str, ...], Mapping[str, int]]:  # fmt: skip
+        """T-1 to T-3, and what is known of the excepted writes (module docstring); *never*: the runs whose value is
+        ruled out, with what that rests on; *identity*: the columns that alone name the row."""
         begins = stays.beginning(question, history, laid, read, holds=self.pin.record_holds(history), born=None,
                                  stands_from=self.stands_from)  # fmt: skip
         if isinstance(begins, str):
-            return (_name(begins),)
+            return (_name(begins),), {}
         if question.attribute not in self._recorders:
             self._recorders[question.attribute] = Recorders(self.pin, question.attribute, history)
+        excepted = self._excepted(question.attribute, begins, lines, keys, never, candidates, identity, fetched)
         got: Stayed = self._recorders[question.attribute].of_row(
             begins, lines, self.skew, keys, ruled_out=never, missing=lambda _prints, _span: (NO_ASK,))  # fmt: skip
         broken = [f"{PREMISE}: {key}" for key, verdict in begins.premises if verdict == CENSUS_BROKEN]
-        told = [] if isinstance(got.recorded.made, str) else [MADE]
-        return (BEGINS, *broken, *lacks(got.recorded), *told, *[BY_VALUE] * len(got.by_value), *[BY_LINE] * got.by_line)
+        told = [] if isinstance(got.recorded.made, str) else [MADE_IF_HELD if got.recorded.gaps else MADE]
+        return (BEGINS, *broken, *lacks(got.recorded), *told, *[BY_VALUE] * len(got.by_value),
+                *[BY_LINE] * got.by_line), excepted  # fmt: skip
+
+    def _excepted(self, attribute: Any, begins: stays.Beginning, lines: HeldLines, keys: Sequence[PremisePair],
+                  never: Mapping[SiteKey, Sequence[PremisePair]], candidates: Mapping[Any, D.Statement],
+                  identity: frozenset[ColumnKey], fetched: datetime.datetime) -> Mapping[str, int]:  # fmt: skip
+        """How many excepted writes are away by the code and the value, and why the others are not, by name.  The stretch
+        begins with the last row before the stay's, whose maker is not known here."""
+        if attribute not in self._asides:
+            self._asides[attribute] = Asides(self.pin, attribute, self._recorders[attribute], lambda site: self._aim(
+                candidates[site], identity) if site in candidates else NoAim(site, NOT_LISTED))  # fmt: skip
+        since = begins.rows[max(begins.n - 1, 0)].time
+        got = self._asides[attribute].of(Stretch(since, fetched, None, begins.rows[0].time), ForRow(
+            lines, lines.by_class(keys), {}, begins.rows, self.skew), never)  # fmt: skip
+        why = Counter(_name(one) for reasons in got.open.values() for one in dict.fromkeys(map(_name, reasons)))
+        return {**({AWAY: len(got.away)} if got.away else {}), **why}
 
 
 def counts(found: Sequence[Found]) -> dict[str, int]:
@@ -374,7 +402,7 @@ def counts(found: Sequence[Found]) -> dict[str, int]:
             **_rows("they end", Counter(one.ended for one in into)),
             "candidates left": sum(one.left for one in into), "candidates set aside": sum(one.aside for one in into)}
     for section, held in (("left", (one.candidate for one in into)), ("question", (one.question for one in into)),
-                          ("stay", (one.stay for one in into))):  # fmt: skip
+                          ("stay", (one.stay for one in into)), ("excepted", (one.excepted for one in into))):  # fmt: skip
         rows |= _rows(section, sum(map(Counter, held), Counter()))
     return {**rows, UNSAID: sum(one.unsaid for one in into), UNTOLD: sum(one.untold for one in into),
             NO_END: sum(_name(one.ended) not in ENDS for one in found), "asks": sum(one.asks for one in into),

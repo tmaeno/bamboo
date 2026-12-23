@@ -23,11 +23,11 @@ from bamboo.codemap.core.view import FlowView
 from bamboo.codemap.panda import histories as MH
 from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.sql import keys as SK
+from bamboo.querier import aside, pinviews, positive, stays
 from bamboo.querier import driver as D
 from bamboo.querier import firstrun as F
-from bamboo.querier import pinviews, positive, stays
 from bamboo.querier import ran as R
-from bamboo.querier.aims import ELSEWHERE, Aim, Telling
+from bamboo.querier.aims import ELSEWHERE, Aim, NoAim, Telling
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
 from tests.test_querier_stayed import DECLARED, LOG, STATUS, M, Pin
 
@@ -198,7 +198,7 @@ def test_the_asks_are_those_of_the_prints_before_each_candidate_left(pin: Pin) -
         at = {pin.line(f'"{word}"') for word in ("S1", "M1", "C1", "E1", "R1", "S2")}
         views.logs = SimpleNamespace(records={one.site: [text] for one in pin.built if one.site.span.line in at})
         run._lines = lambda *_: _Lines(pin)  # type: ignore[assignment, method-assign, return-value]
-        run._stay = lambda *_: ()  # type: ignore[method-assign]
+        run._stay = lambda *_: ((), {})  # type: ignore[method-assign]
         got = run.of(_asked())
         assert got.asks == asks and F.FILES_UNKNOWN not in got.candidate
 
@@ -296,23 +296,54 @@ def test_what_the_code_and_a_line_say_of_the_calls_is_counted(pin: Pin, monkeypa
     """3.15.141: T-3 is told the runs whose value is ruled out, each with what that rests on; and the report counts the
     calls gone by it, the passes gone by their own line, and a question whose row's maker is shown."""
     told: list[Any] = []
+    gaps = ["as the run says"]
 
     def of_row(self: Any, *asked: Any, ruled_out: Any, missing: Any) -> Any:
         told.append(ruled_out)
-        kept = stays.Recorded((CALL,), True, _made(), missing((), None))
+        kept = stays.Recorded((CALL,), True, _made(), tuple(missing((), None)) if gaps else ())
         return SimpleNamespace(recorded=kept, by_value=("a", "b"), by_line=3)
 
     monkeypatch.setattr(F.Recorders, "of_row", of_row)
     others = {word: _literal("running") for word in WORDS if word != "MAYBE"}
     found = _run(pin, values={**others, "MAYBE": _literal("done")}).of(_asked())
     assert Counter(why for why in found.stay if not why.startswith(F.PREMISE)) == {
-        F.BEGINS: 1, F.NO_ASK: 1, F.MADE: 1, F.BY_VALUE: 2, F.BY_LINE: 3}  # fmt: skip
+        F.BEGINS: 1, F.NO_ASK: 1, F.MADE_IF_HELD: 1, F.BY_VALUE: 2, F.BY_LINE: 3}  # fmt: skip
+    # a maker is told as shown only where no line may be missing (R2054)
+    gaps.clear()
+    whole = _run(pin, values=others).of(_asked()).stay
+    assert F.MADE in whole and F.NAMED in whole and F.MADE_IF_HELD not in whole and F.NO_ASK not in whole
     kept = {one.site for one in pin.runs["MAYBE"]}
     assert set(told[0]) == {one.site for word in WORDS for one in pin.runs[word]} - kept
     real, on = F.D.statements, (("a key", "assumed"),)
     monkeypatch.setattr(F.D, "statements", lambda *args: [replace(one, premises=on) for one in real(*args)])
     _run(pin, values=others).of(_asked())
-    assert set(told[1].values()) == {on}
+    assert set(told[-1].values()) == {on}
+
+
+def test_each_excepted_write_is_told_as_away_or_by_why_it_is_not(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """3.15.142, C: with no ask and no maker shown, only the code and the value set one aside."""
+    asked: list[Any] = []
+
+    class Faces:
+        def __init__(self, views: Any, attribute: Any, recorders: Any, aim_of: Any) -> None:
+            self.aim_of = aim_of
+
+        def of(self, stretch: Any, row: Any, never: Any) -> aside.Answer:
+            asked.append((stretch, row, never, self.aim_of("no candidate")))
+            away: Any = {"a": (), "b": ()}
+            left: Any = {"c": ("not asked: x.log", "not asked: y.log"), "d": ("not asked: x.log",), "e": ("another",)}
+            return aside.Answer(away, left)
+
+    monkeypatch.setattr(F, "Asides", Faces)
+    got = _run(pin).of(_asked())
+    assert got.excepted == {F.AWAY: 2, "not asked": 2, "another": 1}
+    ((stretch, row, never, none),) = asked
+    first, last = (one.time for one in row.rows)
+    assert (stretch.lo, stretch.free, stretch.born) == (first, None, first) and stretch.hi > last
+    assert row.coverage == {} and none == NoAim("no candidate", F.NOT_LISTED) and isinstance(never, dict)
+    assert F.counts([got])["excepted: not asked"] == 2
+    # nothing is told where the stay's row is not had
+    assert _run(pin, followed=None).of(_asked()).excepted == {} and len(asked) == 1
 
 
 CALL = stays.Call("site", ("s",), (stays.Pass("def", AT, None),))
@@ -437,7 +468,7 @@ def test_what_holds_a_candidate_back_is_told_by_the_lines_at_its_prints(
     others = {word: _literal("running") for word in WORDS if word != "STRAIGHT"}
     run, held = _run(pin, values={**others, "STRAIGHT": _literal("done")}), _Lines(pin, *lines)
     monkeypatch.setattr(run, "_lines", lambda *_: held)
-    monkeypatch.setattr(run, "_stay", lambda *_: ())
+    monkeypatch.setattr(run, "_stay", lambda *_: ((), {}))
     got = run.of(_asked())
     assert got.ended == D.SETTLED and got.lines == len(lines) and (got.unsaid, got.untold) == (0, 0)
     assert got.candidate == dict.fromkeys((F.VALUE_FITS, F.FILES_UNKNOWN, *holds), 1)
@@ -450,7 +481,7 @@ def test_a_line_is_told_of_the_candidate_whose_print_it_stands_at_alone(
     others = {word: _literal("running") for word in WORDS if word not in ("STRAIGHT", "MAYBE")}
     run = _run(pin, values=others)
     monkeypatch.setattr(run, "_lines", lambda *_: _Lines(pin, (-2, "S1", "a refusal"), (-1, "S1", THIS_ROW), unnamed=3))
-    monkeypatch.setattr(run, "_stay", lambda *_: ())
+    monkeypatch.setattr(run, "_stay", lambda *_: ((), {}))
     got = run.of(_asked())
     assert got.candidate == {F.VALUE_OPEN: 2, F.FILES_UNKNOWN: 2, F.NAMES_NO_ROW: 1, F.NO_LINE: 1, D.CAME_ONLY: 1,
                              R.NOT_TELLING: 1}  # fmt: skip
@@ -461,7 +492,7 @@ def test_a_run_past_its_commit_is_seen(pin: Pin, monkeypatch: pytest.MonkeyPatch
     others = {word: _literal("running") for word in WORDS if word != "ENDED"}
     run = _run(pin, values={**others, "ENDED": _literal("done")})
     monkeypatch.setattr(run, "_lines", lambda *_: _Lines(pin, (-2, "E1", THIS_ROW), (-1, "E2", THIS_ROW)))
-    monkeypatch.setattr(run, "_stay", lambda *_: ())
+    monkeypatch.setattr(run, "_stay", lambda *_: ((), {}))
     assert run.of(_asked()).candidate == dict.fromkeys((F.VALUE_FITS, F.FILES_UNKNOWN, F.RUN_SEEN), 1)
 
 

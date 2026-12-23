@@ -172,16 +172,11 @@ def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKe
     if taken is None:
         return []
     holds = TargetHolds(pin.flow, statement, taken.value, only=taken.only)
-    named: dict[SiteKey, tuple[Mapping[str, tuple[Any, ...]], tuple[PremisePair, ...]]] = {}
     # a print of the target's own binds shows the row it takes, whatever fills them: each of its texts takes it by one
     own = {one.print for one in pin.bind_prints.of(candidate.site) if one.text is not None}
-    for site in dict.fromkeys((*before, *pin.path.stand_in.prints_of(def_))):
-        answer = pin.files_of(site)
-        files = answer.surely_in if answer is not None else None
-        if files and (site in own or names_the_row(pin.logs.records.get(site, ()), holds, None)):
-            by_file = {one.file: one for one in answer.files}
-            of_name = {name: tuple(by_file[one] for one in each) for name, each in files.items()}
-            named[site] = of_name, tuple(answer.premises)
+    named = {site: landing for site in dict.fromkeys((*before, *pin.path.stand_in.prints_of(def_)))
+             if (landing := landing_of(pin, site)) is not None
+             and (site in own or names_the_row(pin.logs.records.get(site, ()), holds, None))}  # fmt: skip
 
     def telling(side: str, *sites: SiteKey, rests: Sequence[PremisePair] = ()) -> Telling:
         landing = (pair for site in sites for pair in named[site][1])
@@ -200,6 +195,20 @@ def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKe
             found += [telling(LOCKED, site, rests=premises_of(quiet))] if quiet is not None else []
     past = _past(pin, statement, at, ends)
     return [*found, *([telling(AFTER, *past)] if past else [])]
+
+
+Landing = tuple[Mapping[str, tuple[Any, ...]], tuple[PremisePair, ...]]
+
+
+def landing_of(pin: PinLike, site: SiteKey) -> Optional[Landing]:
+    """The files the line of the print at *site* is surely in, by each name its logger may have, and what that rests on;
+    None where one name's is not known."""
+    answer = pin.files_of(site)
+    files = answer.surely_in if answer is not None else None
+    if not files:
+        return None
+    by_file = {one.file: one for one in answer.files}
+    return {name: tuple(by_file[one] for one in each) for name, each in files.items()}, tuple(answer.premises)
 
 
 def _past(pin: PinLike, statement: StmtKey, at: Mapping[SiteKey, StmtKey], ends: _Ends) -> tuple[SiteKey, ...]:
