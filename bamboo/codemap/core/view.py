@@ -55,6 +55,7 @@ from bamboo.codemap.core.classes import ReadChange as ReadChange
 from bamboo.codemap.core.closing import (
     PREMISE_KEYS as CLOSING_PREMISE_KEYS,  # noqa: F401  (published)
 )
+from bamboo.codemap.core.closing import is_assumption as is_assumption
 from bamboo.codemap.core.closing import premise_key as premise_key
 from bamboo.codemap.core.corpus import (
     KEY_ATTRIBUTE,
@@ -352,12 +353,13 @@ class Callers:
     stops: tuple[str, ...]
     #: The premise keys a complete list rests on: where the dynamic-lookup stop was lifted from an ``__init__`` (design
     #: d1 section 3, d2 section 6), or, on a view made from a dump, a held premise's rule dropped one of its stops
-    #: (MCP's request stops under mcp-dated, s7 ask 1; design hand-ins d2).  A reader names them, ORIGIN carries them
-    #: on.  Empty where no premise did either, on a list still stopped, and on every view a build makes.
+    #: (MCP's request stops under mcp-dated, s7 ask 1; design hand-ins d2).  A reader whose answer rests on the
+    #: list names them.  Empty where no premise did either, on a list still stopped, and on every view a build makes.
     premises: tuple[str, ...] = ()
     #: The closing rules (core.closing) by which a call spelled with the definition's name, handing what it takes, goes
     #: elsewhere and so is no caller, sorted: ``rucio.get_metadata(..)`` beside ``RucioAPI.get_metadata`` is closed by
-    #: ``outside_returns_outside``.  The list rests on each; which has a premise key, :func:`closing.premise_key` says.
+    #: ``outside_returns_outside``.  The list rests on each: :func:`is_assumption` says which are assumptions, and
+    #: :func:`premise_key` which of those have a premise key.
     closed_by: tuple[str, ...] = ()
 
 

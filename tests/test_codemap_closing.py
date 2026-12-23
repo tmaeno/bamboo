@@ -19,6 +19,20 @@ def test_a_rule_s_premise_key_is_the_one_the_specs_name_and_none_where_none_is()
         view.premise_key("no-rule-of-this-name")
 
 
+def test_a_reader_asks_of_a_rule_s_name_whether_it_is_an_assumption() -> None:
+    for name in (closing.OUTSIDE_RETURNS_OUTSIDE, closing.OUTSIDE_CALLS_BACK_ONLY_HANDED,
+                 panda_closing.RUNNER_RUNS_ONLY_SQL):  # fmt: skip
+        assert view.is_assumption(name) is True
+    for name in (closing.BUILTIN_RUNS_NO_CORPUS_CODE, closing.OBJECT_INIT_RUNS_NOTHING):
+        assert view.is_assumption(name) is False
+    # each rule is one of the two, so a name that is no assumption is one that Python guarantees
+    assert {one.name for one in closing.rules() if not view.is_assumption(one.name)} == {
+        one.name for one in closing.rules() if one.by == closing.PREMISE
+    }
+    with pytest.raises(KeyError):
+        view.is_assumption("no-rule-of-this-name")
+
+
 def test_every_rule_with_a_key_is_an_assumption() -> None:
     assert all(closing.rule(name).by == closing.ASSUMPTION for name in closing.PREMISE_KEYS)
     assert len(set(closing.PREMISE_KEYS.values())) == len(closing.PREMISE_KEYS)

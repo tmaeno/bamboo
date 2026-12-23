@@ -45,6 +45,12 @@ def rule(name: str) -> Rule:
     return _RULES[name]
 
 
+def is_assumption(name: str) -> bool:
+    """Whether the closing rule *name* is an assumption, not one Python guarantees: an answer that rests on it rests on
+    more than the code, and one whose :func:`premise_key` is None is withheld.  A name no rule has is refused."""
+    return rule(name).by == ASSUMPTION
+
+
 def rules() -> tuple[Rule, ...]:
     return tuple(_RULES[name] for name in sorted(_RULES))
 
