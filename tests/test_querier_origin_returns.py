@@ -6,6 +6,7 @@ test_querier_origin.py builds its own."""
 from __future__ import annotations
 
 import textwrap
+from dataclasses import replace
 from pathlib import Path as FsPath
 
 import pytest
@@ -834,6 +835,21 @@ def test_a_def_handed_as_a_value_keeps_its_caller_and_stops_callers_not_known(or
         (_line("    seen(1)"), [], [END_CONSTANT]),
         (None, [(STOP_CALLERS, "site:handed")], []),
     ]
+
+
+def test_a_list_whole_by_what_origin_cannot_say_stops_callers_not_known(origin, monkeypatch):
+    # 3.15.138: no way and no stop here carries a premise, so what the list is every one by stands in the stop
+    real = origin.entry.sites.callers_of
+    plain = origin.handed_sources(_def("target"), "p")
+    assert all(site is not None for site, _ in plain)
+
+    def entries(**more) -> list:
+        monkeypatch.setattr(origin.entry.sites, "callers_of", lambda key: replace(real(key), **more))
+        return _entries(Origin(origin.entry).handed_sources(_def("target"), "p"))
+
+    assert entries(closed_by=("object_init_runs_nothing",)) == _entries(plain)
+    assert entries(closed_by=("no_runtime_methods", "object_init_runs_nothing"), premises=("mcp-dated",)) == [
+        *_entries(plain), (None, [(STOP_CALLERS, "mcp-dated; no_runtime_methods")], [])]  # fmt: skip
 
 
 def test_a_decorator_s_call_at_the_module_top_is_read_at_the_def_it_decorates(origin):

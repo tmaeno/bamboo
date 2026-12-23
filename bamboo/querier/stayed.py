@@ -139,7 +139,7 @@ class Recorders:
         for def_, inserts in found.items():
             callers = pin.sites.callers_of(def_)
             whole = whole and callers.complete
-            premises += [(key, None) for key in callers.premises]
+            premises += [*((key, None) for key in callers.premises), *premises_of(callers.closed_by)]
             value, only, rests = self._row_value(inserts)
             premises += rests
             places = dict.fromkeys(one.at for one in inserts if not one.aside)

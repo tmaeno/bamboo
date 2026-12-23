@@ -897,6 +897,7 @@ def test_committed_by_names_the_assumptions_that_closed_a_call_up_to_the_commit(
 def test_an_assumption_with_no_key_is_told_by_its_own_name_and_withheld() -> None:
     assert path_mod.premises_of({"outside_calls_back_only_handed", "no_runtime_methods"}) == (
         ("no_runtime_methods", None), ("outside-calls-back-only-handed", "assumed"))
+    assert path_mod.premises_of(["object_init_runs_nothing"]) == ()  # Python's own: no assumption
 
 
 def test_last_before_holds_the_statements_whose_write_a_call_may_record(path):

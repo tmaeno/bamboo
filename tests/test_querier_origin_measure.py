@@ -148,7 +148,22 @@ def sends():
     s = other(True)
     if s:  # @SENDS
         pass
+
+
+def only(flag):
+    o = hdet(flag)
+    if o:  # @ONLY
+        pass
+
+
+def the_one():
+    only(True)
 """
+
+#: what a list may be every one by that ORIGIN would have to say, and what it need not (3.15.138)
+SAID = [{"closed_by": ("no_runtime_methods",)}, {"closed_by": ("outside_calls_back_only_handed",)},
+        {"premises": ("mcp-dated",)}]  # fmt: skip
+UNSAID = [{}, {"closed_by": ("object_init_runs_nothing",)}]
 
 
 def _build(root: FsPath) -> tuple[view.Sites, FlowView]:
@@ -229,6 +244,17 @@ def test_a_forwarder_with_a_caller_missed_rules_nothing_out_by_its_known_callers
     assert len(callers.calls) == 1 and "missed:fwd" in callers.stops
     ways, stops = _read(origin, "v", "Fw.fwd", "@FWD")
     assert (stops, _returns(ways)) == ((), [61, 62])
+
+
+@pytest.mark.parametrize("more", [*SAID, *UNSAID], ids=str)
+def test_a_list_whole_by_what_origin_cannot_say_rules_nothing_out(origin, monkeypatch, more):
+    # only's one caller hands True, and the list is every one: hdet's other return cannot run.  Where the list is every
+    # one by a premise, or by a closing rule that is an assumption, the route is cut as where a caller is missed.
+    real = origin.entry.sites.callers_of
+    assert real(_def("only")).complete and len(real(_def("only")).calls) == 1
+    monkeypatch.setattr(origin.entry.sites, "callers_of", lambda key: replace(real(key), **more))
+    ways, stops = _read(origin, "o", "only", "@ONLY")
+    assert (stops, _returns(ways)) == ((), [31, 32] if more in SAID else [31])
 
 
 def test_a_cut_route_keeps_the_literal_its_own_call_hands(origin):
