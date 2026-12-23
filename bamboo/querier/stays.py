@@ -50,11 +50,11 @@ or a run that left its transaction open on the connection.  Nor does the premise
 transaction between the write and the call (3.15.135).  A call is *alone* where none of these is, and only its own
 statements may be the last (PATH.alone); those that count set the attribute whenever they run (ownwrite.surely_set,
 3.15.130).  A statement that matched no row wrote nothing either, so each call also says how its statement is shown to
-have matched one (ownwrite.matched, 3.15.129).  So one statement over the calls kept is the one, if it took the asked
-row, where every call kept is alone, matched and was seen, and there is no other: no caller of the recorder and no
-statement that writes the attribute is missing.  That holds under rows-written-by-corpus, and as long as one run at a
-time uses a connection.  A call that carries none records a value its def did not write, and leaves the statement open.
-A def's pass with no line past its call is kept however long ago it began.
+have matched one (ownwrite.matched, 3.15.129).  So one statement over the calls kept is the one where every call kept is
+alone, matched, was seen and wrote R's value on the asked row (3.15.141), and there is no other: no caller of the
+recorder and no statement that writes the attribute is missing.  That holds under rows-written-by-corpus, and as long as
+one run at a time uses a connection.  A call that carries none records a value its def did not write, and leaves the
+statement open.  A def's pass with no line past its call is kept however long ago it began.
 
 - With the recorder's own pass matched, a def's pass is set against that pass: it must hold it.  Both are log lines of
   one host, so there is no skew.  In one file the file's order decides; in two, equal times set nothing aside.
@@ -158,6 +158,8 @@ class Pass:
     #: the file and offset of the *after* line and of the *by* line, None where not handed
     after_place: Optional[Place] = None
     by_place: Optional[Place] = None
+    #: the file and offset of each of its lines: *evidence* names the ask's record, which holds many
+    places: tuple[Place, ...] = ()
 
     def may_hold(self, inner: Pass) -> bool:
         """Whether *inner*, a pass on the same host of a def its target leads to, may lie within it: it is not seen to
@@ -184,10 +186,10 @@ class Match:
 
 def _pass(by_def: Any, held: Sequence[Placement], past: Optional[Placement] = None) -> Pass:
     """The pass whose lines before the target are *held*, and whose first line past it is *past*."""
-    last = held[-1]
-    return Pass(by_def, last.at, past.at if past is not None else None,
-                tuple(one.evidence for one in (*held, *([past] if past is not None else []))), last.place,
-                past.place if past is not None else None)
+    last, every = held[-1], (*held, *([past] if past is not None else []))
+    return Pass(by_def, last.at, past.at if past is not None else None, tuple(one.evidence for one in every),
+                last.place, past.place if past is not None else None,
+                tuple(one.place for one in every if one.place is not None))  # fmt: skip
 
 
 def passes(by_def: Any, lines: Sequence[Placement], before: Collection[Any], past: Collection[Any],
@@ -258,7 +260,9 @@ class Call:
     asked, and where the call carries more than one, of which nothing says which was the last; *rests*: what that rests
     on.  *absent*: it is shown that no pass of its def made it write R (RAN's not-seen over the recorder's file,
     3.15.125); a call merely not seen is not absent.  The line not seen must be one that surely names the row
-    (TargetHolds.sure): a pass on it may have printed another value of ``x.a``."""
+    (TargetHolds.sure): a pass on it may have printed another value of ``x.a``.  *wrote*: in each of its passes the one
+    statement is shown to have given the asked row R's value (design 3.15.141): *alone* and *matched* are then those
+    passes'."""
 
     site: Any
     statements: tuple[Any, ...]
@@ -266,7 +270,8 @@ class Call:
     alone: Optional[tuple[tuple[str, Optional[str]], ...]]
     matched: Optional[str]
     absent: bool = False
-    rests: tuple[tuple[str, str], ...] = ()
+    rests: tuple[tuple[str, Optional[str]], ...] = ()
+    wrote: bool = False
 
 
 @dataclass(frozen=True)
@@ -291,12 +296,12 @@ class Recorded:
 
     @property
     def one(self) -> Optional[Any]:
-        """The one statement left, if the row it took is the asked one; None where there are more, a call that carries
-        none, a call whose row another def may have written last, one whose statement may have matched no row, a call
-        not seen and not shown absent, or a caller or a statement not known."""
+        """The one statement left; None where there are more, a call that carries none, a call whose row another def may
+        have written last, one whose statement may have matched no row, or is not shown to have given the asked row R's
+        value, a call not seen and not shown absent, or a caller or a statement not known."""
         found = self.seen
         left = self.whole and len(found) == 1 and all(
-            call.passes and call.statements and call.alone is not None and call.matched is not None
+            call.passes and call.statements and call.alone is not None and call.matched is not None and call.wrote
             for call in self.calls)  # fmt: skip
         return found[0] if left else None
 

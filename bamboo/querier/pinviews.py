@@ -53,6 +53,7 @@ from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier.entry import Entry
 from bamboo.querier.laidrows import FREE, TIME_RULE, WITHHOLD
 from bamboo.querier.origin import Origin
+from bamboo.querier.ownline import OwnLines
 from bamboo.querier.path import Path
 from bamboo.querier.place import PrintIndex
 from bamboo.querier.tieholds import TieHolds
@@ -249,6 +250,15 @@ class PinViews:
     def fills_of(self) -> Callable[[Any, str], PV.Fills]:
         """What may stand under a bind of a statement when it runs."""
         return PV.BindFills.of_fragment(self.fragment, self.sites).of
+
+    @cached_property
+    def bind_prints(self) -> PV.BindPrints:
+        """Which prints show the binds a statement's run is handed, and what a line of one says."""
+        return PV.BindPrints.of_fragment(self.fragment, self.sites)
+
+    @cached_property
+    def own_lines(self) -> OwnLines:
+        return OwnLines(self)
 
     @cached_property
     def origin(self) -> Origin:
