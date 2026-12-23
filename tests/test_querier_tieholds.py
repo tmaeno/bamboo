@@ -25,6 +25,7 @@ from bamboo.codemap.core.view import (
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier import logrecords as L
 from bamboo.querier import place as P
+from bamboo.querier import positive
 from bamboo.querier import tieholds as T
 
 MODULE = K.Module(K.Corpus("panda", "panda-server"), "pandajedi/x.py")
@@ -87,6 +88,7 @@ class Callers:
     complete: bool = True
     stops: tuple[str, ...] = ()
     premises: tuple[str, ...] = ()
+    closed_by: tuple[str, ...] = ()
 
 
 class View:
@@ -220,6 +222,21 @@ def test_depth_1_holds_where_every_caller_hands_an_identity_attribute() -> None:
                              ("mcp-dated", None)))
     # the HoldsFn tie() reads gives the same pairs (3.15.96)
     assert holds(placed, hole, COLUMN) == got.premises
+
+
+def test_a_hole_held_by_a_caller_list_rests_on_the_rules_the_list_does() -> None:
+    """3.15.138: a call of the def's name that a closing rule closed is no caller, by that rule; one with no key
+    withholds what rests on the tie, and one Python guarantees says nothing."""
+    placed, hole = _placed(E.Name("tid"))
+    span = K.Span(MODULE, 10, 0, 10, 5)
+    rules = ("no_runtime_methods", "object_init_runs_nothing", "outside_calls_back_only_handed")
+    callers = Callers((Caller(Site("c1")),), closed_by=rules)
+    got = _holds(Classes({"task": _answer()}), View({"c1": (Arg(span), _attr("task"))}), Origin(TO_PARAM),
+                 callers).explain(placed, hole, COLUMN)  # fmt: skip
+    keyless = ("no_runtime_methods", None)
+    assert got == T.Held(1, (*HELD_PAIRS, keyless, ("outside-calls-back-only-handed", A)))
+    assert positive.stand(got.premises, None, {}).withheld == (("no_runtime_methods", positive.NO_VERDICT),)
+    assert positive.stand([one for one in got.premises if one != keyless], None, {}).stands
 
 
 def test_one_key_with_two_verdicts_raises() -> None:

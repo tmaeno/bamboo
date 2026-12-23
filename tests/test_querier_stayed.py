@@ -434,11 +434,11 @@ def test_a_call_that_may_end_the_transaction_opens_who_wrote_last_and_drops_no_s
 def test_an_assumption_is_told_by_its_premise_key_where_it_has_one(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
     """The map ties a closing rule to its key (core.closing); one with none keeps its own name and has no verdict."""
     views = pin.views()
-    monkeypatch.setattr(type(views.path), "alone", lambda *_, **__: ("runner_runs_only_sql",
+    monkeypatch.setattr(type(views.path), "alone", lambda *_, **__: ("select_reads_only",
                                                                     "outside_calls_back_only_handed"))  # fmt: skip
     rests = {one.alone for one in _recorders(views).recordings}
     assert rests == {(("no_runtime_methods", None), ("outside-calls-back-only-handed", "assumed"),
-                      ("runner_runs_only_sql", None))}  # fmt: skip
+                      ("select_reads_only", None))}  # fmt: skip
 
 
 def test_the_calls_are_whole_only_where_every_list_is(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -447,9 +447,20 @@ def test_the_calls_are_whole_only_where_every_list_is(pin: Pin, monkeypatch: pyt
     views = pin.views()
     real = views.sites.callers_of
     monkeypatch.setattr(views.sites, "callers_of", lambda def_: SimpleNamespace(
-        calls=real(def_).calls, premises=("a list",), complete=False))  # fmt: skip
+        calls=real(def_).calls, premises=("a list",), complete=False, closed_by=()))  # fmt: skip
     got = _recorders(views)
     assert not got.whole and ("a list", None) in got.premises and len(got.recordings) == 8
+
+
+def test_what_a_recorders_caller_list_rests_on_is_told(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """3.15.138: a call of the recorder's name that a closing rule closed is no call of it, by that rule."""
+    views = pin.views()
+    before, real = _recorders(views), views.sites.callers_of
+    rules = ("no_runtime_methods", "object_init_runs_nothing", "outside_calls_back_only_handed")
+    monkeypatch.setattr(views.sites, "callers_of", lambda def_: replace(real(def_), closed_by=rules))
+    got = _recorders(views)
+    assert got.whole and set(got.premises) - set(before.premises) == {
+        ("no_runtime_methods", None), ("outside-calls-back-only-handed", "assumed")}  # fmt: skip
 
 
 @pytest.mark.parametrize("op", ["insert", "merge"])
