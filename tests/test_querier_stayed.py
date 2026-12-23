@@ -52,7 +52,7 @@ from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import Deferred, read_statement, statement_json
 from bamboo.querier import contract as CT
 from bamboo.querier import ownwrite, pinviews, positive, stayed, stays
-from bamboo.querier.aims import LINES_KEPT, ONE_RUN
+from bamboo.querier.assumed import LINES_KEPT, ONE_RUN
 from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.ownline import Said
 from bamboo.querier.owntime import OwnTime

@@ -44,6 +44,7 @@ from bamboo.codemap.core.keys import DefKey, SiteKey, StmtKey
 from bamboo.codemap.core.view import CENSUS_ASSUMED, FlowView, ViewError
 from bamboo.codemap.panda.view import arms_where_changed
 from bamboo.codemap.sql.keys import ColumnKey
+from bamboo.querier.assumed import LINES_KEPT, MACHINES_LISTED, ONE_RUN
 from bamboo.querier.driver import Statement
 from bamboo.querier.ownwrite import takes_by
 from bamboo.querier.path import Path, premises_of
@@ -56,13 +57,6 @@ ELSEWHERE, NO_DEF = "it runs elsewhere", "it stands in no def"
 _SKIPS = re.compile(r"\bskip\s+locked\b", re.IGNORECASE)
 
 
-#: a line written is still in its file, or in the one a rotation made of it; the machines asked are every one that runs
-#: the services (design 3.15.139: no contract lists them yet)
-LINES_KEPT, MACHINES_LISTED = "log-lines-not-lost", "log-machines-listed"
-#: while a run's transaction is open, from its first statement to its commit or rollback, no other run executes a statement
-#: on that run's database connection (R2069: no contract lists it yet).  Else another's commit would let the row go, and
-#: another's write could stand between a run's own and what it did next
-ONE_RUN = "one-run-a-connection"
 #: what every absence of a line of a print that tells rests on, beside the print's own naming and landing
 NO_OTHER_PROCESS: tuple[PremisePair, ...] = (("rows-written-by-corpus", CENSUS_ASSUMED), ("mcp-dated", None))
 EVERY_LINE: tuple[PremisePair, ...] = ((LINES_KEPT, CENSUS_ASSUMED), (MACHINES_LISTED, CENSUS_ASSUMED))

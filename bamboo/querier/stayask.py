@@ -6,7 +6,7 @@ writes excepted from the history's word (aside.Asides.looked_for).
 
 - **By the row.**  Each print is asked for by a text that every line of it for the row holds: the constant text before the
   id's hole and the id (ask.row_string); and where it shows a statement's binds, the id under its bind as a dict is
-  printed, as a number and as a text.  Both rest on :data:`ID_DIGITS`.  A print with no such text is not asked for, and
+  printed, as a number and as a text.  Both rest on assumed.ID_DIGITS.  A print with no such text is not asked for, and
   nothing is read from its missing line.
 - **A text that many defs' lines hold** is not asked by: one that stands within another print's.  Where the reading goes
   on without the prints that have only such a one, they are left out; where it does not, the text is asked by.
@@ -26,16 +26,13 @@ from typing import Any
 from bamboo.codemap.core.keys import SiteKey
 from bamboo.querier.aims import landing_of
 from bamboo.querier.ask import MACHINE, SERVICE, WHOLE_RECORDS, row_string, window_of
+from bamboo.querier.assumed import ID_DIGITS
 from bamboo.querier.logrecords import Coverage, RecordLine, coverage, key_of, searched
 from bamboo.querier.pinviews import PinViews
 from bamboo.querier.targetholds import Wanted, value_holes
 
 #: the stated fact under which a line's stamp is the database's time, whatever its machine
 LOG_CLOCK = "log-times-utc"
-#: a value by which PanDA takes a row of the database by its identity is a whole number, or a text that spells it by its
-#: decimal digits alone, with no leading zero: so where the code prints it as it is, the text begins with those digits
-#: (R2067).  No contract lists it yet, so nothing that rests on it settles
-ID_DIGITS = "row-ids-as-digits"
 
 
 @dataclass(frozen=True)

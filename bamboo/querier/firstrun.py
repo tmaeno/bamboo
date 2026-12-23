@@ -51,6 +51,7 @@ from bamboo.querier import positive, stays, writes
 from bamboo.querier.aims import Aim, NoAim, aim
 from bamboo.querier.aside import Asides, ForRow, Stretch
 from bamboo.querier.ask import log_asks
+from bamboo.querier.assumed import LINES_KEPT
 from bamboo.querier.byhistory import ByHistory, Row
 from bamboo.querier.heldlines import Held, HeldLines, Whose, placements
 from bamboo.querier.logrecords import RecordsError, read_records
@@ -103,7 +104,7 @@ NO_ASK = "no ask shows every line of the time to be held"
 MADE = "a pass is shown to have made the row"
 MADE_IF_HELD = "a pass would be the row's maker, were every line held"
 BY_VALUE = "calls set aside, since no value of theirs is the row's"
-BY_LINE = "passes set aside by their own line, held by a key not listed (log-lines-not-lost)"
+BY_LINE = f"passes set aside by their own line, held by a key not listed ({LINES_KEPT})"
 #: of a write excepted from the history's word: it is set aside for the question, by the code or the value; or by any way
 AWAY, SET_ASIDE = "away by the code or the value", "set aside"
 #: a line a print was dropped for (R1832), with what that rests on: the map's premise, and the boundary it names
