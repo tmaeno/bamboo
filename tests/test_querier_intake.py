@@ -64,6 +64,7 @@ class Views:
         History(AttributeKey(JOB, "cloud"), None), History(AttributeKey(JOB, "jobStatus"), KEY)])  # fmt: skip
     named: dict[str, Named] = field(default_factory=dict)
     family: Optional[list[str]] = None
+    holds: str = "assumed"
 
     def attribute_named(self, text: str) -> Named:
         cls, name = text.split(".")
@@ -78,6 +79,10 @@ class Views:
 
     def family_of(self, spec_class: str) -> list[str]:
         return [t.name for t in TABLES if t.rows_of == spec_class] if self.family is None else self.family
+
+    def record_holds(self, history: History) -> str:
+        assert history.followed
+        return self.holds
 
 
 class Archive:
@@ -177,6 +182,20 @@ def test_a_followed_attribute_the_row_no_longer_holds_is_read_from_its_latest_st
     got = _ask(_rows(log, jediTaskID=7, status="done"))
     assert (got.value, got.window_end, got.token.at) == ("pending", I.MOVE, "/statuslog/states/3/status")  # not 4
     assert _ask(_rows(log, jediTaskID=7, status="done"), observed="broken").form == I.VALUE_NOT_HELD
+
+
+@pytest.mark.parametrize("holds", ["assumed", "broken"])
+def test_a_question_read_off_a_history_row_rests_on_the_histories_premise(holds: str):
+    """Contract v0.10.13 (6): V and the window's end may be of a write that was undone, or whose row came late."""
+    views, late = Views(holds=holds), {"kind": "late", "since": "2026-12-01 10:00:00.200000"}
+    row = _rows(LOG, jediTaskID=7, status="pending")
+    for asked in (_ask(row, views=views, **late), _ask(row, observed="running", views=views)):
+        assert asked.premises == ((KEY, holds),)
+    # read off the row itself, by either kind; and a since on another attribute, which is a point in time there
+    assert _ask(row, views=views).premises == () == _ask(row, kind="stuck", views=views).premises
+    other = _rows(LOG, jediTaskID=7, status="pending", oldStatus="ready")
+    since = "2026-12-01 11:00:00.300000"
+    assert _ask(other, "JediTaskSpec.oldStatus", "ready", since=since, views=views).premises == ()
 
 
 def test_an_attribute_only_written_into_the_log_is_not_read_from_it():

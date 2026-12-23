@@ -6,8 +6,8 @@ dates and places a run, not the write of V: which statement wrote is DRIVER's, f
 
 ``beginning`` reads the question INTAKE typed, the laid value and the laid history rows, and answers only where:
 
-- the attribute's history is followed.  The answer rests on that premise (``premises``), assumed until the contract
-  lists it, and it is DRIVER that withholds;
+- the attribute's history is followed.  The answer rests on that premise (``premises``), with the verdict handed in: it
+  is broken where the map names a write whose history row may be missing or false, and DRIVER withholds;
 - the log was read no earlier than the row, and its last row at or before the row's read time holds the laid value.  The
   premise says these two agree; where they do not, nothing is read from this row's history;
 - the stay is seen to begin at R.  The row before R holds another value and was written since *stands_from*, the time
@@ -67,7 +67,6 @@ import datetime
 from dataclasses import dataclass, replace
 from typing import Any, Collection, Optional, Sequence, Union
 
-from bamboo.codemap.core.view import CENSUS_ASSUMED
 from bamboo.querier.intake import Question
 from bamboo.querier.laidrows import HistoryLike, HistoryRow, HistoryRows, RawValue, when
 from bamboo.querier.ran import THIS_ROW, Placement
@@ -97,10 +96,11 @@ class Beginning:
     premises: tuple[tuple[str, Optional[str]], ...]
 
 
-def beginning(question: Question, history: HistoryLike, laid: RawValue, read: HistoryRows, *,
+def beginning(question: Question, history: HistoryLike, laid: RawValue, read: HistoryRows, *, holds: str,
               born: Optional[datetime.datetime], stands_from: Optional[datetime.datetime]) -> Union[Beginning, str]:
-    """The row that begins the stay *question* asks about, or why it is not had (module docstring).  *born* is the
-    identity's first birth (ran.Since); None where it is not laid."""
+    """The row that begins the stay *question* asks about, or why it is not had (module docstring).  *holds*: the
+    verdict of the history's premise (PinViews.record_holds).  *born* is the identity's first birth (ran.Since); None
+    where it is not laid."""
     if not history.followed or history.attribute != question.attribute:
         return NOT_FOLLOWED
     if stands_from is None:
@@ -132,7 +132,7 @@ def beginning(question: Question, history: HistoryLike, laid: RawValue, read: Hi
         return BEFORE_THE_LOG
     if rows[n].host is None:
         return NO_HOST
-    return Beginning(rows[n], n, rows, ((str(history.followed), CENSUS_ASSUMED),))
+    return Beginning(rows[n], n, rows, ((str(history.followed), holds),))
 
 
 Place = tuple[str, int]
