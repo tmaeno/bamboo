@@ -156,6 +156,8 @@ from bamboo.codemap.panda.recorded import NotRead as NotRead
 from bamboo.codemap.panda.recorded import Recorded as Recorded
 from bamboo.codemap.panda.recorded import RowNotShown as RowNotShown
 from bamboo.codemap.panda.recorded import Unrecorded as Unrecorded
+from bamboo.codemap.panda.rowsasked import AskedRows as AskedRows
+from bamboo.codemap.panda.rowsasked import RowsAsked as RowsAsked
 from bamboo.codemap.panda.rowsshown import RowsShown as RowsShown
 from bamboo.codemap.panda.rowsshown import arms_where_changed as arms_where_changed
 from bamboo.codemap.panda.rowsshown import rows_shown as rows_shown
