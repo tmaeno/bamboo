@@ -28,6 +28,11 @@ A_FACT = StatedFact("A", "2026-12-20T10:00:00Z", (("w3.json", "3" * 64),))
 HELD = {"mcp-dated": CV.HELD, "a-read": CV.HELD}
 
 
+#: the keys the map gives the three closing rules v0.10.15 lists
+CLOSING = [str(CV.premise_key(rule)) for rule in (
+    "outside_returns_outside", "runner_runs_only_sql", "driver_talks_only_to_db")]
+
+
 def _stand(*premises: tuple[str, Optional[str]], facts: Optional[dict] = None, status: Optional[dict] = None,
            version: str = POS.DECLARED, read_from: Optional[dict] = None) -> POS.Standing:
     return POS.stand(premises, facts, HELD if status is None else status, version, read_from=read_from)
@@ -36,7 +41,7 @@ def _stand(*premises: tuple[str, Optional[str]], facts: Optional[dict] = None, s
 def test_the_declared_version_has_an_entry_and_an_unknown_version_is_refused() -> None:
     """DECLARED is result.json's contract itself (R1429 2): the listed keys are a reading rule, so the two move
     together."""
-    assert POS.DECLARED is CT.CONTRACT == "0.10.14" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.14"]
+    assert POS.DECLARED is CT.CONTRACT == "0.10.15" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.15"]
     with pytest.raises(POS.UnknownVersion):
         POS.listed("0.10.4")
 
@@ -70,7 +75,7 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
         "cpython311-frame-form", "frame-code-on-disk", "handler-settings-read", "sqlplus-db-is-service-db",
         "status-log-records-commits"}  # fmt: skip
     assert {version for version, one in POS.LISTED.items() if one.starts} == {
-        "0.10.10", "0.10.11", "0.10.12", "0.10.13", "0.10.14"}  # fmt: skip
+        "0.10.10", "0.10.11", "0.10.12", "0.10.13", "0.10.14", "0.10.15"}  # fmt: skip
     # v0.10.11 (R1753): the status log's key, and a start for it and for the archive facts
     last, log = POS.LISTED["0.10.11"], "status-log-records-commits"
     assert (last.assumed, last.facts) == (newest.assumed | {log}, newest.facts)
@@ -82,12 +87,16 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
     assert rows == POS.Listed(filled.assumed | {stayed.HISTORY_ROWS}, filled.facts, filled.starts)
     # v0.10.14: a key's text is narrowed, and none is added or taken
     assert POS.LISTED["0.10.14"] == rows
+    # v0.10.15: three closing rules, each by the key the map gives it
+    assert CLOSING == ["outside-returns-outside", "runner-runs-only-sql", "driver-talks-only-to-db"]
+    assert POS.LISTED["0.10.15"] == POS.Listed(rows.assumed | set(CLOSING), rows.facts, rows.starts)
     assert PV.FILLED_STAYS == "filled-part-stays-in-place" and stayed.HISTORY_ROWS == "history-rows-written-by-corpus"
 
 
-@pytest.mark.parametrize(("key", "last"), [(PV.FILLED_STAYS, "0.10.11"), (stayed.HISTORY_ROWS, "0.10.12")])
+@pytest.mark.parametrize(("key", "last"), [(PV.FILLED_STAYS, "0.10.11"), (stayed.HISTORY_ROWS, "0.10.12"),
+                                          *((key, "0.10.14") for key in CLOSING)])  # fmt: skip
 def test_a_version_lets_a_claim_on_the_key_it_lists_stand_and_the_one_before_withholds_it(key: str, last: str) -> None:
-    """v0.10.12 (1) and (3), v0.10.13: named as any assumed key; the version before withholds the whole claim."""
+    """v0.10.12 (1) and (3), v0.10.13, v0.10.15: named as any assumed key; the version before withholds the whole claim."""
     pair = (key, CV.CENSUS_ASSUMED)
     assert _stand(pair) == POS.Standing(True, (key,), (), ())
     before = _stand(pair, version=last)
