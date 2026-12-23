@@ -55,6 +55,7 @@ from bamboo.querier.entry import Entry
 from bamboo.querier.laidrows import FREE, TIME_RULE, WITHHOLD
 from bamboo.querier.origin import Origin
 from bamboo.querier.ownline import OwnLines
+from bamboo.querier.owntime import OwnTimes
 from bamboo.querier.path import Path
 from bamboo.querier.place import PrintIndex
 from bamboo.querier.tieholds import TieHolds
@@ -265,6 +266,10 @@ class PinViews:
     @cached_property
     def own_lines(self) -> OwnLines:
         return OwnLines(self)
+
+    @cached_property
+    def own_times(self) -> OwnTimes:
+        return OwnTimes(self)
 
     @cached_property
     def origin(self) -> Origin:

@@ -13,12 +13,14 @@ and one of them reads it as one of the statement's texts.  It says:
 - **the row** the run was to take: every row the printed statement changes has the identity equal to one bind
   (ownwrite.takes_by), and what the line shows for that bind is what a line shows for the asked row's id, or is not;
 - **the value** it was to give the attribute, as a line shows one; or that it was to leave the attribute as it is.  A
-  value the line does not show (another column's, an expression's, the clock's) is not known.
+  value the line does not show (another column's, an expression's, the clock's) is not known;
+- **the times** it was to give any column, as they were handed (owntime reads them).
 
 It says what the run was handed.  That the statement ran, changed a row and was committed it does not say."""
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
@@ -36,13 +38,14 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class Said:
     """What an own line says (module docstring): the printed *statement*; whether the *row* is the asked one, None where
-    it is not known; whether it *sets* the attribute, None where that is not known; and the *value*'s text, None where
-    it sets none or the line does not show it."""
+    it is not known; whether it *sets* the attribute, None where that is not known; the *value*'s text, None where it
+    sets none or the line does not show it; and the *times* it sets, by the column."""
 
     statement: Any
     row: Optional[bool]
     sets: Optional[bool]
     value: Optional[str]
+    times: tuple[tuple[ColumnKey, datetime.datetime], ...] = ()
 
 
 class OwnLines:
@@ -112,8 +115,9 @@ class OwnLines:
             told = printed_text(shown.binds.get(picked.bind))
             row = None if mine is None or told is None else mine == told
         values = {printed_text(value) for column, value in shown.written.items() if column in columns}
+        times = tuple((column, value) for column, value in shown.written.items() if isinstance(value, datetime.datetime))
         if any(column in columns for column in shown.computed) or len(values) > 1:
-            return Said(shown.statement, row, True, None)
+            return Said(shown.statement, row, True, None, times)
         if values:
-            return Said(shown.statement, row, True, next(iter(values)))
-        return Said(shown.statement, row, None if shown.unread else False, None)
+            return Said(shown.statement, row, True, next(iter(values)), times)
+        return Said(shown.statement, row, None if shown.unread else False, None, times)

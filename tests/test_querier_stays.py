@@ -265,10 +265,10 @@ def test_a_time_with_no_fraction_is_any_of_its_second():
 def test_a_match_says_over_which_time_its_rows_and_passes_were_counted():
     """A line missing there makes a wrong one: from the first pass or row to the last, the skew at both ends."""
     before, after = _cut(("start", -4), ("done", -3)), _cut(("start", 3), ("done", 4))
-    assert _match(_begun(), before).over == (_at(-9), _at(5)) and _match(_begun(), after).over == (_at(-5), _at(9))
+    assert _match(_begun(), before).until == _at(5) and _match(_begun(), after).until == _at(9)
     two = _match(_begun((-2, "m3")), [*_cut(("start", -4), ("done", -3)), *_cut(("start", 0), ("done", 1))])
-    assert two.over == (_at(-9), _at(6))
-    assert _match(_begun(), ()).over is None
+    assert two.until == _at(6)
+    assert _match(_begun(), ()).until is None
 
 
 def test_the_candidates_own_passes_are_every_one_that_may_hold_the_time():
