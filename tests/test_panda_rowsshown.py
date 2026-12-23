@@ -9,7 +9,7 @@ import pytest
 from bamboo.codemap.core.corpus import read_modules
 from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import Module, Span
-from bamboo.codemap.panda.view import RowsShown, rows_shown
+from bamboo.codemap.panda.view import RowsShown, arms_where_changed, rows_shown
 from tests.codemap_roots import FIXTURE
 
 M = Module(FIXTURE, "pkg/m.py")
@@ -121,6 +121,8 @@ ONE_TURN = ("flag = False\nonce = 1\nfor i in range(once):\n    self.cur.execute
     "for k in keys:\n    self.cur.execute(S)\n    if self.cur.rowcount > 0:\n        break\nelse:\n    self.record()\n",
     # many runs in one count; a statement put aside
     COUNT.replace("execute", "executemany") + "if n > 0:\n    self.record()\n",
+    "if given:\n    self.cur.executemany(S1)\n    n = self.cur.rowcount\nelse:\n    self.cur.execute(S2)\n"
+    "    n = self.cur.rowcount\nif n > 0:\n    self.record()\n",
 ])  # fmt: skip
 def test_a_changed_row_is_not_shown(body: str) -> None:
     assert _ask(body) is None
@@ -143,3 +145,77 @@ def test_a_run_of_another_def_is_refused() -> None:
         rows_shown(view, [run], place)
     with pytest.raises(ViewError):
         rows_shown(view, [], place)
+
+
+def _arms(body: str, one_row: bool = False) -> Optional[list[tuple[int, str]]]:
+    """arms_where_changed for the first ``self.cur.execute(S..)`` of a method with *body*, by line."""
+    text = "class P:\n    def f(self, keys, given=False):\n" + textwrap.indent(textwrap.dedent(body), "        ")
+    view = FlowView(read_modules([(M, text.encode())]))
+    run = next(Span(M, one.lineno, one.col_offset, one.end_lineno or 0, one.end_col_offset or 0)
+               for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.Expr)
+               and ast.unparse(one).startswith(("self.cur.execute(S", "self.cur.executemany(S")))  # fmt: skip
+    found = arms_where_changed(view, run, one_row)
+    return None if found is None else [(one.stmt.line, one.part) for one in found]
+
+
+@pytest.mark.parametrize(("body", "arms", "with_one_row"), [
+    (COUNT + "if n > 0:\n    pass\n", [(5, "body")], None),
+    (COUNT + "if n == 0:\n    pass\n", [(5, "orelse")], None),
+    (COUNT + "if not n:\n    pass\nelif keys:\n    pass\n", [(5, "orelse")], None),
+    # a count of one says it only of a statement that changes one row at most
+    (COUNT + "if n == 1:\n    pass\n", [], [(5, "body")]), (COUNT + "if n != 1:\n    pass\n", [], [(5, "orelse")]),
+    # another term may fail; where the count alone shuts the body, it does
+    (COUNT + "if n > 0 and given:\n    pass\n", [], None),
+    (COUNT + "if n == 0 and given:\n    pass\n", [(5, "orelse")], None),
+    (COUNT + "if n > 0 or given:\n    pass\n", [], None),
+    # the count is another run's, or may be
+    (RUN + "self.helper()\nn = self.cur.rowcount\nif n > 0:\n    pass\n", [], None),
+    (RUN + "self.cur.execute(other)\nif self.cur.rowcount:\n    pass\n", [], None),
+    # a name that holds one constant along those arms (updateTask_JEDI's own flags)
+    (FLAG + "if flag:\n    pass\n", [(6, "body"), (8, "body")], None),
+    (FLAG + "if given:\n    flag = False\nif flag:\n    pass\n", [(6, "body")], None),
+    # the last binding on the way, and none of a way that does not come by the run
+    (COUNT + "k = 1\nk = 2\nif k == 2:\n    pass\n", [(7, "body")], None),
+    ("k = 2\nif given:\n    k = 1\n    self.cur.execute(S)\nif k == 1:\n    pass\n", [(7, "body")], None),
+    # each turn's own run
+    ("for k in keys:\n    self.cur.execute(S, k)\n    if self.cur.rowcount:\n        pass\n", [(5, "body")], None),
+    (COUNT.replace("execute", "executemany") + "if n > 0:\n    pass\n", None, None),
+])  # fmt: skip
+def test_the_arms_a_run_takes_that_changed_a_row(body: str, arms: Optional[list], with_one_row: Optional[list]) -> None:
+    assert _arms(body) == arms
+    assert _arms(body, one_row=True) == (with_one_row if with_one_row is not None else arms)
+
+
+def test_a_print_in_both_arms_of_the_count_is_on_every_way_of_a_run_that_changed_a_row() -> None:
+    """reactivatePendingTasks_JEDI prints the row's id in either arm under ``if tmpRow > 0``."""
+    view = FlowView(read_modules([(M, b"""class P:
+    def f(self, keys, known):
+        self.cur.execute(S)
+        n = self.cur.rowcount
+        if n > 0:
+            if known:
+                self.log(1)
+            else:
+                self.log(2)
+        self.end()
+""")]))
+    by_line = {one.lineno: Span(M, one.lineno, one.col_offset, one.end_lineno or 0, one.end_col_offset or 0)
+               for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.stmt)}  # fmt: skip
+    run, prints, end = by_line[3], [by_line[7], by_line[9]], by_line[10]
+    arms = arms_where_changed(view, run)
+    assert arms is not None
+    assert not view.must_pass(prints, end, start=run) and view.must_pass(prints, end, start=run, taken=arms)
+    assert not view.must_pass(prints[:1], end, start=run, taken=arms)
+
+
+def test_a_run_outside_every_def_has_no_arms_to_ask() -> None:
+    view = FlowView(read_modules([(M, b"cur.execute(S)\n")]))
+    with pytest.raises(ViewError):
+        arms_where_changed(view, Span(M, 1, 0, 1, 14))
+
+
+def test_a_statement_that_runs_nothing_has_no_count_and_one_row_is_not_taken_unsaid() -> None:
+    text = b"def f(c):\n    c.execute(S)\n    if c.rowcount == 1:\n        pass\n    c.fetchone()\n"
+    view = FlowView(read_modules([(M, text)]))
+    assert arms_where_changed(view, Span(M, 5, 4, 5, 16)) is None
+    assert arms_where_changed(view, Span(M, 2, 4, 2, 16)) == ()

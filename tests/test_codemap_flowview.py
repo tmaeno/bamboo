@@ -7,8 +7,16 @@ import pytest
 
 from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.evaluator import NOT_KNOWN, Env, Known, Shape
-from bamboo.codemap.core.flowview import END, FlowView, ViewError
-from bamboo.codemap.core.keys import Binding, DefKey, Module, ModuleBody, SiteKey, Span
+from bamboo.codemap.core.flowview import END, ArmsInconsistent, FlowView, ViewError
+from bamboo.codemap.core.keys import (
+    ArmKey,
+    Binding,
+    DefKey,
+    Module,
+    ModuleBody,
+    SiteKey,
+    Span,
+)
 from bamboo.codemap.core.reaching import reaching
 from tests.codemap_roots import FIXTURE
 
@@ -214,6 +222,54 @@ def test_must_pass_is_false_where_no_way_reaches_to_and_reads_the_end():
     )
     assert not view.must_pass([_at(view, 2)], _at(view, 4))
     assert view.must_pass([_at(view, 7)], END, region=_def("g"))
+
+
+def test_the_ways_along_given_arms():
+    view, _ = _view(
+        """\
+        def f(c, xs):
+            if c:
+                log("a")
+            else:
+                log("b")
+            for x in xs:
+                if x:
+                    log("c")
+                    continue
+                log("d")
+            log("e")
+            if c > 1:
+                return
+            log("f")
+
+        def g(c):
+            if c:
+                if c > 1:
+                    log("g")
+        """
+    )
+    first, inner, last = _at(view, 2), _at(view, 7), _at(view, 12)
+    body, orelse = ArmKey(first, "body"), ArmKey(first, "orelse")
+    assert not view.must_pass([_at(view, 3)], _at(view, 11))
+    assert view.must_pass([_at(view, 3)], _at(view, 11), taken=[body])
+    assert not view.must_pass([_at(view, 3)], _at(view, 11), taken=[orelse])
+    assert not view.cannot_pass([_at(view, 3)], _at(view, 11))
+    assert view.cannot_pass([_at(view, 3)], _at(view, 11), taken=[orelse])
+    # every turn alike; and a turn along the arm that goes on, from the arm's own statement too
+    again = ArmKey(inner, "orelse")
+    assert view.cannot_pass([_at(view, 8)], _at(view, 11), taken=[again])
+    assert view.must_pass([_at(view, 10)], END, region=_def("f"), start=inner, taken=[again]) is True
+    # to the def's end, and the arms no way takes there
+    assert view.must_pass([_at(view, 5)], END, region=_def("f"), taken=[orelse, ArmKey(last, "orelse")])
+    for arms, to in (([body, orelse], _at(view, 11)), ([orelse], _at(view, 3)),
+                     ([body, ArmKey(last, "body")], _at(view, 14))):  # fmt: skip
+        with pytest.raises(ArmsInconsistent):
+            view.must_pass([_at(view, 11)], to, taken=arms)
+        with pytest.raises(ArmsInconsistent):
+            view.cannot_pass([_at(view, 11)], to, taken=arms)
+    with pytest.raises(ArmsInconsistent, match="to the end"):  # an arm in a branch the others shut
+        view.must_pass([_at(view, 19)], END, region=_def("g"),
+                       taken=[ArmKey(_at(view, 17), "orelse"), ArmKey(_at(view, 18), "body")])  # fmt: skip
 
 
 def test_cannot_pass_reads_ways_through_and_one_turn():

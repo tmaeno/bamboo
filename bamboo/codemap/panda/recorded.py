@@ -41,13 +41,12 @@ from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from bamboo.codemap.core import calls as C
-from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.keys import DefKey, KeyFormError, ModuleTable, SiteKey, Span
 from bamboo.codemap.core.keys import from_json as key_from_json
 from bamboo.codemap.core.keys import to_json as key_json
-from bamboo.codemap.core.models import ROWS_NONE, ROWS_NOT_ONE, ThroughEnd
+from bamboo.codemap.core.models import ThroughEnd
 from bamboo.codemap.core.reaching import catches_all, may_raise, reaching, reaching_end
-from bamboo.codemap.panda import flow, moves, rowcounts, rowids, rowsshown, transactions
+from bamboo.codemap.panda import flow, moves, rowids, rowsshown, transactions
 
 COMMIT, ROLLBACK = "commit", "rollback"
 KINDS = (COMMIT, ROLLBACK)
@@ -65,7 +64,6 @@ LATER_LOOP = "the call of another loop"
 ROW_WHYS = (*rowids.WHYS, LATER_LOOP)
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
-_Taken = list[tuple[ast.AST, str, int]]
 
 
 @dataclass(frozen=True)
@@ -260,7 +258,8 @@ class _Ways:
         found: list[tuple[SiteKey, ast.Call, bool]] = []
         for site, one, call in self.records:
             stops = [two for two in own if two is not one]
-            if any(reaching(one, [write], stops, taken=_taken(self.func, write, once, value, one_row), once=once)
+            if any(reaching(one, [write], stops, once=once,
+                            taken=rowsshown.arms_taken(self.func, write, once, value, one_row))
                    for value in self.values):  # fmt: skip
                 found.append((site, call, any(one is two for two in own)))
         return found
@@ -276,7 +275,7 @@ class _Ways:
         commits: set[int] = set()
         out: set[int] = set()
         for value in self.values:
-            taken = _taken(self.func, write, once, value, one_row)
+            taken = rowsshown.arms_taken(self.func, write, once, value, one_row)
             self._ends(write, others, records, taken, once, between, commits)
             stops = [*called, *self.own, *others]
             out |= {one.lineno for one in self.returns if reaching(one, [write], stops, taken=taken, once=once)}
@@ -285,9 +284,9 @@ class _Ways:
         return [(line, own, kinds, site) for (line, own, site), kinds in between.items()], \
             tuple(sorted(commits)), tuple(sorted(out))  # fmt: skip
 
-    def _ends(self, write: ast.stmt, others: list[ast.stmt], records: list[tuple[SiteKey, ast.stmt]], taken: _Taken,
-              once: Sequence[ast.AST], between: dict[tuple[int, bool, SiteKey], tuple[str, ...]],
-              commits: set[int]) -> None:  # fmt: skip
+    def _ends(self, write: ast.stmt, others: list[ast.stmt], records: list[tuple[SiteKey, ast.stmt]],
+              taken: rowsshown.Taken, once: Sequence[ast.AST],
+              between: dict[tuple[int, bool, SiteKey], tuple[str, ...]], commits: set[int]) -> None:  # fmt: skip
         """The ends a way from *write* meets before any recorder's call of its own, into *between* and *commits*."""
         called = [one for _site, one in records]
         for end, own, kinds in self.ends:
@@ -303,7 +302,7 @@ class _Ways:
             if COMMIT in kinds and self._leaves(end, called, taken, once):
                 commits.add(end.lineno)
 
-    def _leaves(self, end: ast.stmt, called: list[ast.stmt], taken: _Taken, once: Sequence[ast.AST]) -> bool:
+    def _leaves(self, end: ast.stmt, called: list[ast.stmt], taken: rowsshown.Taken, once: Sequence[ast.AST]) -> bool:
         """Whether a way leaves the def after *end* with no recorder's call: by a return, its end or an exception."""
         return bool(reaching_end(self.func, [end], called, entered=[end], taken=taken, once=once)) or any(
             (isinstance(one, ast.Return) or (may_raise(one) and _escapes(one)))
@@ -333,62 +332,6 @@ def _escapes(node: ast.AST) -> bool:
             return False
         child, current = current, getattr(current, "parent", None)
     return True
-
-
-def _taken(func: _Function, write: ast.stmt, once: Sequence[ast.AST], given: _Taken, one_row: bool) -> _Taken:
-    """The sides of the ``if``s that a way from *write*, which changed a row, takes: by its row count
-    (:func:`rowcounts.tests_from`), and by a name that holds one constant there on every way (:func:`_constant`);
-    *given*: the sides taken beside."""
-    taken: _Taken = list(given)
-    for call in [one for one in ast.walk(write) if isinstance(one, ast.Call)]:
-        if isinstance(call.func, ast.Attribute) and call.func.attr == "execute":
-            for test, body, other in rowcounts.tests_from(func, call):
-                if not rowsshown.counts_the_run(func, write, test):
-                    continue  # another statement may have run before the count is read
-                for side, said in (("orelse", body), ("body", other)):
-                    if said == ROWS_NONE or (said == ROWS_NOT_ONE and one_row):
-                        taken.append((test, side, 0))
-    tests = [one for one in C.own_nodes(func) if isinstance(one, ast.If)]
-    while True:
-        done = {id(test) for test, _side, _at in taken}
-        more: _Taken = []
-        for test in tests:
-            if id(test) in done:
-                continue
-            values: dict[str, object] = {}
-            for name in {one.id for one in ast.walk(test.test) if isinstance(one, ast.Name)}:
-                held = _constant(func, name, write, test, taken, once)
-                if held is not None:
-                    values[name] = held.value
-            told = pathcond.decided(test.test, values) if values else None
-            if isinstance(told, bool):
-                more.append((test, "body" if told else "orelse", 0))
-        if not more:
-            return taken
-        taken = [*taken, *more]
-
-
-def _constant(func: _Function, name: str, write: ast.stmt, test: ast.If, taken: _Taken,
-              once: Sequence[ast.AST]) -> Optional[ast.Constant]:  # fmt: skip
-    """The one constant *name* holds at *test* on every way there from *write*; None where it may hold another thing."""
-    bound = pathcond.bindings(func, name)
-    if not bound or any(one.nested for one in bound):
-        return None
-    sites = [one.site for one in bound]
-    by_site = {id(one.site): one for one in bound}
-    after = [one for one in sites if one is not write and reaching(one, [write], taken=taken, once=once)]
-    held = [one for one in after
-            if reaching(test, [one], [two for two in sites if two is not one], taken=taken, once=once)]  # fmt: skip
-    if reaching(test, [write], sites, taken=taken, once=once):  # bound on no way there: what it held at the write
-        held += reaching(write, sites)
-        if reaching(write, [func.args], sites):
-            return None  # bound on no way to the write either: a parameter's
-    found = [by_site[id(one)] for one in held]
-    values = [one.value for one in found if isinstance(one.value, ast.Constant) and not one.unpacked
-              and one.kind in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED)]  # fmt: skip
-    if not values or len(values) != len(found) or len({(type(one.value), one.value) for one in values}) != 1:
-        return None
-    return values[0]
 
 
 # --- the record ---

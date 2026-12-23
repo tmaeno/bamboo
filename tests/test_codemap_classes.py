@@ -4,6 +4,7 @@ top-level bindings, C and its subclasses, read_changes' binds and hooks, and eve
 
 import ast
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -387,6 +388,63 @@ def test_a_call_bound_local_on_a_complete_call_site(pin: Path) -> None:
     opened = CS.CallSite(site.site, function, (CS.Outcome(open=closing.OPEN_REASONS[0]),))
     still = Pin(pin, (opened,)).of("call_bound")
     assert isinstance(still, K.NotAClass) and still.reason == K.OPEN_CALL
+
+
+@pytest.mark.parametrize(("returns", "bound", "named"), [
+    ("tuple[bool, TaskSpec]", "ok, t", "TaskSpec"), ("tuple[bool, TaskSpec | None]", "ok, t", "TaskSpec"),
+    ("Tuple[TaskSpec, Any]", "t, ok", "TaskSpec"), ("'tuple[bool, TaskSpec]'", "ok, t", "TaskSpec"),
+    ("tuple[bool, TaskSpec] | None", "ok, t", "TaskSpec"), ("Optional[tuple[bool, TaskSpec]]", "ok, t", "TaskSpec"),
+    ("tuple[bool, TaskSpec]", "[ok, t]", "TaskSpec"),
+    ("tuple[TaskSpec, bool]", "ok, t", None),  # bool: a builtin's name is no corpus class
+    ("tuple[bool, TaskSpec]", "ok, u, t", None),  # past its parts: the unpacking raises
+    ("tuple[bool, TaskSpec]", "ok, *t", None), ("tuple[bool, TaskSpec]", "*ok, t", None),
+    ("tuple[bool, tuple[TaskSpec, bool]]", "ok, (t, u)", None),  # one level alone
+    ("tuple[TaskSpec, ...]", "ok, t", None), ("tuple[TaskSpec, ...]", "t, ok", None),
+    ("tuple[TaskSpec, *Ts]", "t, ok", None), ("tuple[bool, *Ts]", "ok, t", None), ("list[TaskSpec]", "ok, t", None),
+    ("TaskSpec", "ok, t", None), ("Any", "ok, t", None), ("'tuple['", "ok, t", None), ("tuple", "ok, t", None),
+    ("tuple[bool, TaskSpec] | tuple[TaskSpec, TaskSpec]", "ok, t", None),
+    ("tuple[bool, TaskSpec] | Any", "ok, t", None),
+])  # fmt: skip
+def test_a_local_unpacked_from_a_call_has_the_class_of_its_place(tmp_path: Path, returns: str, bound: str,
+                                                                 named: Optional[str]) -> None:  # fmt: skip
+    """``tmpStat, taskSpec = ..getTaskWithID_JEDI(..)``: every target returns ``tuple[bool, JediTaskSpec | None]``."""
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "pkg" / "m.py").write_text(
+        "from typing import Any, Optional, Tuple\n\n\nclass TaskSpec:\n    pass\n\n\n"
+        f"def make() -> {returns}:\n    pass\n\n\ndef asks():\n    {bound} = make()\n    return t.x\n")  # fmt: skip
+    plain = Pin(tmp_path)
+    function = plain.key("pkg/m.py", "asks")
+    call = next(one for one in ast.walk(plain.view.node_of(function)) if isinstance(one, ast.Call))
+    target = CS.Target(plain.key("pkg/m.py", "make"))
+    site = CS.CallSite(SiteKey(span_of(function.module, call), "call"), function, (CS.Outcome(targets=(target,)),))
+    got = Pin(tmp_path, (site,)).of("asks", "pkg/m.py")
+    if named is None:
+        assert isinstance(got, K.NotAClass)
+        return
+    assert _named(got) == named and isinstance(got, K.ClassAnswer)
+    assert got.premises == ((K.ANNOTATION_HOLDS, ASSUMED), (K.SUBCLASSES_IN_CORPUS, ASSUMED))
+    assert got.via == (f"pkg/m.py:{call.lineno}:{call.col_offset}",)
+    # without a complete call site, or with a target that says nothing, none
+    assert isinstance(Pin(tmp_path).of("asks", "pkg/m.py"), K.NotAClass)
+    both = CS.CallSite(site.site, function, (CS.Outcome(targets=(target, CS.Target(function))),))
+    assert isinstance(Pin(tmp_path, (both,)).of("asks", "pkg/m.py"), K.NotAClass)
+
+
+@pytest.mark.parametrize("body", ["for ok, t in make():\n        return t.x",
+                                  "pair = make()\n    ok, t = pair\n    return t.x"])  # fmt: skip
+def test_a_part_of_an_element_or_of_a_name_is_no_part_of_what_the_call_returns(tmp_path: Path, body: str) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    made = "class TaskSpec:\n    pass\n\n\ndef make() -> tuple[bool, TaskSpec]:\n    pass\n\n\n"
+    (tmp_path / "pkg" / "m.py").write_text(f"{made}def asks():\n    {body}\n")
+    plain = Pin(tmp_path)
+    function = plain.key("pkg/m.py", "asks")
+    call = next(one for one in ast.walk(plain.view.node_of(function)) if isinstance(one, ast.Call))
+    target = CS.Target(plain.key("pkg/m.py", "make"))
+    site = CS.CallSite(SiteKey(span_of(function.module, call), "call"), function, (CS.Outcome(targets=(target,)),))
+    got = Pin(tmp_path, (site,)).of("asks", "pkg/m.py")
+    assert isinstance(got, K.NotAClass) and got.reason == K.NOT_ON_LIST  # it is no call that is left open
 
 
 def test_subclasses_and_read_changes(p: Pin) -> None:

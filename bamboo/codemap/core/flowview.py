@@ -78,6 +78,8 @@ _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _INNER_SCOPES = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
+#: Arms as core.reaching takes them: the statement, the part and its number.
+_Taken = Sequence[tuple[ast.stmt, str, int]]
 _TRIES: tuple[type[ast.AST], ...] = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
 
 #: ``to`` in :meth:`FlowView.must_pass` / :meth:`FlowView.cannot_pass`: where the region's body runs off its end.
@@ -711,6 +713,7 @@ class FlowView:
         region: Optional[Union[DefKey, StmtKey]] = None,
         start: Optional[StmtKey] = None,
         to_ran: bool = False,
+        taken: Sequence[ArmKey] = (),
     ) -> bool:
         """Whether every way from *start* to *to* within *region* passes a statement of *through* (11.3, v0.17 /
         v0.18): one statement, "passes it"; several, "passes one of them" (the paper test's ALL with an avoid set).
@@ -724,14 +727,19 @@ class FlowView:
         *to_ran*: *to* itself counts as passed -- a statement of *through* that is *to* (a simple statement whole; a
         compound statement placed at its header, as reaching places it).  Exception edges as
         :func:`bamboo.codemap.core.reaching.reaching` reads them: a loop that may run zero times, a ``try`` body after
-        a statement that may raise, are not "every way"."""
+        a statement that may raise, are not "every way".
+
+        *taken*: only the ways that take these arms wherever they come to their statements (every turn alike), as
+        :meth:`values_along` reads its arms: what a run is known to take (panda.rowsshown.arms_where_changed).
+        :class:`ArmsInconsistent` where two exclude each other, or no way of the scope takes them to *to*."""
         scope, target, origin = self._placed(to, region, start)
+        along = self._along_arms(taken, scope, target)
         killers = [self._stmt(one) for one in through]
-        if not self._reaches(scope, target, origin):
+        if not self._reaches(scope, target, origin, taken=along):
             return False
         if to_ran and target is not None and any(one is target for one in killers):
             return True
-        return not self._reaches(scope, target, origin, killers)
+        return not self._reaches(scope, target, origin, killers, taken=along)
 
     def cannot_pass(
         self,
@@ -741,13 +749,15 @@ class FlowView:
         region: Optional[Union[DefKey, StmtKey]] = None,
         start: Optional[StmtKey] = None,
         to_ran: bool = False,
+        taken: Sequence[ArmKey] = (),
     ) -> bool:
         """Whether no way from *start* to *to* within *region* passes a statement of *through* (11.3): each is
         either not reached from *start*, or reaches *to* by no way (within one turn, for a loop region).  The
         parameters as :meth:`must_pass`; with *to_ran*, a statement of *through* that is *to* is passed where *to* is
         reached."""
         scope, target, origin = self._placed(to, region, start)
-        if not self._reaches(scope, target, origin):
+        along = self._along_arms(taken, scope, target)
+        if not self._reaches(scope, target, origin, taken=along):
             return True
         loop = origin if isinstance(origin, _LOOPS) else None
         for one in through:
@@ -756,11 +766,18 @@ class FlowView:
                 if to_ran:
                     return False
                 continue
-            if not reaching(node, [origin]):
+            if not reaching(node, [origin], taken=along):
                 continue
-            if self._reaches(scope, target, node, [loop] if loop is not None else []):
+            if self._reaches(scope, target, node, [loop] if loop is not None else [], taken=along):
                 return False
         return True
+
+    def _along_arms(self, arms: Sequence[ArmKey], scope: ast.AST, target: Optional[ast.stmt]) -> _Taken:
+        """*arms* as core.reaching takes them, held consistent (:meth:`_consistent`)."""
+        taken = [(self._stmt(arm.stmt), arm.part, arm.index) for arm in arms]
+        if taken:  # with none, a place no way comes to is answered, not refused
+            self._consistent(arms, taken, scope, target)
+        return taken
 
     def _placed(
         self,
@@ -801,10 +818,11 @@ class FlowView:
         return scope, target, origin
 
     @staticmethod
-    def _reaches(scope: ast.AST, target: Optional[ast.stmt], origin: ast.AST, killers: Sequence[ast.AST] = ()) -> bool:
+    def _reaches(scope: ast.AST, target: Optional[ast.stmt], origin: ast.AST, killers: Sequence[ast.AST] = (),
+                 taken: _Taken = ()) -> bool:  # fmt: skip
         if target is None:
-            return bool(reaching_end(scope, [origin], killers))
-        return bool(reaching(target, [origin], killers))
+            return bool(reaching_end(scope, [origin], killers, taken=taken))
+        return bool(reaching(target, [origin], killers, taken=taken))
 
     # --- 8.3 bindings_of, 11.3 uses_of ------------------------------------------------------------------------
 
@@ -1471,7 +1489,7 @@ class FlowView:
 
     @staticmethod
     def _consistent(
-        arms: Sequence[ArmKey], taken: list[tuple[ast.stmt, str, int]], scope: ast.AST, target: ast.stmt
+        arms: Sequence[ArmKey], taken: _Taken, scope: ast.AST, target: Optional[ast.stmt]
     ) -> None:
         """Rule 4: raise :class:`ArmsInconsistent` where no way takes *arms* to *target* -- two exclusive arms of one
         statement (an ``if``'s body and else, two handlers or two cases, a handler and a ``try``'s else), or an arm or
@@ -1489,9 +1507,10 @@ class FlowView:
             )
             if exclusive:
                 raise ArmsInconsistent(f"exclusive arms of the statement at line {node.lineno}: {sorted(parts)}")
-        statements = [target, *(node for node, _part, _index in taken)]
+        statements = [*([] if target is None else [target]), *(node for node, _part, _index in taken)]
         if not all(walked(scope, statements, taken)):
-            raise ArmsInconsistent(f"no way takes the arms {sorted(set(arms), key=str)} to line {target.lineno}")
+            where = "the end" if target is None else f"line {target.lineno}"
+            raise ArmsInconsistent(f"no way takes the arms {sorted(set(arms), key=str)} to {where}")
 
     def _binding_span(self, scope: ast.AST, site: ast.AST) -> Span:
         """The Span a Binding names for the write *site*: a parameter's is its def (bindings_of)."""

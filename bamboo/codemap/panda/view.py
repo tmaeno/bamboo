@@ -26,6 +26,8 @@ from bamboo.codemap.core.corpus import (
     DefIndex as DefIndex,  # stmt_at / def_at are its methods
 )
 from bamboo.codemap.core.deployment import rows_of as rows_of
+from bamboo.codemap.core.knownby import KnownByTest as KnownByTest
+from bamboo.codemap.core.knownby import ValuesByTest as ValuesByTest
 from bamboo.codemap.core.models import KEYS_SCHEMA as KEYS_SCHEMA
 from bamboo.codemap.core.texts import literals as literals
 from bamboo.codemap.core.view import CENSUS_ASSUMED as CENSUS_ASSUMED
@@ -153,6 +155,7 @@ from bamboo.codemap.panda.recorded import Recorded as Recorded
 from bamboo.codemap.panda.recorded import RowNotShown as RowNotShown
 from bamboo.codemap.panda.recorded import Unrecorded as Unrecorded
 from bamboo.codemap.panda.rowsshown import RowsShown as RowsShown
+from bamboo.codemap.panda.rowsshown import arms_where_changed as arms_where_changed
 from bamboo.codemap.panda.rowsshown import rows_shown as rows_shown
 from bamboo.codemap.panda.speccolumns import Named as Named
 from bamboo.codemap.panda.speccolumns import SpecColumn as SpecColumn

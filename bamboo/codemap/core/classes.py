@@ -7,7 +7,8 @@ with the premises the answer rests on, or why not.  One level: a reader composes
   :data:`ANNOTATION_HOLDS`; a method's first parameter -- its class, premise :data:`SELF_IS_ITS_CLASS`; a local bound
   to ``C(...)``, a corpus class with no ``__new__`` and no metaclass in its line; a local bound to a call whose call
   site is complete and whose every target returns an annotated class -- premise :data:`ANNOTATION_HOLDS`, the call
-  site named in :attr:`ClassAnswer.via`.  Anything else is not on the list.
+  site named in :attr:`ClassAnswer.via` --, or, unpacked from it (``status, spec = self.get()``), the class its place
+  has in the ``tuple[..]`` every target returns.  Anything else is not on the list.
 - **A class name** (R1217 1) is what the module binds it to at its top level: a ``class`` statement, or an import
   of a corpus module followed through re-exports up to :data:`REEXPORT_HOPS`; an import from outside the corpus, an
   assignment, a def, past the hops: no corpus class.  An enclosing function binding the name shadows it: not on the
@@ -179,6 +180,10 @@ class ClassIndex:
         if isinstance(value, ValueStop):
             if value.kind == "parameter":
                 return self._parameter(binding)
+            if value.kind == "unpacked" and value.value is not None and len(value.steps or ()) == 1:
+                made = self._expr_at(value.value)
+                if isinstance(made, ast.Call) and value.steps is not None:
+                    return self._returned(made, value.value.module, value.steps[0])
             return NotAClass(NOT_ON_LIST, f"bound as {value.kind}")
         node = self._expr_at(value)
         if isinstance(node, ast.Call):
@@ -217,6 +222,10 @@ class ClassIndex:
             if isinstance(made, DefKey) and self.index.records[made].kind == "class":
                 custom = self._custom_new(made)
                 return custom if custom is not None else (made, frozenset(), ())
+        return self._returned(call, module, None)
+
+    def _returned(self, call: ast.Call, module: Module, place: Optional[int]) -> Union[_Found, NotAClass]:
+        """The one class every target of *call* is annotated to return, or to return at *place* of a tuple."""
         site = self._sites.get(SiteKey(span_of(module, call), "call"))
         if site is None or not site.outcomes or any(one.open or one.closed or not one.targets for one in site.outcomes):
             return NotAClass(OPEN_CALL, f"{module.path}:{call.lineno}")
@@ -228,7 +237,10 @@ class ClassIndex:
                     return NotAClass(NOT_ON_LIST, f"{target.def_.qualname} has no return annotation")
                 if self._type_ignored(target.def_, node):
                     return NotAClass(TYPE_IGNORE, f"{target.def_.module.path}:{node.lineno}")
-                cls = self._annotated(node.returns, target.def_)
+                returns = node.returns if place is None else _part_of(node.returns, place)
+                if returns is None:
+                    return NotAClass(NOT_ON_LIST, f"{target.def_.qualname} returns no tuple of parts")
+                cls = self._annotated(returns, target.def_)
                 if isinstance(cls, NotAClass):
                     return cls
                 classes.add(cls)
@@ -442,6 +454,29 @@ class ClassIndex:
 
 def _ordered(keys: Iterable[DefKey]) -> list[DefKey]:
     return sorted(keys, key=lambda key: (key.module.path, key.qualname, key.ordinal))
+
+
+def _part_of(annotation: ast.expr, place: int) -> Optional[ast.expr]:
+    """What *annotation*, a ``tuple[A, B]``, says of its part at *place*; None for any other (a None in its place would
+    raise where it is unpacked: ``tuple[A, B] | None`` is read as the tuple).  ``tuple[A, ...]`` has no places."""
+    expr: Optional[ast.expr] = annotation
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        try:
+            expr = ast.parse(expr.value, mode="eval").body
+        except SyntaxError:
+            return None
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+        sides = [one for one in (expr.left, expr.right) if not (isinstance(one, ast.Constant) and one.value is None)]
+        expr = sides[0] if len(sides) == 1 else None
+    if isinstance(expr, ast.Subscript) and _dotted(expr.value) == "Optional":
+        expr = expr.slice
+    if not (isinstance(expr, ast.Subscript) and _dotted(expr.value) in ("tuple", "Tuple")):
+        return None
+    parts = expr.slice.elts if isinstance(expr.slice, ast.Tuple) else [expr.slice]
+    if place >= len(parts) or any(isinstance(one, ast.Starred) or (isinstance(one, ast.Constant) and one.value is ...)
+                                  for one in parts):  # fmt: skip
+        return None
+    return parts[place]
 
 
 def _unwrapped(expr: Optional[ast.expr]) -> Optional[ast.expr]:

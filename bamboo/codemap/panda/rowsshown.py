@@ -37,7 +37,8 @@ from typing import Optional, Union
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.flowview import FlowView, StmtKey, ViewError
-from bamboo.codemap.core.models import ROWS_ONE, ROWS_SOME
+from bamboo.codemap.core.keys import ArmKey
+from bamboo.codemap.core.models import ROWS_NONE, ROWS_NOT_ONE, ROWS_ONE, ROWS_SOME
 from bamboo.codemap.core.reaching import is_the_builtin, reaching, runs_exactly_once
 from bamboo.codemap.panda import flow as panda_flow
 from bamboo.codemap.panda import rowcounts
@@ -45,6 +46,8 @@ from bamboo.codemap.panda import rowcounts
 _Function = Union[ast.FunctionDef, ast.AsyncFunctionDef]
 _SOME = frozenset({ROWS_SOME, ROWS_ONE})
 BODY, ORELSE = "body", "orelse"
+#: Arms as core.reaching takes them: the statement, the part and its number.
+Taken = list[tuple[ast.AST, str, int]]
 #: The builtins a call of which between a run and the read of its count runs no statement: they format and convert.
 #: What they call themselves with no call written, an object's ``__str__`` or a property, is not read.
 _NO_RUN = frozenset({"str", "int", "len", "repr", "format", "print"})
@@ -72,8 +75,7 @@ def rows_shown(flow: FlowView, runs: Sequence[StmtKey], place: StmtKey) -> Optio
         raise ViewError("a place of a def, and at least one run")
     if any(flow._enclosing_scope(one) is not func for one in ran):
         raise ViewError("a run of another def than the place's")
-    kinds = [{one.func.attr for one in _calls_of(run) if isinstance(one.func, ast.Attribute)} for run in ran]
-    if any("execute" not in kind or "executemany" in kind for kind in kinds):
+    if not all(_runs_once(one) for one in ran):
         return None
     return _Reading(func, ran, at).answer()
 
@@ -81,6 +83,83 @@ def rows_shown(flow: FlowView, runs: Sequence[StmtKey], place: StmtKey) -> Optio
 def counts_the_run(func: _Function, run: ast.stmt, test: ast.If) -> bool:
     """Whether the count *test* reads (:func:`rowcounts.tests_from`) is *run*'s and nobody else's (see the module)."""
     return _Reading(func, [run], test)._is_own(run, test.test)
+
+
+def arms_where_changed(flow: FlowView, run: StmtKey, one_row: bool = False) -> Optional[tuple[ArmKey, ...]]:
+    """The arms of its def's ``if``s that a run of *run*, a statement that runs SQL, takes when it changed at least one
+    row, wherever it comes to them after *run* in the same turn (:func:`arms_taken`): for
+    :meth:`FlowView.must_pass` along them.  *one_row*: the caller knows that the statement changes one row at most.  An
+    ``if`` that says nothing of it has no arm here.  None for an ``executemany``, whose count is of many runs, and for a
+    statement put aside to run later, which has no count here; :class:`ViewError` where *run* is in no def."""
+    write = flow._stmt(run)
+    func = flow._enclosing_scope(write)
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        raise ViewError("a run of a def")
+    if not _runs_once(write):
+        return None
+    taken = arms_taken(func, write, panda_flow.loops_around(write), [], one_row)
+    return tuple(sorted((ArmKey(flow._span(test), side, at) for test, side, at in taken), key=str))
+
+
+def _runs_once(run: ast.stmt) -> bool:
+    kind = {one.func.attr for one in _calls_of(run) if isinstance(one.func, ast.Attribute)}
+    return "execute" in kind and "executemany" not in kind
+
+
+def arms_taken(func: _Function, write: ast.stmt, once: Sequence[ast.AST], given: Taken, one_row: bool) -> Taken:
+    """The sides of the ``if``s that a way from *write*, which changed a row, takes: by its row count
+    (:func:`rowcounts.tests_from`), and by a name that holds one constant there on every way (:func:`_constant`);
+    *given*: the sides taken beside.  HistoryOf.recorded reads its ways along them (panda.recorded)."""
+    taken: Taken = list(given)
+    for call in [one for one in ast.walk(write) if isinstance(one, ast.Call)]:
+        if isinstance(call.func, ast.Attribute) and call.func.attr == "execute":
+            for test, body, other in rowcounts.tests_from(func, call):
+                if not counts_the_run(func, write, test):
+                    continue  # another statement may have run before the count is read
+                for side, said in ((ORELSE, body), (BODY, other)):
+                    if said == ROWS_NONE or (said == ROWS_NOT_ONE and one_row):
+                        taken.append((test, side, 0))
+    tests = [one for one in C.own_nodes(func) if isinstance(one, ast.If)]
+    while True:
+        done = {id(test) for test, _side, _at in taken}
+        more: Taken = []
+        for test in tests:
+            if id(test) in done:
+                continue
+            values: dict[str, object] = {}
+            for name in {one.id for one in ast.walk(test.test) if isinstance(one, ast.Name)}:
+                held = _constant(func, name, write, test, taken, once)
+                if held is not None:
+                    values[name] = held.value
+            told = pathcond.decided(test.test, values) if values else None
+            if isinstance(told, bool):
+                more.append((test, BODY if told else ORELSE, 0))
+        if not more:
+            return taken
+        taken = [*taken, *more]
+
+
+def _constant(func: _Function, name: str, write: ast.stmt, test: ast.If, taken: Taken,
+              once: Sequence[ast.AST]) -> Optional[ast.Constant]:  # fmt: skip
+    """The one constant *name* holds at *test* on every way there from *write*; None where it may hold another thing."""
+    bound = pathcond.bindings(func, name)
+    if not bound or any(one.nested for one in bound):
+        return None
+    sites = [one.site for one in bound]
+    by_site = {id(one.site): one for one in bound}
+    after = [one for one in sites if one is not write and reaching(one, [write], taken=taken, once=once)]
+    held = [one for one in after
+            if reaching(test, [one], [two for two in sites if two is not one], taken=taken, once=once)]  # fmt: skip
+    if reaching(test, [write], sites, taken=taken, once=once):  # bound on no way there: what it held at the write
+        held += reaching(write, sites)
+        if reaching(write, [func.args], sites):
+            return None  # bound on no way to the write either: a parameter's
+    found = [by_site[id(one)] for one in held]
+    values = [one.value for one in found if isinstance(one.value, ast.Constant) and not one.unpacked
+              and one.kind in (pathcond.BIND_ASSIGN, pathcond.BIND_ANNOTATED)]  # fmt: skip
+    if not values or len(values) != len(found) or len({(type(one.value), one.value) for one in values}) != 1:
+        return None
+    return values[0]
 
 
 def _calls_of(statement: ast.AST) -> Iterator[ast.Call]:
