@@ -34,6 +34,7 @@ The clocks are the database's, in the session's time zone, which ``WrappedCursor
 from __future__ import annotations
 
 import ast
+import json
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ from bamboo.codemap.core.keys import (
     KeyFormError,
     ModuleTable,
     SiteKey,
+    Span,
 )
 from bamboo.codemap.core.keys import from_json as key_from_json
 from bamboo.codemap.core.keys import to_json as key_json
@@ -86,9 +88,10 @@ PREMISE_TEXTS = {
 
 #: The keys-schema versions whose fragments carry the HistoryOf records in this meaning.  Those of 0.45.26 - 0.45.36
 #: read a recorder's own transaction ends alone, not a call that may end it, that of 0.45.37 holds no *recorded*, that
-#: of 0.45.38 does not say whether a recorder is handed the write's own row, and that of 0.45.39 leaves out of its
-#: writes, and says nothing of, one on a table the stamped DDL does not create: refused.
-HISTORY_KEYS = ("0.45.41",)
+#: of 0.45.38 does not say whether a recorder is handed the write's own row, that of 0.45.39 leaves out of its writes,
+#: and says nothing of, one on a table the stamped DDL does not create, and that of 0.45.41 reads no end that code with
+#: no call written may make: refused.
+HISTORY_KEYS = ("0.45.42",)
 
 
 @dataclass(frozen=True)
@@ -198,7 +201,8 @@ class Context:
     *own_ends* whether a definition begins or ends a transaction itself, or makes a call that may end one; *below* the
     calls below which a definition's transaction may end (panda.hiddenends), None where they are not read; *one_row*
     whether a Write's statement changes one row at most (panda.moves.one_row_reader); *rows* for a class whether a
-    recorder's call is handed the row a run writes (panda.rowids), None where it is not read."""
+    recorder's call is handed the row a run writes (panda.rowids), None where it is not read; *pieces* where the code
+    writes the parts of the text of a Write's statement (Statement.text_spans)."""
 
     function: Callable[[str, str, int], Optional[_Function]]
     callers: Callable[[str, str, int], Optional[list[Caller]]]
@@ -209,6 +213,20 @@ class Context:
     below: Optional[recorded_mod.Below] = None
     one_row: Callable[[Mapping[str, Any]], bool] = lambda _write: False
     rows: Callable[[str], Optional[recorded_mod.Rows]] = lambda _cls: None
+    pieces: Callable[[Mapping[str, Any]], tuple[Span, ...]] = lambda _write: ()
+
+
+def pieces_of(statements: Iterable[Mapping[str, Any]]) -> Callable[[Mapping[str, Any]], tuple[Span, ...]]:
+    """:attr:`Context.pieces` over a fragment's *statements*."""
+    held: dict[str, tuple[Span, ...]] = {}
+    for one in statements:
+        spans = (key_from_json(part["span"], "Span") for part in one.get("text_spans") or () if part["span"])
+        held[_statement_name(one["key"])] = tuple(span for span in spans if isinstance(span, Span))
+    return lambda write: held.get(_statement_name(write["statement"]), ())
+
+
+def _statement_name(key: Mapping[str, Any]) -> str:
+    return json.dumps(key, sort_keys=True)
 
 
 def _name(value: Mapping[str, Any]) -> str:
@@ -350,7 +368,7 @@ def _recorded(writes: list[Mapping[str, Any]], columns: set[tuple[str, str]], de
         def_ = key_from_json(write["scope"], "DefKey") if scope is not None else None
         found.append(recorded_mod.Write(
             site, def_ if isinstance(def_, DefKey) else None, ctx.function(*scope) if scope is not None else None,
-            runs.span if isinstance(runs, SiteKey) else None, why, ctx.one_row(write)))  # fmt: skip
+            runs.span if isinstance(runs, SiteKey) else None, why, ctx.one_row(write), ctx.pieces(write)))  # fmt: skip
     return recorded_mod.read(found, records, ctx.below, rows)
 
 

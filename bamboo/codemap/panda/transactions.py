@@ -55,8 +55,9 @@ _COMMIT = frozenset({"_commit", "commit"})
 _ROLLBACK = frozenset({"_rollback", "rollback"})
 
 #: The keys-schema versions whose records carry the calls that may end a function's transaction (``through``), each with
-#: every kind of end open to it (0.45.37: a commit, with nothing said of a rollback beside it).
-TRANSACTION_THROUGH_KEYS = ("0.45.38", "0.45.39", "0.45.41")
+#: every kind of end open to it (0.45.37: a commit, with nothing said of a rollback beside it), and those that code with
+#: no call written may make (0.45.38 - 0.45.41: none of them, and nothing said of it).
+TRANSACTION_THROUGH_KEYS = ("0.45.42",)
 #: Set on a call, or the name of a def inside the function, of the build's trees that may commit the function's
 #: transaction (panda.hiddenends.HiddenEnds.mark): True, or :data:`WHERE_LEFT` where the commit comes as the ``with``
 #: around it is left, or nothing says where.

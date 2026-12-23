@@ -523,8 +523,9 @@ def lay_through(tree: ast.Module, through: Iterable[Through]) -> None:
     rollback, before its statement -- in the body of a ``while`` whose test makes the call and after it, too --; where
     the end comes as a ``with`` is left, at the end of its body and before each jump in it; and before every statement
     of the function where no ``with`` is around a call that runs on after it."""
-    calls = {(one.lineno, one.col_offset, one.end_lineno, one.end_col_offset): one
-             for one in walk(tree) if isinstance(one, (ast.Call, ast.Name, ast.Attribute))}  # fmt: skip
+    held = [one for one in walk(tree) if isinstance(one, ast.expr)]
+    held.sort(key=lambda one: isinstance(one, (ast.Call, ast.Name, ast.Attribute)))  # of one place, these before others
+    calls = {(one.lineno, one.col_offset, one.end_lineno, one.end_col_offset): one for one in held}
     for one in sorted(through, key=lambda one: one.span):
         call = calls[one.span]
         statement = transactions._statement_of(call)

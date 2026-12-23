@@ -299,8 +299,8 @@ def test_the_records_come_back_from_a_dump_by_attribute_and_by_class() -> None:
     assert held.of(AttributeKey(_JOB, "PandaID")) == ()
     assert {one.attribute.name for one in held.of_class("JobSpec")} == {"jobStatus", "cloud"}
     # 0.45.36: followed with no call of the recorder read as an end; 0.45.37: no recorded; 0.45.38: no row_not_shown;
-    # 0.45.39: silent on a write on a table the DDL does not create
-    for stamp in ("0.45.25", "0.45.36", "0.45.37", "0.45.38", "0.45.39"):
+    # 0.45.39: silent on a write on a table the DDL does not create; 0.45.41: on ends made with no call written
+    for stamp in ("0.45.25", "0.45.36", "0.45.37", "0.45.38", "0.45.39", "0.45.41"):
         with pytest.raises(H.HistoriesMissing):
             H.Histories.of_fragment(SimpleNamespace(keys_schema=stamp, histories=rows))
     for broken in ({**rows[0], "followed": "other"}, {**rows[0], "extra": 1},

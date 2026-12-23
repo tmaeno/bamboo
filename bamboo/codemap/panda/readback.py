@@ -30,11 +30,11 @@ What is read, on the records once they settle (the value reader of :mod:`bamboo.
 
 **Said of a statement** (:class:`WriteBack`; design_v45 D): a run that leaves the column as its row held it.  Every text
 the run may have gives the column the one bind or leaves it alone, and every store that may fill the bind for it is of
-an arm read back so, locked and with nothing between.  One arm among others says nothing of the statement.
-
-**Not read of the stores yet**: a map that comes from outside the def, a key computed at run time, and a map another
-name holds or a call is handed between the store and the run (panda.bindfills reads all of them): a store so made is
-not seen.  No reader is to close an answer on these records before it is.
+an arm read back so, locked and with nothing between.  One arm among others says nothing of the statement.  The
+stores are BindFills' (panda.bindfills): a map that comes from outside the def, a key computed at run time, and a map
+another name holds or a call is handed between the store and the run leave the bind open, and then nothing is said.
+What the stores' being every one rests on is in the record (:attr:`WriteBack.premises`); what an arm read back rests on
+-- the row by its key, the lock, no end and no write between -- is not.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.astwalk import walk
@@ -58,6 +58,7 @@ from bamboo.codemap.core.models import (
 )
 from bamboo.codemap.core.reaching import reaching, reaching_from
 from bamboo.codemap.panda import heldfrom, mustprints, sql, transactions
+from bamboo.codemap.panda.bindfills import BindFills
 from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql import text as sqltext
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
@@ -66,8 +67,8 @@ _FOR_UPDATE = re.compile(r"\bFOR\s+UPDATE\b", re.I)
 
 
 #: The keys-schema versions whose dumps say of a statement that it leaves a column as it was: an older one's silence
-#: says nothing.
-WRITE_BACK_KEYS = ("0.45.41",)
+#: says nothing, and one of 0.45.41 may say it where a store of the bind was not seen.
+WRITE_BACK_KEYS = ("0.45.42",)
 
 
 class WriteBacksMissing(ValueError):
@@ -77,16 +78,19 @@ class WriteBacksMissing(ValueError):
 @dataclass(frozen=True)
 class WriteBack:
     """A run, *write*, that gives *column* the value its row held: *reads* read it in the same transaction, under the
-    row's lock, with no other write of the column between."""
+    row's lock, with no other write of the column between.  *premises*, as (key, verdict): what it rests on that the
+    stores of the bind are every one (:attr:`panda.bindfills.Fills.premises`)."""
 
     write: SiteKey
     column: ColumnKey
     reads: tuple[SiteKey, ...]
+    premises: tuple[tuple[str, str], ...] = ()
 
 
 def write_back_json(one: WriteBack) -> dict[str, Any]:
     return {"write": to_json(one.write), "column": sql_keys.to_json(one.column),
-            "reads": [to_json(at) for at in one.reads]}  # fmt: skip
+            "reads": [to_json(at) for at in one.reads],
+            "premises": [{"key": key, "verdict": verdict} for key, verdict in one.premises]}  # fmt: skip
 
 
 def write_backs_of(fragment: Any) -> dict[tuple[SiteKey, ColumnKey], WriteBack]:
@@ -99,7 +103,8 @@ def write_backs_of(fragment: Any) -> dict[tuple[SiteKey, ColumnKey], WriteBack]:
         write, column = from_json(one["write"], "SiteKey"), sql_keys.from_json(one["column"], "ColumnKey")
         reads = tuple(from_json(at, "SiteKey") for at in one["reads"])
         assert isinstance(write, SiteKey) and isinstance(column, ColumnKey)
-        found[write, column] = WriteBack(write, column, tuple(at for at in reads if isinstance(at, SiteKey)))
+        found[write, column] = WriteBack(write, column, tuple(at for at in reads if isinstance(at, SiteKey)),
+                                         tuple((two["key"], two["verdict"]) for two in one["premises"]))  # fmt: skip
     return found
 
 
@@ -117,7 +122,8 @@ def attach(fragment: MapFragment, modules: Iterable[Any], calls: Any, reader: An
             if found is not None:
                 branch.read_back = found
                 count += 1
-    fragment.write_backs = [write_back_json(one) for one in judge.write_backs()]
+    fragment.write_backs = [write_back_json(one) for one in judge.write_backs(
+        lambda: BindFills.of_fragment(fragment, record.spelled.sites))]  # fmt: skip
     return count
 
 
@@ -137,7 +143,7 @@ class _Judge:
                            and isinstance(site := from_json(one["site"], "SiteKey"), SiteKey)}  # fmt: skip
         #: What the arms read back say of each run they fill: (file, the call, column) -> its def, the bind, and the
         #: reads by the store.
-        self.filled: dict[tuple[str, ast.Call, str], tuple[Any, str, str, dict[ast.AST, ReadBack]]] = {}
+        self.filled: dict[tuple[str, ast.Call, str], tuple[Any, str, dict[ast.stmt, ReadBack]]] = {}
 
     # -- the arm ------------------------------------------------------------------------------------------------
 
@@ -214,18 +220,22 @@ class _Judge:
         for run, write in arm_runs:
             put = {name.lower(): one.text for name, one in write.columns.items()}[column]
             assert run.varmap is not None
-            held = self.filled.setdefault((file, run.call, back.column), (func, run.varmap, put, {}))
-            held[3][handing.statement] = back
+            held = self.filled.setdefault((file, run.call, back.column), (func, put, {}))
+            held[2][handing.statement] = back
         return back
 
-    def write_backs(self) -> list[WriteBack]:
-        """The runs every store of whose bind is of an arm read back, locked and with nothing between."""
-        found = []
-        for (file, call, named), (func, varmap, bind, backs) in self.filled.items():
+    def write_backs(self, fills: Callable[[], BindFills]) -> list[WriteBack]:
+        """The runs every store of whose bind, by *fills*, is of an arm read back, locked and with nothing between."""
+        found: list[WriteBack] = []
+        if not self.filled:
+            return found
+        filling = fills()
+        for (file, call, named), (func, bind, arms) in self.filled.items():
             site = self.whole_runs.get(_at_node(file, call))
             table, _dot, column = named.partition(".")
             runs = [run for run in sql.executions(func) if run.call is call]
-            stores = {one.site for one in sql.bound_values(func, varmap, bind, at=call)}  # whatever its text
+            stores, premises = self._stores(filling, site, bind) if site is not None else (None, ())
+            backs = {_at_node(file, one): back for one, back in arms.items()}
             if site is None or not stores or not all(
                     one in backs and backs[one].locked and not backs[one].between for one in stores):  # fmt: skip
                 continue
@@ -236,9 +246,27 @@ class _Judge:
             reads = {self._read_site(name) for one in stores for name in backs[one].reads}
             if None in reads:
                 continue
-            found.append(WriteBack(site, ColumnKey(TableKey(table), column),
-                                   tuple(sorted((one for one in reads if one is not None), key=str))))  # fmt: skip
+            found.append(WriteBack(
+                site, ColumnKey(TableKey(table), column),
+                tuple(sorted((one for one in reads if one is not None), key=str)), premises))  # fmt: skip
         return sorted(found, key=lambda one: (str(one.write), str(one.column)))
+
+    @staticmethod
+    def _stores(filling: BindFills, site: SiteKey, bind: str
+                ) -> tuple[Optional[set[tuple[str, int, int, int, int]]], tuple[tuple[str, str], ...]]:  # fmt: skip
+        """Where each store stands that may fill *bind* when a statement runs at *site*, and what it rests on that they
+        are every one; None where one may be missed."""
+        stores: set[tuple[str, int, int, int, int]] = set()
+        premises: set[tuple[str, str]] = set()
+        for statement in filling.statements_at(site):
+            if bind not in filling.binds_of(statement):
+                continue  # a text that leaves the column alone
+            fills = filling.of(statement, bind)
+            if not fills.whole:
+                return None, ()
+            stores |= {_at(one.at) for one in fills.fills}
+            premises |= set(fills.premises)
+        return stores, tuple(sorted(premises))
 
     def _read_site(self, name: str) -> Optional[SiteKey]:
         """The run a read's ``file::function@line`` names; None where the line has none, or several."""
@@ -536,7 +564,7 @@ def _at(span: Any) -> tuple[str, int, int, int, int]:
     return span.module.path, span.line, span.col, span.end_line, span.end_col
 
 
-def _at_node(file: str, node: ast.Call) -> tuple[str, int, int, int, int]:
+def _at_node(file: str, node: ast.expr | ast.stmt) -> tuple[str, int, int, int, int]:
     return file, node.lineno, node.col_offset, node.end_lineno or 0, node.end_col_offset or 0
 
 

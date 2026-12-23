@@ -26,6 +26,10 @@ one; and a test of a name that holds one constant on every way there from the wr
 def's own commits are conditional on (``useCommit``), found by the tests around them, a flag never bound again in the
 def, has one value in every test: the ways are read once for each, by the moves' own reading (:func:`moves._owner`,
 :func:`moves._decided`).  A call handed it may commit under either (FunctionTransactions.through).
+**A run with several texts is read by those that set the status**, each on its own: a text was made under the tests its
+parts stand under (*pieces*), and a test after the write that asks the same of the same name -- whether it ``is`` None,
+say, the name bound on no way between -- goes the way it went before.  ``updateTaskModTimeJEDI`` puts the status into
+its text under ``if newStatus is not None:``, and calls the recorder under ``newStatus is not None and rowcount > 0``.
 Any other test goes both ways.  An exception out of the def hands the transaction to the caller, who is told: where no
 commit went before, such a way is not named.
 
@@ -36,7 +40,7 @@ records what the row holds, after a rollback too; one handed the value does not.
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
@@ -137,7 +141,7 @@ class Recorded:
 class Write:
     """A statement that sets the status: its *site*, its def, that def's node, and where it *runs* if elsewhere.
     *open*: why it may not be one (:data:`NO_COLUMNS`, :data:`NO_TABLE`, :data:`UNDECLARED`), "" for one that is.
-    *one_row*: it changes one at most."""
+    *one_row*: it changes one at most.  *pieces*: where the code writes the parts of its text (Statement.text_spans)."""
 
     site: SiteKey
     def_: Optional[DefKey]
@@ -145,6 +149,7 @@ class Write:
     runs: Optional[Span] = None
     open: str = ""
     one_row: bool = False
+    pieces: tuple[Span, ...] = ()
 
 
 #: The calls below which a def's transaction may end, each with its expression.
@@ -163,7 +168,10 @@ def read(writes: Iterable[Write], records: Mapping[DefKey, Sequence[tuple[SiteKe
     not_read: list[NotRead] = []
     by_def: dict[DefKey, list[tuple[Write, ast.stmt]]] = {}
     every: dict[SiteKey, Write] = {}
-    for one in writes:  # a statement on a table named at run time holds a Write for each
+    texts: dict[SiteKey, set[tuple[Span, ...]]] = {}
+    for one in writes:  # a statement on a table named at run time holds a Write for each, and so does each of its texts
+        if not one.open:
+            texts.setdefault(one.site, set()).add(one.pieces)
         before = every.get(one.site)
         every[one.site] = one if before is None else replace(
             one, open=one.open and before.open, one_row=one.one_row and before.one_row)  # fmt: skip
@@ -184,12 +192,13 @@ def read(writes: Iterable[Write], records: Mapping[DefKey, Sequence[tuple[SiteKe
         assert func is not None
         ways = _Ways(func, [two for _one, two in held], records.get(def_, ()), below(def_))
         for one, statement in held:
-            for record, call, own in ways.first_met(statement, one.one_row):
+            known = [_passed(func, statement, pieces, one.site.span) for pieces in sorted(texts[one.site], key=str)]
+            for record, call, own in ways.first_met(statement, one.one_row, known):
                 run = _call_at(func, one.site.span)
                 why = LATER_LOOP if not own else rows(func, run, call) if run is not None else rowids.VALUE_NOT_READ
                 if why:
                     not_shown.append(RowNotShown(one.site, record, why))
-            found, commits, out = ways.of(statement, one.one_row)
+            found, commits, out = ways.of(statement, one.one_row, known)
             between += [Between(one.site, def_, line, own, kinds, record) for line, own, kinds, record in found]
             if commits or out:
                 unrecorded.append(Unrecorded(one.site, def_, commits, out))
@@ -227,6 +236,40 @@ def _holds(write: Write, span: Span) -> bool:
     return span.module == write.site.span.module and func.lineno <= span.line <= (func.end_lineno or 0)
 
 
+#: The ``if``s a run passed before a write, each with what its test gave.
+_Passed = Sequence[tuple[ast.If, bool]]
+
+
+def _passed(func: _Function, write: ast.stmt, pieces: Sequence[Span], at: Span) -> _Passed:
+    """The ``if``s of *func* that a run passed to write each of *pieces*, the parts of the text that *write*, at *at*,
+    runs: those around a piece and not around the write, in no loop that does not hold the write too -- of such a loop
+    another turn may have gone the other way."""
+    around, loops = {id(one) for one in _up(write)}, flow.loops_around(write)
+    found: dict[int, tuple[ast.If, bool]] = {}
+    for piece in pieces:
+        held = [one for one in C.own_nodes(func) if isinstance(one, (ast.expr, ast.stmt)) and piece.module == at.module
+                and (one.lineno, one.col_offset, one.end_lineno, one.end_col_offset) == (
+                    piece.line, piece.col, piece.end_line, piece.end_col)]  # fmt: skip
+        below: ast.AST
+        for below in held[:1]:
+            for up in _up(below):
+                if isinstance(up, ast.If) and id(up) not in around and all(
+                        any(one is two for two in loops) for one in flow.loops_around(up)):  # fmt: skip
+                    side = any(one is below for one in up.body)
+                    if side or any(one is below for one in up.orelse):
+                        found[id(up)] = up, side
+                below = up
+    return list(found.values())
+
+
+def _up(node: ast.AST) -> Iterator[ast.AST]:
+    """What holds *node*, inside its def, the nearest first."""
+    up = getattr(node, "parent", None)
+    while up is not None and not isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+        yield up
+        up = getattr(up, "parent", None)
+
+
 class _Ways:
     """The ways of one def from its status writes."""
 
@@ -251,21 +294,28 @@ class _Ways:
         return [(site, one) for site, one, _call in self.records
                 if all(any(loop is two for two in around) for loop in flow.loops_around(one))]  # fmt: skip
 
-    def first_met(self, write: ast.stmt, one_row: bool) -> list[tuple[SiteKey, ast.Call, bool]]:
+    def _along(self, write: ast.stmt, one_row: bool, known: Sequence[_Passed]) -> list[rowsshown.Taken]:
+        """The sides of the ``if``s a way from *write* takes: for each value of the deciding parameter, and for each
+        text that sets the status, by the tests it was made under (*known*)."""
+        once = flow.loops_around(write)
+        return [rowsshown.arms_taken(self.func, write, once, value, one_row, passed)
+                for value in self.values for passed in known]  # fmt: skip
+
+    def first_met(self, write: ast.stmt, one_row: bool,
+                  known: Sequence[_Passed] = ((),)) -> list[tuple[SiteKey, ast.Call, bool]]:  # fmt: skip
         """The recorder's calls a way from *write* comes to before any other of its own, each with whether it may be
         its own (:meth:`_own`)."""
+        along = self._along(write, one_row, known)
         once, own = flow.loops_around(write), [one for _site, one in self._own(write)]
         found: list[tuple[SiteKey, ast.Call, bool]] = []
         for site, one, call in self.records:
             stops = [two for two in own if two is not one]
-            if any(reaching(one, [write], stops, once=once,
-                            taken=rowsshown.arms_taken(self.func, write, once, value, one_row))
-                   for value in self.values):  # fmt: skip
+            if any(reaching(one, [write], stops, taken=taken, once=once) for taken in along):
                 found.append((site, call, any(one is two for two in own)))
         return found
 
-    def of(self, write: ast.stmt, one_row: bool) -> tuple[list[tuple[int, bool, tuple[str, ...], SiteKey]],
-                                                          tuple[int, ...], tuple[int, ...]]:  # fmt: skip
+    def of(self, write: ast.stmt, one_row: bool, known: Sequence[_Passed] = ((),)
+           ) -> tuple[list[tuple[int, bool, tuple[str, ...], SiteKey]], tuple[int, ...], tuple[int, ...]]:  # fmt: skip
         """What :class:`Between` says for *write*, the commits and the ways out :class:`Unrecorded` does."""
         once = flow.loops_around(write)
         others = [one for one in self.writes if one is not write]
@@ -274,8 +324,7 @@ class _Ways:
         between: dict[tuple[int, bool, SiteKey], tuple[str, ...]] = {}
         commits: set[int] = set()
         out: set[int] = set()
-        for value in self.values:
-            taken = rowsshown.arms_taken(self.func, write, once, value, one_row)
+        for taken in self._along(write, one_row, known):
             self._ends(write, others, records, taken, once, between, commits)
             stops = [*called, *self.own, *others]
             out |= {one.lineno for one in self.returns if reaching(one, [write], stops, taken=taken, once=once)}

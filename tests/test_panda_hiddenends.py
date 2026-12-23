@@ -7,14 +7,14 @@ import textwrap
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import rebound, view
 from bamboo.codemap.core.bases import ClassBases
-from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.callsites import Builder, Closed, Outcome, Target
 from bamboo.codemap.core.keys import DefKey, Module, Span, to_json
 from bamboo.codemap.core.models import EndWay, ThroughEnd
 from bamboo.codemap.panda import transactions
@@ -263,12 +263,12 @@ def free(types: Types) -> None:
 _HEAD = '    def f(self, types: Types, other: "Outside", given: Any, use_commit: bool) -> None:'
 
 
-def _reader(root: Path, body: str) -> tuple[HiddenEnds, DefKey, int]:
-    """The reading over the module with *body* in Jobs.f, that def, and the line the body begins after."""
+def _reader(root: Path, body: str, text: str = _M, head: str = _HEAD) -> tuple[HiddenEnds, DefKey, int]:
+    """The reading over the module *text* with *body* in Jobs.f, that def, and the line the body begins after."""
     package = root / "pkg"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
-    source = _M.replace("{body}", textwrap.indent(textwrap.dedent(body), " " * 8).rstrip())
+    source = text.replace("{body}", textwrap.indent(textwrap.dedent(body), " " * 8).rstrip())
     (package / "m.py").write_text(source)
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": package}), {}))
     builder = Builder(calls, calls.index)
@@ -281,7 +281,7 @@ def _reader(root: Path, body: str) -> tuple[HiddenEnds, DefKey, int]:
     texts = {replace(at, line=n, col=line.index("self"), end_line=n, end_col=len(line)): "TRUNCATE TABLE"
              for n, line in enumerate(source.splitlines(), 1) if "TRUNCATE" in line}  # fmt: skip
     reader = HiddenEnds(sites, lambda cls: [one for some in bases.below(cls) for one in some], texts)
-    return reader, DefKey(module, "Jobs.f"), source.splitlines().index(_HEAD) + 1
+    return reader, DefKey(module, "Jobs.f"), source.splitlines().index(head) + 1
 
 
 def _reader_module() -> Module:
@@ -295,9 +295,9 @@ def _end(line: int, kind: str, way: tuple[str, ...], leaves: bool = False) -> Th
                       ends=tuple(EndWay(kind=one, way=way) for one in kinds if kind in (one, "either")))  # fmt: skip
 
 
-def _ends(root: Path, body: str) -> list[ThroughEnd]:
+def _ends(root: Path, body: str, text: str = _M, head: str = _HEAD) -> list[ThroughEnd]:
     """Each end, its line counted from the body's first, its ways by the names alone."""
-    reader, def_, first = _reader(root, body)
+    reader, def_, first = _reader(root, body, text, head)
     return [ThroughEnd(line=one.line - first, leaves=one.leaves, ends=tuple(
         EndWay(kind=two.kind, way=tuple(step.split(":")[0] for step in two.way)) for two in one.ends))
         for one in reader.of(def_)]  # fmt: skip
@@ -551,3 +551,217 @@ def test_the_marks_and_the_calls_of_a_module(tmp_path: Path) -> None:
     held = reader.through(node)
     assert [(one.line - first, [two.kind for two in one.ends], one.leaves) for one in held] == [
         (1, both, False), (2, rollback, False), (3, commit, True), (5, both, False), (5, both, True)]  # fmt: skip
+
+
+_UNWRITTEN = """\
+from typing import Any
+
+
+class Base:
+    conn: Any
+    cur: Any
+
+    def _commit(self) -> bool:
+        self.conn.commit()
+        return True
+
+
+class WrappedCursor:
+    conn: Any
+    cur: Any
+#wrapper
+
+
+class Proxy(Base):
+    count: int
+
+    def ends(self) -> None:
+        self._commit()
+
+    def __enter__(self) -> "Proxy":
+        self._commit()
+        return self
+
+    def __exit__(self, *how: Any) -> None:
+        self.ends()
+
+    @property
+    def settled(self) -> bool:
+        return self._commit()
+
+    @property
+    def quiet(self) -> bool:
+        return True
+
+    def plain(self) -> None:
+        return None
+
+    def __str__(self) -> str:
+        return "a proxy"
+#special
+
+
+class Own:
+    conn: Any
+
+    def __enter__(self) -> "Own":
+        self.conn.commit()
+        return self
+
+    def __exit__(self, *how: Any) -> None:
+        self.conn.commit()
+
+    def __mul__(self, other: Any) -> Any:
+        self.conn.commit()
+
+    def closes(self) -> None:
+        self.conn.commit()
+#other
+
+
+class Quiet:
+    def __del__(self) -> None:
+        self.tells()
+
+    def tells(self) -> None:
+        print("gone")
+
+    def __get__(self, obj: Any, cls: Any = None) -> Any:
+        return obj.count
+
+
+class Jobs(Proxy):
+    def f(self, proxy: Proxy, own: Own, given: Any, use_commit: bool) -> None:
+{body}
+"""
+_UNWRITTEN_HEAD = "    def f(self, proxy: Proxy, own: Own, given: Any, use_commit: bool) -> None:"
+
+
+def _with(**what: str) -> str:
+    """:data:`_UNWRITTEN` with a method more in Proxy (*special*), WrappedCursor (*wrapper*) or Own (*other*)."""
+    text = _UNWRITTEN
+    for where in ("special", "wrapper", "other"):
+        text = text.replace(f"#{where}\n", "\n" + textwrap.indent(what.get(where, ""), "    ") + "\n")
+    return text
+
+
+@pytest.mark.parametrize(("body", "ends"), [
+    ("if proxy.settled:\n    pass\n", [(1, "commit", ("settled",), False)]),
+    ("with proxy:\n    x = 1\n", [(1, "commit", ("__enter__",), False), (1, "commit", ("__exit__", "ends"), True)]),
+    # left open: any method of the name, on one object with this one
+    ("with given:\n    x = 1\n", [(1, "commit", ("__enter__",), False), (1, "commit", ("__exit__", "ends"), True)]),
+    # another object's own, a property that ends nothing, a method read and not run, and a test that shuts the way
+    ("with own:\n    x = 1\n", []), ("x = proxy.quiet\n", []), ("x = proxy.plain\n", []), ("x = proxy.count\n", []),
+    ("if not True:\n    x = proxy.settled\n", []),
+    # a special method that ends nothing, and another object's own
+    ("x = str(proxy.count) + f'{proxy.count}'\n", []), ("x = own * 2\n", []), ("x = 1 * 2\n", []),
+])  # fmt: skip
+def test_code_that_runs_with_no_call_written_may_end_the_transaction(tmp_path: Path, body: str, ends: list) -> None:
+    """R2008: the open ``nEvents * nFilesToBeUsed`` below setCloudToTasks_JEDI was passed over without a word."""
+    assert _ends(tmp_path, body, _with(), _UNWRITTEN_HEAD) == [_end(*one) for one in ends]
+
+
+@pytest.mark.parametrize("special", [
+    "def __mul__(self, other: Any) -> Any:", "def __eq__(self, other: object) -> bool:", "def __hash__(self) -> int:",
+    "def __iter__(self) -> Any:", "def __next__(self) -> Any:", "def __getitem__(self, key: Any) -> Any:",
+    "def __setitem__(self, key: Any, value: Any) -> None:", "def __delattr__(self, name: str) -> None:",
+    "def __bool__(self) -> bool:", "def __repr__(self) -> str:", "def __neg__(self) -> Any:",
+    "def __contains__(self, one: Any) -> bool:", "def __iadd__(self, other: Any) -> Any:",
+])  # fmt: skip
+def test_any_other_special_method_of_the_object_may_run_at_any_statement(tmp_path: Path, special: str) -> None:
+    """R2022 B1: a subscript, a loop, a key, ``del x.a``: where Python runs them nothing in the source always says."""
+    text = _with(special=f"{special}\n    self.ends()\n    return 1\n")
+    for number, body in enumerate(("x = 1\ny = proxy[1]\n", "'doc'\nfor one in proxy:\n    pass\n",
+                                   "with own:\n    x = given.a\n")):  # fmt: skip
+        name = special.partition("def ")[2].partition("(")[0]
+        line = 2 if number == 2 else 1  # not the line of a ``with``, where an end comes as it is left
+        got = _ends(tmp_path / str(number), body, text, _UNWRITTEN_HEAD)
+        assert got == [_end(line, "commit", (name, "ends"), True)]
+
+
+def test_a_special_method_of_the_wrapper_may_run_at_any_statement(tmp_path: Path) -> None:
+    text = _with(wrapper="def __getitem__(self, key: Any) -> Any:\n    self.conn.commit()\n")
+    assert _ends(tmp_path / "1", "x = 1\n", text, _UNWRITTEN_HEAD) == [_end(1, "commit", ("__getitem__",), True)]
+    loops = _with(wrapper="def __next__(self) -> Any:\n    self.conn.commit()\n")
+    assert _ends(tmp_path / "2", "x = 1\n", loops, _UNWRITTEN_HEAD) == []
+
+
+@pytest.mark.parametrize(("body", "ends"), [
+    ("for one in self.cur:\n    pass\n", True), ("x = [one for one in self.cur]\n", True), ("a, b = self.cur\n", True),
+    ("x = [*self.cur]\n", True), ("yield from self.cur\n", True), ("x = given in self.cur\n", True),
+    ("x = 1 < 2 not in self.cur\n", True), ("[a, b] = x = self.cur\n", True),
+    ("x = self.cur\n", False), ("x = self.cur in given\n", False), ("x = given == self.cur\n", False),
+    ("a, b = given, self.cur\n", False), ("for one in given:\n    x = self.cur\n", False),
+])  # fmt: skip
+def test_a_run_over_a_cursor_ends_it_where_it_stands(tmp_path: Path, body: str, ends: bool) -> None:
+    text = _with(wrapper="def __next__(self) -> Any:\n    self.conn.commit()\n")
+    assert _ends(tmp_path, body, text, _UNWRITTEN_HEAD) == ([_end(1, "commit", ("__next__",))] if ends else [])
+
+
+@pytest.mark.parametrize(("other", "ends"), [
+    ("def __del__(self) -> None:\n    self.closes()\n", "Own.__del__"),
+    ("def __del__(self) -> None:\n    self.conn.commit()\n", "Own.__del__"),
+    ("def __set__(self, obj: Any, value: Any) -> None:\n    obj.ends()\n", "Own.__set__"),
+    ("def __get__(self, obj: Any, cls: Any = None) -> Any:\n    return Own().closes()\n", "Own.__get__"),
+    ("def __delete__(self, obj: Any) -> None:\n    given = obj\n    given()\n", "Own.__delete__"),
+    ("def __del__(self) -> None:\n    self.again()\n\ndef again(self) -> None:\n    self.again()\n", ""),
+    ("def __get__(self, obj: Any, cls: Any = None) -> Any:\n    return obj.plain()\n", ""),  # open: by its name
+    ("def __del__(self) -> None:\n    self.conn.nothing()\n", ""), ("def __del__(self) -> None:\n    print(1)\n", ""),
+    ("def __hash__(self) -> int:\n    return self.closes()\n", ""),  # its own object's
+])  # fmt: skip
+def test_a_finalizer_and_a_descriptor_of_any_class_may_end_it(tmp_path: Path, other: str, ends: str) -> None:
+    """R2022 B2: a finalizer may run wherever a last name goes, and what it ends may be anyone's."""
+    want = [_end(1, "either", (f"{ends}, at any time",), True)] if ends else []
+    assert _ends(tmp_path, "x = 1\n", _with(other=other), _UNWRITTEN_HEAD) == want
+
+
+def test_a_def_whose_object_holds_no_transaction_is_ended_by_none(tmp_path: Path) -> None:
+    text = _with(other="def __del__(self) -> None:\n    self.conn.commit()\n")
+    reader, def_, _first = _reader(tmp_path, "x = 1\n", text, _UNWRITTEN_HEAD)
+    assert reader.of(replace(def_, qualname="Quiet.tells")) == ()
+    assert reader.of(replace(def_, qualname="Proxy.plain")) != ()
+
+
+def test_an_end_with_no_call_written_is_laid_into_the_parse(tmp_path: Path) -> None:
+    from bamboo.codemap.panda import moves
+
+    body = "self.cur.execute('DELETE FROM t')\nx = proxy.settled\nwith proxy:\n    x = 1\n"
+    for number, (text, more) in enumerate((
+            (_with(), 3), (_with(special="def __iter__(self) -> Any:\n    self.ends()\n"), 3 + 4))):  # fmt: skip
+        reader, def_, _first = _reader(tmp_path / str(number), body, text, _UNWRITTEN_HEAD)
+        tree = ast.parse((tmp_path / str(number) / "pkg" / "m.py").read_text())
+        moves.pathcond.attach_parents(tree)
+        through = [moves.Through((call.lineno, call.col_offset, call.end_lineno or 0, call.end_col_offset or 0),
+                                 end.kind == "commit", one.leaves)
+                   for call, one in reader.at(def_) for end in one.ends]  # fmt: skip
+        assert len(through) == 3 + number
+        before = ast.unparse(tree).count("_commit()")
+        moves.lay_through(tree, through)
+        assert ast.unparse(tree).count("_commit()") == before + more  # before every statement of the def
+
+
+def test_a_site_open_beside_a_placed_method_runs_any_of_its_name(tmp_path: Path) -> None:
+    reader, def_, _first = _reader(tmp_path, "if proxy.settled:\n    pass\n", _with(), _UNWRITTEN_HEAD)
+    site = next(one for one in reader.sites.calls_from(def_) if one.site.kind == "getattr")
+    quiet = next(one for one in reader._named["quiet"])
+    placed = Outcome(targets=(Target(quiet),))
+    assert reader._run_by(def_, replace(site, outcomes=(placed,))) == [quiet]
+    for outcomes in ((placed, Outcome(open="receiver-undeclared")), ()):
+        found = reader._run_by(def_, replace(site, outcomes=outcomes))
+        assert [one.qualname for one in found] == ["Proxy.quiet"] * len(outcomes[:1]) + ["Proxy.settled"]
+
+
+def test_a_finalizer_s_site_is_read_by_each_of_its_outcomes(tmp_path: Path) -> None:
+    """What one outcome closes at the database, or leaves open with no name, is an end whatever another says."""
+    text = _with(other="def __del__(self) -> None:\n    self.quiet()\n\ndef quiet(self) -> None:\n    print(1)\n")
+    for number, (outcomes, callee, ends) in enumerate((
+            ((), None, False), ((Outcome(closed=Closed("assumption", DATABASE[0], "x")),), None, True),
+            ((Outcome(open="receiver-undeclared"),), None, True), (None, None, True),
+            ((Outcome(open="receiver-undeclared"),), {"attr": "plain"}, False))):  # fmt: skip
+        reader, _def, _first = _reader(tmp_path / str(number), "x = 1\n", text, _UNWRITTEN_HEAD)
+        start = next(one for one in reader._named["__del__"] if one.qualname == "Own.__del__")
+        site = next(one for one in reader.sites.calls_from(start) if one.site.kind == "call")
+        given = replace(site, outcomes=() if outcomes is None else (*site.outcomes, *outcomes), callee=callee)
+        held = {one: reader.sites.calls_from(one) for one in reader._functions}
+        reader.sites = cast(Any, SimpleNamespace(calls_from={**held, start: [given]}.get))
+        assert reader._comes_to_an_end(start) is ends

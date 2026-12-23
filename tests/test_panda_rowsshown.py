@@ -167,13 +167,15 @@ def _arms(body: str, one_row: bool = False) -> Optional[list[tuple[int, str]]]:
     # another term may fail; where the count alone shuts the body, it does
     (COUNT + "if n > 0 and given:\n    pass\n", [], None),
     (COUNT + "if n == 0 and given:\n    pass\n", [(5, "orelse")], None),
-    (COUNT + "if n > 0 or given:\n    pass\n", [], None),
+    (COUNT + "if n > 0 or given:\n    pass\n", [(5, "body")], None),  # the count alone is enough
+    (COUNT + "if n == 0 or given:\n    pass\n", [], None),
     # the count is another run's, or may be
     (RUN + "self.helper()\nn = self.cur.rowcount\nif n > 0:\n    pass\n", [], None),
     (RUN + "self.cur.execute(other)\nif self.cur.rowcount:\n    pass\n", [], None),
     # a name that holds one constant along those arms (updateTask_JEDI's own flags)
     (FLAG + "if flag:\n    pass\n", [(6, "body"), (8, "body")], None),
     (FLAG + "if given:\n    flag = False\nif flag:\n    pass\n", [(6, "body")], None),
+    ("global flag\n" + FLAG + "if flag:\n    pass\n", [(7, "body")], None),  # another thread, or a call, may bind it
     # the last binding on the way, and none of a way that does not come by the run
     (COUNT + "k = 1\nk = 2\nif k == 2:\n    pass\n", [(7, "body")], None),
     ("k = 2\nif given:\n    k = 1\n    self.cur.execute(S)\nif k == 1:\n    pass\n", [(7, "body")], None),

@@ -26,9 +26,10 @@ _BELOW: dict[str, tuple[tuple[Literal["commit", "rollback"], ...], bool]] = {
 
 
 def _read(body: str, below: bool = True, runs: Optional[int] = None, one_row: tuple[bool, ...] = (True,),
-          rows: recorded.Rows = lambda _func, _run, _record: "") -> recorded.Recorded:  # fmt: skip
-    """The reading of ``P.f`` with *body*: its status writes run ``UPDATE``, a Write for each of *one_row*, its recorder
-    is ``self.record(..)``."""
+          rows: recorded.Rows = lambda _func, _run, _record: "", texts: tuple[tuple[int, ...], ...] = ((),)
+          ) -> recorded.Recorded:  # fmt: skip
+    """The reading of ``P.f`` with *body*: its status writes run ``UPDATE``, a Write for each of *one_row* and of
+    *texts*, each the lines of *body* whose statements write its parts, its recorder is ``self.record(..)``."""
     head = ("class P:\n    def f(self, job, given: list, useCommit=True, keep: bool = given, kind=None, *, "
             "late=False):\n")  # fmt: skip
     source = head + textwrap.indent(textwrap.dedent(body), " " * 8)
@@ -41,8 +42,10 @@ def _read(body: str, below: bool = True, runs: Optional[int] = None, one_row: tu
         return SiteKey(Span(_M, call.lineno, call.col_offset, call.end_lineno or 0, call.end_col_offset or 0), "call")
 
     elsewhere = Span(_M, runs, 0, runs, 9) if runs is not None else None
-    writes = [recorded.Write(site(one), _DEF, func, elsewhere, one_row=alone)
-              for one in calls if "UPDATE" in ast.unparse(one) for alone in one_row]  # fmt: skip
+    parts = {one.lineno - 2: Span(_M, one.lineno, one.col_offset, one.end_lineno or 0, one.end_col_offset or 0)
+             for one in ast.walk(func) if isinstance(one, (ast.Assign, ast.AugAssign))}  # fmt: skip
+    writes = [recorded.Write(site(one), _DEF, func, elsewhere, one_row=alone, pieces=tuple(parts[at] for at in text))
+              for one in calls if "UPDATE" in ast.unparse(one) for alone in one_row for text in texts]  # fmt: skip
     records = {_DEF: [(site(one), one) for one in calls if getattr(one.func, "attr", "") == "record"]}
     ends = [(one, ThroughEnd(line=one.lineno, leaves=held[1], ends=tuple(
         EndWay(kind=kind, way=("load:9",)) for kind in held[0])))
@@ -356,3 +359,103 @@ def test_a_call_in_a_loop_that_does_not_hold_the_write_is_no_record_of_it() -> N
     # nor is one that only the next turn comes to
     turn = "for one in given:\n    if one:\n        self.record(one)\n    else:\n        self.cur.execute('UPDATE t')\n"
     assert _not_shown(_read(turn, rows=lambda _func, _run, _record: rowids.ANOTHER)) == []
+
+
+#: updateTaskModTimeJEDI: the status goes into the text, and the row into the history, under ``kind is not None``.
+_BY_TEXT = """sql = 'UPDATE t SET m=1'
+if {before}:
+    sql += ',status=:s'
+{between}
+self.cur.execute(sql + ' UPDATE')
+if {after} and self.cur.rowcount > 0:
+    self.record(job)
+self._commit()
+"""
+
+
+def _by_text(before: str = "kind is not None", after: str = "kind is not None", between: str = "pass",
+             text: tuple[int, ...] = (1, 3)) -> list:  # fmt: skip
+    return _unrecorded(_read(_BY_TEXT.format(before=before, after=after, between=between), texts=(text,)))
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("kind is not None", "kind is not None"), ("kind is not None", "not kind is None"), ("job is None", "job is None"),
+    ("kind is not None and given", "kind is not None"), ("not (kind is None or given)", "kind is not None"),
+    ("not kind is None", "kind is not None"), ("kind is not None", "(kind is not None or given)"),
+])  # fmt: skip
+def test_a_write_is_read_by_the_text_that_sets_the_status(before: str, after: str) -> None:
+    assert _by_text(before, after) == []
+    # the same write with a text of which nothing is known, alone or beside the other, as before
+    assert _by_text(before, after, text=(1,)) == [(5, [8], [])]
+    found = _read(_BY_TEXT.format(before=before, after=after, between="pass"), texts=((1, 3), (1,)))
+    assert _unrecorded(found) == [(5, [8], [])] and len(found.writes) == 1
+
+
+@pytest.mark.parametrize("asked", [
+    {"after": "kind is None"}, {"after": "job is not None"}, {"before": "not kind is None", "after": "job is not None"},
+    {"after": "kind"}, {"before": "kind", "after": "kind"},
+    {"before": "given", "after": "given"},  # what a name holds may change with the name bound to it still
+    # ``==`` runs an ``__eq__``, which may answer otherwise the second time
+    {"before": "kind == 1", "after": "kind == 1"}, {"before": "kind == None", "after": "kind == None"},
+    {"before": "kind is given", "after": "kind is given"},
+    # another thread, or a call, may bind the module's name or store the attribute
+    {"before": "FLAG is not None", "after": "FLAG is not None"},
+    {"before": "job.kind is not None", "after": "job.kind is not None"},
+    {"before": "kind is not None or given"}, {"before": "not (kind is not None and given)"},
+    {"after": "kind is not None and given"},
+    # the name bound between, or by a def inside
+    {"between": "kind = None"}, {"between": "for kind in given:\n    pass"}, {"between": "if given:\n    kind = job"},
+    {"between": "def g():\n    nonlocal kind\n    kind = None"},
+])  # fmt: skip
+def test_a_later_test_goes_as_the_text_s_only_where_it_must(asked: dict[str, str]) -> None:
+    body = _BY_TEXT.format(**{"before": "kind is not None", "after": "kind is not None", "between": "pass", **asked})
+    found = _unrecorded(_read(body, texts=((1, 3),)))
+    assert found and found[0][1]  # a way commits it with no record
+
+
+def test_the_name_of_both_tests_is_the_def_s_own() -> None:
+    body = _BY_TEXT.format(before="FLAG is None", after="FLAG is None", between="pass")
+    assert _unrecorded(_read("FLAG = given\n" + body, texts=((2, 4),))) == []
+    assert _unrecorded(_read("global FLAG\nFLAG = given\n" + body, texts=((3, 5),))) == [(7, [10], [])]
+
+
+def test_a_part_written_in_another_turn_or_in_an_else_tells_what_it_tells() -> None:
+    turns = ("sql = 'UPDATE t'\nfor one in given:\n    if kind is not None:\n        sql += one\n"
+             "self.cur.execute(sql + 'UPDATE')\nif kind is not None and self.cur.rowcount > 0:\n    self.record(job)\n"
+             "self._commit()\n")  # fmt: skip
+    assert _unrecorded(_read(turns, texts=((1, 4),))) == [(5, [8], [])]  # the loop's if may have gone either way
+    each = ("for one in given:\n    if kind is None:\n        pass\n    else:\n        sql = 'UPDATE t'\n"
+            "    self.cur.execute(sql + 'UPDATE')\n    if kind is not None and self.cur.rowcount > 0:\n"
+            "        self.record(job)\n    self._commit()\n")  # fmt: skip
+    assert _unrecorded(_read(each, texts=((5,),))) == []
+    several = each.replace("        pass\n    else:\n", "        pass\n        pass\n    else:\n        given.sort()\n")
+    assert _unrecorded(_read(several, texts=((7,),))) == []
+    under = ("if kind is not None:\n    given.sort()\n    sql = 'UPDATE t'\nself.cur.execute(sql + 'UPDATE')\n"
+             "if kind is not None and self.cur.rowcount > 0:\n    self.record(job)\nself._commit()\n")  # fmt: skip
+    assert _unrecorded(_read(under, texts=((3,),))) == []
+
+
+def test_a_recorder_s_call_met_by_one_text_s_way_is_asked_for_its_row() -> None:
+    """The write runs a text for a kind and one for none; each has a recorder's call of its own."""
+    body = ("if kind is None:\n    sql = 'UPDATE t SET a'\nelse:\n    sql = 'UPDATE t SET b'\n"
+            "self.cur.execute(sql + 'UPDATE')\nif kind is None:\n    self.record(job)\nelse:\n    self.record(given)\n"
+            "self._commit()\n")  # fmt: skip
+    found = _read(body, texts=((2,), (4,)), rows=lambda _func, _run, _record: "another id")
+    assert [one.record.span.line - 2 for one in found.row_not_shown] == [7, 9] and found.unrecorded == ()
+
+
+def test_a_count_that_may_be_of_another_run_is_not_read_beside_the_known_term() -> None:
+    """As where the count is tested alone (rowcounts.tests_from): one run comes to it, whichever way."""
+    body = ("sql = 'UPDATE t SET m=1'\nif kind is not None:\n    sql += ',status=:s'\n"
+            "if given:\n    self.cur.execute(other)\nelse:\n    self.cur.execute(sql + ' UPDATE')\n"
+            "if {}self.cur.rowcount > 0:\n    self.record(job)\nself._commit()\n")  # fmt: skip
+    for known in ("", "kind is not None and "):
+        assert _unrecorded(_read(body.format(known), texts=((1, 3),))) == [(7, [10], [])]
+
+
+@pytest.mark.parametrize("between", ["self.cur.execute(other)", "if given:\n    self.cur.execute(other)"])
+def test_a_count_beside_the_known_term_is_the_write_s_own_run_s(between: str) -> None:
+    body = _BY_TEXT.format(before="kind is not None", after="kind is not None", between="pass")
+    after = body.replace("if kind is not None and self", between + "\nif kind is not None and self")
+    assert _unrecorded(_read(body, texts=((1, 3),))) == []
+    assert _unrecorded(_read(after, texts=((1, 3),)))[0][1]

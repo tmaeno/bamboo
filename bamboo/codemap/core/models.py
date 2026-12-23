@@ -5601,7 +5601,12 @@ DUMP_FORMAT_PUTS = 2
 #: a=NULL`` is the literal None.  A message ``a + b + str(x)`` is a template of its parts (print_sites).  New:
 #: MapFragment.write_backs, the runs that leave a column as their row held it (panda.readback.write_backs_of refuses
 #: the older versions), and TableReference.on_delete, what the schema says a delete of the row referred to does.
-KEYS_SCHEMA = "0.45.41"
+#: 0.45.42: code that runs with no call written may end its function's transaction too: a ``with`` or an attribute where
+#: it stands, any other special method, and a finalizer, at any statement (FunctionTransactions.through, and so moves,
+#: life_of and HistoryOf.recorded, which refuse the older versions).  ``recorded`` reads a run of several texts by those
+#: that set the status.  And write_backs takes every store that may fill the bind from panda.bindfills, and says what
+#: that rests on (write_backs_of refuses the older version, which may have missed one).
+KEYS_SCHEMA = "0.45.42"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -12360,7 +12365,12 @@ class FunctionTransactions(BaseModel):
         default=None,
         description=(
             "The calls that may end its transaction below them, in line order: beside *begins*, *commits* and "
-            "*rollbacks*, its own, and the *begins* and *ends* of *runs*, which are read by its own alone.  Read by "
+            "*rollbacks*, its own, and the *begins* and *ends* of *runs*, which are read by its own alone.  Those of "
+            "code that runs with no call written are among them: a ``with``, an attribute and a run over a cursor's "
+            "items where they stand; any other special method of the object or of the files' wrapper of its "
+            "connection, and a finalizer or a descriptor's method of any class, at any statement (*leaves*, on the "
+            "line of the first expression).  Not among them: a library's code that calls the files' back, "
+            "``outside_calls_back_only_handed``.  Read by "
             ":func:`bamboo.codemap.panda.transactions.through_of`.  None: not read -- an older dump, or a build "
             "with no call record."
         ),

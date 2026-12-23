@@ -19,6 +19,7 @@ import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import view
+from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.keys import Module, SiteKey, to_json
@@ -31,10 +32,12 @@ from bamboo.codemap.core.models import (
     writes_its_value,
 )
 from bamboo.codemap.panda import attribution, heldfrom, readback, sql, transactions
+from bamboo.codemap.panda.movers import RUNNER_READS_ONLY
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
 from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql import text as sqltext
+from bamboo.codemap.sql.statement import Statement, read_statement, statement_json
 from tests.codemap_roots import FIXTURE, fixture_roots
 from tests.test_codemap_rg import RG_REL, RG_SPEC, RG_SPEC_REL, _rg_line, _rg_modules
 from tests.test_codemap_rn import RN_CHECK_OWNER, RN_SKIP_TEST, RN_TASKS
@@ -84,6 +87,16 @@ def _rb_modules(text: str, spec: str, tmp_path: Path) -> list[SourceModule]:
     return modules
 
 
+def _rb_statements(module: Module, tree: ast.AST) -> list[Statement]:
+    """Every text of every run of *module*'s defs, by its site."""
+    found = {}
+    for func in [one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef)]:
+        for run in sql.executions(func):
+            key = sql_keys.StatementKey(SiteKey(span_of(module, run.call), "call"), sql_keys.digest(run.sql))
+            found[key] = read_statement(key, run.sql, (), lambda _column: None)
+    return list(found.values())
+
+
 def _rb_arms(
     text: str, tmp_path: Path, spec: str = RG_SPEC, prefix: str = RB_ARM_BIND, outcome: str = "",
     incomplete: str = "", into: Optional[list[MapFragment]] = None,
@@ -118,6 +131,9 @@ def _rb_arms(
         sites = sqlwrite.read_site_nodes(sqlwrite.read_side(modules, attributor, calls).statements, "m", "v")
         record = view.reach_record(calls, "m", "v", _DatabaseLeaves())
         trees, lines_of = {module.rel_path: module.tree for module in modules}, text.splitlines()
+        index = record.spelled.sites.index
+        assert index is not None
+        named = next(one for one in index.trees if one.path == RG_REL)
         values = heldfrom.value_reader([junction], sites, trees, calls, record)
         _guards, parameters, _sets, writes, _fields = heldfrom.guard_froms(
             [junction], sites, trees, calls, record, reader=values
@@ -125,10 +141,11 @@ def _rb_arms(
         fragment = MapFragment(
             map_id="m", derived_from="v", junctions=[junction], read_sites=sites, parameter_froms=parameters,
             write_froms=writes,
-            statement_runs=[{"site": to_json(SiteKey(span_of(RB_MODULE, one), "call")),
+            statement_runs=[{"site": to_json(SiteKey(span_of(named, one), "call")),
                              "complete": not incomplete or incomplete not in lines_of[one.lineno - 1]}
                             for one in ast.walk(trees[RG_REL])
                             if isinstance(one, ast.Call) and ast.unparse(one.func) == "self.cur.execute"],
+            statements=[statement_json(one) for one in _rb_statements(named, trees[RG_REL])],
         )  # fmt: skip
         readback.attach(fragment, modules, calls, values, record)
     if into is not None:
@@ -177,13 +194,14 @@ def _rb_display(text: str, more: str = "") -> str:
 RB_RUN = "self.cur.execute(sql_update_task_status + comment, var_map)"
 
 
-def _rb_backs(text: str, tmp_path: Path, **how: Any) -> list[tuple[int, str, list[int]]]:
-    """What the records say: the run's line, the column, the reads' lines."""
+def _rb_backs(text: str, tmp_path: Path, premises: Any = (), **how: Any) -> list[tuple[int, str, list[int]]]:
+    """What the records say: the run's line, the column, the reads' lines; each rests on *premises*."""
     held: list[MapFragment] = []
     _rb_arms(text, tmp_path, into=held, **how)
     held[0].keys_schema = readback.WRITE_BACK_KEYS[-1]
     found = readback.write_backs_of(held[0])
     assert all(key == (one.write, one.column) for key, one in found.items())
+    assert all(one.premises == premises for one in found.values())
     return [(one.write.span.line, sql_keys.display(one.column), [at.span.line for at in one.reads])
             for one in found.values()]  # fmt: skip
 
@@ -234,11 +252,45 @@ def test_a_run_with_anything_else_is_not_said_to_leave_its_column(what: str, lef
     assert said == _rb_runs(text)[2 - left :]
 
 
+@pytest.mark.parametrize("put", [
+    ["other = var_map", "other[':status'] = 'x'"], ["self.puts(var_map)"], ["var_map[tmp_key] = 'x'"],
+    ["var_map.update(tmp_map)"], ["held = [var_map]"],
+])  # fmt: skip
+def test_a_store_that_may_be_missed_leaves_the_run_unsaid(put: list[str], tmp_path: Path) -> None:
+    """R2013 2: an alias, a call handed the map, a computed key, another map's entries.  The other run stays said."""
+    lines = RN_TASKS.splitlines()
+    at = next(number for number, line in enumerate(lines) if line.strip() == RB_ARM)
+    lines[at + 1 : at + 1] = [RB_ARM_INDENT + one for one in put]
+    text = "\n".join(lines) + "\n"
+    assert [line for line, _column, _reads in _rb_backs(text, tmp_path)] == _rb_runs(text)[1:]
+
+
+def test_the_record_says_what_its_stores_rest_on(tmp_path: Path) -> None:
+    """R2022 A5: a run before it was handed the map, and the driver changes none of the binds, by assumption."""
+    lines = RN_TASKS.splitlines()
+    for at in [number for number, line in enumerate(lines) if line.strip() == RB_ARM][::-1]:
+        indent = lines[at].partition(RB_ARM)[0]
+        lines.insert(at + 1, f"{indent}self.cur.execute('SELECT 1 FROM dual', var_map)")
+    text = "\n".join(lines) + "\n"
+    rests = ((RUNNER_READS_ONLY, ASSUMED),)
+    assert [line for line, _column, _reads in _rb_backs(text, tmp_path, rests)] == _rb_runs(text)
+
+
+def test_a_map_from_outside_the_def_leaves_the_run_unsaid(tmp_path: Path) -> None:
+    lines = RN_TASKS.splitlines()
+    at = next(number for number, line in enumerate(lines) if line.strip() == RB_ARM)
+    made = max(number for number, line in enumerate(lines[:at]) if line.strip() == "var_map = {}")
+    lines[made] = lines[made].replace("var_map = {}", "var_map = self.held_map")
+    text = "\n".join(lines) + "\n"
+    assert [line for line, _column, _reads in _rb_backs(text, tmp_path)] == _rb_runs(text)[1:]
+
+
 def test_a_dump_before_the_records_says_nothing_of_write_backs() -> None:
     old = MapFragment(map_id="m", derived_from="v")
-    old.keys_schema = "0.45.39"
-    with pytest.raises(readback.WriteBacksMissing, match="0.45.39"):
-        readback.write_backs_of(old)
+    for version in ("0.45.39", "0.45.41"):  # the second may have missed a store of the bind
+        old.keys_schema = version
+        with pytest.raises(readback.WriteBacksMissing, match=version):
+            readback.write_backs_of(old)
 
 
 RB_DISPLAY = 'var_map = {":jediTaskID": jedi_task_id, ":status": '

@@ -30,8 +30,9 @@ but one of a builtin that formats or converts (:data:`_NO_RUN`).  A method by it
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Optional, Union
 
 from bamboo.codemap.core import calls as C
@@ -106,10 +107,12 @@ def _runs_once(run: ast.stmt) -> bool:
     return "execute" in kind and "executemany" not in kind
 
 
-def arms_taken(func: _Function, write: ast.stmt, once: Sequence[ast.AST], given: Taken, one_row: bool) -> Taken:
+def arms_taken(func: _Function, write: ast.stmt, once: Sequence[ast.AST], given: Taken, one_row: bool,
+               known: Sequence[tuple[ast.If, bool]] = ()) -> Taken:  # fmt: skip
     """The sides of the ``if``s that a way from *write*, which changed a row, takes: by its row count
-    (:func:`rowcounts.tests_from`), and by a name that holds one constant there on every way (:func:`_constant`);
-    *given*: the sides taken beside.  HistoryOf.recorded reads its ways along them (panda.recorded)."""
+    (:func:`rowcounts.tests_from`), by a name that holds one constant there on every way (:func:`_constant`), and by
+    *known*, the ``if``s passed before it with what their tests gave (:func:`_as_before`); *given*: the sides taken
+    beside.  HistoryOf.recorded reads its ways along them (panda.recorded)."""
     taken: Taken = list(given)
     for call in [one for one in ast.walk(write) if isinstance(one, ast.Call)]:
         if isinstance(call.func, ast.Attribute) and call.func.attr == "execute":
@@ -132,6 +135,8 @@ def arms_taken(func: _Function, write: ast.stmt, once: Sequence[ast.AST], given:
                 if held is not None:
                     values[name] = held.value
             told = pathcond.decided(test.test, values) if values else None
+            if not isinstance(told, bool):
+                told = _told(test.test, partial(_term, func, write, test, values, known, one_row))
             if isinstance(told, bool):
                 more.append((test, BODY if told else ORELSE, 0))
         if not more:
@@ -139,11 +144,97 @@ def arms_taken(func: _Function, write: ast.stmt, once: Sequence[ast.AST], given:
         taken = [*taken, *more]
 
 
+def _told(test: ast.expr, of: Callable[[ast.expr], Optional[bool]]) -> Optional[bool]:
+    """The truth of *test* by that of its terms, where they tell it."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        held = _told(test.operand, of)
+        return None if held is None else not held
+    if isinstance(test, ast.BoolOp):
+        parts = [_told(one, of) for one in test.values]
+        decides = isinstance(test.op, ast.Or)
+        return decides if decides in parts else None if None in parts else not decides
+    return of(test)
+
+
+def _term(func: _Function, write: ast.stmt, test: ast.If, values: dict[str, object],
+          known: Sequence[tuple[ast.If, bool]], one_row: bool, term: ast.expr) -> Optional[bool]:  # fmt: skip
+    """The truth of *term*, of the ``if`` *test*, on a way from *write*, which changed a row."""
+    for before, held in known:
+        if (said := _as_before(func, before, held, test, term)) is not None:
+            return said
+    for call in [one for one in ast.walk(write) if isinstance(one, ast.Call)]:
+        if not (isinstance(call.func, ast.Attribute) and call.func.attr == "execute"):
+            continue
+        reading = rowcounts.arms(term, func, write)
+        if reading is not None and _Reading(func, [write], test)._is_own(write, term) and _of_run(func, write, term):
+            for truth, said_of in ((False, reading[0]), (True, reading[1])):
+                if said_of == ROWS_NONE or (said_of == ROWS_NOT_ONE and one_row):
+                    return truth
+    told = pathcond.decided(term, values) if values else None
+    return told if isinstance(told, bool) else None
+
+
+def _of_run(func: _Function, write: ast.stmt, term: ast.expr) -> bool:
+    """Whether the count *term* reads is *write*'s run alone, of the runs of *func*."""
+    count = rowcounts._count_of(term, func, write)
+    read_at = (rowcounts._read_at(count, func, write) if count is not None else None) or []
+    runs = rowcounts._tests(func)[0]
+    return bool(read_at) and all(rowcounts._one_run(site, runs) is write for site in read_at)
+
+
+def _as_before(func: _Function, before: ast.If, held: bool, test: ast.If, term: ast.expr) -> Optional[bool]:
+    """The truth of *term* at *test* where the ``if`` *before*, whose test gave *held*, asked the same of the same name:
+    whether it ``is`` a constant, which runs no code and no change of the object moves, the name the def's own and bound
+    on no way between the two."""
+    found: Optional[bool] = None
+    for one, truth in _terms(before.test, held):
+        if ast.dump(one) == ast.dump(term):
+            found = truth
+        elif (turned := _turned(one)) is not None and ast.dump(turned) == ast.dump(term):
+            found = not truth
+    name = term.left.id if isinstance(term, ast.Compare) and isinstance(term.left, ast.Name) else None
+    bound = _own_bindings(func, name) if name is not None else None
+    if found is None or bound is None:
+        return None
+    return None if any(reaching(one.site, [before]) and reaching(test, [one.site]) for one in bound) else found
+
+
+def _terms(test: ast.expr, held: bool) -> Iterator[tuple[ast.expr, bool]]:
+    """The terms of *test* that ask whether a name ``is`` a constant, each with its truth where *test* gave *held*."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        yield from _terms(test.operand, not held)
+    elif isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And if held else ast.Or):
+        for one in test.values:
+            yield from _terms(one, held)
+    elif _turned(test) is not None:
+        yield test, held
+
+
+def _turned(term: ast.expr) -> Optional[ast.expr]:
+    """``x is None`` for ``x is not None``, and back; None for any other expression."""
+    if not (isinstance(term, ast.Compare) and len(term.ops) == 1 and isinstance(term.left, ast.Name) and isinstance(
+            term.comparators[0], ast.Constant) and isinstance(term.ops[0], (ast.Is, ast.IsNot))):  # fmt: skip
+        return None
+    return ast.Compare(term.left, [ast.IsNot() if isinstance(term.ops[0], ast.Is) else ast.Is()], term.comparators)
+
+
+def _own_bindings(func: _Function, name: str) -> Optional[list[pathcond.Binding]]:
+    """The statements that bind *name*, a name of *func*'s own that no other code binds -- a parameter's def not among
+    them; None for any other: another thread or a call may bind a module's name at any time."""
+    bound = pathcond.bindings(func, name)
+    args = func.args
+    taken = {one.arg for one in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg) if one}
+    elsewhere = {two for one in C.own_nodes(func) if isinstance(one, (ast.Global, ast.Nonlocal)) for two in one.names}
+    if any(one.nested for one in bound) or name in elsewhere or not (bound or name in taken):
+        return None
+    return bound
+
+
 def _constant(func: _Function, name: str, write: ast.stmt, test: ast.If, taken: Taken,
               once: Sequence[ast.AST]) -> Optional[ast.Constant]:  # fmt: skip
     """The one constant *name* holds at *test* on every way there from *write*; None where it may hold another thing."""
-    bound = pathcond.bindings(func, name)
-    if not bound or any(one.nested for one in bound):
+    bound = _own_bindings(func, name)
+    if not bound:
         return None
     sites = [one.site for one in bound]
     by_site = {id(one.site): one for one in bound}

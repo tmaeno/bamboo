@@ -2345,7 +2345,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         return histories.Context(function, callers, self._types, self._not_null, self._partitions, own_ends,
                                  self._hidden.at if self._hidden is not None else None,
                                  moves.one_row_reader(fragment.tables, self._moves_context(fragment)),
-                                 rowids.of_build(fragment, sites_view))  # fmt: skip
+                                 rowids.of_build(fragment, sites_view),
+                                 histories.pieces_of(fragment.statements))  # fmt: skip
 
     @staticmethod
     def _resolve_roots(source_root: Optional[Path]) -> dict[str, Path]:

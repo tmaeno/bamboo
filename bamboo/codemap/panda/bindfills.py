@@ -102,6 +102,7 @@ class BindFills:
         self._changed = keys_changed(placed, lambda site: statements.get(site) if site in whole_runs else None)
         self.flow = FlowView(sites.index, keys_changed=self._changed)
         self._runs = frozenset(statements)
+        self._statements = statements
         self._placed = {one.site.span: one for one in placed}
         self._new: dict[DefKey, bool] = {}
         self._along: dict[StmtKey, Any] = {}
@@ -119,10 +120,19 @@ class BindFills:
         whole = [from_json(one["site"], "SiteKey") for one in runs if one["complete"]]
         return cls(sites, dict(statements), frozenset(one for one in whole if isinstance(one, SiteKey)))
 
+    def statements_at(self, site: SiteKey) -> tuple[Statement, ...]:
+        """The statements the fragment holds of the run at *site*."""
+        return tuple(self._statements.get(site, ()))
+
+    @staticmethod
+    def binds_of(statement: Statement) -> frozenset[str]:
+        """The binds :meth:`of` answers for: those of every run's text, and those a set gives its column."""
+        sets = (_name(statement.text, one) for one in statement.sets if one.kind == "bind")
+        return frozenset((*(one for one in sets if one is not None), *(one.name for one in statement.binds)))
+
     def of(self, statement: Statement, bind: str) -> Fills:
         """What may stand under *bind* (``:jediTaskID``) when *statement* runs."""
-        sets = {_name(statement.text, one) for one in statement.sets if one.kind == "bind"}
-        if bind not in sets and bind not in {one.name for one in statement.binds}:
+        if bind not in self.binds_of(statement):
             raise ValueError(f"no bind of the statement: {bind!r}")
         site = statement.key.site.span
         call = self.flow._expr(site)

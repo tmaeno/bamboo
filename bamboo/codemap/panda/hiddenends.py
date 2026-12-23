@@ -17,6 +17,17 @@ one that may end the transaction does wherever the function names it.  And a cal
 ``conn``, a ``cur``) may end it too, unless what takes it is read here: a method of the one object that takes it under
 one of those names, or a function that only calls its methods, as ``get_entity_module(self)`` does (R1870).
 
+**Code that runs with no call written** may end it too.  A ``with`` on an object, and an attribute of one read or
+stored, stand in the source, and the record holds a site for each where a class of the files defines the method: where
+it is placed, the method placed there counts, and where it is left open every method of that name, each by the rule of
+the one object above.  ``__exit__`` ends it where the ``with`` is left.  Every other special method -- an operator's, a
+comparison's, an item's, a loop's, a key's, a test's, a text's, ``del``'s, a finalizer -- Python may run where nothing
+says so, a list that sorts its items for one: one of the object, or of the files' wrapper of its connection or cursor,
+that may end the transaction may do so **at any statement** (:meth:`HiddenEnds._anywhere`).  So may a finalizer, or a
+descriptor's method, which is handed the object, of any class: one that comes to an end of a transaction, whosever, or
+to what is not read.  What is left is a library's own code that calls the files' back
+(``outside_calls_back_only_handed``), a callback of ``weakref`` among it.
+
 A callee that yields runs on after its call.  A context manager (``with self.transaction():``) ends the transaction
 where the ``with`` is left -- at the end of its body or by a jump out of it --, so what runs inside the ``with`` is
 before the end, what follows it behind (:attr:`ThroughEnd.leaves`); one that ends it before its ``yield`` does where it
@@ -37,6 +48,7 @@ rollback undoes (:meth:`HiddenEnds.mark`, :func:`panda.transactions.rolled_back_
 from __future__ import annotations
 
 import ast
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, Literal, Optional, Union
@@ -69,8 +81,19 @@ _KEEPS = frozenset({"begin", "cursor", "ping", "set_session", "execute", "execut
                     "fetchall", "next", "var", "getvalue", "prepare", "setinputsizes", "setoutputsize"})  # fmt: skip
 #: The drivers the corpus names: a function of theirs, handed a cursor, runs statements on it and no more.
 _DRIVERS = frozenset({"oracledb", "cx_Oracle", "psycopg2", "MySQLdb"})
+#: The methods a run over the items of an object comes to.
+_ITERATES = ("__iter__", "__next__")
 #: The builtins that run one method of what they are handed.
 _RUNS_ONE = {"iter": "__iter__", "next": "__next__"}
+#: The kinds of site that run a method with no call written, and its names; a property's is the attribute's.
+_UNWRITTEN = {
+    "enter": ("__enter__", "__aenter__"), "exit": ("__exit__", "__aexit__"),
+    "getattr": ("__getattribute__", "__getattr__"), "setattr": ("__setattr__",),
+}  # fmt: skip
+#: The special methods that run where the source shows it: those, and what a call of the class or the object runs.
+_SHOWN = frozenset({"__init__", "__new__", "__call__", *(name for names in _UNWRITTEN.values() for name in names)})
+#: Those of any class that may end a transaction of another object: a finalizer's, and what a descriptor is handed.
+_OF_ANY = frozenset({"__del__", "__get__", "__set__", "__delete__"})
 #: How a way says that the object went where nothing is read.
 _HANDED = "handed to "
 
@@ -109,9 +132,19 @@ class HiddenEnds:
         self._at: dict[DefKey, list[tuple[ast.expr, ThroughEnd]]] = {}
         self._own: dict[DefKey, list[tuple[ast.expr, Optional[CallSite]]]] = {}
         self._other_names: dict[DefKey, frozenset[str]] = {}
+        self._without_call: dict[DefKey, list[tuple[ast.expr, CallSite]]] = {}
         #: the classes whose object may end a transaction by a commit or a rollback of its own
         ending = {self._class_of[one] for one, node in self._nodes.items() if any(transactions._ends_of(node)[1:])}
         self._bearing = frozenset(two for one in ending for two in self._family(one))
+        #: the special methods Python may run anywhere
+        self._unshown = [one for name, defs in sorted(self._named.items()) if re.fullmatch("__.+__", name)
+                         and name not in _SHOWN for one in defs]  # fmt: skip
+        self._reaching: dict[DefKey, bool] = {}
+        #: every def by the name a call of it says: a constructor's by its class's
+        self._called: dict[str, list[DefKey]] = defaultdict(list)
+        for key, node in self._functions.items():
+            built = node.name == "__init__" and key in self._class_of
+            self._called[self._class_of[key].qualname.rpartition(".")[2] if built else node.name].append(key)
 
     def _read_class(self, cls: ast.ClassDef, key: DefKey) -> None:
         for node in [one for one in cls.body if isinstance(one, (ast.FunctionDef, ast.AsyncFunctionDef))]:
@@ -141,6 +174,8 @@ class HiddenEnds:
             found: dict[tuple[int, bool], tuple[ast.expr, list[_Way]]] = {}
             for one, leaves, ways in self._steps(def_, {}, ()) if def_ in self._nodes else ():
                 found.setdefault((id(one), leaves), (one, []))[1].extend(ways)
+            if def_ in self._nodes and (ways := self._anywhere(def_)) and (first := self._first(def_)) is not None:
+                found.setdefault((id(first), True), (first, []))[1].extend(ways)
             self._at[def_] = [
                 (one, _end((transactions._statement_of(one) or one).lineno, ways, leaves))
                 for (_id, leaves), (one, ways) in found.items()]  # fmt: skip
@@ -195,11 +230,81 @@ class HiddenEnds:
             for given in self._handing(def_, one):
                 if ways := self._into(def_, one, given, site, callees, under_way):
                     yield from ((one, leaves, ways) for leaves in ((False, True) if context else (False,)))
+        for one, site in self._unwritten(def_):
+            if _open(node, one, truths):
+                for callee in self._run_by(def_, site):
+                    if ways := self._ways(callee, _NOTHING, under_way):
+                        yield one, site.site.kind == "exit", ways
+
+    def _unwritten(self, def_: DefKey) -> list[tuple[ast.expr, CallSite]]:
+        """The sites of *def_* that run a method with no call written, each at the expression it stands at."""
+        if def_ not in self._without_call:
+            held = {(one.lineno, one.col_offset, one.end_lineno, one.end_col_offset): one
+                    for one in ast.walk(self._nodes[def_]) if isinstance(one, ast.expr)}  # fmt: skip
+            self._without_call[def_] = [
+                (held[one.site.span.line, one.site.span.col, one.site.span.end_line, one.site.span.end_col], one)
+                for one in self.sites.calls_from(def_) if one.site.kind in _UNWRITTEN]  # fmt: skip
+        return self._without_call[def_]
+
+    def _run_by(self, def_: DefKey, site: CallSite) -> list[DefKey]:
+        """The methods on the object of *def_* that *site*, which writes no call, may run."""
+        found = [target.def_ for one in site.outcomes for target in one.targets]
+        if not site.outcomes or any(one.open is not None for one in site.outcomes):
+            found += [one for name in _UNWRITTEN[site.site.kind] for one in self._named.get(name, ())]
+            read = (site.callee or {}).get("attr")
+            found += [one for one in self._named.get(str(read), ()) if self._nodes[one].decorator_list]
+        return [one for one in dict.fromkeys(found) if one in self._nodes and self._one_object(def_, one)]
+
+    def _anywhere(self, def_: DefKey) -> _Ways:
+        """How a special method that Python runs where nothing in the source says so may end the transaction of the
+        object of *def_*."""
+        if not self._family(self._class_of[def_]) & self._bearing:
+            return ()
+        found: list[_Way] = []
+        for one in self._unshown:
+            name, wrapper = self._nodes[one].name, self._class_of[one].qualname in callfacts.DRIVER_CLASSES
+            if name in _OF_ANY and self._comes_to_an_end(one):
+                found += _either(f"{one.qualname}, at any time")
+            elif self._one_object(def_, one) or (wrapper and name not in _ITERATES):  # whose loops stand where they are
+                found += self._ways(one, _NOTHING, ())
+        return _shortest(found)
+
+    def _comes_to_an_end(self, start: DefKey) -> bool:
+        """Whether *start*, or a def below it of any class, commits, rolls back or comes to the database; a call left
+        open runs every def of its name, and one of no name may run anything."""
+        if start not in self._reaching:
+            met: set[DefKey] = set()
+            todo, ends = [start], False
+            while todo and not ends:
+                here = todo.pop()
+                if here in met:
+                    continue
+                met.add(here)
+                node = self._functions.get(here)
+                ends = node is None or any(
+                    transactions.ends_by_name(one) for one in ast.walk(node) if isinstance(one, ast.Call))  # fmt: skip
+                for site in self.sites.calls_from(here):
+                    todo += [target.def_ for one in site.outcomes for target in one.targets]
+                    ends = ends or any(one.closed is not None and one.closed.name in DATABASE for one in site.outcomes)
+                    if not site.outcomes or any(one.open is not None for one in site.outcomes):
+                        named = (site.callee or {}).get("attr") if site.site.kind == "call" else None
+                        ends = ends or named is None
+                        todo += self._called.get(str(named), ())
+            self._reaching[start] = ends
+        return self._reaching[start]
+
+    def _first(self, def_: DefKey) -> Optional[ast.expr]:
+        """The first expression of the body of *def_* that is no ``with``'s: what an end at any statement is said at."""
+        node = self._nodes[def_]
+        held = [one for one in _own_nodes(node) if isinstance(one, ast.expr)
+                and (statement := transactions._statement_of(one)) is not None and statement is not node
+                and not isinstance(statement, (ast.With, ast.AsyncWith))]  # fmt: skip
+        return min(held, key=lambda one: (one.lineno, one.col_offset), default=None)
 
     def _on_a_holder(self, def_: DefKey, one: ast.expr, under_way: tuple[tuple[DefKey, Known], ...]
                      ) -> Iterator[tuple[ast.expr, bool, _Ways]]:  # fmt: skip
-        """The ways *one* ends the transaction as a use of a connection or a cursor: a call made on it, a ``with`` or a
-        loop on it."""
+        """The ways *one* ends the transaction as a use of a connection or a cursor: a call made on it, a ``with``, or a
+        run over its items."""
         up = getattr(one, "parent", None)
         methods: list[str] = []
         if isinstance(one, ast.Call) and isinstance(one.func, ast.Attribute) and self._wrapped(def_, one.func.value):
@@ -210,8 +315,8 @@ class HiddenEnds:
         elif isinstance(up, ast.withitem) and up.context_expr is one and self._wrapped(def_, one):
             if getattr(one, "attr", getattr(one, "id", "")) not in callfacts.CURSOR_NAMES:
                 yield one, True, _either(f"with {ast.unparse(one)}")
-        elif isinstance(up, (ast.For, ast.AsyncFor, ast.comprehension)) and up.iter is one and self._wrapped(def_, one):
-            methods = ["__iter__", "__next__"]
+        elif _iterated(one) and self._wrapped(def_, one):
+            methods = [*_ITERATES]
         for name in methods:
             for callee in self._of_a_wrapper(name):
                 if ways := self._ways(callee, _NOTHING, under_way):
@@ -229,7 +334,7 @@ class HiddenEnds:
 
     def _own_code(self, def_: DefKey) -> list[tuple[ast.expr, Optional[CallSite]]]:
         """The calls *def_* makes itself or in a lambda, each with its record, less its own ends; where it reads as a
-        value a def inside it or a method of its object; and a connection or a cursor in a ``with`` or a loop."""
+        value a def inside it or a method of its object; and a connection or a cursor in a ``with`` or run over."""
         if def_ not in self._own:
             placed = {(one.site.span.line, one.site.span.col, one.site.span.end_line, one.site.span.end_col): one
                       for one in self.sites.calls_from(def_) if one.site.kind == "call"}  # fmt: skip
@@ -249,8 +354,8 @@ class HiddenEnds:
                         up = getattr(node, "parent", None)
                         if not (isinstance(up, ast.Call) and up.func is node):
                             found.append((node, None))
-                    elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(getattr(node, "parent", None), (
-                            ast.withitem, ast.For, ast.AsyncFor, ast.comprehension)):  # fmt: skip
+                    elif isinstance(node, (ast.Name, ast.Attribute)) and (
+                            isinstance(getattr(node, "parent", None), ast.withitem) or _iterated(node)):  # fmt: skip
                         found.append((node, None))
             self._own[def_] = sorted(found, key=lambda one: (one[0].lineno, one[0].col_offset, _said(def_, one[0])))
         return self._own[def_]
@@ -438,6 +543,20 @@ class HiddenEnds:
         ends: list[Union[ast.stmt, ast.expr]] = [*commits, *rollbacks]
         ends += [one for one, _leaves, _ways in self._steps(def_, dict(known), under_way)]
         return any(one.lineno < last for one in ends)
+
+
+def _iterated(one: ast.expr) -> bool:
+    """Whether Python runs over the items of *one* where it stands, no call written: a loop, a comprehension, ``*one``,
+    ``yield from``, an unpacking, ``in``."""
+    up = getattr(one, "parent", None)
+    if isinstance(up, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return up.iter is one
+    if isinstance(up, ast.Assign):
+        return up.value is one and any(isinstance(target, (ast.Tuple, ast.List)) for target in up.targets)
+    if isinstance(up, ast.Compare):
+        return any(held is one and isinstance(op, (ast.In, ast.NotIn))
+                   for op, held in zip(up.ops, up.comparators, strict=True))  # fmt: skip
+    return isinstance(up, (ast.Starred, ast.YieldFrom))
 
 
 def _shortest(ways: Iterable[_Way]) -> _Ways:
