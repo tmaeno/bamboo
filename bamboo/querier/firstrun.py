@@ -285,8 +285,8 @@ class FirstRun:
                      len(asks.asks), unsaid, untold, len(lines.placed), sum(one.unnamed > 0 for one in lines.placed))
 
     def _status(self) -> Mapping[str, str]:
-        """Each premise key's status as the build read it."""
-        return dict((self.pin.fragment.hand_ins or {}).get("premise_status") or {})
+        """Each premise key's status as the build read it, off the view that reads the dump's list of them."""
+        return self.pin.sites.premise_status
 
     def _lines(self, asked: Asked, identity: Sequence[ColumnKey], values: Any, back: list[str]) -> HeldLines:
         read: Mapping[str, Any] = {}

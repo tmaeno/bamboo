@@ -173,13 +173,13 @@ class Pin:
     def views(self, *, aside: str = "", if_changed: str = "", copy: str = COPY, born: str = TEXTS["BORN"][0],
               runs_at: str = "", queued: str = "", filled: str = "", scope: Any = None, more: Sequence[str] = (),
               values: Optional[dict[str, MW.WriteValue]] = None, through: Sequence[FunctionTransactions] = (),
-              **parts: Any) -> pinviews.PinViews:  # fmt: skip
+              status: Optional[dict[str, str]] = None, **parts: Any) -> pinviews.PinViews:  # fmt: skip
         """*aside*, *runs_at*, *queued*: the word of the text put aside, each way the map says so; *if_changed*: of one
         that may leave the status out; *filled*: of one whose schema's name the code fills in; *copy*: the history
         INSERT's text; *born*: the text that makes a row of the tasks; *scope*: where its Writes stand; *more*: texts
         beside it at the recorder's one call; *values*: what a word's statement sets the status to, where the map reads
-        it; *through*: transactions records beside that of the one def with a commit; *parts*: records of the dump
-        beside these."""
+        it; *through*: transactions records beside that of the one def with a commit; *status*: the premise keys the
+        build checked, with what it found; *parts*: records of the dump beside these."""
         statements, writes = [], []
         for word, (text, table) in TEXTS.items():
             for run in self.runs[word]:
@@ -216,7 +216,7 @@ class Pin:
             distributions=[DistributionStamp(system="test", distribution="fixture", packages=["pkg"])],
             call_sites=[site_json(one) for one in self.built], defs=[def_json(one) for one in defs_in_order(index)],
             censuses=[C.census_json(census)], statements=statements, writes=writes, function_prints=self._prints(),
-            hand_ins=view.hand_ins_json(view.Sites(self.built, index, unheld={}), {}),
+            hand_ins=view.hand_ins_json(view.Sites(self.built, index, unheld={}), status or {}),
             transactions=[FunctionTransactions(owner="pkg/m.py::Proxy.ended", commits=commits, through=[]), *through],
             write_premises=[MP.premise_json(MP.Premise(key, "holds", 1)) for key in (
                 MP.NO_WALKED_PAST_STORES, MP.NO_WALKED_PAST_SQL, MP.PLUGIN_INTERFACE)],
