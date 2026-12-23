@@ -274,10 +274,37 @@ def test_two_defs_of_one_name_have_no_known_ends(pin: Pin) -> None:
     views = V.opened([pin.dump()], pin.root, keys=HERE)
     first = views.flow.function_of(views.flow.statement_of(pin.runs["straight"].span))
     assert first is not None and [len(ends or ()) for ends in views.ends_of(first)] == [1, 0]
+    (line,) = _lines("_commit()")
+    undone = V.opened([pin.dump("undone.json", transactions=[{**_ends("straight", []), "rollbacks": [line]}])],
+                      pin.root, keys=HERE)  # fmt: skip
+    commits, rollbacks = undone.ends_of(first)
+    assert commits == [] and [key.line for key in rollbacks] == [line]
     twice: Any = V.opened([pin.dump()], pin.root, keys=HERE)
     second = replace(first, ordinal=1)
     twice.flow = SimpleNamespace(index=SimpleNamespace(records=[*views.flow.index.records, second]))
     assert twice.ends_of(first) == (None, []) == twice.ends_of(second)
+    assert twice.may_end_of(first) is None is twice.may_end_of(second)
+
+
+def test_the_statements_that_may_end_a_transaction_below_them_are_known_or_not(pin: Pin) -> None:
+    """3.15.135: [] says that no call may; None that it is not known which, and never that there is none."""
+    line, *_ = _lines('"ran"')
+
+    def got(*through: Any, **more: Any) -> Optional[list[int]]:
+        record = {**_ends("straight", _lines("_commit()")), "through": list(through), **more}
+        views = V.opened([pin.dump("through.json", transactions=[record])], pin.root, keys=HERE)
+        def_ = views.flow.function_of(views.flow.statement_of(pin.runs["straight"].span))
+        assert def_ is not None
+        found = views.may_end_of(def_)
+        return None if found is None else [key.line for key in found]
+
+    end = {"line": line, "ends": "commit", "way": ["f:1"]}
+    assert got() == [] == got(owner=OWNER + "silent")  # the record says so, or there is none for the def
+    assert got(end, {**end, "ends": "rollback"}) == [line]
+    assert got({**end, "leaves": True}) is None  # where a with is left: at no statement of its own
+    assert got(through=None) is None is got(owner=OWNER + "silent", through=None)  # a build with no call read
+    with pytest.raises(KeyError):
+        got({**end, "line": 1})
 
 
 def test_a_statement_in_no_def_has_no_aim(pin: Pin) -> None:

@@ -26,7 +26,7 @@ value may be a copy's, from the archive.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from functools import cached_property, lru_cache
 from pathlib import Path as FilePath
 from typing import Any, Optional, TypeVar
@@ -50,7 +50,7 @@ from bamboo.querier.place import PrintIndex
 from bamboo.querier.tieholds import TieHolds
 
 #: The keys versions of a dump these parts read (B.14).  One: it moves with the map's builds, by a commit here.
-KEYS = frozenset({"0.45.36"})
+KEYS = frozenset({"0.45.37"})
 #: why a dump is refused
 NO_DUMP, SECOND_DUMP, NO_PIN = "no dump", "a second dump", "the dump names no pin"
 ANOTHER_PIN, ANOTHER_KEYS = "the dump was built on another pin", "the dump's keys version is not read here"
@@ -251,13 +251,31 @@ class PinViews:
         def that shares its name with another of its module, since a record names its def by the two alone: none is
         known, and not that there is none.  A line that is no statement of the def raises: an end left out would join
         two transactions."""
-        shared = self._defs_named[def_.module, def_.qualname] > 1
-        record = None if shared else self.transactions_of(f"{def_.module.path}::{def_.qualname}")
+        owner = self._owner_of(def_)
+        record = self.transactions_of(owner) if owner is not None else None
         if record is None:
             return None, []
+        return self._at_lines(def_, record.commits), self._at_lines(def_, record.rollbacks)
+
+    def may_end_of(self, def_: DefKey) -> Optional[list[Any]]:
+        """The statements of *def_* with a call that may end its transaction below it, by the map's record (through_of);
+        beside :meth:`ends_of`, whose ends are sure.  None where it is not known which: the record is not read, the def
+        shares its name with another of its module, or an end comes where a ``with`` is left or at no one statement
+        (ThroughEnd.leaves)."""
+        owner = self._owner_of(def_)
+        found = PV.through_of(self.fragment, owner) if owner is not None else None
+        if found is None or any(one.leaves for one in found):
+            return None
+        return self._at_lines(def_, dict.fromkeys(one.line for one in found))
+
+    def _owner_of(self, def_: DefKey) -> Optional[str]:
+        """The name a transactions record has for *def_*; None where another def of its module bears it too."""
+        shared = self._defs_named[def_.module, def_.qualname] > 1
+        return None if shared else f"{def_.module.path}::{def_.qualname}"
+
+    def _at_lines(self, def_: DefKey, lines: Iterable[int]) -> list[Any]:
+        """The statements of *def_* that begin on *lines*; a line that begins none raises (:meth:`ends_of`)."""
         by_line: dict[int, list[Any]] = {}
         for one in self.flow.stmts_of(def_):
             by_line.setdefault(one.key.line, []).append(one.key)
-        commits, rollbacks = ([key for line in lines for key in by_line[line]]
-                              for lines in (record.commits, record.rollbacks))  # fmt: skip
-        return commits, rollbacks
+        return [key for line in lines for key in by_line[line]]

@@ -419,6 +419,13 @@ def al_ended(cur, c):
     note("ended")
 
 
+def al_arm(cur, c):
+    sql("OWN arm")
+    if c:
+        plain()
+    note("arm")
+
+
 def al_closed(cur):
     sql("OWN closed")
     plain()
@@ -833,12 +840,17 @@ def _own(path: Path, name: str, word: str = "") -> list[StmtKey]:
     return [_stmt(path, n) for n in range(first, last + 1) if 'sql("OWN' in lines[n - 1] and word in lines[n - 1]]
 
 
-def _alone(path: Path, name: str, ends: Sequence[str] = (), handed: bool = False,
-           sure: Optional[str] = "") -> Optional[tuple[str, ...]]:  # fmt: skip
+def _alone(path: Path, name: str, ends: Sequence[str] = (), handed: bool = False, sure: Optional[str] = "",
+           may_end: Optional[Sequence[str]] = ()) -> Optional[tuple[str, ...]]:  # fmt: skip
+    """*ends* and *may_end*: the def's statements of these texts."""
     lines, first = _SOURCE.splitlines(), _line(f"def al_{name}(")
     last = path.view.index.records[_key(f"al_{name}")].span.end_line
-    stops = [_stmt(path, n) for n in range(first, last + 1) if lines[n - 1].strip() in ends]
-    return path.alone(_note(path, name), _own(path, name), stops, {_key("writes_too")},
+
+    def of(texts: Sequence[str]) -> list[StmtKey]:
+        return [_stmt(path, n) for n in range(first, last + 1) if lines[n - 1].strip() in texts]
+
+    return path.alone(_note(path, name), _own(path, name), of(ends), {_key("writes_too")},
+                      may_end=None if may_end is None else of(may_end),
                       sure=[] if sure is None else _own(path, name, sure), handed=handed)  # fmt: skip
 
 
@@ -853,14 +865,30 @@ def test_alone_only_where_no_other_def_may_write_last(path):
     assert _alone(path, "unknown") is None
     assert _alone(path, "deeper") is None
     assert _alone(path, "ended") is None
-    assert _alone(path, "ended", ["plain()"]) == ()  # that way ends the transaction before the call
     # nothing of its own in the call's transaction: a caller's, or that of a call after the last commit
     assert _alone(path, "closed", ["plain()"]) is None and _alone(path, "closed") == ()
     assert _alone(path, "reopened", ["plain()"]) is None
     assert _alone(path, "turns") == ()  # the next turn has a statement of its own again
     assert _alone(path, "bulk") is None  # and here it has none
     assert _alone(path, "two") == ()  # overwritten by a statement of its own
-    assert path.alone(_note(path, "straight"), [], [], set(), sure=[], handed=False) is None
+    assert path.alone(_note(path, "straight"), [], [], set(), may_end=[], sure=[], handed=False) is None
+
+
+def test_an_end_from_the_last_statement_to_the_call_leaves_none_alone_whether_it_is_sure_or_not(path):
+    """3.15.135: past it another run may write the row before the call records it."""
+    for sure in (True, False):
+        def told(name: str, *texts: str, sure: bool = sure) -> Optional[tuple[str, ...]]:
+            return _alone(path, name, texts if sure else (), may_end=() if sure else texts)
+
+        assert told("straight", "reaches()") == ()  # before its own statement, and after the call
+        for at in ("plain()", 'sql("OWN straight")', 'note("straight")'):  # which runs first in a statement is not read
+            assert told("straight", at) is None
+        assert told("arm", "plain()") is None and _alone(path, "arm") == ()  # on one way alone
+        assert told("two", "reaches()") == () == told("turns", "reaches()")  # a statement of its own after each
+    assert _alone(path, "straight", may_end=None) is None  # not known where
+    # a sure end is where what follows the call is another transaction's; one that may be none is not
+    assert _alone(path, "late", ["plain()"], handed=True) == ()
+    assert _alone(path, "late", handed=True, may_end=["plain()"]) is None
 
 
 def test_a_statement_that_may_leave_the_attribute_out_hides_nothing_before_it(path):
