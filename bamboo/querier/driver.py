@@ -92,12 +92,14 @@ class Statement:
 @dataclass(frozen=True)
 class Run:
     """A run of the candidate's function tied to the row that reached the write: it wrote between its last before-print
-    and its reached_by line.  *persisted*: a committed print of the same run shows that its transaction committed."""
+    and its reached_by line.  *persisted*: a committed print of the same run shows that its transaction committed, by
+    what *rests* names (PATH.committed_by)."""
 
     after: datetime.datetime
     by: datetime.datetime
     persisted: bool
     evidence: Any = None
+    rests: tuple[Premise, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -220,7 +222,8 @@ def told(statement: Statement, span: Span, looked: Optional[Looked], *, born: da
     inside = tuple(one for one in looked.runs if lo + skew <= one.after and one.by <= hi - skew)
     stands = tuple(one for one in inside if one.persisted)
     if stands:
-        return Told(statement, RAN, statement.reasons, seen, stands, looked.asks)
+        return Told(statement, RAN, statement.reasons, _once([*seen, *(pair for one in stands for pair in one.rests)]),
+                    stands, looked.asks)  # fmt: skip
     # every run that may be the one, with each reason it is not known to be
     across = tuple(one for one in looked.runs
                    if one not in inside and one.after <= hi + skew and one.by >= lo - skew)  # fmt: skip

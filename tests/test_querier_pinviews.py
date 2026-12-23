@@ -34,7 +34,16 @@ from tests.codemap_roots import fixture_roots
 
 HERE = frozenset({KEYS_SCHEMA})
 _SOURCE = textwrap.dedent('''\
+    class Cursor:
+        def execute(self, sql, v):
+            pass
+
     class Proxy:
+        cur: Cursor
+
+        def _commit(self) -> bool:
+            return True
+
         def straight(self, log, v):
             log.info("start")
             self.cur.execute("UPDATE straight", v)
@@ -58,7 +67,7 @@ def _lines(marker: str) -> list[int]:
 
 
 def _ends(name: str, commits: list[int]) -> dict[str, Any]:
-    return {"owner": OWNER + name, "begins": [], "commits": commits, "rollbacks": [], "runs": []}
+    return {"owner": OWNER + name, "begins": [], "commits": commits, "rollbacks": [], "runs": [], "through": []}
 
 
 class Pin:
@@ -243,6 +252,32 @@ def test_an_aim_holds_the_prints_that_say_a_run_came_reached_and_committed(pin: 
     # no print at all: an Aim, and RAN says that nothing can be looked for
     silent = aims.aim(views, pin.candidate("silent"))
     assert isinstance(silent, aims.Aim) and (silent.before, silent.reached_by, silent.committed) == ((), (), ())
+
+
+def test_an_aim_takes_no_print_after_a_commit_that_another_end_may_come_before(pin: Pin) -> None:
+    """3.15.137: the def's own rollbacks, and its calls that may end the transaction, known or not."""
+    (ran, *_), (commit,) = _lines('"ran"'), _lines("_commit()")
+
+    def got(**more: Any) -> list[int]:
+        record = {**_ends("straight", [commit]), **more}
+        views = V.opened([pin.dump("ends.json", transactions=[record])], pin.root, keys=HERE)
+        found = aims.aim(views, pin.candidate("straight"))
+        assert isinstance(found, aims.Aim) and _at(found.reached_by) == _lines('"ran"') + _lines('"done"')
+        return _at(found.committed)
+
+    may = {"line": ran, "ends": [{"kind": "rollback", "way": ["f:1"]}]}
+    assert got() == _lines('"done"')
+    assert got(rollbacks=[ran]) == got(through=[may]) == got(through=None) == []
+    assert got(through=[{**may, "line": _lines('"done"')[0]}]) == _lines('"done"')  # after the commit
+
+
+def test_an_aim_carries_what_its_commit_prints_rest_on(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    views = V.opened([pin.dump()], pin.root, keys=HERE)
+    names = ("no_runtime_methods", "outside_calls_back_only_handed")
+    monkeypatch.setattr(type(views.path), "committed_by", lambda *_: (("a print",), names))
+    got = aims.aim(views, pin.candidate("straight"))
+    assert isinstance(got, aims.Aim) and got.committed == ("a print",)
+    assert got.committed_rests == (("no_runtime_methods", None), ("outside-calls-back-only-handed", "assumed"))
 
 
 def test_a_statement_put_aside_is_not_looked_for_where_it_stands(pin: Pin) -> None:
