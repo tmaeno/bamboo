@@ -10,22 +10,41 @@ shown that no run of it that wrote the value committed there:
   of it changes nothing;
 - a line that every such run prints is not there: RAN's not-seen over the stretch, by what tells of the write
   (aims.Telling), on any side;
-- the next thing it does is to call the history's recorder, whose first line names the row: every such line in the
-  stretch has a history row of its own, so no run of it left none.  The rows are those of the stretch, and the lines
-  those that a row of it may have, so no row is there to spare: a line whose own row lies outside stays without one.
+- the next thing it does is to call the history's one recorder, whose first line names the row: every pass of the recorder
+  that began in the stretch left a history row of its own, so no run of the write left none.  A pass and its row hang
+  together by their times (stays.each_left_a_row), so there have to be as many passes as rows.  A row whose own pass is
+  not there would stand in for one that is missing: so every pass counts, from a day before the row was there;
+- it makes the row, and the row is older (:meth:`Asides._by_birth`): the fetched row holds the time its own INSERT gave
+  it, by the database's clock, and that is before the stretch;
+- each of its runs prints its **own line** before it, with the value it is to write, and none of them can have written the
+  value there (:meth:`Asides._by_its_lines`).
 
-The rest stay open, each with why.  A history is taken at its word for the question where none does."""
+The rest stay open, each with why.  A history is taken at its word for the question where none does.
+
+**By its own lines**, updateTask_JEDI.  Every run on the row counts, from a day before the row was there, since its line
+stands before it holds the row.  With R the row that begins V's stay and r1 the one before it:
+
+- a line that sets no status, or that of another row, is of no writer of it;
+- a run that was to write V and called the recorder left a row of its own.  Before R it is R's maker or its write did not
+  stand; after R it had read another value, so V had gone without a row: open;
+- one that did not call it is too early where it is seen past its write before r1; up to R it may have begun the stay:
+  open; after R it wrote V over V.  Then V may have gone and come back by it, and every excepted write of any other value
+  is asked about too, from R on (*again*);
+- a run that was to write another value is of no matter before R.  After R, with V written again, it is such a write: away
+  where its line past the commit says that it changed no row, or it has none."""
 
 from __future__ import annotations
 
 import datetime
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, Optional, Union
 
 from bamboo.codemap.core.keys import AttributeKey, SiteKey, StmtKey
 from bamboo.codemap.core.view import ViewError
 from bamboo.codemap.panda import view as PV
+from bamboo.codemap.sql.keys import ColumnKey
 from bamboo.querier.aims import (
     EVERY_LINE,
     NO_OTHER_PROCESS,
@@ -33,12 +52,12 @@ from bamboo.querier.aims import (
     NoAim,
     landing_of,
 )
-from bamboo.querier.heldlines import Held, HeldLines, Whose
-from bamboo.querier.laidrows import HistoryRow
+from bamboo.querier.heldlines import HeldLines, Whose
 from bamboo.querier.pinviews import PinViews
+from bamboo.querier.place import printed_text
 from bamboo.querier.ran import (
     NOT_SEEN,
-    THIS_ROW,
+    UNPLACED_IN_SPAN,
     CoverageLike,
     Expected,
     FileAsked,
@@ -47,14 +66,20 @@ from bamboo.querier.ran import (
     ran,
 )
 from bamboo.querier.stayed import Recorders, Recording
+from bamboo.querier.stays import Beginning, Pass, each_left_a_row
 from bamboo.querier.targetholds import names_the_row
 
-DAY = datetime.timedelta(days=1)
-#: how long before its row the recorder's first line may stand, beside what the clocks may differ by
-TO_ITS_ROW = datetime.timedelta(seconds=1)
+DAY, SECOND = datetime.timedelta(days=1), datetime.timedelta(seconds=1)
+#: a write's own print: the recorder's call for it, the print, its files by the logger's name, and what it rests on that
+#: each line of it holds the row's id
+OwnPrint = tuple[Recording, SiteKey, Mapping[str, tuple[Any, ...]], tuple[PremisePair, ...]]
 #: why a write is not away
 NO_LINE_TELLS = "no line of its runs tells"
-A_START_WITH_NO_ROW = "a line of the recorder's has no history row"
+A_PASS_WITH_NO_ROW = "a pass of the recorder may have left no history row"
+UNREAD_LINE = "an own line of it cannot be read"
+MAY_HAVE_BEGUN = "a run of it that left no row may have begun the stay"
+WENT_AND_CAME = "a run past the stay's row read another value"
+ANOTHER_VALUE = "a run past the stay's row may have written another value"
 MAY_BE_ANOTHERS = "a line that may be the recorder's on the row"
 
 
@@ -62,7 +87,8 @@ MAY_BE_ANOTHERS = "a line that may be the recorder's on the row"
 class Stretch:
     """The time a question's excepted writes are asked about: from *lo*, the time of a history row whose maker is known,
     to *hi*, the fetch, both by the database's clock.  *free*: what it rests on that a run held the row at *lo* (ran's),
-    None where no maker is known; *born*: the earliest the row is known to have been there."""
+    None where no maker is known; *born*: when the row was made, or the earliest it is known to have been there, no later
+    than *lo*."""
 
     lo: datetime.datetime
     hi: datetime.datetime
@@ -72,14 +98,24 @@ class Stretch:
 
 @dataclass(frozen=True)
 class ForRow:
-    """What the asks brought for the row: its *lines*, *whose* row each is, the *coverage* of each file over them, the
-    history's *rows*, and how far a host's clock may be from the database's (*skew*)."""
+    """What the asks brought for the row: its *lines*, what its identity being one row's rests on (*keys*), the *coverage*
+    of each file over them, the history's rows with the one that *begins* the stay, and how far a host's clock may be
+    from the database's (*skew*).  *maker*: the pass shown to have made that row, with what that rests on; None where
+    none is."""
 
     lines: HeldLines
-    whose: Whose
+    keys: Sequence[PremisePair]
     coverage: Mapping[str, Sequence[CoverageLike]]
-    rows: tuple[HistoryRow, ...]
+    begins: Beginning
     skew: datetime.timedelta
+    maker: Optional[tuple[Pass, tuple[PremisePair, ...]]] = None
+    #: the fetched row's time in a column, None where it is not laid or is no time
+    laid: Callable[[ColumnKey], Optional[datetime.datetime]] = lambda _column: None
+
+    @cached_property
+    def whose(self) -> Whose:
+        """Whose row each line is."""
+        return self.lines.by_class(self.keys)
 
 
 @dataclass(frozen=True)
@@ -101,6 +137,13 @@ class Open:
     why: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Again:
+    """No run of a write began the stay, by what its own lines *rests* on, and one wrote the value over itself after."""
+
+    rests: tuple[PremisePair, ...]
+
+
 class Asides:
     """See the module docstring; one per attribute and pin.  *recorders*: the attribute's (stayed.Recorders), whose history
     is the one; *aim_of*: what to look for of the statement at a site (aims.aim)."""
@@ -119,16 +162,29 @@ class Asides:
         each with what that rests on."""
         away: dict[SiteKey, tuple[PremisePair, ...]] = {}
         left: dict[SiteKey, tuple[str, ...]] = {}
-        for site in sorted(self.excepted or (), key=lambda one: (one.span.module.path, one.span.line, one.span.col)):
+        again = False
+        order = sorted(self.excepted or (), key=lambda one: (one.span.module.path, one.span.line, one.span.col))
+        for site in order:
             said = self._of(site, stretch, asked, never)
+            again = again or isinstance(said, Again)
             if isinstance(said, Open):
                 left[site] = said.why
             else:
-                away[site] = tuple(dict.fromkeys(said))
+                away[site] = tuple(dict.fromkeys(said.rests if isinstance(said, Again) else said))
+        if again:  # V was written over V: any other value may have stood between, since the stay's row
+            since = Stretch(asked.begins.row.time, stretch.hi, asked.maker[1] if asked.maker else None, stretch.born)
+            for site in [one for one in order if one in away]:
+                also = self._of(site, since, asked, {})
+                if isinstance(also, Open):
+                    del away[site]
+                    left[site] = also.why
+                else:
+                    more = also.rests if isinstance(also, Again) else also
+                    away[site] = tuple(dict.fromkeys((*away[site], *more)))
         return Answer(away, left)
 
     def _of(self, site: SiteKey, stretch: Stretch, asked: ForRow, never: Mapping[SiteKey, Sequence[PremisePair]]
-            ) -> Union[Sequence[PremisePair], Open]:  # fmt: skip
+            ) -> Union[Sequence[PremisePair], Open, Again]:  # fmt: skip
         if site in never:
             return never[site]
         if site in self._backs:
@@ -136,8 +192,131 @@ class Asides:
         absent = self._no_line(site, stretch, asked)
         if not isinstance(absent, Open):
             return absent
-        recorded = self._recorded(site, stretch, asked)
-        return absent if recorded is None else recorded
+        for reading in (self._by_birth, self._by_its_lines, self._recorded):
+            said = reading(site, stretch, asked)
+            if said is not None:
+                return said
+        return absent
+
+    # --- the row's birth ---
+
+    def _by_birth(self, site: SiteKey, stretch: Stretch, asked: ForRow) -> Optional[tuple[PremisePair, ...]]:
+        """What it rests on that no run of the write made the row in the stretch: it is an INSERT of the row, which gives a
+        column the database's time, and the fetched row's is older by a second or more, what the column keeps.  None
+        where that is not shown.  Another statement may have given the column an older time since: each one is asked not
+        to have done so in the stretch, by its own lines, or by one of its lines that is not there."""
+        made = [one for one in self.pin.writes.writes if one.statement is not None and one.site == site]
+        if not made or any(one.kind != "insert" for one in made):
+            return None
+        for one in made:
+            if one.value.clock != "db" or one.value.offset is not None or one.attribute is None:
+                continue
+            born = next((time for column in one.columns if (time := asked.laid(column)) is not None), None)
+            if born is None or born + SECOND > stretch.lo.replace(microsecond=0):
+                continue
+            rests = self._kept_since(one.attribute, frozenset(one.columns), stretch, asked)
+            if rests is not None:
+                return rests
+        return None
+
+    def _kept_since(self, attribute: AttributeKey, columns: frozenset[ColumnKey], stretch: Stretch, asked: ForRow
+                    ) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
+        """What it rests on that no statement gave the row another time in *attribute* over *stretch* than the INSERT that
+        made it; None where one may have."""
+        writers = self.pin.writes.writers_of(attribute)
+        rests: list[PremisePair] = list(writers.statements_assumed)
+        if not writers.statements_complete:
+            return None
+        for site in dict.fromkeys(one.site for one in writers.writes if one.statement is not None and one.kind != "insert"):
+            assert isinstance(site, SiteKey)  # a statement's
+            absent = self._no_line(site, stretch, asked)
+            more = self._never_sets(site, columns, stretch, asked) if isinstance(absent, Open) else tuple(absent)
+            if more is None:
+                return None
+            rests += more
+        return tuple(rests)
+
+    def _never_sets(self, site: SiteKey, columns: frozenset[ColumnKey], stretch: Stretch, asked: ForRow
+                    ) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
+        """What it rests on that no run of the write on the row, from a day before the row was there to the fetch, was to
+        set one of *columns*, by its own lines; None where one was, or that is not shown."""
+        told = self._own_print(site, asked)
+        if told is None:
+            return None
+        gaps, on = self._whole(told, stretch, asked)
+        runs = self.recorders.own_runs(told[0], asked.lines)
+        if gaps or any(run.said is None or run.said.row is not False and not columns.isdisjoint(
+                column for column, _time in run.said.times) for run in runs):  # fmt: skip
+            return None
+        return on
+
+    # --- its own lines ---
+
+    def _by_its_lines(self, site: SiteKey, stretch: Stretch, asked: ForRow
+                      ) -> Union[tuple[PremisePair, ...], Open, Again, None]:  # fmt: skip
+        """What its own lines say of the write (module docstring); None where not every run of it prints one that names
+        the row."""
+        told = self._own_print(site, asked)
+        if told is None:
+            return None
+        gaps, on = self._whole(told, stretch, asked)
+        if gaps:
+            return Open(gaps)
+        begins, skew = asked.begins, asked.skew
+        value, row = printed_text(begins.row.value), begins.row.time
+        before = (begins.rows[begins.n - 1].time if begins.n else stretch.born) - skew
+        again, others = False, []
+        for run in self.recorders.own_runs(told[0], asked.lines):
+            said = run.said
+            if said is None or said.row is None or said.row and (said.sets is None or said.sets and said.value is None):
+                return Open((UNREAD_LINE,))
+            if not said.row or not said.sets:
+                continue
+            if said.value != value:
+                if run.by is None or run.by >= row - skew:
+                    others.append(run)
+            elif run.called is not None:
+                if run.at >= row - skew and (asked.maker is None or run.place not in asked.maker[0].places):
+                    return Open((WENT_AND_CAME,))
+            elif run.by is None or run.by >= before:
+                if run.at <= row + skew:
+                    return Open((MAY_HAVE_BEGUN,))
+                again = True
+        if again and not all(run.rows == 0 or run.stopped for run in others):
+            return Open((ANOTHER_VALUE,))
+        return Again(on) if again else on
+
+    @staticmethod
+    def _whole(told: OwnPrint, stretch: Stretch, asked: ForRow) -> tuple[tuple[str, ...], tuple[PremisePair, ...]]:
+        """Why not every own line from a day before the row was there to the fetch is shown to be among those read, ()
+        where each is; and what that rests on.  A line that holds the id and stands at no print may be one."""
+        _call, print_, landing, rests = told
+        span = _since(stretch), stretch.hi + asked.skew
+        gaps, on = Expected({print_: {name: tuple(FileAsked(one.file, tuple(one.landing), asked.coverage.get(one.file))
+                                                  for one in files) for name, files in landing.items()}},
+                            rests).left_none(span)  # fmt: skip
+        _placed, unplaced = asked.lines.for_ran((), asked.whose)
+        loose = (UNPLACED_IN_SPAN,) if any(span[0] <= one.at <= span[1] for one in unplaced) else ()
+        return (*gaps, *loose), on
+
+    def _own_print(self, site: SiteKey, asked: ForRow) -> Optional[OwnPrint]:
+        """The call of the recorder that the write's def makes for it, the print that shows its binds before it on every
+        way, that print's files, and what it rests on that every line of it, of a run on the row, holds the row's id: every
+        text the run may execute asks its rows by the columns that alone name one, each equal to a bind, the asked id's
+        among them.  None where not so."""
+        statement = self.pin.flow.statement_of(site.span)
+        call = next((one for one in self.recorders.recordings if one.statements == (statement,)), None)
+        if call is None:
+            return None
+        rows = self.pin.asked_rows.of(site)
+        if not rows.whole or not rows.unique or not set(asked.lines.identity) <= {column for column, _bind in rows.columns}:
+            return None
+        before = self.pin.path.must_show(statement).before
+        for shown in self.pin.bind_prints.of(site):
+            landing = landing_of(self.pin, shown.print) if shown.print in before else None
+            if landing is not None:
+                return call, shown.print, landing[0], (*rows.premises, *landing[1], *NO_OTHER_PROCESS, *EVERY_LINE)
+        return None
 
     # --- a line of its runs is not there ---
 
@@ -148,7 +327,7 @@ class Asides:
         if not aim.telling:
             return Open((NO_LINE_TELLS,))
         placed, unplaced = asked.lines.for_ran(aim.prints, asked.whose)
-        span, first = _span(stretch, asked.skew), min(stretch.born - DAY, stretch.lo - asked.skew)
+        span, first = _span(stretch, asked.skew), _since(stretch)
         # a run that makes the row begins before it is there, and is looked for from a day before
         got = ran(span, since=Since(first, stretch.born), may_create=False, before=aim.before,
                   reached_by=aim.reached_by, placed=placed, unplaced=unplaced, free=stretch.free,
@@ -158,29 +337,30 @@ class Asides:
     # --- each of its runs is recorded ---
 
     def _recorded(self, site: SiteKey, stretch: Stretch, asked: ForRow) -> Union[Sequence[PremisePair], Open, None]:
-        """None where a run that changed the row does not surely come to the recorder's call for it next."""
+        """None where a run that changed the row does not surely come to the recorder's call for it next, or a row of the
+        history may have been put there by another than the recorder."""
         statement = self.pin.flow.statement_of(site.span)
         said = next((said for one in self.recorders.recordings if one.statements == (statement,)
                      and (said := self._first_line(one, statement)) is not None), None)  # fmt: skip
-        if said is None:
+        if said is None or not self.recorders.one_recorder:
             return None
         print_, landing, rests = said
-        span = stretch.lo - asked.skew - TO_ITS_ROW, stretch.hi + asked.skew
+        span = _since(stretch), stretch.hi + asked.skew
         gaps, on = Expected({print_: {name: tuple(FileAsked(one.file, tuple(one.landing), asked.coverage.get(one.file))
                                                   for one in files) for name, files in landing.items()}},
                             rests).left_none(span)  # fmt: skip
         if gaps:
             return Open(gaps)
-        starts = [one for one in asked.lines.at({print_}) if span[0] <= _time(one) <= span[1]]
         _placed, unplaced = asked.lines.for_ran({print_}, asked.whose)
-        if any(span[0] <= one.at <= span[1] for one in unplaced) or any(
-                asked.whose(one)[0] != THIS_ROW for one in starts):  # fmt: skip
+        held = self.recorders.own_passes(asked.lines, asked.keys)
+        if held is None or any(span[0] <= one.at <= span[1] for one in unplaced):
             return Open((MAY_BE_ANOTHERS,))
-        for host in {one.record.machine for one in starts}:
-            rows = sorted(one.time for one in asked.rows if one.host == host and stretch.lo <= one.time <= stretch.hi)
-            if not _paired(sorted(_time(one) for one in starts if one.record.machine == host), rows, asked.skew):
-                return Open((A_START_WITH_NO_ROW,))
-        return on
+        passes, its = held
+        for host, found in passes.items():
+            rows = [one for one in asked.begins.rows if one.host == host and one.time <= stretch.hi]
+            if not each_left_a_row(rows, found, asked.skew, _span(stretch, asked.skew)):
+                return Open((A_PASS_WITH_NO_ROW,))
+        return tuple(dict.fromkeys((*on, *its, *self.recorders.premises)))
 
     def _first_line(self, call: Recording, statement: StmtKey
                     ) -> Optional[tuple[SiteKey, Mapping[str, tuple[Any, ...]], tuple[PremisePair, ...]]]:  # fmt: skip
@@ -217,13 +397,6 @@ def _span(stretch: Stretch, skew: datetime.timedelta) -> tuple[datetime.datetime
     return stretch.lo - skew, stretch.hi + skew
 
 
-def _time(one: Held) -> datetime.datetime:
-    assert one.record.time is not None  # HeldLines holds no other
-    return one.record.time
-
-
-def _paired(starts: Sequence[datetime.datetime], rows: Sequence[datetime.datetime], skew: datetime.timedelta) -> bool:
-    """Whether each of *starts* has a row of its own, both in time order: no further from it than the clocks differ, and
-    past it by what may lie between the two."""
-    left = iter(rows)
-    return all(any(start - skew <= row <= start + TO_ITS_ROW + skew for row in left) for start in starts)
+def _since(stretch: Stretch) -> datetime.datetime:
+    """From when a line of a run on the row is looked for: a day before the row was there, since it may stand before that."""
+    return stretch.born - DAY

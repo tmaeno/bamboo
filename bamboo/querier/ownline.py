@@ -11,7 +11,9 @@ shows have every text read, and the line's is none of them, the line is not that
 and one of them reads it as one of the statement's texts.  It says:
 
 - **the row** the run was to take: every row the printed statement changes has the identity equal to one bind
-  (ownwrite.takes_by), and what the line shows for that bind is what a line shows for the asked row's id, or is not;
+  (ownwrite.takes_by), and what the line shows for that bind is what a line shows for the asked row's id, or is not.
+  A text that holds the id and more, ``" 7"``, may be the id to the database, and a value of another type is not read:
+  neither says whose row;
 - **the value** it was to give the attribute, as a line shows one; or that it was to leave the attribute as it is.  A
   value the line does not show (another column's, an expression's, the clock's) is not known;
 - **the times** it was to give any column, as they were handed (owntime reads them).
@@ -112,8 +114,10 @@ class OwnLines:
         if picked is not None:
             asked = laid.value(picked.column)
             mine = printed_text(asked.value) if asked is not None else None
-            told = printed_text(shown.binds.get(picked.bind))
-            row = None if mine is None or told is None else mine == told
+            bound = shown.binds.get(picked.bind)
+            told = printed_text(bound)
+            if mine is not None and told is not None:
+                row = True if mine == told else None if isinstance(bound, str) and mine in told else False
         values = {printed_text(value) for column, value in shown.written.items() if column in columns}
         times = tuple((column, value) for column, value in shown.written.items() if isinstance(value, datetime.datetime))
         if any(column in columns for column in shown.computed) or len(values) > 1:

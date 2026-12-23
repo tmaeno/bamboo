@@ -338,7 +338,7 @@ def test_each_excepted_write_is_told_as_away_or_by_why_it_is_not(pin: Pin, monke
     got = _run(pin).of(_asked())
     assert got.excepted == {F.AWAY: 2, "not asked": 2, "another": 1}
     ((stretch, row, never, none),) = asked
-    first, last = (one.time for one in row.rows)
+    first, last = (one.time for one in row.begins.rows)
     assert (stretch.lo, stretch.free, stretch.born) == (first, None, first) and stretch.hi > last
     assert row.coverage == {} and none == NoAim("no candidate", F.NOT_LISTED) and isinstance(never, dict)
     assert F.counts([got])["excepted: not asked"] == 2

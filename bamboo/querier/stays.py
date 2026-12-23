@@ -76,7 +76,7 @@ from typing import Any, Callable, Collection, Optional, Sequence, Union
 
 from bamboo.querier.intake import Question
 from bamboo.querier.laidrows import HistoryLike, HistoryRow, HistoryRows, RawValue, when
-from bamboo.querier.ran import THIS_ROW, Placement, PremisePair
+from bamboo.querier.ran import THIS_ROW, Placement, PremisePair, Span
 
 NOT_FOLLOWED = "the attribute's history is not followed"
 NO_READ_TIME, READ_BEFORE = "the log's or the row's read time is not laid", "the log was read before the row"
@@ -252,14 +252,8 @@ def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, 
     written R, and *loose* holds the times of its lines there that no tie gives to a row.  Any of either near the rows
     counted leaves no match, since a pass counted by mistake can make the numbers equal."""
     may = holding(begins, sorted((*found, *may_be), key=lambda one: one.after), skew)
-    rows, own = [one for one in begins.rows if one.host == begins.row.host], {begins.row}
-    near: set[Pass] = set()
-    while True:
-        joined = {one for one in found if any(one.may_have_written(row, skew) for row in own)}
-        wider = own | {row for row in rows if any(one.may_have_written(row, skew) for one in joined)}
-        if joined == near and wider == own:
-            break
-        near, own = joined, wider
+    rows = [one for one in begins.rows if one.host == begins.row.host]
+    near, own = _joined(rows, found, skew, {begins.row}, set())
     unsure = (*may_be, *(Pass(None, at, at) for at in loose))
     if any(one.may_have_written(row, skew) for one in unsure for row in own):
         return Match(None, may, MAY_BE_ONE)
@@ -275,6 +269,31 @@ def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, 
         return Match(None, may, NOT_ITS_TIME)
     times = [time for each in near for time in (each.after, each.by) if time is not None] + [row.time for row in own]
     return Match(one, may, None, max(times) + skew)
+
+
+def _joined(rows: Collection[HistoryRow], found: Collection[Pass], skew: datetime.timedelta, own: set[HistoryRow],
+            near: set[Pass]) -> tuple[set[Pass], set[HistoryRow]]:  # fmt: skip
+    """The passes of *found* and the *rows* of one host that hang together with *near* and *own*, each row with the passes
+    that may have written it by its time."""
+    while True:
+        joined = near | {one for one in found if any(one.may_have_written(row, skew) for row in own)}
+        wider = own | {row for row in rows if any(one.may_have_written(row, skew) for one in joined)}
+        if joined == near and wider == own:
+            return near, own
+        near, own = joined, wider
+
+
+def each_left_a_row(rows: Collection[HistoryRow], found: Collection[Pass], skew: datetime.timedelta, over: Span) -> bool:
+    """Whether every pass of *found* that printed its first line within *over* left a row of its own.  *found*: every pass
+    of the recorder on the row and one host, *rows*: every one of the history's that this host wrote.  A pass writes one
+    row or none, and hangs together with the row it wrote; so where as many rows as passes hang together, each wrote one.
+    How long a pass took from its first line to its INSERT does not matter."""
+    for one in found:
+        if one.first is not None and over[0] <= one.first <= over[1]:
+            near, own = _joined(rows, found, skew, set(), {one})
+            if len(near) != len(own):
+                return False
+    return True
 
 
 @dataclass(frozen=True)
