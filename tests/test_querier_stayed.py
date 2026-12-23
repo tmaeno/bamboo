@@ -463,9 +463,9 @@ def test_the_premises_name_what_the_lists_and_the_value_rest_on(pin: Pin) -> Non
     views.fills_of = lambda text, bind: replace(real(text, bind), premises=(("a fill", "holds"),))
     got = _recorders(views)
     assert writers.statements_assumed and set(writers.statements_assumed) <= set(got.premises)
-    # R1853 1: that no other client put the row in is a key of its own, and withholds until the contract lists it
+    # R1853 1: that no other client put the row in is a key of its own, which the contract lists from v0.10.13 on
     ours = (stayed.HISTORY_ROWS, "assumed")
-    assert ours in got.premises and not positive.stand([ours], None, {}).stands
+    assert ours in got.premises and positive.stand([ours], None, {}).stands
     assert ("a fill", "holds") in got.premises and (PV.FILLED_STAYS, "assumed") not in got.premises
     # that the copied row's WHERE is read whole is one more where the code fills a part of the text
     filled = _recorders(pin.views(copy=COPY.replace("FROM tasks", "FROM {}.tasks")))

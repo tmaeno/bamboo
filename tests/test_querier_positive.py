@@ -36,7 +36,7 @@ def _stand(*premises: tuple[str, Optional[str]], facts: Optional[dict] = None, s
 def test_the_declared_version_has_an_entry_and_an_unknown_version_is_refused() -> None:
     """DECLARED is result.json's contract itself (R1429 2): the listed keys are a reading rule, so the two move
     together."""
-    assert POS.DECLARED is CT.CONTRACT == "0.10.12" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.12"]
+    assert POS.DECLARED is CT.CONTRACT == "0.10.13" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.13"]
     with pytest.raises(POS.UnknownVersion):
         POS.listed("0.10.4")
 
@@ -69,24 +69,27 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
     assert not (newest.assumed | newest.facts) & {
         "cpython311-frame-form", "frame-code-on-disk", "handler-settings-read", "sqlplus-db-is-service-db",
         "status-log-records-commits"}  # fmt: skip
-    assert {version for version, one in POS.LISTED.items() if one.starts} == {"0.10.10", "0.10.11", "0.10.12"}
+    assert {version for version, one in POS.LISTED.items() if one.starts} == {
+        "0.10.10", "0.10.11", "0.10.12", "0.10.13"}  # fmt: skip
     # v0.10.11 (R1753): the status log's key, and a start for it and for the archive facts
     last, log = POS.LISTED["0.10.11"], "status-log-records-commits"
     assert (last.assumed, last.facts) == (newest.assumed | {log}, newest.facts)
     archive = dict.fromkeys(("archive-as-stamped-ddl", "archive-copies-keep-values"), datetime.datetime(2026, 4, 30))
     assert last.starts == {**newest.starts, **archive, log: datetime.datetime(2026, 11, 12, 20, 20)}
-    # v0.10.12 (R1852): one more assumed key, with no start; every other as it was.  What stayed.py names is not listed
-    now = POS.LISTED["0.10.12"]
-    assert now == POS.Listed(last.assumed | {PV.FILLED_STAYS}, last.facts, last.starts)
-    assert PV.FILLED_STAYS == "filled-part-stays-in-place" and stayed.HISTORY_ROWS not in now.assumed | now.facts
+    # v0.10.12 (R1852) and v0.10.13 (R1890): one more assumed key each, with no start; every other as it was
+    filled, rows = POS.LISTED["0.10.12"], POS.LISTED["0.10.13"]
+    assert filled == POS.Listed(last.assumed | {PV.FILLED_STAYS}, last.facts, last.starts)
+    assert rows == POS.Listed(filled.assumed | {stayed.HISTORY_ROWS}, filled.facts, filled.starts)
+    assert PV.FILLED_STAYS == "filled-part-stays-in-place" and stayed.HISTORY_ROWS == "history-rows-written-by-corpus"
 
 
-def test_0_10_12_lets_a_claim_on_a_filled_text_stand_and_0_10_11_withholds_it() -> None:
-    """v0.10.12 (1) and (3): named as any assumed key; under the version before, the whole claim is withheld."""
-    pair = (PV.FILLED_STAYS, CV.CENSUS_ASSUMED)
-    assert _stand(pair) == POS.Standing(True, (PV.FILLED_STAYS,), (), ())
-    before = _stand(pair, version="0.10.11")
-    assert before.withheld == ((PV.FILLED_STAYS, POS.UNLISTED_ASSUMED),)
+@pytest.mark.parametrize(("key", "last"), [(PV.FILLED_STAYS, "0.10.11"), (stayed.HISTORY_ROWS, "0.10.12")])
+def test_a_version_lets_a_claim_on_the_key_it_lists_stand_and_the_one_before_withholds_it(key: str, last: str) -> None:
+    """v0.10.12 (1) and (3), v0.10.13: named as any assumed key; the version before withholds the whole claim."""
+    pair = (key, CV.CENSUS_ASSUMED)
+    assert _stand(pair) == POS.Standing(True, (key,), (), ())
+    before = _stand(pair, version=last)
+    assert before.withheld == ((key, POS.UNLISTED_ASSUMED),)
     found = POS.stop("WRITES", (), before.withheld)
     assert found is not None and found["stop"]["form"] == CT.PREMISE_NOT_LISTED
 
