@@ -78,6 +78,25 @@ def below(log, rows, tid):
         log.info(tid, "bottom")
 
 
+def past(log, rows):
+    for tid in rows:
+        log.info(tid, "in a turn")
+    record(tid)
+
+
+def before_the_end(log, rows):
+    for tid in rows:
+        record(tid)
+    log.info(tid, "past the last")
+
+
+def inner(log, rows, more):
+    for tid in rows:
+        for one in more:
+            log.info(tid, "in the inner")
+        record(tid)
+
+
 def attribute(log, spec, other):
     log.info(spec.tid)
     log.info(spec.name)
@@ -183,6 +202,26 @@ def test_the_same_bindings_do_not_do_where_one_runs_between(view: FlowView) -> N
         one, two = T.value_of(value), T.value_of(want)
         assert one is not None and one == two
         assert not _holds(view, def_, marker, "tid")
+
+
+def test_past_a_loop_the_name_holds_its_last_turns_value_alone(view: FlowView) -> None:
+    """3.15.141: one binding, the loop's own, is seen on both sides, and a line of an earlier turn names another row."""
+    for def_, marker in (("past", '"in a turn"'), ("before_the_end", '"past the last"')):
+        value, _ = _call(view, def_, marker, "tid")
+        want, at = _call(view, def_, "record(", "tid")
+        held = T.value_of(want)
+        assert held is not None and T.value_of(value) == held and not _holds(view, def_, marker, "tid")
+    assert _holds(view, "inner", '"in the inner"', "tid")  # one turn of the loop that binds it holds both
+
+
+def test_the_value_is_the_same_only_at_a_statement_of_the_targets_def(view: FlowView) -> None:
+    want, at = _call(view, "plain", "record(", "tid")
+    held = T.value_of(want)
+    assert held is not None
+    holds = T.TargetHolds(view, view.statement_of(at), held, only=True)
+    _value, other = _call(view, "loop", '"turn"', "tid")
+    _value, mine = _call(view, "plain", '"after"', "tid")
+    assert holds.same_at(view.statement_of(mine)) and not holds.same_at(view.statement_of(other))
 
 
 def test_an_attribute_names_its_own_objects_and_never_surely(view: FlowView) -> None:

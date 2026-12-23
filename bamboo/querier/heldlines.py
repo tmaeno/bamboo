@@ -25,6 +25,10 @@ names are read whole; the map also says of a print whose names are not that no l
 (surely_not).  Such a print is dropped too, on each reading of the line's head by itself, and what that rests on goes
 with the other removals.  A print of which that is not said stays: names not read rule nothing out.
 
+**The text.**  A def that prints several statements in one form, each with its binds, has lines that may stand at any of
+these prints.  The text in the line tells them apart, and such a line is kept at the prints it may be of alone
+(ownline.OwnLines.not_of).
+
 Not here: the passes (stays.passes), which want a line's every site."""
 
 from __future__ import annotations
@@ -133,7 +137,15 @@ class HeldLines:
         placed = placings(record, kept, PV.match, PV.filled, None, handed_of=pin.handed_of,
                           logger_of=pin.logs.loggers.get, sole=PV.sole_holes, removed=removed,
                           names_of_logger=pin.line_names_of_logger, logger_premises=pin.logger_premises)  # fmt: skip
-        return placed, len(found) - len(kept)
+        return self._by_text(record, placed), len(found) - len(kept)
+
+    def _by_text(self, record: Record, placed: tuple[Placed, ...]) -> tuple[Placed, ...]:
+        """*placed* less the prints whose statement's text the line does not show (ownline.not_of); all of them where it
+        would leave none, since then what the prints are taken to show is wrong."""
+        if len(placed) < 2:
+            return placed
+        left = tuple(one for one in placed if not self.pin.own_lines.not_of(record, one))
+        return left or placed
 
     def _not_named_otherwise(self, found: Iterable[Candidate], removed: list[PremisePair]) -> list[Candidate]:
         """*found* less the readings of the line's head whose logger name surely never comes to the print; what a drop

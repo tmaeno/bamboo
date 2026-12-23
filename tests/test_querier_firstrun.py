@@ -7,6 +7,7 @@ import datetime
 import json
 import signal
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -290,10 +291,34 @@ def test_the_stay_is_told_by_its_reason_without_what_it_was_said_of(pin: Pin) ->
     assert _run(pin).of(_asked(rows=rows)).stay == ("two rows of one second have no order",)
 
 
+def test_what_the_code_and_a_line_say_of_the_calls_is_counted(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """3.15.141: T-3 is told the runs whose value is ruled out, each with what that rests on; and the report counts the
+    calls gone by it, the passes gone by their own line, and once a question that a statement is shown to have
+    written."""
+    told: list[Any] = []
+
+    def of_row(self: Any, *asked: Any, ruled_out: Any) -> Any:
+        told.append(ruled_out)
+        kept = stays.Recorded((_call(), _call(), _call(0, wrote=False)), True)
+        return SimpleNamespace(recorded=kept, by_value=("a", "b"), by_line=3)
+
+    monkeypatch.setattr(F.Recorders, "of_row", of_row)
+    others = {word: _literal("running") for word in WORDS if word != "MAYBE"}
+    found = _run(pin, values={**others, "MAYBE": _literal("done")}).of(_asked())
+    assert Counter(why for why in found.stay if not why.startswith(F.PREMISE)) == {
+        F.BEGINS: 1, F.A_CALL_UNSEEN: 1, F.WROTE: 1, F.BY_VALUE: 2, F.BY_LINE: 3}  # fmt: skip
+    kept = {one.site for one in pin.runs["MAYBE"]}
+    assert set(told[0]) == {one.site for word in WORDS for one in pin.runs[word]} - kept
+    real, on = F.D.statements, (("a key", "assumed"),)
+    monkeypatch.setattr(F.D, "statements", lambda *args: [replace(one, premises=on) for one in real(*args)])
+    _run(pin, values=others).of(_asked())
+    assert set(told[1].values()) == {on}
+
+
 def _call(passes: int = 1, statements: tuple[str, ...] = ("s",),
           alone: Optional[tuple[tuple[str, Optional[str]], ...]] = (),
-          matched: Optional[str] = "by a rule") -> Any:  # fmt: skip
-    return stays.Call("site", statements, (stays.Pass("def", AT, None),) * passes, alone, matched)
+          matched: Optional[str] = "by a rule", wrote: bool = True) -> Any:  # fmt: skip
+    return stays.Call("site", statements, (stays.Pass("def", AT, None),) * passes, alone, matched, wrote=wrote)
 
 
 @pytest.mark.parametrize(("calls", "whole", "why"), [
@@ -305,8 +330,9 @@ def _call(passes: int = 1, statements: tuple[str, ...] = ("s",),
     ((_call(), _call(statements=())), True, (F.NO_STATEMENT,)),
     ((_call(alone=None),), True, (F.NOT_ALONE,)),
     ((_call(matched=None),), True, (F.NOT_MATCHED,)),
+    ((_call(), _call(wrote=False)), True, (F.NOT_WROTE,)),
     # a call not seen says nothing of its own beside that
-    ((_call(), _call(0, statements=(), alone=None, matched=None)), True, (F.A_CALL_UNSEEN,)),
+    ((_call(), _call(0, statements=(), alone=None, matched=None, wrote=False)), True, (F.A_CALL_UNSEEN,)),
 ])  # fmt: skip
 def test_what_the_one_statement_lacks_is_every_condition_not_met(calls: Any, whole: bool, why: Any) -> None:
     recorded = stays.Recorded(calls, whole)

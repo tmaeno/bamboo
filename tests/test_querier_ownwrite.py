@@ -4,7 +4,6 @@ records, and its rows_shown over a flow view of real code."""
 from __future__ import annotations
 
 import ast
-import datetime
 import textwrap
 from dataclasses import replace
 from types import SimpleNamespace
@@ -22,7 +21,6 @@ from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import Deferred, Statement, read_statement
 from bamboo.querier import ownwrite as W
 from bamboo.querier.pinviews import PinViews
-from bamboo.querier.stays import Call, Pass, Recorded
 from tests.codemap_roots import FIXTURE
 
 M = Module(FIXTURE, "pkg/m.py")
@@ -239,23 +237,6 @@ def test_what_a_statement_takes_its_rows_by_rests_on_its_where_being_whole() -> 
 
 
 # --- locks: what is not read yet --------------------------------------------------------------------------------------
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="nothing compares the row a statement took with the row "
-                                                             "the call records (design 3.15.129 B)")
-def test_a_statement_that_wrote_another_row_is_not_named():
-    """The def updates one row and records another: what the call recorded was written elsewhere."""
-    body = "self.cur.execute(S)\nif self.cur.rowcount > 0:\n    self.record()\n"  # S by rows[0], record(rows[1])
-    seen = Pass("a pass", datetime.datetime(2026, 12, 1), None)
-    assert Recorded((Call("the recorder's call", ("S",), (seen,), (), _matched(body, BY_ID)),), True).one is None
-
-
-@pytest.mark.xfail(strict=True, raises=AttributeError, reason="the map has no view for it yet (design 3.15.130 C 2, "
-                                                             "the auditor's R1791)")
-def test_a_print_of_the_very_text_a_run_executes_says_what_it_set():
-    """updateTask_JEDI prints its UPDATE just before running it, so the pass's own line shows whether status was in its
-    SET list.  When this turns: tie the line to the pass, and read its SET list by the map's statement reading."""
-    assert callable(PV.prints_text_of)
 
 
 @pytest.mark.xfail(strict=True, raises=AttributeError, reason="a Statement does not say whether an INSERT puts in one "
