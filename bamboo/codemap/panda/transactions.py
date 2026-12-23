@@ -54,8 +54,9 @@ _BEGIN = frozenset({"begin"})
 _COMMIT = frozenset({"_commit", "commit"})
 _ROLLBACK = frozenset({"_rollback", "rollback"})
 
-#: The keys-schema versions whose records carry the calls that may end a function's transaction (``through``).
-TRANSACTION_THROUGH_KEYS = ("0.45.37",)
+#: The keys-schema versions whose records carry the calls that may end a function's transaction (``through``), each with
+#: every kind of end open to it (0.45.37: a commit, with nothing said of a rollback beside it).
+TRANSACTION_THROUGH_KEYS = ("0.45.38",)
 #: Set on a call, or the name of a def inside the function, of the build's trees that may commit the function's
 #: transaction (panda.hiddenends.HiddenEnds.mark): True, or :data:`WHERE_LEFT` where the commit comes as the ``with``
 #: around it is left, or nothing says where.
@@ -161,9 +162,10 @@ def through_of(fragment: Any, owner: str) -> Optional[tuple[ThroughEnd, ...]]:
 
 
 def may_end(held: Optional[FunctionTransactions]) -> bool:
-    """Whether the function of the record *held* begins or commits a transaction, or makes a call that may end one, or
-    whose calls are not read; not where it has no record."""
-    return held is not None and bool(held.begins or held.commits or held.through is None or held.through)
+    """Whether the function of the record *held* begins, commits or rolls back a transaction, or makes a call that may
+    end one, or whose calls are not read; not where it has no record."""
+    return held is not None and bool(
+        held.begins or held.commits or held.rollbacks or held.through is None or held.through)  # fmt: skip
 
 
 def around(func: ast.FunctionDef | ast.AsyncFunctionDef, statement: ast.stmt) -> tuple[list[int], list[int]]:

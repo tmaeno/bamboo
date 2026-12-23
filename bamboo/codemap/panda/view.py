@@ -137,6 +137,10 @@ from bamboo.codemap.panda.movers import identity_unique as identity_unique
 from bamboo.codemap.panda.movers import identity_unique_answer as identity_unique_answer
 from bamboo.codemap.panda.movers import moving_off as moving_off
 from bamboo.codemap.panda.movers import values_of as values_of
+from bamboo.codemap.panda.recorded import Between as Between
+from bamboo.codemap.panda.recorded import NotRead as NotRead
+from bamboo.codemap.panda.recorded import Recorded as Recorded
+from bamboo.codemap.panda.recorded import Unrecorded as Unrecorded
 from bamboo.codemap.panda.rowsshown import RowsShown as RowsShown
 from bamboo.codemap.panda.rowsshown import rows_shown as rows_shown
 from bamboo.codemap.panda.speccolumns import Named as Named

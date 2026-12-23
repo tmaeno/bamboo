@@ -1393,6 +1393,32 @@ def builtin_function_at(call: ast.Call) -> Optional[Function]:
     return BUILTIN_FUNCTIONS[called.id] if is_builtin_at(call, called.id) else None
 
 
+def may_bind(call: ast.Call, def_: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether *call*'s arguments may be bound to *def_*'s parameters, the receiver handed as the first or not: Python
+    raises before the body runs where they cannot be.  True where what is handed, or what takes it, is not read: a
+    ``*a`` or ``**k`` of the call, a decorator other than ``staticmethod`` and ``classmethod``."""
+    if any(isinstance(one, ast.Starred) for one in call.args) or any(one.arg is None for one in call.keywords):
+        return True
+    plain = ("staticmethod", "classmethod")
+    if any(not (isinstance(one, ast.Name) and one.id in plain) for one in def_.decorator_list):
+        return True
+    takes, handed = def_.args, {one.arg for one in call.keywords}
+    only_by_place = [one.arg for one in takes.posonlyargs]
+    by_place = [*only_by_place, *(one.arg for one in takes.args)]
+    by_name = {one.arg for one in (*takes.args, *takes.kwonlyargs)}
+    needed = {*by_place[: len(by_place) - len(takes.defaults)],
+              *(one.arg for one, default in zip(takes.kwonlyargs, takes.kw_defaults, strict=True) if default is None)}
+    if takes.kwarg is None and not handed <= by_name:
+        return False
+    for given in (len(call.args), len(call.args) + 1):
+        placed = set(by_place[:given])
+        if (given <= len(by_place) or takes.vararg is not None) and not (
+            handed & by_name & placed or needed - placed - (handed & by_name)
+        ):
+            return True
+    return False
+
+
 #: How a call writes an attribute by a name it is handed (:class:`NamedWrite`): the builtin function
 #: (``setattr(x, n, v)``, ``delattr(x, n)``), the method on the object (``x.__setattr__(n, v)``), read off a class
 #: (``object.__setattr__(x, n, v)``, ``C.__setattr__(x, n, v)``), or the next class's past the method's own

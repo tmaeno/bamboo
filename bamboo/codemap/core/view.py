@@ -36,6 +36,7 @@ from bamboo.codemap.core import frames as _frames
 from bamboo.codemap.core import keys as K
 from bamboo.codemap.core import reach
 from bamboo.codemap.core import unheld as _unheld
+from bamboo.codemap.core.callfacts import may_bind
 from bamboo.codemap.core.callsites import (
     BUILDER_PLACING,
     PLACING,
@@ -54,7 +55,13 @@ from bamboo.codemap.core.closing import (
     PREMISE_KEYS as CLOSING_PREMISE_KEYS,  # noqa: F401  (published)
 )
 from bamboo.codemap.core.closing import premise_key as premise_key
-from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, DefRecord, base_name
+from bamboo.codemap.core.corpus import (
+    KEY_ATTRIBUTE,
+    DefIndex,
+    DefRecord,
+    base_name,
+    span_of,
+)
 from bamboo.codemap.core.flowview import END as END
 from bamboo.codemap.core.flowview import UNSET as UNSET
 from bamboo.codemap.core.flowview import Arg as Arg
@@ -699,6 +706,7 @@ class Sites:
         self._by_scope: dict[Scope, list[CallSite]] = {}
         self._callers: dict[DefKey, list[tuple[CallSite, Outcome, Target]]] = {}
         self._by_name: Optional[dict[str, list[CallSite]]] = None
+        self._nodes: Optional[dict[Union[Span, DefKey], ast.AST]] = None
         self._held_inits: Optional[set[DefKey]] = None
         self._pickled: Optional[set[DefKey]] = None
         self._pickle_every = False
@@ -969,14 +977,33 @@ class Sites:
                     return "__init__"
         return None
 
-    @staticmethod
-    def _unplaced_beside(one: CallSite, key: DefKey) -> bool:
-        """Whether *one* may reach *key* unplaced: not inside *key*, not placed at it, with a way placed nowhere."""
+    def _unplaced_beside(self, one: CallSite, key: DefKey) -> bool:
+        """Whether *one* may reach *key* unplaced: not inside *key*, not placed at it, with a way placed nowhere, and
+        handing what *key*'s parameters take (:func:`callfacts.may_bind`): a call that does not raises before the def
+        runs.  A constructor's call is not asked: a metaclass may hand on other arguments."""
         if one.scope == key or any(target.def_ == key for outcome in one.outcomes for target in outcome.targets):
             return False
-        return any(
+        if not any(
             not outcome.targets and outcome.closed is None and outcome.placing != "outside" for outcome in one.outcomes
-        )
+        ):
+            return False
+        call, node = self._nodes_of(one.site.span), self._nodes_of(key)
+        if not isinstance(call, ast.Call) or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return True
+        return node.name == "__init__" or may_bind(call, node)
+
+    def _nodes_of(self, key: Union[Span, DefKey]) -> Optional[ast.AST]:
+        """The call at a span, the def of a key; None with no index, or for a site that is no call."""
+        if self._nodes is None:
+            self._nodes = {}
+            for module, tree in self.index.trees.items() if self.index is not None else ():
+                for node in ast.walk(tree):
+                    held = getattr(node, KEY_ATTRIBUTE, None)
+                    if isinstance(node, ast.Call):
+                        self._nodes[span_of(module, node)] = node
+                    elif isinstance(held, DefKey) and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        self._nodes[held] = node
+        return self._nodes.get(key)
 
     def _construction_names(self, key: DefKey) -> list[str]:
         """The names of the classes whose construction resolves to the ``__init__`` *key*, upward by base names (the

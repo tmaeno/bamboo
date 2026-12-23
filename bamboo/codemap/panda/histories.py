@@ -25,7 +25,8 @@ no history is kept.
 *followed* is the key of the premise that lets a reader take the last row for the row's value after every commit
 (:data:`STATUS_LOG_RECORDS_COMMITS`), on the attributes it names; None on the others, whose values are known at the
 rows' times and at no other.  A recorder that opens a transaction of its own (panda-server before b142dc89) is outside
-the premise: None there too.
+the premise: None there too.  *recorded* says where a followed attribute is written and the history may not say so
+(:mod:`panda.recorded`): there the premise is not to be taken.
 
 The clocks are the database's, in the session's time zone, which ``WrappedCursor.initialize`` sets to UTC on connecting.
 """
@@ -38,10 +39,18 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Optional
 
-from bamboo.codemap.core.keys import AttributeKey, KeyFormError, ModuleTable, SiteKey
+from bamboo.codemap.core.keys import (
+    AttributeKey,
+    DefKey,
+    KeyFormError,
+    ModuleTable,
+    SiteKey,
+)
 from bamboo.codemap.core.keys import from_json as key_from_json
 from bamboo.codemap.core.keys import to_json as key_json
 from bamboo.codemap.panda import ddlwriters
+from bamboo.codemap.panda import recorded as recorded_mod
+from bamboo.codemap.panda.recorded import Recorded, recorded_from_json, recorded_json
 from bamboo.codemap.panda.speccolumns import KEY, ROW, SpecColumns
 from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
@@ -51,8 +60,9 @@ DERIVATIONS = (COPIED, PARAMETER, SPEC_OBJECT, HANDED_DICT)
 
 #: The premise *followed* names: assumed, listed by no output contract yet (R1627), so what rests on it withholds.
 STATUS_LOG_RECORDS_COMMITS = "status-log-records-commits"
-#: The columns the premise covers, by (table, column): tmaeno's status-log premise (2026-12-17), its words settled in
-#: R1627.  The build stops where a table here is written and its pair is not among the records found.
+#: The columns the premise covers, by (table, column): the status-log premise (2026-12-17), its words settled in R1627
+#: and narrowed by the *recorded* parts on 2026-12-23.  The build stops where a table here is written and its pair is
+#: not among the records found.
 FOLLOWED: dict[tuple[str, str], str] = {
     ("jobs_statuslog", "jobstatus"): "JobSpec.jobStatus",
     ("tasks_statuslog", "status"): "JediTaskSpec.status",
@@ -64,14 +74,20 @@ PREMISE_TEXTS = {
         "archive copy, and of the history still kept: the schema's sliding windows drop old partitions of both "
         "tables.  "
         "Every node that runs a writer of a job's status has record_statuschange on, without which the jobs recorder "
-        "writes nothing (assumed; the code is read path by path but for a status another transaction commits between "
-        "an unlocked read and the write)"
+        "writes nothing (assumed).  The key is not said of a write that the build does not show to leave the status "
+        "as it was and after which, by the build's record, the transaction may end before the history row is "
+        "written, but for an end that only rolls back where the history row is copied from the row itself, or which "
+        "may be committed with no history row, or whose ways the record does not read (HistoryOf.recorded: between, "
+        "unrecorded, not_read; keys 0.45.38), nor of the row from such a write until a change of its status later "
+        "than that write's own is recorded; nor where that record is not made; nor of a status another transaction "
+        "commits between an unlocked read and the write."
     ),
 }
 
 #: The keys-schema versions whose fragments carry the HistoryOf records in this meaning.  Those of 0.45.26 - 0.45.36
-#: read a recorder's own transaction ends alone, not a call that may end it: refused.
-HISTORY_KEYS = ("0.45.37",)
+#: read a recorder's own transaction ends alone, not a call that may end it, and that of 0.45.37 holds no *recorded*:
+#: refused.
+HISTORY_KEYS = ("0.45.38",)
 
 
 @dataclass(frozen=True)
@@ -101,7 +117,9 @@ class Derivation:
 class HistoryOf:
     """The *table* whose *value* column keeps *attribute* 's past values, each at *time* -- its finest clock --, the row
     it is of named by *row_key*.  *partition_time*: the clock column the table is partitioned by, for bounding an
-    ask."""
+    ask.  *recorded*: the writes of *attribute* whose history row may be missing, or say what the row does not hold;
+    None where it is not read: the pair is not *followed*, a call of its recorder may be missing, or the calls that may
+    end a transaction are not read."""
 
     attribute: AttributeKey
     table: TableKey
@@ -111,6 +129,7 @@ class HistoryOf:
     partition_time: Optional[Clock]
     row_key: tuple[ColumnKey, ...]
     followed: Optional[str] = None
+    recorded: Optional[Recorded] = None
 
 
 class HistoriesMissing(LookupError):
@@ -163,18 +182,21 @@ _Function = ast.FunctionDef | ast.AsyncFunctionDef
 
 
 class Caller(NamedTuple):
-    """A call of a recorder: its *site*, the function it is in as (path, qualname), and the *call*."""
+    """A call of a recorder: its *site*, the function it is in as (path, qualname), the *call*, and that function."""
 
     site: SiteKey
     scope: tuple[str, str]
     call: ast.Call
+    def_: Optional[DefKey] = None
 
 
 @dataclass(frozen=True)
 class Context:
     """What the build hands in: *function* gives a definition's node by (path, qualname, ordinal); *callers* the calls
     of it, None where not every one is known; *types* / *not_null* / *partitions* the DDL's, by table, lowered;
-    *own_ends* whether a definition begins or ends a transaction itself, or makes a call that may end one."""
+    *own_ends* whether a definition begins or ends a transaction itself, or makes a call that may end one; *below* the
+    calls below which a definition's transaction may end (panda.hiddenends), None where they are not read; *one_row*
+    whether a Write's statement changes one row at most (panda.moves.one_row_reader)."""
 
     function: Callable[[str, str, int], Optional[_Function]]
     callers: Callable[[str, str, int], Optional[list[Caller]]]
@@ -182,6 +204,8 @@ class Context:
     not_null: Mapping[str, frozenset[str]]
     partitions: Mapping[str, tuple[str, tuple[str, ...]]]
     own_ends: Callable[[str, str, int], bool]
+    below: Optional[recorded_mod.Below] = None
+    one_row: Callable[[Mapping[str, Any]], bool] = lambda _write: False
 
 
 def _name(value: Mapping[str, Any]) -> str:
@@ -227,7 +251,7 @@ def build(writes: Iterable[Mapping[str, Any]], tables: Iterable[Any], columns: S
             if table in columns.tables_of([cls], "") or any(
                     one.role == KEY and one.column.table.name == table for one in columns.records):  # fmt: skip
                 continue  # the class's own rows, or a side table's
-            found += _of_class(table, cls, held, identities[cls], columns, statements, attribute_writers, ctx)
+            found += _of_class(table, cls, held, identities[cls], columns, statements, attribute_writers, ctx, writes)
     held_pairs = {(one.table.name, one.value.column) for one in found}
     for pair, named in FOLLOWED.items():
         if by_table.get(pair[0]) and pair not in held_pairs:
@@ -239,7 +263,7 @@ def build(writes: Iterable[Mapping[str, Any]], tables: Iterable[Any], columns: S
 def _of_class(table: str, cls: str, held: list[Mapping[str, Any]], identities: set[frozenset[str]],
               columns: SpecColumns, statements: Mapping[str, frozenset[str]],
               writers: Mapping[tuple[str, str], set[tuple[str, str]]],
-              ctx: Context) -> list[HistoryOf]:  # fmt: skip
+              ctx: Context, writes: list[Mapping[str, Any]]) -> list[HistoryOf]:  # fmt: skip
     sites: dict[str, dict[str, Mapping[str, Any]]] = defaultdict(dict)  # an INSERT's site -> its Writes by column
     for write in held:
         for one in write["columns"]:
@@ -277,8 +301,50 @@ def _of_class(table: str, cls: str, held: list[Mapping[str, Any]], identities: s
                       for kind in DERIVATIONS if kind in read),
                 timed[0], timed[1], tuple(ColumnKey(TableKey(table), one) for one in sorted(keys[0])),
                 STATUS_LOG_RECORDS_COMMITS if followed else None,
+                _recorded(writes, {(one.column.table.name, one.column.column) for one in columns.records
+                                   if one.role == ROW and one.attribute == attribute}, recorders, ctx)
+                if followed else None,
             ))  # fmt: skip
     return found
+
+
+def _recorded(writes: list[Mapping[str, Any]], columns: set[tuple[str, str]],
+              recorders: Iterable[tuple[str, str, int]], ctx: Context) -> Optional[Recorded]:  # fmt: skip
+    """The reading of every statement that sets one of *columns*, (table, column) lowered, and of one that may: on
+    such a table with its columns not read, or on a table not read (:mod:`panda.recorded`)."""
+    if ctx.below is None:
+        return None
+    records: dict[DefKey, list[tuple[SiteKey, ast.Call]]] = defaultdict(list)
+    for recorder in recorders:
+        callers = ctx.callers(*recorder)
+        if callers is None:
+            return None
+        for one in callers:
+            if one.def_ is None:
+                return None
+            records[one.def_].append((one.site, one.call))
+    tables, names, found = {table for table, _column in columns}, {column for _table, column in columns}, []
+    for write in writes:
+        if "statement" not in write or write.get("kind") == "delete":
+            continue
+        table = _name(write.get("table") or {})
+        named = [(_name(one["table"]), str(one["column"]).lower()) for one in write.get("columns") or ()]
+        if columns & set(named):
+            why = ""
+        elif table in tables and not named:
+            why = recorded_mod.NO_COLUMNS
+        elif not table and (not named or names & {column for _table, column in named}):
+            why = recorded_mod.NO_TABLE
+        else:
+            continue
+        site, scope = key_from_json(write["site"], "SiteKey"), _scope(write)
+        runs = key_from_json(write["runs_at"], "SiteKey") if write.get("runs_at") else None
+        assert isinstance(site, SiteKey)
+        def_ = key_from_json(write["scope"], "DefKey") if scope is not None else None
+        found.append(recorded_mod.Write(
+            site, def_ if isinstance(def_, DefKey) else None, ctx.function(*scope) if scope is not None else None,
+            runs.span if isinstance(runs, SiteKey) else None, why, ctx.one_row(write)))  # fmt: skip
+    return recorded_mod.read(found, records, ctx.below)
 
 
 def _times(table: str, clocks: list[str], ctx: Context) -> Optional[tuple[Clock, Optional[Clock]]]:
@@ -424,10 +490,11 @@ def history_json(one: HistoryOf, table: Optional[ModuleTable] = None) -> dict[st
         "partition_time": _clock_json(one.partition_time) if one.partition_time is not None else None,
         "row_key": [sql_keys.to_json(key) for key in one.row_key],
         "followed": one.followed,
+        "recorded": recorded_json(one.recorded, table) if one.recorded is not None else None,
     }
 
 
-_FIELDS = {"attribute", "table", "value", "derivations", "time", "partition_time", "row_key", "followed"}
+_FIELDS = {"attribute", "table", "value", "derivations", "time", "partition_time", "row_key", "followed", "recorded"}
 
 
 def history_from_json(value: Mapping[str, Any], table: Optional[ModuleTable] = None) -> HistoryOf:
@@ -447,4 +514,5 @@ def history_from_json(value: Mapping[str, Any], table: Optional[ModuleTable] = N
         attribute, held, column, tuple(derivations), _clock_from(value["time"]),
         _clock_from(value["partition_time"]) if value["partition_time"] is not None else None,
         tuple(one for one in keys if isinstance(one, ColumnKey)), value["followed"],
+        recorded_from_json(value["recorded"], table) if value["recorded"] is not None else None,
     )  # fmt: skip

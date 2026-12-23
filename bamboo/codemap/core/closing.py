@@ -6,8 +6,8 @@ where Python guarantees it -- and the record's ``closed.rule`` says how the site
 own with :func:`register` (``bamboo.codemap.panda.closing``).
 
 Each rule's text is here, one, or where the layer registers it.  An assumption some output names is a premise key there:
-:data:`PREMISE_KEYS` ties the one to the other, and a rule with no key gives None (:func:`premise_key`): a reader whose
-answer rests on it withholds the answer.
+:data:`PREMISE_KEYS` ties the one to the other, and one with no key gives None (:func:`premise_key`): a reader whose
+answer rests on it withholds the answer.  A premise needs no key: None there says nothing against the answer.
 
 The reasons an outcome is left open are a fixed list too (:data:`OPEN_REASONS`): a record holding any other is refused.
 """
@@ -61,7 +61,8 @@ PREMISE_KEYS: dict[str, str] = {OUTSIDE_CALLS_BACK_ONLY_HANDED: "outside-calls-b
 
 
 def premise_key(name: str) -> Optional[str]:
-    """The premise key of the closing rule *name*; None where it has none.  A name no rule has is refused."""
+    """The premise key of the closing rule *name*; None where it has none, as one that Python guarantees needs none
+    (*by*, :data:`PREMISE`).  A name no rule has is refused."""
     return PREMISE_KEYS.get(rule(name).name)
 
 

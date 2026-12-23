@@ -1487,8 +1487,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         through = [one for held in fragment.transactions for one in held.through or ()]
         logger.info("PandaCodeMapPlugin: calls that may end their caller's transaction: %d by a commit, %d by a "
                     "rollback alone, %d as a with is left, in %d function(s)",
-                    sum(one.ends == hiddenends.COMMIT for one in through),
-                    sum(one.ends == hiddenends.ROLLBACK for one in through), sum(one.leaves for one in through),
+                    sum(one.ends[0].kind == hiddenends.COMMIT for one in through),
+                    sum(one.ends[0].kind == hiddenends.ROLLBACK for one in through), sum(one.leaves for one in through),
                     sum(bool(held.through) for held in fragment.transactions))  # fmt: skip
         lap("transactions")
         # What each name an arm's tests read holds, way by way across calls: placed as the key sources' carry
@@ -1695,6 +1695,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: histories: %s", [
                 f"{one.table.name}.{one.value.column}: {'/'.join(way.kind for way in one.derivations)}"
                 f"{', followed' if one.followed else ''}" for one in built_histories])  # fmt: skip
+            logger.info("PandaCodeMapPlugin: followed statuses whose history row may be missing or wrong: %s", {
+                f"{one.table.name}.{one.value.column}": (
+                    len(one.recorded.between), len(one.recorded.unrecorded), len(one.recorded.not_read))
+                for one in built_histories if one.recorded is not None})  # fmt: skip
         lap("histories")
         # Which classes a run-time dispatch could have picked.  A candidate
         # set, never an attribution: P1-11 refused to name the single class a
@@ -2285,10 +2289,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
 
         def through(path: str) -> list[moves.Through]:
             return [moves.Through((call.lineno, call.col_offset, call.end_lineno or 0, call.end_col_offset or 0),
-                                  one.ends == hiddenends.COMMIT, one.leaves)
-                    for call, one in hidden.in_module(path)]  # fmt: skip
+                                  end.kind == hiddenends.COMMIT, one.leaves)
+                    for call, one in hidden.in_module(path) for end in one.ends]  # fmt: skip
 
-        return moves.Context(fragment.key_froms, callers, callees, texts.get, through)
+        return moves.Context(fragment.key_froms, callers, callees, texts.get, through,
+                             moves.wheres_of(fragment.statements, fragment.statement_runs))  # fmt: skip
 
     def _histories_context(self, fragment: MapFragment) -> histories.Context:
         """What panda.histories reads beyond the records: a definition's node, the calls of it with the function each is
@@ -2327,13 +2332,15 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 node = held.get((span.line, span.col, span.end_line, span.end_col))
                 if node is None or not isinstance(scope, DefKey):
                     return None
-                found.append(histories.Caller(site, (scope.module.path, scope.qualname), node))
+                found.append(histories.Caller(site, (scope.module.path, scope.qualname), node, scope))
             return found
 
         def own_ends(path: str, qualname: str, _ordinal: int) -> bool:
             return transactions.may_end(transactions.transactions_of(fragment, f"{path}::{qualname}"))
 
-        return histories.Context(function, callers, self._types, self._not_null, self._partitions, own_ends)
+        return histories.Context(function, callers, self._types, self._not_null, self._partitions, own_ends,
+                                 self._hidden.at if self._hidden is not None else None,
+                                 moves.one_row_reader(fragment.tables, self._moves_context(fragment)))  # fmt: skip
 
     @staticmethod
     def _resolve_roots(source_root: Optional[Path]) -> dict[str, Path]:

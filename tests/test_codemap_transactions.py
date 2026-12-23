@@ -13,6 +13,7 @@ from bamboo.codemap.core.models import (
     LOCK_NOWAIT,
     LOCK_SKIP_LOCKED,
     LOCK_WAIT,
+    EndWay,
     FunctionTransactions,
     MapFragment,
     SourceModule,
@@ -104,7 +105,7 @@ def _proxy(source: str) -> SourceModule:
 
 
 def test_a_function_whose_call_may_end_its_transaction_has_a_record_and_a_build_with_no_calls_says_so():
-    end = ThroughEnd(line=3, ends="commit", way=("load:9", "_commit:12"))
+    end = ThroughEnd(line=3, ends=(EndWay(kind="commit", way=("load:9", "_commit:12")),))
     found = {one.owner.rpartition(".")[2]: one for one in transactions.read(
         [_proxy(PROXY)],
         through_of=lambda func: [end] if getattr(func, "name", "") in ("plain", "lock") else [])}  # fmt: skip
@@ -117,28 +118,33 @@ def test_a_function_whose_call_may_end_its_transaction_has_a_record_and_a_build_
 def test_through_of_tells_none_found_from_not_read():
     from bamboo.codemap.panda import view
 
-    end = ThroughEnd(line=3, ends="rollback", way=("load:9",), leaves=True)
+    end = ThroughEnd(line=3, ends=(EndWay(kind="rollback", way=("load:9",)),), leaves=True)
     held = [FunctionTransactions(owner="p.py::P.a", through=[end]),
             FunctionTransactions(owner="p.py::P.b", commits=[4], through=[])]  # fmt: skip
     fragment = MapFragment(map_id="m", derived_from="v", keys_schema=KEYS_SCHEMA, transactions=held)
     again = MapFragment.model_validate(json.loads(fragment.model_dump_json()))  # a dump read back
     for one in (fragment, again):
         assert [view.through_of(one, f"p.py::P.{name}") for name in "abc"] == [(end,), (), ()]
-    for stamp in ("0.45.36", None):
+    for stamp in ("0.45.36", "0.45.37", None):
         older = SimpleNamespace(keys_schema=stamp, transactions=held)
         assert [view.through_of(older, f"p.py::P.{name}") for name in "abc"] == [None, None, None]
+    # a 0.45.37 dump, whose record names one kind, is read back too: what it holds beside is the same
+    old = {"line": 3, "ends": "commit", "way": ["load:9"], "leaves": True}
+    commit = EndWay(kind="commit", way=("load:9",))
+    assert ThroughEnd.model_validate(old) == ThroughEnd(line=3, ends=(commit,), leaves=True)
     unread = SimpleNamespace(keys_schema=KEYS_SCHEMA,
                              transactions=[FunctionTransactions(owner="p.py::P.b", commits=[4])])  # fmt: skip
     assert [view.through_of(unread, f"p.py::P.{name}") for name in "abc"] == [None, None, None]
 
 
 def test_a_recorder_may_end_a_transaction_by_a_call_too():
-    end = ThroughEnd(line=3, ends="commit", way=("load:9",))
+    end = ThroughEnd(line=3, ends=(EndWay(kind="commit", way=("load:9",)),))
     one = FunctionTransactions
-    assert not transactions.may_end(None) and not transactions.may_end(one(owner="f", rollbacks=[3], through=[]))
+    assert not transactions.may_end(None) and not transactions.may_end(one(owner="f", through=[]))
     assert all(transactions.may_end(held) for held in (
         one(owner="f", through=[end]), one(owner="f", commits=[3], through=[]), one(owner="f", begins=[3], through=[]),
-        one(owner="f")))  # fmt: skip
+        # ``except: self._rollback()`` in a function called within its caller's transaction
+        one(owner="f", rollbacks=[3], through=[]), one(owner="f")))  # fmt: skip
 
 
 _UNDONE = '''\

@@ -1030,3 +1030,47 @@ def test_a_named_write_is_each_spelling_of_setting_an_attribute_by_a_name() -> N
         "f(x, 'a', v)",
     ):
         assert _named(text) is None
+
+
+_TAKING = ("", "self", "self, a", "self, a, b=1", "a, /, b", "a, /, b=1, *, c", "self, *rest", "self, **named",
+           "self, a, *, c=1", "self, a, /, **named", "self, *rest, c")  # fmt: skip
+_HANDING = ("", "1", "1, 2", "1, 2, 3", "a=1", "1, a=2", "1, b=2", "1, c=3", "a=1, b=2", "a=1, c=3", "zz=1", "self=1",
+            "self=1, a=2", "1, self=2")  # fmt: skip
+
+
+def test_may_bind_says_what_python_says_of_the_same_def_and_call():
+    """Against ``inspect.signature(..).bind``, the receiver handed as the first argument or not: a call that binds
+    neither way raises before the body runs."""
+    import inspect
+
+    from bamboo.codemap.core.callfacts import may_bind
+
+    def binds(def_, *args, **named):
+        try:
+            inspect.signature(def_).bind(*args, **named)
+        except TypeError:
+            return False
+        return True
+
+    said = {}
+    for taking in _TAKING:
+        space = {}
+        exec(f"def f({taking}): pass", space)
+        def_ = ast.parse(f"def f({taking}): pass").body[0]
+        for handing in _HANDING:
+            args, named = eval(f"(lambda *args, **named: (args, named))({handing})")
+            expected = binds(space["f"], *args, **named) or binds(space["f"], object(), *args, **named)
+            said[taking, handing] = expected
+            assert may_bind(ast.parse(f"x.f({handing})", mode="eval").body, def_) is expected, (taking, handing)
+    assert {True, False} == set(said.values())
+
+
+def test_may_bind_is_true_where_what_is_handed_or_what_takes_it_is_not_read():
+    from bamboo.codemap.core.callfacts import may_bind
+
+    plain, held, wrapped = (
+        ast.parse(f"{one}def f(): pass").body[0] for one in ("", "@staticmethod\n", "@functools.wraps(g)\n")
+    )
+    spread, named, over = (ast.parse(one, mode="eval").body for one in ("f(*a)", "f(**k)", "f(1, 2)"))
+    assert [may_bind(one, plain) for one in (spread, named, over)] == [True, True, False]
+    assert not may_bind(over, held) and may_bind(over, wrapped)

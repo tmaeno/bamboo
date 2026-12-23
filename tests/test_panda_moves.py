@@ -14,10 +14,18 @@ from typing import Any, Optional
 import pytest
 
 from bamboo.codemap.core import bounds, pathcond
-from bamboo.codemap.core.models import FunctionTransactions, TableRecord, ThroughEnd
+from bamboo.codemap.core.keys import SiteKey
+from bamboo.codemap.core.models import (
+    EndWay,
+    FunctionTransactions,
+    TableRecord,
+    ThroughEnd,
+)
 from bamboo.codemap.core.reaching import reaching_end
 from bamboo.codemap.panda import archive, life, moves
 from bamboo.codemap.panda.movers import IDENTITY_NAMES_ONE_OBJECT, SCHEMA_IS_STAMPED_DDL
+from bamboo.codemap.sql import keys as sql_keys
+from bamboo.codemap.sql.statement import read_statement, statement_json
 
 PATH = "pkg/proxy.py"
 _MODULE = {"corpus": {"system": "panda", "distribution": "panda-server"}, "path": PATH}
@@ -160,7 +168,7 @@ def _build(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None,
     held = {PATH: source, **(texts or {})}
     ctx = moves.Context(_keys(source, keys or {}), callers or (lambda path, qualname, ordinal: []),
                         callees or (lambda path, line, col: []),
-                        held.get, lambda path: _through(held[path]))  # fmt: skip
+                        held.get, lambda path: _through(held[path]), _texts(_KEYED))  # fmt: skip
     return moves.build(_writes(source), TABLES, ctx)
 
 
@@ -279,6 +287,74 @@ def test_not_one_row_is_a_guard_only_on_a_table_whose_key_is_its_identity():
     not_unique = unique.replace("# DELETE jobsactive4", "# DELETE jobsarchived4").replace(
         "# INSERT jobsarchived4", "# INSERT jobsactive4")
     assert moves.ALL_OR_NOTHING in _rules(_one(not_unique))
+
+
+def _texts(*sqls: str) -> Callable[[SiteKey], list[Any]]:
+    """The WHERE of each text a run may run, as the build reads it, the same for every run."""
+    site = moves._site({"span": _span(1, 0), "kind": "call"}, None)
+    keys = [sql_keys.StatementKey(site, sql_keys.digest(one)) for one in sqls]
+    held = [statement_json(read_statement(key, one, (), lambda _column: None))["where"]
+            for key, one in zip(keys, sqls, strict=True)]  # fmt: skip
+    return lambda _site: held
+
+
+_KEYED = "UPDATE jobsactive4 SET jobStatus=:s WHERE PandaID=:PandaID"
+
+
+@pytest.mark.parametrize(("sqls", "table", "one"), [
+    ((_KEYED,), "jobsactive4", True), ((_KEYED + " AND jobStatus<>:old",), "jobsactive4", True),
+    (("DELETE FROM jobsactive4 WHERE (PandaID=5 AND (attemptNr=:a OR jobStatus=:b))",), "jobsactive4", True),
+    # a list, a comparison, another column's value: more than one row
+    (("UPDATE jobsactive4 SET a=1 WHERE PandaID IN (:PandaID)",), "jobsactive4", False),
+    (("UPDATE jobsactive4 SET a=1 WHERE PandaID>=:PandaID",), "jobsactive4", False),
+    (("UPDATE jobsactive4 SET a=1 WHERE PandaID=parentID",), "jobsactive4", False),
+    (("UPDATE jobsactive4 SET a=1 WHERE jobsetID=:PandaID",), "jobsactive4", False), (("DELETE FROM jobsactive4",),
+                                                                                       "jobsactive4", False),
+    (("UPDATE elsewhere SET a=1 WHERE PandaID=:PandaID",), "jobsactive4", False),
+    # under an OR; and one text of the run that is keyed, another that is not (updateEventRanges)
+    ((_KEYED + " OR PandaID=:other",), "jobsactive4", False), ((_KEYED, _KEYED + " OR jobsetID=:PandaID"),
+                                                               "jobsactive4", False),
+    # no text read; an identity the DDL does not make unique, a table with no key, a class whose rows no column names
+    ((), "jobsactive4", False), ((_KEYED.replace("jobsactive4", "jobsarchived4"),), "jobsarchived4", False),
+    ((_KEYED.replace("jobsactive4", "keyless"),), "keyless", False), ((_KEYED,), "nameless", False),
+    ((_KEYED,), "elsewhere", False),
+])  # fmt: skip
+def test_a_statement_changes_one_row_where_every_text_holds_the_whole_identity_to_one_value(sqls, table, one):
+    """What a count that is not one means rests on it, here and in panda.recorded (R1922, R1930)."""
+    write = {**_writes(_OWNED)[0], "table": {"name": table}}
+    ctx = moves.Context([], lambda *_: [], lambda *_: [], lambda _path: None, lambda _path: [], _texts(*sqls))
+    tables = [*TABLES, TableRecord(name="keyless", rows_of="JobSpec", identity=["pandaid"]),
+              TableRecord(name="nameless", rows_of="Other")]  # fmt: skip
+    assert moves.one_row_reader(tables, ctx)(write) is one
+    assert not moves.one_row_reader(tables, ctx)({**write, "scope": {"module": write["scope"]["module"]}})
+    guarded = _OWNED.replace("if n == 0:", "if n != 1:")
+    if table == "jobsactive4":  # the moves' own guard asks the same
+        held = moves.build(_writes(guarded), TABLES, moves.Context(
+            _keys(guarded, {}), lambda *_: [], lambda *_: [], {PATH: guarded}.get, lambda _path: [], _texts(*sqls)))[0]
+        assert (moves.ALL_OR_NOTHING not in _rules(held[0])) is one  # fmt: skip
+
+
+def test_a_class_with_no_identity_names_no_row():
+    ctx = moves.Context([], lambda *_: [], lambda *_: [], lambda _path: None, lambda _path: [], _texts(_KEYED))
+    reader = moves._Reader(ctx, {one.name: one for one in TABLES}, moves.families(TABLES))
+    run = moves.runs_of(_writes(_OWNED), moves.families(TABLES))[0]
+    assert run.tables == ("jobsactive4",) and reader.one_row(run)
+    reader.identity.clear()
+    assert not reader.one_row(run)
+
+
+def test_an_identity_of_two_columns_is_named_by_both():
+    where = _texts("UPDATE jedi_datasets SET a=1 WHERE jediTaskID=:t AND status=:s")(None)[0]
+    assert moves.names_one_row(where, ["jeditaskid"], ["jedi_datasets"])
+    assert not moves.names_one_row(where, ["jeditaskid", "datasetid"], ["jedi_datasets"])
+
+
+def test_the_texts_of_a_run_are_told_where_every_one_is_read():
+    key = {"site": _writes(_OWNED)[0]["site"], "text": "a"}
+    run = {"site": key["site"], "statements": [{"statement": key}], "complete": True}
+    site = moves._site(key["site"], None)
+    assert moves.wheres_of([{"key": key, "where": None}], [run])(site) == [None]
+    assert not moves.wheres_of([{"key": key, "where": None}], [{**run, "complete": False}])(site)
 
 
 # --- caller-owned ---------------------------------------------------------------------------------------------------
@@ -881,7 +957,7 @@ def test_a_run_on_a_table_named_at_run_time_holds_every_table_one_of_them_per_ru
 # --- life_of --------------------------------------------------------------------------------------------------------
 
 
-def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.37",
+def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.38",
               stamped: Optional[dict[str, Any]] = None, extra: tuple[dict[str, Any], ...] = ()) -> Any:  # fmt: skip
     found, strays = _build(source, keys=keys)
     return SimpleNamespace(
@@ -937,7 +1013,7 @@ def test_a_birth_and_a_deletion_say_the_calls_that_may_end_their_transaction():
     def make(self, job):
         self.cur.execute("INSERT", job.valuesMap())  # INSERT jobsdefined4
 '''
-    through = ThroughEnd(line=30, ends="commit", way=("load:9",))
+    through = ThroughEnd(line=30, ends=(EndWay(kind="commit", way=("load:9",)),))
     fragment = _fragment(lone)
     fragment.transactions = [FunctionTransactions(owner=f"{PATH}::Proxy.make", commits=[31], through=[through])]
     answer = life.life_of(fragment, "JobSpec")

@@ -5587,7 +5587,13 @@ DUMP_FORMAT_PUTS = 2
 #: And who may call a constructor by a value is told by what is called (core.forward; design_v37 d2 section 4):
 #: logger_reach.spreading names the calls that spread what they hand, which is not read.  A call of a name some module
 #: binds at its top, on an object nothing declares, is open, no longer closed by no_runtime_methods (core.callsites).
-KEYS_SCHEMA = "0.45.37"
+#: 0.45.38: a call that may end its caller's transaction names every kind of end open to it, each with its way
+#: (ThroughEnd.ends; R1901), where 0.45.37 named a commit and did not say that a rollback may come as well; and a
+#: followed HistoryOf says where a status is written and the history may not say so (``recorded``; R1904, R1906).
+#: through_of answers None on the older versions, and life_of and Histories refuse them.  And a store of a loop's turn
+#: before no longer passes the binding that makes a new object (values_along), nor is a call that cannot hand a def its
+#: parameters a way into it (callers_of).
+KEYS_SCHEMA = "0.45.38"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -12269,6 +12275,18 @@ class LockedRun(BaseModel):
     )
 
 
+class EndWay(BaseModel, frozen=True):
+    """One way a call may end its caller's transaction (:class:`ThroughEnd`)."""
+
+    kind: Literal["commit", "rollback"]
+    way: tuple[str, ...] = Field(
+        description=(
+            "The calls from the one it makes down to the end, each ``def:line``, the shortest of its kind; ``handed to "
+            "f`` for a call that hands the object, its connection or its cursor to what is not read."
+        )
+    )
+
+
 class ThroughEnd(BaseModel, frozen=True):
     """A call that may end the transaction of the function making it, below it (bamboo.codemap.panda.hiddenends).
 
@@ -12276,12 +12294,21 @@ class ThroughEnd(BaseModel, frozen=True):
     default: what was inserted before the call is committed there.
     """
 
+    @model_validator(mode="before")
+    @classmethod
+    def _of_one_kind(cls, value: Any) -> Any:
+        """A 0.45.37 dump's record, which names one kind: loaded, and refused by its readers (``through_of``)."""
+        if isinstance(value, dict) and isinstance(value.get("ends"), str):
+            rest = {key: held for key, held in value.items() if key != "way"}
+            return {**rest, "ends": [{"kind": value["ends"], "way": value.get("way", ())}]}
+        return value
+
     line: int = Field(description="The first line of the statement making the call, as a commit's is given.")
-    ends: Literal["commit", "rollback"] = Field(description="``commit``: it may commit; ``rollback``: only roll back.")
-    way: tuple[str, ...] = Field(
+    ends: tuple[EndWay, ...] = Field(
         description=(
-            "The calls from the one it makes down to the end, each ``def:line``; ``handed to f`` for a call that hands "
-            "the object, its connection or its cursor to what is not read."
+            "Every kind of end open to the call, a commit first: ``load_resource_types`` commits, and rolls back where "
+            "its SELECT fails and tells nobody.  What is not read may do either.  A write made before the call may not "
+            "stand after it by either kind."
         )
     )
     leaves: bool = Field(

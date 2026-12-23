@@ -121,9 +121,10 @@ class Move:
 
 @dataclass(frozen=True)
 class Through:
-    """A call that may end its function's transaction below it, or a read of a def inside or of a method that does
-    (panda.hiddenends): its place in its module (line, col, end line, end col), whether it may *commit*, else only roll
-    back, and whether the end comes where the ``with`` around it is left (*leaves*)."""
+    """One kind of end a call may make of its function's transaction below it, or a read of a def inside or of a method
+    (panda.hiddenends; a call that may do either is here twice): its place in its module (line, col, end line, end col),
+    whether it is a *commit*, else a rollback, and whether it comes where the ``with`` around the call is left
+    (*leaves*)."""
 
     span: tuple[int, int, int, int]
     commit: bool
@@ -258,6 +259,24 @@ def runs_of(writes: Iterable[Mapping[str, Any]], table_class: Mapping[str, str])
     return sorted(runs, key=lambda one: (one.path, one.qualname, one.line, one.col, one.kind, one.cls))
 
 
+def one_row_reader(records: Iterable[Any], ctx: Context) -> Callable[[Mapping[str, Any]], bool]:
+    """For a build's SQL Write (JSON), whether its statement changes one row at most (:meth:`_Reader.one_row`)."""
+    held = list(records)
+    table_class = families(held)
+    reader = _Reader(ctx, {str(one.name).lower(): one for one in held}, table_class)
+
+    def one_row(write: Mapping[str, Any]) -> bool:
+        table, scope = _write_table(write), write.get("scope") or {}
+        if table not in table_class or "qualname" not in scope:
+            return False
+        site = _site(write["site"], None)
+        return reader.one_row(Run(str(scope["module"]["path"]), str(scope["qualname"]), int(scope.get("ordinal", 0)),
+                                  str(write.get("kind")), table_class[table], (table,), site, site.span.line,
+                                  site.span.col))  # fmt: skip
+
+    return one_row
+
+
 # --- what the rules read beyond one function -------------------------------------------------------------------------
 
 
@@ -266,13 +285,40 @@ class Context:
     """What the rules read beyond a function's own text: the KeyFrom records (models or their JSON), the calls into a
     definition (module path, qualname, ordinal) -- (path, line, col) each; None where not every one is known --, the
     definitions a call at (path, line, col) may run -- (path, qualname) each; None where not every one is placed --,
-    each module's text by path, and its calls that may end their function's transaction (:class:`Through`)."""
+    each module's text by path, its calls that may end their function's transaction (:class:`Through`), and the WHERE of
+    each text a run may run (Statement.where; None: it has none); empty where not every text is read."""
 
     key_froms: Sequence[Any]
     callers: Callable[[str, str, int], Optional[list[tuple[str, int, int]]]]
     callees: Callable[[str, int, int], Optional[list[tuple[str, str]]]]
     text_of: Callable[[str], Optional[str]]
     through: Callable[[str], Iterable[Through]]
+    wheres: Callable[[SiteKey], Sequence[Optional[Mapping[str, Any]]]] = lambda _site: ()
+
+
+def wheres_of(statements: Iterable[Mapping[str, Any]], runs: Iterable[Mapping[str, Any]]
+              ) -> Callable[[SiteKey], Sequence[Optional[Mapping[str, Any]]]]:  # fmt: skip
+    """:attr:`Context.wheres` off a build's Statements and its runs of them (JSON)."""
+    held = {(_site(one["key"]["site"], None), one["key"]["text"]): one["where"] for one in statements}
+    texts = {_site(one["site"], None): [held[_site(two["statement"]["site"], None), two["statement"]["text"]]
+                                        for two in one["statements"]] for one in runs if one["complete"]}  # fmt: skip
+    return lambda site: texts.get(site, ())
+
+
+def names_one_row(where: Optional[Mapping[str, Any]], columns: Iterable[str], tables: Iterable[str]) -> bool:
+    """Whether *where* (Statement.where) holds each of *columns*, of one of *tables*, to one value in every row: by
+    ``=`` with a bind or a constant, under no OR.  updateEventRanges runs ``WHERE PandaID=:pandaID`` or the same with
+    ``OR jobsetID=:pandaID``: the second does not."""
+    held, met = [where] if where is not None else [], set()
+    named = frozenset(tables)
+    while held:
+        one = held.pop()
+        if one["node"] == "all" or (one["node"] == "any" and len(one["items"]) == 1):
+            held.extend(one["items"])
+        elif one["op"] == "=" and one["column"] is not None and one["values"][0]["kind"] in ("bind", "constant") and (
+                one["column"]["table"]["name"].lower() in named):  # fmt: skip
+            met.add(one["column"]["column"].lower())
+    return set(columns) <= met
 
 
 def _get(obj: Any, name: str, default: Any = None) -> Any:
@@ -315,9 +361,13 @@ class _Reader:
                 out.append(key)
         return out
 
-    def keyed(self, run: Run, column: str) -> bool:
-        """Whether *run*'s statement names its rows by *column* (a KeyFrom term on it)."""
-        return bool(self._terms(run, run.line, column))
+    def one_row(self, run: Run) -> bool:
+        """Whether *run* changes one row at most: every text it runs holds the whole identity of its class to one value
+        (:func:`names_one_row`), and the DDL makes the identity unique in each table it may write."""
+        columns = self.identity.get(run.cls, ((), ()))[0]
+        texts = self.ctx.wheres(run.site)
+        return bool(columns) and bool(texts) and all(names_one_row(one, columns, run.tables) for one in texts) and all(
+            identity_unique(self.records.get(one)) is True for one in run.tables)  # fmt: skip
 
     def origins(self, run: Run, line: int, column: str, hops: int = 2) -> frozenset[tuple[str, Any]]:
         """The local origins of *column*'s term at *line* of *run*'s function (module docstring, M3)."""
@@ -407,7 +457,7 @@ def _ends_in_delete(stmt: ast.stmt, deletes: Sequence[ast.stmt]) -> bool:
 
 def guard_arm(delete: ast.stmt, deletes: Sequence[ast.stmt], unique: bool) -> Optional[list[ast.stmt]]:
     """The taken arm of *delete*'s zero-row guard (module docstring, M2), None where it has none; *unique* where the
-    ``!= 1`` form holds."""
+    ``!= 1`` form holds (:meth:`_Reader.one_row`)."""
     anchor: ast.stmt = delete
     while True:
         held = _sequence_of(anchor)
@@ -775,9 +825,7 @@ class _Candidate:
         # the zero-row guards' stops first: no flow is read of this tree before they are in it
         markers: list[ast.stmt] = []
         for run, d in zip(self.deletes, ds, strict=True):
-            keyed = bool(columns) and all(reader.keyed(run, one) for one in columns)
-            unique = all(identity_unique(reader.records.get(one)) is True for one in run.tables)
-            arm = guard_arm(d, ds, keyed and unique)
+            arm = guard_arm(d, ds, reader.one_row(run))
             if arm is not None:
                 markers.append(_mark(arm))
         begins, commits, rollbacks = transactions._ends_of(func)

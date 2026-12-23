@@ -2086,3 +2086,86 @@ def test_values_along_counts_a_store_for_every_binding_that_reaches_it():
     # what the binding does itself is done to the object the name held before
     assert held(17, "e") == {15: [(16, "", False)]}
     assert held(21, "e") == {20: [(22, "", False)]}  # of the turn before: the copy may hold it
+
+
+@pytest.mark.parametrize(
+    "made, stands",
+    [
+        ("{}", False),
+        ("{':y': base}", False),
+        ("dict()", False),
+        ("[]", False),
+        # a copy may hold what the turn before stored; an object bound again holds it
+        ("dict(base)", True),
+        ("dict(a=base)", True),
+        ("{**base}", True),
+        ("{other: base}", True),
+        ("[base]", True),
+        ("base", True),
+        ("make()", True),
+    ],
+)
+def test_a_store_of_the_turn_before_does_not_pass_the_binding_that_makes_a_new_object(made, stands):
+    """``for ..: d = {}; run(d); d[k] = v``: the run is handed the dict of its own turn, where no ':x' is yet, and no
+    call of the turn before can have changed it."""
+    view, _text = _view(
+        f"""\
+        def f(rows, base, other):
+            for one in rows:
+                d = {made}
+                use(d)
+                d[':x'] = one
+                use(d)
+        """
+    )
+    held = [one for key, found in view.values_along([], _at(view, 4)).items() if key[1:] == ((":x",),) for one in found]
+    assert sorted((one.write.line, one.stop) for one in held) == (
+        [(5, ""), (6, "call-may-change")] if stands else []
+    )
+    after = view.values_along([], _at(view, 6))
+    assert [(one.write.line, one.stop) for key, found in after.items() if key[1:] == ((":x",),) for one in found] == [
+        (5, "")
+    ]
+
+
+def test_a_store_of_the_turn_before_in_another_arm_does_not_reach_the_run_and_one_below_a_kept_object_does():
+    """The store stands before the run in the text, in the arm the run is not in (getJobStatisticsPerProcessingType's
+    ``:modificationTime``); below a key of the display stands the object put there, a new one or one that stands."""
+    view, _text = _view(
+        """\
+        def f(rows, base):
+            for one in rows:
+                d = {'new': base, 'new': {}, 'kept': base, 'set': {'k': base}}
+                if one:
+                    d[':x'] = one
+                else:
+                    use(d)
+                d['new']['k'] = one
+                d['kept']['k'] = one
+                d['set']['k'] = one
+        """
+    )
+    held = {
+        key[1]: {(one.write.line, one.stop) for one in found}
+        for key, found in view.values_along([], _at(view, 7)).items()
+        if isinstance(key, tuple) and key[0].name == "d" and len(key[1]) == 2 or key[1:] == ((":x",),)
+    }
+    assert (":x",) not in held
+    assert ("new", "k") not in held
+    assert (9, "") in held["kept", "k"]
+    # a limit: what the display puts there itself is not read, and the store before stands in its place
+    assert (10, "") in held["set", "k"]
+
+
+def test_a_dict_the_file_binds_itself_is_not_taken_for_a_new_object():
+    view, _text = _view(
+        """\
+        def f(rows, dict):
+            for one in rows:
+                d = dict()
+                use(d)
+                d[':x'] = one
+        """
+    )
+    held = [one for key, found in view.values_along([], _at(view, 4)).items() if key[1:] == ((":x",),) for one in found]
+    assert (5, "") in [(one.write.line, one.stop) for one in held]

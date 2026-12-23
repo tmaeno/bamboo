@@ -16,9 +16,10 @@ from bamboo.codemap.core import rebound, view
 from bamboo.codemap.core.bases import ClassBases
 from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.keys import DefKey, Module, Span, to_json
+from bamboo.codemap.core.models import EndWay, ThroughEnd
 from bamboo.codemap.panda import transactions
 from bamboo.codemap.panda.closing import DATABASE
-from bamboo.codemap.panda.hiddenends import HiddenEnd, HiddenEnds, texts_that_end
+from bamboo.codemap.panda.hiddenends import HiddenEnds, texts_that_end
 from bamboo.codemap.sql.text import REPEAT_CLOSE, REPEAT_OPEN
 from tests.codemap_roots import FIXTURE, fixture_roots
 
@@ -136,6 +137,14 @@ class Types(Base):
     def rebinds(self, use_commit: bool = True) -> None:
         use_commit = bool(self.conn)
         self.load(use_commit=use_commit)
+
+    def settles(self) -> None:
+        self.undoes()
+        self._commit()
+
+    def rounds(self) -> None:
+        self.hands_on()
+        self.load()
 
     def undoes(self) -> bool:
         try:
@@ -279,39 +288,62 @@ def _reader_module() -> Module:
     return Module(FIXTURE, "pkg/m.py")
 
 
-def _ends(root: Path, body: str) -> list[HiddenEnd]:
+def _end(line: int, kind: str, way: tuple[str, ...], leaves: bool = False) -> ThroughEnd:
+    """An end of one *kind*, or of "either" by the same way."""
+    kinds: tuple[Literal["commit", "rollback"], ...] = ("commit", "rollback")
+    return ThroughEnd(line=line, leaves=leaves,
+                      ends=tuple(EndWay(kind=one, way=way) for one in kinds if kind in (one, "either")))  # fmt: skip
+
+
+def _ends(root: Path, body: str) -> list[ThroughEnd]:
+    """Each end, its line counted from the body's first, its ways by the names alone."""
     reader, def_, first = _reader(root, body)
-    return [HiddenEnd(one.line - first, one.ends, tuple(step.split(":")[0] for step in one.way), one.leaves)
-            for one in reader.of(def_)]  # fmt: skip
+    return [ThroughEnd(line=one.line - first, leaves=one.leaves, ends=tuple(
+        EndWay(kind=two.kind, way=tuple(step.split(":")[0] for step in two.way)) for two in one.ends))
+        for one in reader.of(def_)]  # fmt: skip
 
 
 @pytest.mark.parametrize(("body", "ends"), [
     # by a default, by what is handed, and on into the callee's own calls
-    ("types.of_job()\n", ("commit", ("of_job", "load"))), ("types.load()\n", ("commit", ("load",))),
-    ("types.load(use_commit=True)\n", ("commit", ("load",))), ("types.load('spec', True)\n", ("commit", ("load",))),
-    ("types.load(use_commit=use_commit)\n", ("commit", ("load",))), ("types.load(*given)\n", ("commit", ("load",))),
-    ("types.hands_on()\n", ("commit", ("hands_on", "load"))),
-    ("types.rebinds(False)\n", ("commit", ("rebinds", "load"))),
+    ("types.of_job()\n", ("either", ("of_job", "load"))), ("types.load()\n", ("either", ("load",))),
+    ("types.load(use_commit=True)\n", ("either", ("load",))), ("types.load('spec', True)\n", ("either", ("load",))),
+    ("types.load(use_commit=use_commit)\n", ("either", ("load",))), ("types.load(*given)\n", ("either", ("load",))),
+    ("types.hands_on()\n", ("either", ("hands_on", "load"))),
+    ("types.rebinds(False)\n", ("either", ("rebinds", "load"))),
     # made on the class, which hands the object first: nothing is told by the places
-    ("Types.load(types, False)\n", ("commit", ("load",))),
+    ("Types.load(types, False)\n", ("either", ("load",))),
     # past a spread no place is told; a default is the def's own, not a name of the caller's
-    ("types.tested(*given)\n", ("commit", ("tested",))), ("types.load(*given, False)\n", ("commit", ("load",))),
-    ("types.hands_none(False)\n", ("commit", ("hands_none", "named", "load"))),
+    ("types.tested(*given)\n", ("commit", ("tested",))), ("types.load(*given, False)\n", ("either", ("load",))),
+    ("types.hands_none(False)\n", ("either", ("hands_none", "named", "load"))),
     ("types.otherwise(True, given)\n", ("commit", ("otherwise",))),
-    # one of two methods of the name commits, the other only rolls back
-    ("given.closes()\n", ("commit", ("closes",))), ("types.closes_it(self.conn)\n", ("commit", ("closes_it",))),
+    # one of two methods of the name commits, the other rolls back
+    ("given.closes()\n", ("either", ("closes",))), ("types.closes_it(self.conn)\n", ("commit", ("closes_it",))),
     # behind a wrapper
-    ("types.kept()\n", ("commit", ("kept", "load"))),
-    ("types.twice(3)\n", ("commit", ("twice", "twice", "of_job", "load"))),
+    ("types.kept()\n", ("either", ("kept", "load"))),
+    ("types.twice(3)\n", ("either", ("twice", "twice", "of_job", "load"))),
     ("types.tested(busy=True)\n", ("commit", ("tested",))), ("types.turned()\n", ("commit", ("turned",))),
-    # by a rollback alone; a commit is told before it
-    ("types.undoes()\n", ("rollback", ("undoes",))), ("types.either()\n", ("commit", ("either", "load"))),
+    # by a rollback alone
+    ("types.undoes()\n", ("rollback", ("undoes",))),
     # a call the record leaves open, by its name
-    ("given.of_job()\n", ("commit", ("of_job", "load"))),
+    ("given.of_job()\n", ("either", ("of_job", "load"))),
 ])  # fmt: skip
 def test_a_call_that_may_end_the_transaction(
-        tmp_path: Path, body: str, ends: tuple[Literal["commit", "rollback"], tuple[str, ...]]) -> None:  # fmt: skip
-    assert _ends(tmp_path, body) == [HiddenEnd(1, *ends)]
+        tmp_path: Path, body: str, ends: tuple[str, tuple[str, ...]]) -> None:  # fmt: skip
+    assert _ends(tmp_path, body) == [_end(1, *ends)]
+
+
+def test_each_kind_is_told_by_its_own_way_and_the_calls_of_one_line_together(tmp_path: Path) -> None:
+    """``setScoreSiteToEs`` comes to a commit, and to a rollback that tells nobody (R1901)."""
+    assert _ends(tmp_path, "types.either()\ngiven.append((types.undoes(), types.turned()))\n") == [
+        ThroughEnd(line=1, ends=(EndWay(kind="commit", way=("either", "load")),
+                                 EndWay(kind="rollback", way=("either", "undoes")))),
+        ThroughEnd(line=2, ends=(EndWay(kind="commit", way=("turned",)), EndWay(kind="rollback", way=("undoes",)))),
+    ]  # fmt: skip
+    # its own commit does not hide what a call of it may do; the shortest way of a kind
+    assert _ends(tmp_path / "b", "types.settles()\ntypes.rounds()\n") == [
+        ThroughEnd(line=1, ends=(EndWay(kind="commit", way=("settles",)),
+                                 EndWay(kind="rollback", way=("settles", "undoes")))),
+        _end(2, "either", ("rounds", "load"))]  # fmt: skip
 
 
 @pytest.mark.parametrize(("body", "way"), [
@@ -331,7 +363,7 @@ def test_a_call_that_may_end_the_transaction(
 ])  # fmt: skip
 def test_a_call_that_hands_the_object_to_what_is_not_read_may_end_the_transaction(
         tmp_path: Path, body: str, way: tuple[str, ...]) -> None:  # fmt: skip
-    assert _ends(tmp_path, body) == [HiddenEnd(body.count("\n"), "commit", way)]
+    assert _ends(tmp_path, body) == [_end(body.count("\n"), "either", way)]
 
 
 @pytest.mark.parametrize("body", [
@@ -359,7 +391,8 @@ def test_a_call_that_hands_the_object_to_what_is_read_ends_nothing(tmp_path: Pat
 def test_a_call_on_a_cursor_or_a_connection_may_end_the_transaction(tmp_path: Path, body: str,
                                                                     way: tuple[str, ...]) -> None:  # fmt: skip
     line = len([one for one in body.splitlines() if one != "    pass"])
-    assert _ends(tmp_path, body) == [HiddenEnd(line, "commit", way)]
+    kind = "either" if way[0].endswith("not read") or "TRUNCATE" in way[0] else "commit"
+    assert _ends(tmp_path, body) == [_end(line, kind, way)]
 
 
 @pytest.mark.parametrize("body", [
@@ -372,10 +405,10 @@ def test_a_use_of_a_cursor_or_a_connection_that_ends_nothing(tmp_path: Path, bod
     assert _ends(tmp_path, body) == []
 
 
-def test_a_with_on_the_connection_commits_as_it_is_left(tmp_path: Path) -> None:
+def test_a_with_on_the_connection_ends_it_as_it_is_left(tmp_path: Path) -> None:
     """get_cloud_list's ``with self.conn:``."""
     assert _ends(tmp_path, "with self.conn:\n    self.cur.execute('SELECT 1 FROM t')\n") == [
-        HiddenEnd(1, "commit", ("with self.conn",), True)]  # fmt: skip
+        _end(1, "either", ("with self.conn",), True)]  # fmt: skip
 
 
 @pytest.mark.parametrize("body", [
@@ -385,7 +418,7 @@ def test_a_with_on_the_connection_commits_as_it_is_left(tmp_path: Path) -> None:
     "execute_batch(self.cur, [])\n",
 ])  # fmt: skip
 def test_a_function_handed_a_cursor_is_a_driver_s_only_by_its_imports(tmp_path: Path, body: str) -> None:
-    assert _ends(tmp_path, body) == [HiddenEnd(body.count("\n"), "commit", ("handed to execute_batch",))]
+    assert _ends(tmp_path, body) == [_end(body.count("\n"), "either", ("handed to execute_batch",))]
 
 
 @pytest.mark.parametrize(("text", "said"), [
@@ -435,13 +468,13 @@ given.append(inner)
 given.sort(key=lambda one: types.load())
 given.sort(key=lambda one: inner())
 """
-    assert _ends(tmp_path, body) == [HiddenEnd(line, "commit", way) for line, way in (
+    assert _ends(tmp_path, body) == [_end(line, "either", way) for line, way in (
         (4, ("inner", "load")), (5, ("inner", "load")), (6, ("load",)), (7, ("inner", "load")))]  # fmt: skip
 
 
 def test_a_method_that_calls_back_is_read_whole_whichever_is_asked_first(tmp_path: Path) -> None:
     assert _ends(tmp_path, "types.first()\ntypes.second()\n") == [
-        HiddenEnd(1, "commit", ("first", "load")), HiddenEnd(2, "commit", ("second", "first", "load"))]  # fmt: skip
+        _end(1, "either", ("first", "load")), _end(2, "either", ("second", "first", "load"))]  # fmt: skip
 
 
 def test_a_call_closed_at_the_database_is_read_by_its_name(tmp_path: Path) -> None:
@@ -454,7 +487,7 @@ def test_a_call_closed_at_the_database_is_read_by_its_name(tmp_path: Path) -> No
 
 def test_a_with_on_what_is_not_read_may_end_it_at_both_places(tmp_path: Path) -> None:
     assert _ends(tmp_path, "with keeps(self) as held:\n    pass\n") == [
-        HiddenEnd(1, "commit", ("handed to keeps",), leaves) for leaves in (False, True)]  # fmt: skip
+        _end(1, "either", ("handed to keeps",), leaves) for leaves in (False, True)]  # fmt: skip
 
 
 @pytest.mark.parametrize("body", [
@@ -471,25 +504,25 @@ def test_a_call_that_ends_no_transaction_of_the_caller(tmp_path: Path, body: str
 def test_a_context_manager_ends_it_where_the_with_is_left(tmp_path: Path) -> None:
     body = "with types.transaction() as cur:\n    cur.execute('SELECT 1 FROM t')\ngot = types.transaction()\n"
     # line 3 has no with: nothing says where it is left
-    assert _ends(tmp_path, body) == [HiddenEnd(1, "commit", ("transaction",), True),
-                                     HiddenEnd(3, "commit", ("transaction",), True)]  # fmt: skip
+    assert _ends(tmp_path, body) == [_end(1, "commit", ("transaction",), True),
+                                     _end(3, "commit", ("transaction",), True)]  # fmt: skip
 
 
 def test_a_context_manager_that_ends_it_before_its_yield_does_where_it_stands_too(tmp_path: Path) -> None:
     assert _ends(tmp_path, "with types.fresh():\n    pass\n") == [
-        HiddenEnd(1, "commit", ("fresh", "load"), leaves) for leaves in (False, True)]  # fmt: skip
+        _end(1, "either", ("fresh", "load"), leaves) for leaves in (False, True)]  # fmt: skip
 
 
 def test_a_generator_may_end_it_at_any_statement(tmp_path: Path) -> None:
     assert _ends(tmp_path, "for one in types.each():\n    self.cur.execute(one)\n") == [
-        HiddenEnd(1, "commit", ("each",), True)]  # fmt: skip
+        _end(1, "commit", ("each",), True)]  # fmt: skip
 
 
 def test_a_method_read_as_a_value_and_an_end_in_a_lambda_do_where_they_stand(tmp_path: Path) -> None:
     body = "given.append(types.load)\n" + "".join(
         f"given.sort(key=lambda one: self.{end}())\n" for end in ("_commit", "_rollback"))  # fmt: skip
-    assert _ends(tmp_path, body) == [HiddenEnd(1, "commit", ("load",)), HiddenEnd(2, "commit", ("f",)),
-                                     HiddenEnd(3, "rollback", ("f",))]  # fmt: skip
+    assert _ends(tmp_path, body) == [_end(1, "either", ("load",)), _end(2, "commit", ("f",)),
+                                     _end(3, "rollback", ("f",))]  # fmt: skip
     assert _ends(tmp_path / "b", "given.append(types.reads)\nself._commit()\n") == []
 
 
@@ -510,10 +543,11 @@ def test_the_marks_and_the_calls_of_a_module(tmp_path: Path) -> None:
     marks = {call.lineno - first: getattr(call, transactions.MAY_COMMIT) for call in ast.walk(node)
              if isinstance(call, ast.Call) and hasattr(call, transactions.MAY_COMMIT)}  # fmt: skip
     assert marks == {1: True, 3: transactions.WHERE_LEFT, 5: transactions.WHERE_LEFT}  # not where it only rolls back
-    mine = [(call.lineno - first, one.ends) for call, one in reader.in_module(def_.module.path) if call.lineno > first]
-    assert mine[:5] == [(1, "commit"), (2, "rollback"), (3, "commit"), (5, "commit"), (5, "commit")]
+    both, commit, rollback = ["commit", "rollback"], ["commit"], ["rollback"]
+    mine = [(call.lineno - first, [two.kind for two in one.ends])
+            for call, one in reader.in_module(def_.module.path) if call.lineno > first]  # fmt: skip
+    assert mine[:5] == [(1, both), (2, rollback), (3, commit), (5, both), (5, both)]
     assert reader.in_module("pkg/other.py") == []
     held = reader.through(node)
-    assert [(one.line - first, one.ends, one.leaves) for one in held] == [
-        (1, "commit", False), (2, "rollback", False), (3, "commit", True), (5, "commit", False),
-        (5, "commit", True)]  # fmt: skip
+    assert [(one.line - first, [two.kind for two in one.ends], one.leaves) for one in held] == [
+        (1, both, False), (2, rollback, False), (3, commit, True), (5, both, False), (5, both, True)]  # fmt: skip

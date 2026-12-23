@@ -806,3 +806,46 @@ def test_a_subscripted_base_resolves_upward_by_its_name(tmp_path):
               "class E(Mixin[int], Exception):\n    pass\n")  # fmt: skip
     sites = _sites_of(tmp_path, source)
     assert view.INIT_PICKLE in sites.callers_of(_key("Mixin.__init__")).stops
+
+
+def test_a_call_that_cannot_hand_a_def_its_parameters_does_not_stop_its_callers(tmp_path):
+    """``the_module.main(argv=..)`` is placed nowhere, and may run the main that takes ``argv``; one that takes nothing
+    raises before its body runs.  A partial hands more than its call shows: the def read as a value stops the list by
+    itself."""
+    sites = _sites_of(
+        tmp_path,
+        """\
+        import functools
+
+        def launch(module, given):
+            module.start(argv=given)
+            module.stop(1, 2, 3)
+            module.close(*given)
+
+        class A:
+            def start(self, argv):
+                pass
+            def stop(self, one):
+                pass
+            def close(self):
+                pass
+
+        class B:
+            def start(self):
+                pass
+
+        def held(one, two, three, four):
+            pass
+
+        def bind(box):
+            box.held = functools.partial(held, 1)
+            box.held(2, 3)
+        """,
+    )
+
+    def stops(name):
+        return sites.callers_of(_key(name)).stops
+
+    assert "missed:start" in stops("A.start") and "missed:close" in stops("A.close")
+    assert [one for name in ("B.start", "A.stop") for one in stops(name) if one.startswith("missed:")] == []
+    assert "site:handed" in stops("held") and not sites.callers_of(_key("held")).complete

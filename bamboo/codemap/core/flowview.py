@@ -70,7 +70,7 @@ from bamboo.codemap.core.keys import (
     StmtKey,
 )
 from bamboo.codemap.core.pathcond import attach_parents
-from bamboo.codemap.core.reaching import reaching, reaching_end, walked
+from bamboo.codemap.core.reaching import is_the_builtin, reaching, reaching_end, walked
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 #: The scopes a Name read may sit in that bindings_of does not read: a lambda's, a comprehension's.
@@ -1428,7 +1428,9 @@ class FlowView:
                     one.statement for one in own if one.how in ("augmented", "call") or one.selected is not None
                 ]
                 displayed = [root_site] if one_display(root_site, steps) else []
-                killers = [one for one in sites if one is not root_site] + [
+                # met again in a loop, it binds a new object: what the turn before put in its own is not in this one
+                anew = _begins_anew(root_site, steps)
+                killers = [one for one in sites if one is not root_site or anew] + [
                     one.statement for one in own if one.how == "deleted" and one.selected is None
                 ]
                 reached = reaching(target, [*displayed, *stores, *calls], killers, keeps, taken=taken)
@@ -2161,6 +2163,30 @@ def one_display(root_site: ast.AST, steps: tuple[object, ...]) -> Optional[ast.e
         if isinstance(key, ast.Constant) and key.value == steps[0]:
             return held
     return None
+
+
+def _begins_anew(root_site: ast.AST, steps: tuple[object, ...]) -> bool:
+    """Whether a root's binding makes a new object each time it runs, whose text says that nothing is held at *steps*:
+    a display spreading nothing, or the builtin ``dict()`` / ``list()`` / ``set()`` handed nothing.  A copy
+    (``d = dict(e)``, ``{**e}``, ``copy.copy(d)``) may hold what the turn before stored, an object bound again
+    (``d = base``, a loop's target) does; and below a key of the display stands the object put there."""
+    held: Optional[ast.expr] = root_site.value if isinstance(root_site, (ast.Assign, ast.AnnAssign)) else None
+    for step in steps:
+        if isinstance(held, (ast.List, ast.Set)):
+            return not held.elts
+        if isinstance(held, ast.Call):
+            return (
+                not held.args and not held.keywords and isinstance(held.func, ast.Name)
+                and held.func.id in ("dict", "list", "set") and is_the_builtin(held.func, held.func.id)
+            )  # fmt: skip
+        if not isinstance(held, ast.Dict) or not all(isinstance(key, ast.Constant) for key in held.keys):
+            return False
+        under = [value for key, value in zip(held.keys, held.values, strict=True)
+                 if isinstance(key, ast.Constant) and key.value == step]  # fmt: skip
+        if not under:
+            return True
+        held = under[-1]
+    return False
 
 
 def _own_expressions_of(statement: ast.stmt) -> Iterator[ast.AST]:

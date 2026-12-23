@@ -78,6 +78,11 @@ def rows_shown(flow: FlowView, runs: Sequence[StmtKey], place: StmtKey) -> Optio
     return _Reading(func, ran, at).answer()
 
 
+def counts_the_run(func: _Function, run: ast.stmt, test: ast.If) -> bool:
+    """Whether the count *test* reads (:func:`rowcounts.tests_from`) is *run*'s and nobody else's (see the module)."""
+    return _Reading(func, [run], test)._is_own(run, test.test)
+
+
 def _calls_of(statement: ast.AST) -> Iterator[ast.Call]:
     """The calls *statement* makes itself: those of its own expressions, a compound statement's body apart."""
     for name, value in ast.iter_fields(statement):

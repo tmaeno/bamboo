@@ -5,6 +5,7 @@ clock apart from the partition's, and the premise on the status columns alone.""
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -12,6 +13,7 @@ from typing import Any, Optional
 import pytest
 
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
+from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.keys import (
     AttributeKey,
     Corpus,
@@ -20,8 +22,9 @@ from bamboo.codemap.core.keys import (
     Module,
     SiteKey,
     Span,
+    to_json,
 )
-from bamboo.codemap.core.models import KEYS_SCHEMA
+from bamboo.codemap.core.models import KEYS_SCHEMA, EndWay, ThroughEnd
 from bamboo.codemap.panda import ddl, view
 from bamboo.codemap.panda import histories as H
 from bamboo.codemap.panda.speccolumns import KEY, ROW, SpecColumn, SpecColumns
@@ -99,10 +102,11 @@ def _tasks(status: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
     return [_write("tasks_statuslog", name, value, 50, "copy", "M.record_task", "c") for name, value in values.items()]
 
 
-def _build(writes: list[dict[str, Any]], source: str = _RECORDERS, known: bool = True, own: bool = False,
+def _build(writes: list[dict[str, Any]], source: str | ast.Module = _RECORDERS, known: bool = True, own: bool = False,
            types: Any = None,
-           sources: tuple[str, ...] = ("tasks_statuslog", "jedi_tasks")) -> dict[str, H.HistoryOf]:  # fmt: skip
-    tree = ast.parse(source)
+           sources: tuple[str, ...] = ("tasks_statuslog", "jedi_tasks"),
+           below: Any = None, one_row: Any = lambda _write: False) -> dict[str, H.HistoryOf]:  # fmt: skip
+    tree = ast.parse(source) if isinstance(source, str) else source
     functions = {f"M.{one.name}": one for one in tree.body[0].body}  # type: ignore[attr-defined]
 
     def callers(_path: str, qualname: str, _ordinal: int) -> Optional[list[H.Caller]]:
@@ -112,11 +116,11 @@ def _build(writes: list[dict[str, Any]], source: str = _RECORDERS, known: bool =
             for call in ast.walk(func):
                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == name:
                     at = Span(_M, call.lineno, call.col_offset, call.end_lineno or 0, call.end_col_offset or 0)
-                    found.append(H.Caller(SiteKey(at, "call"), ("mod.py", held), call))
+                    found.append(H.Caller(SiteKey(at, "call"), ("mod.py", held), call, DefKey(_M, held)))
         return found if known else None
 
     ctx = H.Context(lambda _p, q, _o: functions.get(q), callers, _TYPES if types is None else types, _SOLID, _PARTS,
-                    lambda _p, _q, _o: own)  # fmt: skip
+                    lambda _p, _q, _o: own, below, one_row)  # fmt: skip
     found = H.build(writes, _TABLES, _COLUMNS, {"c": frozenset(sources), "t": frozenset({"jobs_statuslog"})}, ctx)
     return {f"{one.table.name}.{one.value.column}": one for one in found}
 
@@ -155,8 +159,73 @@ def test_followed_is_the_premise_s_key_on_the_status_columns_alone() -> None:
         "jobs_statuslog.jobstatus": H.STATUS_LOG_RECORDS_COMMITS, "jobs_statuslog.cloud": None,
         "tasks_statuslog.status": H.STATUS_LOG_RECORDS_COMMITS, "tasks_statuslog.attemptnr": None,
     }  # fmt: skip
+    # its text is an answer given word for word (2026-12-23)
+    text = H.PREMISE_TEXTS[H.STATUS_LOG_RECORDS_COMMITS]
+    assert hashlib.sha256(text.encode()).hexdigest() == (
+        "4fd0489f3dd3d52450dbb5c68e06f45e1645f94dc6de40d4a4f475069984e361")
     # a recorder committing for itself is outside the premise (panda-server before b142dc89)
     assert _build([*_jobs(), *_status_writes(*_CALLERS)], own=True)["jobs_statuslog.jobstatus"].followed is None
+
+
+_WRITER = _RECORDERS + '''
+    def moves(self, job):
+        self.cur.execute("INSERT INTO jobsActive4", job)
+        self.loads()
+        self.record_job(job.PandaID, job.jobStatus, jobInfo=job)
+        self.cur.execute("UPDATE jobsActive4 SET", job)
+        self.commit()
+'''
+
+
+def test_a_followed_history_says_where_its_status_is_written_and_no_row_may_say_so() -> None:
+    tree = ast.parse(_WRITER)
+    pathcond.attach_parents(tree)
+    moves = next(one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef) and one.name == "moves")
+    calls = {one.lineno: one for one in ast.walk(moves) if isinstance(one, ast.Call)
+             and ast.unparse(one.func) in ("self.cur.execute", "self.loads")}  # fmt: skip
+    first, loads, second = sorted(calls)
+
+    def write(line: int, columns: bool = True, **more: Any) -> dict[str, Any]:
+        call = calls[line]
+        span = Span(_M, line, call.col_offset, line, call.end_col_offset or 0)
+        held = _write("jobsactive4", "jobstatus", {"bind": ":s"}, kind="update", scope="M.moves")
+        return {**held, "site": to_json(SiteKey(span, "call")), "scope": to_json(DefKey(_M, "M.moves")),
+                **({} if columns else {"columns": []}), **more}  # fmt: skip
+
+    end = ThroughEnd(line=loads, ends=(EndWay(kind="commit", way=("loads:9",)),))
+    unread: dict[str, Any] = {"site": to_json(SiteKey(Span(_M, 90, 0, 90, 1), "call")), "table": {"name": ""}}
+    writes = [*_jobs(), *_status_writes("M.by_spec", "M.by_dict"), write(first), write(first), write(second, False),
+              write(second, kind="delete"), write(second, False, **unread),
+              # no status: another column, on no table read and on one of the class
+              {**write(second, **unread), "site": to_json(SiteKey(Span(_M, 91, 0, 91, 1), "call")),
+               "columns": [{"table": {"name": ""}, "column": "attemptnr"}]},
+              {**write(second), "site": to_json(SiteKey(Span(_M, 92, 0, 92, 1), "call")),
+               "columns": [{"table": {"name": "jobsactive4"}, "column": "cloud"}]}]  # fmt: skip
+    for one in writes[len(_jobs()):-7]:  # the recorder's other callers write the status too, in a statement not found
+        one["site"] = to_json(SiteKey(Span(_M, one["site"]["line"], 0, one["site"]["line"], 1), "call"))
+        one["scope"] = to_json(DefKey(_M, one["scope"]["qualname"]))
+    built = _build(writes, tree, below=lambda def_: [(calls[loads], end)] if def_.qualname == "M.moves" else [])
+    got = built["jobs_statuslog.jobstatus"].recorded
+    assert got is not None and built["jobs_statuslog.cloud"].recorded is None  # not a followed attribute
+    assert [(one.write.span.line, one.end, one.kinds) for one in got.between] == [(first, loads, ("commit",))]
+    assert [(one.write.span.line, one.commits) for one in got.unrecorded] == [(first, (loads,))]
+    assert [(one.write.span.line, one.why) for one in got.not_read] == [
+        (second, "its columns are not read"), (30, "no statement of a def"), (31, "no statement of a def"),
+        (90, "its table is not read")]  # fmt: skip
+    assert len(got.writes) == 5
+    # each statement is asked whether it changes one row
+    asked: set[int] = set()
+
+    def one_row(one: dict[str, Any]) -> bool:
+        asked.add(one["site"]["span"]["line"])
+        return True
+
+    _build(writes, tree, below=lambda _def: [], one_row=one_row)
+    assert asked == {30, 31, first, second, 90}
+    held = json.loads(json.dumps(H.history_json(built["jobs_statuslog.jobstatus"])))
+    assert H.history_from_json(held) == built["jobs_statuslog.jobstatus"]
+    # not read: the calls that may end a transaction are not handed in
+    assert _build(writes, tree)["jobs_statuslog.jobstatus"].recorded is None
 
 
 def test_a_copy_holds_the_row_s_value_only_off_the_class_s_own_row() -> None:
@@ -208,7 +277,8 @@ def test_the_records_come_back_from_a_dump_by_attribute_and_by_class() -> None:
     assert [one.value.column for one in held.of(AttributeKey(_TASK, "status"))] == ["status"]
     assert held.of(AttributeKey(_JOB, "PandaID")) == ()
     assert {one.attribute.name for one in held.of_class("JobSpec")} == {"jobStatus", "cloud"}
-    for stamp in ("0.45.25", "0.45.36"):  # 0.45.36: followed with no call of the recorder read as an end
+    # 0.45.36: followed with no call of the recorder read as an end; 0.45.37: no recorded
+    for stamp in ("0.45.25", "0.45.36", "0.45.37"):
         with pytest.raises(H.HistoriesMissing):
             H.Histories.of_fragment(SimpleNamespace(keys_schema=stamp, histories=rows))
     for broken in ({**rows[0], "followed": "other"}, {**rows[0], "extra": 1},

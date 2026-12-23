@@ -8,8 +8,8 @@ rollback calls; here are the calls that lead to one:
 - the callee is where the call record places the call -- where the record leaves it open, or closes it at the database
   (a statement runner's, ``querySQLS``), any def of its name --, a method of a class that **one object may be of
   together with the caller's**: some class is at or below both;
-- it commits, or only rolls back, in its own body or by a call of its own, on a way that the constants handed to it
-  leave open: ``use_commit=False`` shuts ``if use_commit:``, and is followed on into the callee's own calls;
+- it commits or rolls back, in its own body or by a call of its own, on a way that the constants handed to it leave
+  open: ``use_commit=False`` shuts ``if use_commit:``, and is followed on into the callee's own calls;
 - it **may** end the transaction there: no other test is read.
 
 A def inside the function, a lambda in it, and a method read as a value (``retry(self.load)``) run on the same object:
@@ -19,7 +19,7 @@ one of those names, or a function that only calls its methods, as ``get_entity_m
 
 A callee that yields runs on after its call.  A context manager (``with self.transaction():``) ends the transaction
 where the ``with`` is left -- at the end of its body or by a jump out of it --, so what runs inside the ``with`` is
-before the end, what follows it behind (:attr:`HiddenEnd.leaves`); one that ends it before its ``yield`` does where it
+before the end, what follows it behind (:attr:`ThroughEnd.leaves`); one that ends it before its ``yield`` does where it
 stands, too.  Any other, and a context manager with no ``with`` around its call, may end it at any statement.
 
 A call made **on** a connection or a cursor (R1881) runs the method of the files' wrapper of it
@@ -39,7 +39,6 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
 from typing import Any, Literal, Optional, Union
 
 from bamboo.codemap.core import callfacts, pathcond
@@ -47,7 +46,7 @@ from bamboo.codemap.core.callsites import CallSite
 from bamboo.codemap.core.flowview import _own_nodes
 from bamboo.codemap.core.forward import _taking
 from bamboo.codemap.core.keys import DefKey, Span, from_json
-from bamboo.codemap.core.models import ThroughEnd
+from bamboo.codemap.core.models import EndWay, ThroughEnd
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import transactions
 from bamboo.codemap.panda.closing import DATABASE
@@ -61,6 +60,8 @@ Known = frozenset[tuple[str, bool]]
 _NOTHING: Known = frozenset()
 #: How a run may end the transaction, and the calls down to it.
 _Way = tuple[_Ends, tuple[str, ...]]
+#: The shortest way of each kind that is open, a commit first; none: the run ends nothing.
+_Ways = tuple[_Way, ...]
 #: The names the object that holds the transaction, its connection and its cursor go by.
 _HOLDERS = frozenset({"self", "conn", "cur"})
 #: The methods of a connection and a cursor that end no transaction (PEP 249, and the drivers' own beside it).
@@ -72,20 +73,6 @@ _DRIVERS = frozenset({"oracledb", "cx_Oracle", "psycopg2", "MySQLdb"})
 _RUNS_ONE = {"iter": "__iter__", "next": "__next__"}
 #: How a way says that the object went where nothing is read.
 _HANDED = "handed to "
-
-
-@dataclass(frozen=True)
-class HiddenEnd:
-    """A call that may end the transaction: by a *commit*, or by a rollback alone; *line*: its statement's first, as the
-    transactions record gives a commit's; *way*: the calls down to the end, each ``def:line``, or ``handed to f`` for a
-    call that hands the object to what is not read.  *leaves*: it ends where the ``with`` statement on the line is left,
-    whose context manager it makes: after what the ``with`` holds, before what follows it; where the line has no
-    ``with``, at any statement."""
-
-    line: int
-    ends: _Ends
-    way: tuple[str, ...]
-    leaves: bool = False
 
 
 class HiddenEnds:
@@ -118,8 +105,8 @@ class HiddenEnds:
                 if record is not None and isinstance(one, ast.ClassDef):
                     self._class_names.add(one.name)
                     self._read_class(one, record.key)
-        self._kept: dict[tuple[DefKey, Known], Optional[_Way]] = {}
-        self._at: dict[DefKey, list[tuple[ast.expr, HiddenEnd]]] = {}
+        self._kept: dict[tuple[DefKey, Known], _Ways] = {}
+        self._at: dict[DefKey, list[tuple[ast.expr, ThroughEnd]]] = {}
         self._own: dict[DefKey, list[tuple[ast.expr, Optional[CallSite]]]] = {}
         self._other_names: dict[DefKey, frozenset[str]] = {}
         #: the classes whose object may end a transaction by a commit or a rollback of its own
@@ -140,34 +127,31 @@ class HiddenEnds:
                     self._inner[method.key][one.name].append(record.key)
                     self._method_of[record.key] = method.key
 
-    def of(self, def_: DefKey) -> tuple[HiddenEnd, ...]:
-        """The calls of *def_* that may end its transaction, by line; none for a def of no class."""
-        found: dict[tuple[int, str, bool], HiddenEnd] = {}
+    def of(self, def_: DefKey) -> tuple[ThroughEnd, ...]:
+        """The calls of *def_* that may end its transaction, by line, those of one line together; none for a def of no
+        class."""
+        found: dict[tuple[int, bool], list[_Way]] = defaultdict(list)
         for _call, one in self.at(def_):
-            found.setdefault((one.line, one.ends, one.leaves), one)
-        return tuple(sorted(found.values(), key=lambda one: (one.line, one.ends, one.leaves)))
+            found[one.line, one.leaves] += [(two.kind, two.way) for two in one.ends]
+        return tuple(_end(line, ways, leaves) for (line, leaves), ways in sorted(found.items()))
 
-    def at(self, def_: DefKey) -> list[tuple[ast.expr, HiddenEnd]]:
-        """The same, each with the call, or the name of the def inside: a commit where one way commits, else a rollback
-        alone."""
+    def at(self, def_: DefKey) -> list[tuple[ast.expr, ThroughEnd]]:
+        """The same, each with the call, or the name of the def inside."""
         if def_ not in self._at:
-            found: dict[tuple[int, bool], tuple[ast.expr, _Way]] = {}
-            for one, leaves, way in self._steps(def_, {}, ()) if def_ in self._nodes else ():
-                held = found.get((id(one), leaves))
-                if held is None or _first(way) < _first(held[1]):
-                    found[id(one), leaves] = one, way
+            found: dict[tuple[int, bool], tuple[ast.expr, list[_Way]]] = {}
+            for one, leaves, ways in self._steps(def_, {}, ()) if def_ in self._nodes else ():
+                found.setdefault((id(one), leaves), (one, []))[1].extend(ways)
             self._at[def_] = [
-                (one, HiddenEnd((transactions._statement_of(one) or one).lineno, ends, steps, leaves))
-                for (_id, leaves), (one, (ends, steps)) in found.items()]  # fmt: skip
+                (one, _end((transactions._statement_of(one) or one).lineno, ways, leaves))
+                for (_id, leaves), (one, ways) in found.items()]  # fmt: skip
         return self._at[def_]
 
     def through(self, node: ast.AST) -> tuple[ThroughEnd, ...]:
         """:meth:`of` for the def *node*, as its transactions record holds it."""
         record = self.index.record_of(node)
-        return tuple(ThroughEnd(line=one.line, ends=one.ends, way=one.way, leaves=one.leaves)
-                     for one in (self.of(record.key) if record is not None else ()))  # fmt: skip
+        return self.of(record.key) if record is not None else ()
 
-    def in_module(self, path: str) -> list[tuple[ast.expr, HiddenEnd]]:
+    def in_module(self, path: str) -> list[tuple[ast.expr, ThroughEnd]]:
         """:meth:`at` for every def of the module at *path*."""
         return [one for def_ in self._nodes if def_.module.path == path for one in self.at(def_)]
 
@@ -175,13 +159,15 @@ class HiddenEnds:
         """Mark each call of the corpus's trees that may commit (:data:`panda.transactions.MAY_COMMIT`)."""
         for def_ in self._nodes:
             for node, one in self.at(def_):
-                if one.ends == COMMIT and getattr(node, transactions.MAY_COMMIT, None) != transactions.WHERE_LEFT:
+                if (one.ends[0].kind == COMMIT
+                        and getattr(node, transactions.MAY_COMMIT, None) != transactions.WHERE_LEFT):  # fmt: skip
                     setattr(node, transactions.MAY_COMMIT, transactions.WHERE_LEFT if one.leaves else True)
 
     def _steps(self, def_: DefKey, truths: Mapping[str, bool], under_way: tuple[tuple[DefKey, Known], ...]
-               ) -> Iterator[tuple[ast.expr, bool, _Way]]:  # fmt: skip
+               ) -> Iterator[tuple[ast.expr, bool, _Ways]]:  # fmt: skip
         """Each expression of *def_*'s own code, its lambdas' with it, below which the transaction may end: whether
-        where the ``with`` around it is left, and the calls down.  Not its own ends, which the record names."""
+        where the ``with`` around it is left, and the calls down, by each kind.  Not its own ends, which the record
+        names."""
         node = self._nodes[def_]
         for one, site in self._own_code(def_):
             if not _open(node, one, truths):
@@ -190,30 +176,28 @@ class HiddenEnds:
             if not isinstance(one, ast.Call):
                 named = self._inside(def_, one.id) if isinstance(one, ast.Name) else self._methods(def_, one)
                 for two in named:
-                    if (way := self._way(two, _NOTHING, under_way)) is not None:
-                        yield one, self._yields(two), way
+                    if ways := self._ways(two, _NOTHING, under_way):
+                        yield one, self._yields(two), ways
                 continue
             if transactions.ends_by_name(one):  # a lambda's
-                yield one, False, (ROLLBACK if transactions.rolls_back(one) else COMMIT, (_said(def_, one),))
+                yield one, False, ((ROLLBACK if transactions.rolls_back(one) else COMMIT, (_said(def_, one),)),)
                 continue
             if site is not None and (said := self._texts.get(site.site.span)):
-                yield one, False, (COMMIT, (said,))
+                yield one, False, _either(said)
             context = isinstance(getattr(one, "parent", None), ast.withitem)
             callees = self._callees(def_, one, site)
             for callee in callees:
                 told = self._told(one, callee, truths)
-                way = self._way(callee, told, under_way)
-                if way is not None:
-                    yield one, self._yields(callee), way
+                if ways := self._ways(callee, told, under_way):
+                    yield one, self._yields(callee), ways
                     if context and self._ends_first(callee, told, under_way):
-                        yield one, False, way
+                        yield one, False, ways
             for given in self._handing(def_, one):
-                way = self._into(def_, one, given, site, callees, under_way)
-                if way is not None:
-                    yield from ((one, leaves, way) for leaves in ((False, True) if context else (False,)))
+                if ways := self._into(def_, one, given, site, callees, under_way):
+                    yield from ((one, leaves, ways) for leaves in ((False, True) if context else (False,)))
 
     def _on_a_holder(self, def_: DefKey, one: ast.expr, under_way: tuple[tuple[DefKey, Known], ...]
-                     ) -> Iterator[tuple[ast.expr, bool, _Way]]:  # fmt: skip
+                     ) -> Iterator[tuple[ast.expr, bool, _Ways]]:  # fmt: skip
         """The ways *one* ends the transaction as a use of a connection or a cursor: a call made on it, a ``with`` or a
         loop on it."""
         up = getattr(one, "parent", None)
@@ -222,17 +206,16 @@ class HiddenEnds:
             name = one.func.attr
             methods = [name]
             if name not in _KEEPS and not self._of_a_wrapper(name) and not transactions.ends_by_name(one):
-                yield one, False, (COMMIT, (f"{ast.unparse(one.func)}, not read",))
+                yield one, False, _either(f"{ast.unparse(one.func)}, not read")
         elif isinstance(up, ast.withitem) and up.context_expr is one and self._wrapped(def_, one):
             if getattr(one, "attr", getattr(one, "id", "")) not in callfacts.CURSOR_NAMES:
-                yield one, True, (COMMIT, (f"with {ast.unparse(one)}",))
+                yield one, True, _either(f"with {ast.unparse(one)}")
         elif isinstance(up, (ast.For, ast.AsyncFor, ast.comprehension)) and up.iter is one and self._wrapped(def_, one):
             methods = ["__iter__", "__next__"]
         for name in methods:
             for callee in self._of_a_wrapper(name):
-                way = self._way(callee, _NOTHING, under_way)
-                if way is not None:
-                    yield one, False, way
+                if ways := self._ways(callee, _NOTHING, under_way):
+                    yield one, False, ways
 
     def _wrapped(self, def_: DefKey, value: ast.expr) -> bool:
         """Whether *value* is a connection or a cursor of the object of *def_*, by its name."""
@@ -326,18 +309,18 @@ class HiddenEnds:
         return found
 
     def _into(self, def_: DefKey, call: ast.Call, given: ast.expr, site: Optional[CallSite], callees: list[DefKey],
-              under_way: tuple[tuple[DefKey, Known], ...]) -> Optional[_Way]:  # fmt: skip
-        """What comes of the object *call* hands on as *given*: None where each def it may run is read and ends nothing
+              under_way: tuple[tuple[DefKey, Known], ...]) -> _Ways:  # fmt: skip
+        """What comes of the object *call* hands on as *given*: nothing where each def it may run is read and ends none
         by it -- a method of the one object that takes it under a name of :data:`_HOLDERS`, read as a method, or a
-        function that only calls methods of it --, the best way of those that do, else an end anywhere."""
+        function that only calls methods of it --, the ways of those that do, else an end of either kind."""
         named = call.func.attr if isinstance(call.func, ast.Attribute) else ast.unparse(call.func)
-        unread: _Way = (COMMIT, (f"{_HANDED}{named}",))
+        unread = _either(f"{_HANDED}{named}")
         outcomes = site.outcomes if site is not None else ()
         if self._wrapped(def_, given) and self._a_driver_s(def_, call.func):
-            return None
+            return ()
         if isinstance(call.func, ast.Name) and call.func.id in _RUNS_ONE and self._wrapped(def_, given):
-            run = [self._way(one, _NOTHING, under_way) for one in self._of_a_wrapper(_RUNS_ONE[call.func.id])]
-            return min((one for one in run if one is not None), key=_first, default=None)
+            return _shortest(way for one in self._of_a_wrapper(_RUNS_ONE[call.func.id])
+                             for way in self._ways(one, _NOTHING, under_way))  # fmt: skip
         runs = [target.def_ for one in outcomes for target in one.targets]
         if not outcomes or any(not one.targets for one in outcomes):
             on_itself = isinstance(call.func, ast.Attribute) and transactions._is_self(call.func.value)
@@ -362,7 +345,7 @@ class HiddenEnds:
             if got is None:
                 return unread
             ways += got
-        return min(ways, key=_first) if ways else None
+        return _shortest(ways)
 
     def _a_driver_s(self, def_: DefKey, func: ast.expr) -> bool:
         """Whether what is called is a function of a driver's (:data:`_DRIVERS`), by the import that names it: at the
@@ -400,9 +383,8 @@ class HiddenEnds:
             if not methods:
                 return None
             for method in methods:
-                way = self._way(method, self._told(call, method, {}), under_way)
-                if way is not None:
-                    found.append((way[0], (_said(function, call), *way[1])))
+                found += [(kind, (_said(function, call), *steps))
+                          for kind, steps in self._ways(method, self._told(call, method, {}), under_way)]  # fmt: skip
         return found
 
     def _on_the_class(self, call: ast.Call) -> bool:
@@ -424,23 +406,23 @@ class HiddenEnds:
         """What *call* tells of *callee*'s parameters (:func:`_handed`); nothing where it is made on the class."""
         return _NOTHING if self._on_the_class(call) else _handed(call, self._nodes[callee], known)
 
-    def _way(self, def_: DefKey, known: Known, under_way: tuple[tuple[DefKey, Known], ...]) -> Optional[_Way]:
-        """How a run of *def_*, its parameters *known* so, may end the transaction: by a commit where one is open to
-        it, else by a rollback alone, each with the calls down to it; None where by none."""
+    def _ways(self, def_: DefKey, known: Known, under_way: tuple[tuple[DefKey, Known], ...]) -> _Ways:
+        """How a run of *def_*, its parameters *known* so, may end the transaction: by a commit, a rollback, either or
+        none, each with the calls down to it."""
         key = (def_, known)
         if key in self._kept:
             return self._kept[key]
         if key in under_way:
-            return None  # its own turn again: what it does is read where it was first met
+            return ()  # its own turn again: what it does is read where it was first met
         node, truths = self._nodes[def_], dict(known)
         _begins, commits, rollbacks = transactions._ends_of(node)
         found: list[_Way] = []
-        for ends, statements in ((COMMIT, commits), (ROLLBACK, rollbacks)):
-            found += [(ends, (_said(def_, one),)) for one in statements if _open(node, one, truths)]
-        if not found or found[0][0] != COMMIT:
-            found += [(ends, (_said(def_, one), *steps))
-                      for one, _leaves, (ends, steps) in self._steps(def_, truths, (*under_way, key))]  # fmt: skip
-        best = min(found, key=_first) if found else None
+        for kind, statements in ((COMMIT, commits), (ROLLBACK, rollbacks)):
+            found += [(kind, (_said(def_, one),)) for one in statements if _open(node, one, truths)]
+        if len({kind for kind, _steps in found}) < 2:
+            found += [(kind, (_said(def_, one), *steps)) for one, _leaves, ways in self._steps(
+                def_, truths, (*under_way, key)) for kind, steps in ways]  # fmt: skip
+        best = _shortest(found)
         if not under_way:
             self._kept[key] = best
         return best
@@ -454,13 +436,27 @@ class HiddenEnds:
         last = max((one.lineno for one in _own_nodes(node) if isinstance(one, (ast.Yield, ast.YieldFrom))), default=0)
         _begins, commits, rollbacks = transactions._ends_of(node)
         ends: list[Union[ast.stmt, ast.expr]] = [*commits, *rollbacks]
-        ends += [one for one, _leaves, _way in self._steps(def_, dict(known), under_way)]
+        ends += [one for one, _leaves, _ways in self._steps(def_, dict(known), under_way)]
         return any(one.lineno < last for one in ends)
 
 
-def _first(way: _Way) -> tuple[bool, bool, int, tuple[str, ...]]:
-    """The order of the ways: a commit first, one that is read before one nothing is read of, then the shortest."""
-    return way[0] != COMMIT, way[1][-1].startswith(_HANDED), len(way[1]), way[1]
+def _shortest(ways: Iterable[_Way]) -> _Ways:
+    """The way of each kind, a commit first: one that is read before one nothing is read of, then the shortest."""
+    held: dict[_Ends, list[tuple[str, ...]]] = {COMMIT: [], ROLLBACK: []}
+    for kind, steps in ways:
+        held[kind].append(steps)
+    return tuple((kind, min(found, key=lambda one: (one[-1].startswith(_HANDED), len(one), one)))
+                 for kind, found in held.items() if found)  # fmt: skip
+
+
+def _either(said: str) -> _Ways:
+    """What is not read may commit or roll back."""
+    return (COMMIT, (said,)), (ROLLBACK, (said,))
+
+
+def _end(line: int, ways: Iterable[_Way], leaves: bool) -> ThroughEnd:
+    return ThroughEnd(line=line, leaves=leaves,
+                      ends=tuple(EndWay(kind=kind, way=steps) for kind, steps in _shortest(ways)))  # fmt: skip
 
 
 def _said(def_: DefKey, node: Union[ast.stmt, ast.expr]) -> str:
