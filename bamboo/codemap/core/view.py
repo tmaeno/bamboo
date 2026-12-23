@@ -14,6 +14,7 @@ import ast
 import json
 import re
 from collections import Counter, deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
@@ -354,6 +355,10 @@ class Callers:
     #: (MCP's request stops under mcp-dated, s7 ask 1; design hand-ins d2).  A reader names them, ORIGIN carries them
     #: on.  Empty where no premise did either, on a list still stopped, and on every view a build makes.
     premises: tuple[str, ...] = ()
+    #: The closing rules (core.closing) by which a call spelled with the definition's name, handing what it takes, goes
+    #: elsewhere and so is no caller, sorted: ``rucio.get_metadata(..)`` beside ``RucioAPI.get_metadata`` is closed by
+    #: ``outside_returns_outside``.  The list rests on each; which has a premise key, :func:`closing.premise_key` says.
+    closed_by: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -839,7 +844,7 @@ class Sites:
         lifted = name == "__init__" and self.lift is not None and not self.lift.unbound and not stops
         premises = self.lift.premises if lifted and self.lift is not None else ()
         premises = (*premises, *(one for one in named if one not in premises))
-        return Callers(tuple(found.values()), not stops, tuple(stops), premises)
+        return Callers(tuple(found.values()), not stops, tuple(stops), premises, self._closed_beside(key))
 
     def _dynamic_stop(self) -> str:
         """``implicit:__init__ via a dynamic lookup: <path>:<line>, ...`` -- the corpus's ways of reaching a class
@@ -955,6 +960,16 @@ class Sites:
         ``MsgProcAgentBase.__init__``), and by a call spelled ``__init__`` (``Base.__init__(self, ...)``, the auditor's
         Q332 2) whose receiver is one of those names or is not a name (``super()``, ``self``): a superset, so a lifted
         dynamic stop never leaves such a call out (design d2 problem 1 / section 6)."""
+        return next((name for name, one in self._spelled_with(key) if self._unplaced_beside(one, key)), None)
+
+    def _closed_beside(self, key: DefKey) -> tuple[str, ...]:
+        """:attr:`Callers.closed_by`: the rules that close a way of such a call with no corpus target."""
+        return tuple(sorted({
+            outcome.closed.name for _name, one in self._spelled_with(key) if self._may_enter(one, key)
+            for outcome in one.outcomes if outcome.closed is not None}))  # fmt: skip
+
+    def _spelled_with(self, key: DefKey) -> Iterator[tuple[str, CallSite]]:
+        """Each call spelled with *key*'s name, or an ``__init__``'s classes' (:meth:`_missed_name`), and the name."""
         if self._by_name is None:
             by_name: dict[str, list[CallSite]] = {}
             for one in self.found:
@@ -967,25 +982,25 @@ class Sites:
         constructor = parts[-1] == "__init__" and len(parts) >= 2
         names = self._construction_names(key) if constructor else [parts[-1]]
         for name in names:
-            if any(self._unplaced_beside(one, key) for one in self._by_name.get(name, ())):
-                return name
+            yield from ((name, one) for one in self._by_name.get(name, ()))
         if constructor:
             for one in self._by_name.get("__init__", ()):
                 receiver = (one.callee or {}).get("value") or {}
                 spelled = receiver.get("id") if receiver.get("node") == "Name" else None
-                if (spelled is None or spelled in names) and self._unplaced_beside(one, key):
-                    return "__init__"
-        return None
+                if spelled is None or spelled in names:
+                    yield "__init__", one
 
     def _unplaced_beside(self, one: CallSite, key: DefKey) -> bool:
-        """Whether *one* may reach *key* unplaced: not inside *key*, not placed at it, with a way placed nowhere, and
-        handing what *key*'s parameters take (:func:`callfacts.may_bind`): a call that does not raises before the def
-        runs.  A constructor's call is not asked: a metaclass may hand on other arguments."""
-        if one.scope == key or any(target.def_ == key for outcome in one.outcomes for target in outcome.targets):
-            return False
-        if not any(
+        """Whether *one* may reach *key* unplaced: it may enter it (:meth:`_may_enter`), with a way placed nowhere."""
+        return any(
             not outcome.targets and outcome.closed is None and outcome.placing != "outside" for outcome in one.outcomes
-        ):
+        ) and self._may_enter(one, key)
+
+    def _may_enter(self, one: CallSite, key: DefKey) -> bool:
+        """Whether *one*, spelled with *key*'s name, is not inside *key*, not placed at it, and hands what *key*'s
+        parameters take (:func:`callfacts.may_bind`): a call that does not raises before the def runs.  A
+        constructor's call is not asked: a metaclass may hand on other arguments."""
+        if one.scope == key or any(target.def_ == key for outcome in one.outcomes for target in outcome.targets):
             return False
         call, node = self._nodes_of(one.site.span), self._nodes_of(key)
         if not isinstance(call, ast.Call) or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

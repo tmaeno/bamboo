@@ -27,13 +27,13 @@ def test_every_rule_with_a_key_is_an_assumption() -> None:
 def test_the_runner_s_text_says_that_it_may_commit() -> None:
     says = closing.rule(panda_closing.RUNNER_RUNS_ONLY_SQL).says
     assert "commit or roll" in says and "nothing else" not in says and "(Oracle)" in says
-    # what is assumed and never read is named: the corpus's own classes around the driver's cursor
-    assert all(name in says for name in ("the driver's cursor", "WrappedCursor", "SQLDumper"))
+    # what is assumed and never read is named: the corpus's own code that runs inside an execute
+    assert all(name in says for name in ("the driver's cursor", "WrappedCursor", "SQLDumper", "OutputTypeHandler"))
 
 
 @pytest.mark.parametrize(("name", "sha256"), [
     ("outside_returns_outside", "0799f3809c6714d265cc12ffecc158e45e08fe39ef0ba6c500139b84c42676a0"),
-    ("runner_runs_only_sql", "64485cee052c8cbe0b08f446b0734ac1560d621481e919b1490cb95103d0611f"),
+    ("runner_runs_only_sql", "b01a40e196edd3db332d033e6c42be5aaacff5f4f4c6a6a1ed877314398e7f8b"),
     ("driver_talks_only_to_db", "ddf3631b4ce365d165cecb68c8211759f41f905b86d618c074872c007f602628"),
 ])  # fmt: skip
 def test_the_texts_asked_to_be_premise_keys_are_held_word_for_word(name: str, sha256: str) -> None:

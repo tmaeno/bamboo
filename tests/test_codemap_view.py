@@ -5,14 +5,16 @@ from __future__ import annotations
 
 import ast
 import textwrap
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import callsites as callsites_mod
 from bamboo.codemap.core import reach, view
-from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.callsites import Builder, CallSite, Closed
 from bamboo.codemap.core.keys import DefKey, Module
 from tests.codemap_roots import FIXTURE, fixture_roots
 
@@ -849,3 +851,76 @@ def test_a_call_that_cannot_hand_a_def_its_parameters_does_not_stop_its_callers(
     assert "missed:start" in stops("A.start") and "missed:close" in stops("A.close")
     assert [one for name in ("B.start", "A.stop") for one in stops(name) if one.startswith("missed:")] == []
     assert "site:handed" in stops("held") and not sites.callers_of(_key("held")).complete
+
+
+_BESIDE = """\
+import unknown_library
+from typing import Any
+
+
+class Api:
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    def get_metadata(self, scope: str) -> Any:
+        client = unknown_library.Client()
+        return client.get_metadata(scope)
+
+    def get(self, name: str) -> Any:
+        return self.get_metadata(name)
+
+    def alone(self) -> Any:
+        return self.get("a")
+
+
+def reads(held: dict[str, str]) -> Any:
+    client = unknown_library.Client()
+    client.get_metadata("a", deep=True)
+    client.alone(1, 2)
+    held.get("a")
+    return unknown_library.Api("a")
+
+
+def reads_whole() -> Any:
+    client = unknown_library.Client()
+    return client.get_metadata("a")
+"""
+
+
+def test_a_caller_list_names_the_rules_that_close_a_call_of_its_name_elsewhere(tmp_path: Path) -> None:
+    root = tmp_path / PACKAGE
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+
+    def sites_of(source: str) -> tuple[list[CallSite], Any]:
+        (root / "m.py").write_text(source)
+        calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: root}), {}))
+        return Builder(calls, calls.index).build(), calls.index
+
+    def closed_by(source: str, qualname: str) -> tuple[str, ...]:
+        built, index = sites_of(source)
+        found = view.Sites(built, index, unheld={}).callers_of(_key(qualname))
+        assert found.complete == (qualname != "Api.__init__"), found.stops
+        return found.closed_by
+
+    assert closed_by(_BESIDE, "Api.get_metadata") == ("outside_returns_outside",)
+    assert closed_by(_BESIDE, "Api.get") == ("outside_calls_back_only_handed",)
+    # a constructor's by its class's name
+    assert closed_by(_BESIDE, "Api.__init__") == ("outside_calls_back_only_handed",)
+    # a call that hands what the def does not take is no caller by any rule
+    assert closed_by(_BESIDE + "\n\nApi('a').alone()\n", "Api.alone") == ()
+    # nor is one inside the def itself, nor one placed at it
+    without = _BESIDE[: _BESIDE.index("def reads_whole")]
+    assert closed_by(without, "Api.get_metadata") == ()
+
+    # a call placed at the def, with a second way that a rule closes, is in the list: the rule keeps nothing out of it
+    built, index = sites_of(_BESIDE)
+    key, line = _key("Api.get_metadata"), _BESIDE.splitlines().index('    return client.get_metadata("a")') + 1
+    [at] = [n for n, one in enumerate(built) if one.site.span.line == line and (one.callee or {}).get("attr")]
+    outside = built[at].outcomes[0]
+    [placed] = [outcome for one in built for outcome in one.outcomes if key in [two.def_ for two in outcome.targets]]
+    other = replace(outside, closed=Closed("assumption", "no_runtime_methods", "name:get_metadata"))
+    both = ("no_runtime_methods", "outside_returns_outside")
+    for outcomes, rules in (((placed, outside), ()), ((outside, other), both)):
+        built[at] = replace(built[at], outcomes=outcomes)
+        assert view.Sites(built, index, unheld={}).callers_of(key).closed_by == rules

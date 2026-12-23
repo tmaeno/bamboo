@@ -31,15 +31,17 @@ RUNNER_RUNS_ONLY_SQL = closing.register(
     "runner_runs_only_sql",
     closing.ASSUMPTION,
     "A database cursor's execute or executemany runs the statement it is handed, on the cursor's own connection, "
-    "for the database production runs on (Oracle).  Two classes of the corpus stand around the driver's cursor and "
-    "are taken to do no more than this: WrappedCursor puts the configured names of the schemas into the statement, "
-    "in execute takes backticks out as well, and hands it on; SQLDumper, where the configuration asks for it, logs "
-    "the statement and hands it on.  Besides the rows the statement names it writes those alone that the database "
-    "changes with them by the stamped DDL, its triggers and its ON DELETE CASCADE constraints; and it changes no "
-    "object of a class of the corpus but the cursor itself.  What any other function of the corpus that hands its "
-    "statement on to a cursor does besides is not assumed: each build reads that it runs no other statement and "
-    "changes no object of a class of the corpus but those that hold the connection.  Such a function may take or "
-    "renew a connection, begin, commit or roll back.",
+    "for the database production runs on (Oracle).  Three things of the corpus run inside it and are taken to do "
+    "no more than this: the class WrappedCursor, around the driver's cursor, puts the configured names of the "
+    "schemas into the statement, in execute takes backticks out as well, and hands it on; the class SQLDumper, "
+    "where the configuration asks for it, logs the statement and hands it on; and the function OutputTypeHandler, "
+    "which DBProxy.connect sets on the connection, is called by the driver for each column of a query and makes a "
+    "variable for a CLOB.  Besides the rows the statement names it writes those alone that the database changes "
+    "with them by the stamped DDL, its triggers and its ON DELETE CASCADE constraints; and it changes no object of "
+    "a class of the corpus but the cursor itself.  What any other function of the corpus that hands its statement "
+    "on to a cursor does besides is not assumed: each build reads that it runs no other statement and changes no "
+    "object of a class of the corpus but those that hold the connection.  Such a function may take or renew a "
+    "connection, begin, commit or roll back.",
 ).name
 RUNNER_RUNS_CALLERS_SQL = closing.register(
     "runner_runs_callers_sql",

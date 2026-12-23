@@ -2,9 +2,10 @@
 
 The rule ``runner_runs_only_sql`` (:mod:`panda.closing`) ends the walk at a call by a runner's name.  Of a cursor's
 ``execute`` and ``executemany`` it is an assumption, and those names are left out here (:data:`sql.CURSOR_RUNNERS`):
-the driver's own, and the bodies of ``WrappedCursor`` and ``SQLDumper`` that stand before it, which the rule's text
-names.  Any other runner of the corpus -- ``TaskBuffer.querySQLS`` -- is read, and what the rule says of it is asked at
-each build, over every function its calls reach:
+the driver's own, and what of the corpus runs inside it, which the rule's text names: the bodies of ``WrappedCursor``
+and ``SQLDumper``, and ``OutputTypeHandler``, which the driver calls back.  Any other runner of the corpus --
+``TaskBuffer.querySQLS`` -- is read, and what the rule says of it is asked at each build, over every function its calls
+reach:
 
 - it runs no statement but the one it was handed, and leaves no call open;
 - it changes no object of a class of the corpus but what holds the connection: an attribute of a driver's object, by
