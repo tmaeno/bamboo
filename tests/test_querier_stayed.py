@@ -36,6 +36,7 @@ from bamboo.codemap.core.models import (
     FunctionTransactions,
     MapFragment,
     PrintStatement,
+    TableRecord,
     ThroughEnd,
 )
 from bamboo.codemap.panda import archive
@@ -60,6 +61,8 @@ UPDATE = "UPDATE tasks SET status=:s WHERE id=:id"
 GUARDED = UPDATE + " AND status=:o"
 COPY = "INSERT INTO tasks_log (id,status) SELECT id,status FROM tasks WHERE id=:id"
 VALUES = "INSERT INTO tasks_log (id,status) VALUES (:id,:s)"
+#: the tables the DDL creates: a Write on any other leaves every list of writers open
+DECLARED = [TableRecord(name=table.name, key=["id"], schema_names=["S"]) for table in (TASKS, LOG)]
 #: the text each marked run executes, and the table it writes
 TEXTS = {"COPY": (COPY, LOG), "COPY2": (COPY, LOG), "STRAIGHT": (UPDATE, TASKS), "MAYBE": (GUARDED, TASKS),
          "OUTER": (UPDATE, TASKS), "COUNTED": (GUARDED, TASKS), "FIRST": (UPDATE, TASKS), "SECOND": (UPDATE, TASKS),
@@ -223,7 +226,8 @@ class Pin:
             archive=archive.facts(),  # read, and naming no table of this pin
             spec_columns=[SC.spec_column_json(SC.SpecColumn(STATUS, SK.ColumnKey(TASKS, "status"), SC.ROW))],
             class_families=[WR.family_json(WR.ClassFamily(DefKey(M, "Spec"), (DefKey(M, "Spec"),),
-                                                          (DefKey(M, "Spec"),)))], **parts)))  # fmt: skip
+                                                          (DefKey(M, "Spec"),)))],
+            **{"tables": DECLARED, **parts})))  # fmt: skip
         return pinviews.opened([path], self.root, keys=frozenset({KEYS_SCHEMA}))
 
 

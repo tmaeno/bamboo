@@ -28,11 +28,12 @@ from bamboo.querier import pinviews, positive, stays
 from bamboo.querier import ran as R
 from bamboo.querier.aims import ELSEWHERE, Aim, Telling
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
-from tests.test_querier_stayed import LOG, STATUS, M, Pin
+from tests.test_querier_stayed import DECLARED, LOG, STATUS, M, Pin
 
 AT = datetime.datetime(2026, 12, 1, 12)
 ID = SK.ColumnKey(LOG, "id")
-TABLES = [TableRecord(name="tasks", key=["id"], identity=["id"], identity_attrs=["Spec.id"], rows_of="Spec")]
+TABLES = [TableRecord(name="tasks", key=["id"], identity=["id"], identity_attrs=["Spec.id"], rows_of="Spec",
+                      schema_names=["S"]), *DECLARED[1:]]  # fmt: skip
 
 
 def _history(followed: Optional[str] = "status-log-records-commits") -> dict[str, Any]:
