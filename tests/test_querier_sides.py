@@ -1,0 +1,194 @@
+"""PATH's two questions of design 3.15.142: whether every run that changed the row prints before its write can stand
+(Path.after), and whether a statement runs while the transaction holds the row (Path.past_lock)."""
+
+from __future__ import annotations
+
+import textwrap
+from pathlib import Path as FsPath
+from typing import Any
+
+import pytest
+
+from bamboo.codemap.core import calls as calls_mod
+from bamboo.codemap.core import view
+from bamboo.codemap.core.callsites import Builder
+from bamboo.codemap.core.keys import ArmKey, DefKey, Module, StmtKey
+from bamboo.codemap.core.view import FlowView
+from bamboo.codemap.panda.view import StandIn, arms_where_changed
+from bamboo.querier.path import Path
+from tests.codemap_roots import FIXTURE, fixture_roots
+
+M = Module(FIXTURE, "pkg/m.py")
+CAUGHT = """\
+try:
+    {}
+except Exception:
+    self.rollback()
+    return False
+"""
+#: beside the method: a def that runs a statement, one that calls it, and one that runs none
+BESIDE = """
+    def runs(self, x):
+        self.cur.execute(T, x)
+
+    def deeper(self, x):
+        self.runs(x)
+
+    def still(self, x):
+        return x
+"""
+
+
+class Def:
+    """One method with *body*, its statements found by what they hold."""
+
+    def __init__(self, root: FsPath, body: str) -> None:
+        self.source = "class P:\n    def f(self, log, x, xs, g):\n" + textwrap.indent(textwrap.dedent(body), " " * 8)
+        self.source += BESIDE
+        package = root / "pkg"
+        package.mkdir(exist_ok=True)
+        (package / "__init__.py").write_text("")
+        (package / "m.py").write_text(self.source)
+        calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": package}), {}))
+        self.flow, self.def_ = FlowView(calls.index), DefKey(M, "P.f")
+        sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
+        self.path = Path(self.flow, StandIn(self.flow, [], arm_holders=[], table_writers=[]), sites)
+        self.stmts = [one.key for one in self.flow.stmts_of(self.def_)]
+
+    def at(self, *words: str) -> list[StmtKey]:
+        """The statements that stand in one line and hold one of *words*, and the ``if``s that hold it in their test."""
+        lines = self.source.splitlines()
+        return [one for one in self.stmts if any(word in lines[one.line - 1] for word in words)]
+
+    def after(self, *prints: str) -> bool:
+        (target,) = self.at("execute(S")
+        return self.path.after(target, self.at(*prints), commits=self.at("commit()", "ends("),
+                               rollbacks=self.at("rollback()"),
+                               taken=arms_where_changed(self.flow, target, True) or ())  # fmt: skip
+
+    def locked(self, target: StmtKey, stmt: StmtKey, locks: list[StmtKey], ends: list[StmtKey]) -> bool:
+        got = self.path.past_lock(target, stmt, locks, ends, self.at("execute("), {DefKey(M, "P.runs")})
+        assert got in (None, ())
+        return got is not None
+
+    def past_lock(self) -> bool:
+        (target,), (stmt,) = self.at("execute(S"), self.at('"p"')
+        return self.locked(target, stmt, self.at("execute(LOCK"), self.at("commit()", "rollback()", "ends("))
+
+
+def _in_try(body: str) -> str:
+    return CAUGHT.format(textwrap.indent(textwrap.dedent(body), " " * 4).strip())
+
+
+S, P, COMMIT = "self.cur.execute(S, x)\n", 'log.info("p")\n', "if not self.commit():\n    raise RuntimeError(x)\n"
+COUNT = S + "n = self.cur.rowcount\n"
+
+
+@pytest.mark.parametrize("body", [
+    S + P + COMMIT, S + "g(x)\n" + P + COMMIT + "return True\n", S + "if x:\n    g(x)\n" + P + COMMIT,
+    COUNT + "if n > 0:\n    " + P + COMMIT, COUNT + "if n > 0:\n    " + P,  # one that changed no row wrote nothing
+    S + "if x:\n    self.rollback()\n    self.commit()\n    return False\n" + P + COMMIT,  # it undid the write
+    COUNT + "if n == 0:\n    return False\n" + P + COMMIT, COUNT + "if n == 0:\n    g(x)\nelse:\n    " + P + COMMIT,
+    "for one in xs:\n    " + S + "    " + P + COMMIT,
+    "for one in xs:\n    if x:\n        " + S + "        " + P + COMMIT,
+    "while True:\n    " + S + "    " + P + "    if x:\n        break\n" + COMMIT,
+])  # fmt: skip
+def test_a_line_shows_every_write_that_stands(tmp_path: FsPath, body: str) -> None:
+    assert Def(tmp_path, _in_try(body)).after('"p"')
+
+
+@pytest.mark.parametrize("body", [
+    P + S + COMMIT, S + COMMIT + P, S + "if x:\n    " + P + COMMIT, S + "if x:\n    " + P, S + COMMIT,
+    COUNT + "if n > 0:\n    g(x)\nelse:\n    " + P + COMMIT, COUNT + "if n > 0 and x:\n    " + P + COMMIT,
+    # past the count on the other side the def ends
+    COUNT + "if n == 0:\n    " + P, COUNT + "if x:\n    " + P + "if n == 0:\n    g(x)\n",
+    S + "if x:\n    return True\n" + P + COMMIT, S + "self.ends(x)\n" + P + COMMIT, S + "g(x)\n",
+    # another turn's line is of another row
+    "for one in xs:\n    " + P + "    " + S + COMMIT,
+    "for one in xs:\n    " + S + "    if x:\n        continue\n    " + P,
+    "for one in xs:\n    " + S + "    if x:\n        break\n    " + P + COMMIT,
+    "for one in xs:\n    " + S + "    if x:\n        " + P + COMMIT, "for one in xs:\n    " + S + P + COMMIT,
+    "while True:\n    " + P + "    self.commit()\n    " + S,
+])  # fmt: skip
+def test_a_line_some_write_that_stands_leaves_out_shows_none(tmp_path: FsPath, body: str) -> None:
+    assert not Def(tmp_path, _in_try(body)).after('"p"')
+
+
+def test_of_two_prints_only_both_together_may_show_every_write(tmp_path: FsPath) -> None:
+    either = 'if n > 0:\n    if x:\n        log.info("p")\n    else:\n        log.info("q")\n'
+    made = Def(tmp_path, _in_try(COUNT + either + COMMIT))
+    assert made.after('"p"', '"q"') and not made.after('"p"') and not made.after('"q"') and not made.after()
+
+
+@pytest.mark.parametrize(("body", "shown"), [
+    # what is raised past the write: the handler rolls back, or does not, or there is none, or it takes one kind alone
+    ("try:\n    " + S + "    g(x)\n    " + P + "except Exception:\n    self.rollback()\n    return False\n", True),
+    ("try:\n    " + S + "    g(x)\n    " + P + "except Exception:\n    return False\n", False),
+    ("try:\n    " + S + "    g(x)\n    " + P + "except:\n    self.rollback()\n", True),
+    ("try:\n    " + S + "    g(x)\n    " + P + "except ValueError:\n    self.rollback()\n    return False\n", False),
+    (S + "g(x)\n" + P, False), (S + P + "g(x)\n", True),
+    (S + "pass\n" + P, True), (S + "try:\n    " + P + "except Exception:\n    self.rollback()\n", True),
+    # one try's handler takes nothing that another raises, nor what its own raise
+    ("try:\n    " + S + "    g(x)\n    " + P + "except ValueError:\n    self.rollback()\ntry:\n    pass\n"
+     "except Exception:\n    self.rollback()\n", False),
+    ("try:\n    g(x)\nexcept Exception:\n    " + S + "    g(x)\n    " + P, False),
+    ("try:\n    for one in xs:\n        " + S + "        g(one)\n        " + P +
+     "except Exception:\n    g(x)\n", False),
+    # retryChildTasks_JEDI: out of the loop, into a handler that rolls back only where the def began the transaction
+    ("try:\n    for one in xs:\n        " + S + "        g(one)\n        " + P +
+     "except Exception:\n    if x:\n        self.rollback()\n    return False\n", False),
+    ("try:\n    for one in xs:\n        " + S + "        g(one)\n        " + P +
+     "except Exception:\n    self.rollback()\n    return False\n", True),
+    ("for one in xs:\n    try:\n        " + S + "        g(one)\n        " + P +
+     "    except Exception:\n        self.rollback()\n", True),
+    ("for one in xs:\n    try:\n        " + S + "        g(one)\n        " + P +
+     "    except Exception:\n        pass\n", False),
+])  # fmt: skip
+def test_what_an_exception_past_the_write_leaves_standing_has_no_line(
+        tmp_path: FsPath, body: str, shown: bool) -> None:  # fmt: skip
+    assert Def(tmp_path, body).after('"p"') == shown
+
+
+LOCK = "self.cur.execute(LOCK, x)\n"
+
+
+@pytest.mark.parametrize(("body", "held"), [
+    (LOCK + P + S, True), (LOCK + "g(x)\n" + P + S + "g(x)\n" + COMMIT, True), ("self.commit()\n" + LOCK + P + S, True),
+    # what runs SQL past the line may have written the row, or a history's, before the write: the def's own, one that a
+    # call reaches, and one whose target is not known
+    (LOCK + P + "self.cur.execute(T, x)\n" + S, False), (LOCK + P + "self.runs(x)\n" + S, False),
+    (LOCK + P + "if x:\n    self.deeper(x)\n" + S, False), (LOCK + P + "g(x)\n" + S, False),
+    (LOCK + P + "self.still(x)\n" + S, True), (LOCK + "self.runs(x)\n" + P + S + "self.runs(x)\n", True),
+    ("for one in xs:\n    " + LOCK + "    " + P + "    " + S + "    self.runs(x)\n", True),
+    (LOCK + "if x:\n    " + P + "    " + S, True), ("for one in xs:\n    " + LOCK + "    " + P + "    " + S, True),
+    (P + LOCK + S, False), (LOCK + "if x:\n    " + P + S, False), ("if x:\n    " + LOCK + P + S, False), (P + S, False),
+    (LOCK + "self.commit()\n" + P + S, False), (LOCK + P + "self.rollback()\n" + S, False),
+    (LOCK + P + "if x:\n    self.ends(x)\n" + S, False),
+    # one lock for every turn is of one row
+    (LOCK + "for one in xs:\n    " + P + "    " + S, False),
+    # another turn's end is past this turn's lock no longer
+    ("for one in xs:\n    " + LOCK + "    " + P + "    " + S + "    self.commit()\n", True),
+])  # fmt: skip
+def test_a_line_past_the_rows_lock_in_the_writes_transaction(tmp_path: FsPath, body: str, held: bool) -> None:
+    assert Def(tmp_path, body).past_lock() == held
+
+
+def test_the_locks_own_statement_and_the_target_are_no_line_between(tmp_path: FsPath) -> None:
+    made: Any = Def(tmp_path, LOCK + P + S)
+    (lock,), (target,) = made.at("execute(LOCK"), made.at("execute(S")
+    assert not made.locked(target, lock, [lock], []) and not made.locked(target, target, [lock], [])
+    assert not made.locked(target, made.at('"p"')[0], [lock], [target])  # what ends in the write's own call
+    assert made.path.may_follow(lock, target) and not made.path.may_follow(target, lock)
+    assert not made.path.may_follow(target, target)
+    turns: Any = Def(tmp_path, "for one in xs:\n    " + P + "    " + S)  # the print's next turn is no line past it
+    (target,), (line,) = turns.at("execute(S"), turns.at('"p"')
+    assert turns.path.may_follow(line, target) and not turns.path.may_follow(target, line)
+
+
+def test_arms_that_no_way_takes_together_show_nothing(tmp_path: FsPath) -> None:
+    made = Def(tmp_path, _in_try(COUNT + "if n > 0:\n    " + P + "else:\n    g(x)\n" + COMMIT))
+    (target,), (test,) = made.at("execute(S"), made.at("if n > 0")
+    ends: Any = {"commits": made.at("commit()"), "rollbacks": made.at("rollback()")}
+    for sides, shown in ((("body",), True), (("orelse",), False), (("body", "orelse"), False)):
+        arms = tuple(ArmKey(test, side, 0) for side in sides)
+        assert made.path.after(target, made.at('"p"'), taken=arms, **ends) == shown

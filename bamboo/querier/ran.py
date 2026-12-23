@@ -28,6 +28,14 @@ then call the same function.  It reads only placed records and what the asks sea
   file not answered, a truncated read, a clock not known all show there as unsearched, in record.py's words).  A
   machine holding no such log is no gap.  A before-print that does not tell, or was not searched so, keeps nothing
   back where another one does;
+- a print that tells from the other two sides (3.15.142: ``LOCKED``, ``AFTER``) is printed while the run holds the row.
+  A run may have taken the row and printed before the span, and changed it there.  So these two are read only where that
+  is shown not to be (*free*): the span begins before the row's birth, or while a run held the row that is known to
+  have just written it, whose own changes from there on are printed from there on as well (aims).  Then a run that
+  changed the row in the span, and committed by its end, printed the line there, and it is searched over the span
+  alone: what came before the span, and whether the run may create the row, keep nothing back.  Not-seen says that no
+  run did; one may have come and changed nothing, so a before-print's line does not speak against it, where a reached
+  one does;
 - a record the asks fetched in [since, the span's end] that PLACE placed at no site, or placed run-ambiguous among
   sites that include a before or reached_by print (R1578), holds one of the asked strings and may be this print's
   record for this row: it blocks not-seen (unknown, ``UNPLACED_IN_SPAN``).  A record placed at another def's print is
@@ -65,12 +73,15 @@ MAY_BE_THIS_ROW = "may be this row"
 NO_BEFORE_PRINT = "no print must show before the target"
 NOT_ASKED, NOT_SEARCHED, FILES_HOW = "not asked", "not searched", "files"
 NOT_TELLING = "a print whose missing line tells nothing"
+#: on which side of the target a print tells (aims.Telling)
+BEFORE, LOCKED, AFTER = "before", "past the lock", "after"
 ONLY_IN_W = "came / reached hold over W only"
 PERSISTED, WRITE_UNKNOWN = "persisted", "unknown"
 ROWS_MATCHED_UNKNOWN = "rows matched unknown"
 NO_COMMITTED, COMMITTED_NOT_PLACED = "no committed print", "no committed print placed in the span"
 UNPLACED_IN_SPAN = "a record of the asked strings in the span not placed"
 RUN_BEFORE_SPAN = "a run came before the span and may write in it"
+MAY_BE_HELD = "a run may hold the row from before the span"
 RUN_MAY_CREATE = "the target's def may create the row, so its run may start before the row's birth"
 LEVEL_UNKNOWN = "the print's level not known to be logged"
 #: the verdicts of a landing key a not-seen may rest on; any other, or none, gives no absence
@@ -113,14 +124,15 @@ class CoverageLike(Protocol):
 
 
 class TellingLike(Protocol):
-    """aims.Telling: a before-print whose missing line says that no run of the target passed for the row."""
+    """aims.Telling: a print, or several together, whose missing lines say that no run of the target passed, or changed
+    the row."""
 
     @property
-    def site(self) -> Any: ...
-    @property
-    def files(self) -> Mapping[str, Sequence[Any]]: ...
+    def files(self) -> Mapping[Any, Mapping[str, Sequence[Any]]]: ...
     @property
     def rests(self) -> tuple[PremisePair, ...]: ...
+    @property
+    def side(self) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -158,34 +170,34 @@ class FileAsked:
 
 @dataclass(frozen=True)
 class Expected:
-    """What the asks searched for the lines of a print that tells (aims.Telling): its files by the logger's *names*, one
-    entry for every name it may have; what an absence of its lines *rests* on beside a file's landing and coverage; and
-    A1's why where it was not asked at all."""
+    """What the asks searched for the lines of what tells on one *side* (aims.Telling): of each print its files by the
+    logger's name, one entry for every name it may have (*prints*); what an absence of their lines *rests* on beside a
+    file's landing and coverage; and A1's why where it was not asked at all."""
 
-    site: Any
-    names: Mapping[str, tuple[FileAsked, ...]]
+    prints: Mapping[Any, Mapping[str, tuple[FileAsked, ...]]]
     rests: tuple[PremisePair, ...] = ()
     not_asked: Optional[str] = None
+    side: str = BEFORE
 
     @classmethod
     def of(cls, telling: TellingLike, coverage: Mapping[str, Sequence[CoverageLike]],
            not_asked: Optional[str] = None) -> Expected:
-        """*telling*'s, with each asked file's *coverage*, of a string every line of the print holds for the asked row;
+        """*telling*'s, with each asked file's *coverage*, of a string every line of its prints holds for the asked row;
         a file not in it was not asked."""
-        return cls(telling.site, {name: tuple(FileAsked(one.file, tuple(one.landing), coverage.get(one.file))
-                                              for one in files) for name, files in telling.files.items()},
-                   telling.rests, not_asked)  # fmt: skip
+        return cls({site: {name: tuple(FileAsked(one.file, tuple(one.landing), coverage.get(one.file))
+                                       for one in files) for name, files in of_name.items()}
+                    for site, of_name in telling.files.items()}, telling.rests, not_asked, telling.side)  # fmt: skip
 
     def left_none(self, span: Span) -> tuple[tuple[str, ...], tuple[PremisePair, ...]]:
-        """Why the asks do not show that a run would have been seen by this print over *span*, () where they do; and
-        what that they do rests on."""
+        """Why the asks do not show that a run would have been seen by one of these prints over *span*, () where they
+        do; and what that they do rests on."""
         if self.not_asked is not None:
             return (f"{NOT_ASKED}: {self.not_asked}",), ()
-        if not self.names or not all(self.names.values()):
+        if not self.prints or not all(names and all(names.values()) for names in self.prints.values()):
             return (f"{FILES_HOW}: none",), ()
         why: list[str] = []
         rests = list(self.rests)
-        for files in self.names.values():
+        for files in (one for names in self.prints.values() for one in names.values()):
             tried = [_searched(one, span) for one in files]
             whole = next((held for gaps, held in tried if not gaps), None)
             if whole is None:
@@ -268,15 +280,16 @@ def _write(inside: Sequence[Placement], committed: Sequence[Any]) -> tuple[str, 
 
 
 def ran(span: Span, *, since: Since, may_create: bool, before: Sequence[Any], reached_by: Sequence[Any],
-        placed: Sequence[Placement], unplaced: Sequence[Unplaced], expected: Mapping[Any, Expected],
-        committed: Sequence[Any] = ()) -> SpanAnswer:
+        placed: Sequence[Placement], unplaced: Sequence[Unplaced], expected: Sequence[Expected],
+        free: Optional[Sequence[PremisePair]], committed: Sequence[Any] = ()) -> SpanAnswer:  # fmt: skip
     """RAN-a's answer over *span* (module docstring): *before* and *reached_by* the target's print sites, *placed* the
     def's placed records, *unplaced* the asks' records PLACE did not place (R1578; keyword-only with no default, so a
-    caller that forgets them fails instead of reading not-seen past them), *expected* what the asks searched for each
-    before-print that tells.  *since* (3.15.111): no run on this row started before it -- the identity's first birth
-    across the tables it stands in, never the insert into the present one, unless something later is shown; *placed* and
-    *unplaced* hold the records from there on.  *may_create* (3.15.112): the target's def may insert the identity's
-    first row, itself or through what it calls."""
+    caller that forgets them fails instead of reading not-seen past them), *expected* what the asks searched for what
+    tells of the target, on each side.  *since* (3.15.111): no run on this row started before it -- the identity's first
+    birth across the tables it stands in, never the insert into the present one, unless something later is shown;
+    *placed* and *unplaced* hold the records from there on.  *free*: what it rests on that no run changed the row in
+    the span and had taken it, and printed, before (module docstring); None where that is not shown.  *may_create* (3.15.112): the target's def may insert the
+    identity's first row, itself or through what it calls."""
     lo, hi = span
     first = since.at
     if first > lo:
@@ -288,6 +301,15 @@ def ran(span: Span, *, since: Since, may_create: bool, before: Sequence[Any], re
         write, why, evidence = _write(inside, committed)
         return SpanAnswer(span, REACHED, SCOPE_W, tuple(reached), write=write, write_reasons=why,
                           write_evidence=evidence)
+    late = [one.evidence for one in unplaced if lo <= one.at <= hi]
+    reasons: list[str] = []
+    for one in (each for each in expected if each.side != BEFORE):
+        if late or any(line.site in one.prints and line.row != OTHER_ROW for line in inside):
+            continue
+        why, rests = one.left_none(span) if free is not None else ((MAY_BE_HELD,), ())
+        if not why:
+            return SpanAnswer(span, NOT_SEEN, None, premises=tuple(dict.fromkeys((*(free or ()), *rests))))
+        reasons += why
     came = [one.evidence for one in mine if one.site in before]
     if came:
         return SpanAnswer(span, CAME, SCOPE_W, tuple(came))
@@ -303,11 +325,10 @@ def ran(span: Span, *, since: Since, may_create: bool, before: Sequence[Any], re
     if loose:
         return SpanAnswer(span, UNKNOWN, None, tuple(loose), reasons=(UNPLACED_IN_SPAN,))
     if not before:
-        return SpanAnswer(span, UNKNOWN, None, reasons=(NO_BEFORE_PRINT,))
+        return SpanAnswer(span, UNKNOWN, None, reasons=tuple(dict.fromkeys((*reasons, NO_BEFORE_PRINT))))
     if may_create:
-        return SpanAnswer(span, UNKNOWN, None, reasons=(RUN_MAY_CREATE,))
-    reasons: list[str] = []
-    for one in (expected[site] for site in before if site in expected):
+        return SpanAnswer(span, UNKNOWN, None, reasons=tuple(dict.fromkeys((*reasons, RUN_MAY_CREATE))))
+    for one in (each for each in expected if set(each.prints) <= set(before)):
         why, rests = one.left_none((first, hi))
         if not why:
             shown = [] if since.shown is None else [since.shown]

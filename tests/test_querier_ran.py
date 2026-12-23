@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 
@@ -33,24 +34,24 @@ LEVEL = ("log-level-debug", "assumed")
 WHOLE = (Cov("m1"), Cov("m2"), Cov("m3", nothing_to_search=True))
 FULL = R.FileAsked("panda-x.log", (LEVEL,), WHOLE)
 BORN = R.Since(W[0], W[0])
-EXPECTED = {"b1": R.Expected("b1", {"x": (FULL,)}, (("handler-settings-read", "holds"),))}
+EXPECTED = (R.Expected({"b1": {"x": (FULL,)}}, (("handler-settings-read", "holds"),)),)
 
 
 def _file(coverage, *landing: tuple[str, str], file: str = "panda-x.log") -> R.FileAsked:
     return R.FileAsked(file, landing, coverage)
 
 
-def _asked(*files: R.FileAsked, **more) -> dict:
+def _asked(*files: R.FileAsked, **more) -> tuple[R.Expected, ...]:
     """What was searched for the one print that tells, in *files* of its one logger's name."""
-    return {"b1": R.Expected("b1", {"x": files}, **more)}
+    return (R.Expected({"b1": {"x": files}}, **more),)
 
 
 def _ran(placed=(), expected=EXPECTED, before=("b1",), reached_by=("r1",), unplaced=(), since=W[0],
-         may_create=False) -> R.SpanAnswer:
+         may_create=False, free=()) -> R.SpanAnswer:
     if not isinstance(since, R.Since):
         since = R.Since(since, since)
     return R.ran(W, since=since, may_create=may_create, before=before, reached_by=reached_by, placed=placed,
-                 unplaced=unplaced, expected=expected)
+                 unplaced=unplaced, expected=expected, free=free)
 
 
 def test_reached_and_came_count_only_records_tied_to_the_asked_row():
@@ -109,7 +110,7 @@ def test_not_seen_is_refused_naming_each_gap():
     assert one((half,)).reasons == (f"panda-x.log: m1: {R.NOT_SEARCHED}",)
     assert _ran(expected=_asked(_file(WHOLE), not_asked="no literal")).reasons == (f"{R.NOT_ASKED}: no literal",)
     for names in ({}, {"x": ()}, {"x": (FULL,), "y": ()}):
-        assert _ran(expected={"b1": R.Expected("b1", names)}).reasons == (f"{R.FILES_HOW}: none",)
+        assert _ran(expected=(R.Expected({"b1": names}),)).reasons == (f"{R.FILES_HOW}: none",)
     # an unsearched part outside the span is no gap
     before_w = Cov("m1", unsearched=((W[0] - datetime.timedelta(hours=2), W[0] - datetime.timedelta(hours=1),
                                       "truncated"),))
@@ -119,7 +120,7 @@ def test_not_seen_is_refused_naming_each_gap():
 def test_an_absence_is_read_over_a_file_of_every_name_the_logger_may_have():
     """3.15.139: a line is in the files of one of the names, and which one is the run's."""
     def over(**names) -> R.SpanAnswer:
-        return _ran(expected={"b1": R.Expected("b1", names)})
+        return _ran(expected=(R.Expected({"b1": names}),))
 
     other, missed = _file(WHOLE, file="panda-y.log"), _file(None, file="panda-z.log")
     assert over(x=(FULL,), y=(other,)).answer == R.NOT_SEEN
@@ -133,7 +134,7 @@ def test_an_absence_is_read_over_a_file_of_every_name_the_logger_may_have():
 def test_one_print_that_tells_is_enough_and_one_that_does_not_keeps_nothing_back():
     both, asked = ("b0", "b1"), _asked(FULL)
     assert _ran(before=both, expected=asked).answer == R.NOT_SEEN  # b0 names no row, or lands nowhere for sure
-    assert _ran(before=both, expected={**asked, "b0": R.Expected("b0", {"x": (_file(None),)})}).answer == R.NOT_SEEN
+    assert _ran(before=both, expected=(R.Expected({"b0": {"x": (_file(None),)}}), *asked)).answer == R.NOT_SEEN
     assert _ran(before=("b0",), expected=asked).reasons == (R.NOT_TELLING,)
     none = _ran(before=both, expected=_asked(_file(None)))
     assert none.reasons == (f"{R.NOT_ASKED}: panda-x.log",)  # what is missing is said of the one that would tell
@@ -210,21 +211,84 @@ def test_not_seen_needs_the_prints_level_known_to_be_logged():
 class Tells:
     """aims.Telling, as far as RAN reads it."""
 
-    files: dict
-    site: str = "b1"
+    names: dict
     rests: tuple = (("a key", "assumed"),)
+    side: str = R.BEFORE
+
+    @property
+    def files(self) -> dict:
+        return {"b1": self.names}
 
 
 def test_what_was_asked_of_a_print_that_tells_is_read_off_its_files_and_their_coverage():
     file = LogFile("panda-x.log", "followed", ("x",), (LEVEL,))
     one = R.Expected.of(Tells({"x": (file,)}), {"panda-x.log": WHOLE})
-    assert one == R.Expected("b1", {"x": (FULL,)}, (("a key", "assumed"),))
-    assert ("a key", "assumed") in _ran(expected={"b1": one}).premises
-    unasked = _ran(expected={"b1": R.Expected.of(Tells({"x": (file,)}), {})})
+    assert one == R.Expected({"b1": {"x": (FULL,)}}, (("a key", "assumed"),))
+    after = R.Expected.of(Tells({"x": (file,)}, side=R.AFTER), {})
+    assert after.side == R.AFTER
+    assert ("a key", "assumed") in _ran(expected=(one,)).premises
+    unasked = _ran(expected=(R.Expected.of(Tells({"x": (file,)}), {}),))
     assert unasked.reasons == (f"{R.NOT_ASKED}: panda-x.log",)
     # a file whose landing the map does not know is none a telling print names (LogFiles.surely_in)
     with pytest.raises(TypeError):
         R.Expected.of(Tells({"x": (LogFile("panda-x.log", "followed", ("x",)),)}), {})
+
+
+SIDES = pytest.mark.parametrize("side", [R.LOCKED, R.AFTER])
+
+
+def _held(side: str, *files: Any, prints: tuple[str, ...] = ("a1",), **more: Any) -> tuple[R.Expected, ...]:
+    """What was asked of the prints a run writes past while it holds the row."""
+    return (R.Expected({one: {"x": files or (FULL,)} for one in prints}, (("a key", "assumed"),), side=side, **more),)
+
+
+@SIDES
+def test_a_line_printed_while_the_run_holds_the_row_is_missed_in_the_span_alone(side):
+    """3.15.142: a run that wrote in the span printed it there.  Not-seen is then that none changed the row."""
+    birth = R.Since(_t(-30), _t(-30))
+    asked = _held(side, _file((Cov("m1", searched=(W,)),)))  # searched over the span, and not from the birth on
+    got = _ran(expected=asked, since=birth, may_create=True, before=(), free=(("why free", "assumed"),))
+    assert got.answer == R.NOT_SEEN and set(got.premises) == {
+        ("a key", "assumed"), ("host-clocks-in-step", "assumed"), ("why free", "assumed")}  # fmt: skip
+    # a run may have taken the row, and printed, before a span that begins at any time
+    held = _ran(expected=asked, since=birth, before=(), free=None)
+    assert held.answer == R.UNKNOWN and held.reasons == (R.MAY_BE_HELD, R.NO_BEFORE_PRINT)
+    created = _ran(expected=asked, since=birth, may_create=True, free=None)
+    assert created.reasons == (R.MAY_BE_HELD, R.RUN_MAY_CREATE)
+    assert _ran(expected=(*asked, *EXPECTED), free=None).answer == R.NOT_SEEN
+    # a run came before the span, or in it, and printed the line before the write alone: it wrote nothing in the span
+    for at in (-1, 5):
+        assert _ran([R.Placement("b1", _t(at), R.THIS_ROW, "rec1")], since=birth, expected=asked).answer == R.NOT_SEEN
+    # one that reached the statement is seen, whatever it changed
+    assert _ran([R.Placement("r1", _t(5), R.THIS_ROW, "rec1")], since=birth, expected=asked).answer == R.REACHED
+
+
+@SIDES
+def test_a_line_of_such_a_print_or_one_not_placed_leaves_no_absence(side):
+    asked = _held(side)
+    for row in (R.THIS_ROW, R.NO_ID_HOLE, P.NOT_COVERED):
+        assert _ran([R.Placement("a1", _t(5), row, "rec1")], expected=asked, before=()).answer == R.UNKNOWN
+        assert _ran([R.Placement("a1", _t(-5), row, "rec1")], since=R.Since(_t(-30), _t(-30)),
+                    expected=asked, before=()).answer == R.NOT_SEEN  # fmt: skip
+    assert _ran([R.Placement("a1", _t(5), R.OTHER_ROW, "rec1")], expected=asked, before=()).answer == R.NOT_SEEN
+    assert _ran(unplaced=[R.Unplaced(_t(5), "rec9")], expected=asked, before=()).answer == R.UNKNOWN
+    gap = _held(side, _file((Cov("m1", searched=((_t(3), W[1]),)),)))
+    assert _ran(expected=gap, before=()).answer == R.UNKNOWN
+
+
+@SIDES
+def test_of_several_prints_one_of_which_each_run_passes_every_ones_line_is_missed(side):
+    both = _held(side, prints=("a1", "a2"))
+    assert _ran(expected=both, before=()).answer == R.NOT_SEEN
+    for site in ("a1", "a2"):
+        assert _ran([R.Placement(site, _t(5), R.THIS_ROW, "rec1")], expected=both, before=()).answer == R.UNKNOWN
+    half = (R.Expected({"a1": {"x": (FULL,)}, "a2": {"x": (_file(None, file="panda-y.log"),)}}, side=side),)
+    assert _ran(expected=half, before=()).answer == R.UNKNOWN
+    # any side that tells is enough, and what holds the others back is told where none does
+    assert _ran(expected=(*half, *EXPECTED)).answer == R.NOT_SEEN == _ran(expected=(*_asked(_file(None)), *both)).answer
+    none = _ran(expected=(*half, *_asked(_file(None))))
+    assert none.answer == R.UNKNOWN
+    assert none.reasons == (f"{R.NOT_ASKED}: panda-y.log", f"{R.NOT_ASKED}: panda-x.log")
 
 
 def test_a_record_of_the_asked_strings_not_placed_in_the_span_blocks_not_seen():
@@ -237,13 +301,16 @@ def test_a_record_of_the_asked_strings_not_placed_in_the_span_blocks_not_seen():
     assert _ran([R.Placement("r1", _t(5), R.THIS_ROW, "rec1")], unplaced=[R.Unplaced(_t(6))]).answer == R.REACHED
     with pytest.raises(TypeError):
         R.ran(W, since=BORN, may_create=False, before=("b1",), reached_by=(), placed=(),  # type: ignore[call-arg]
-              expected=EXPECTED)
+              expected=EXPECTED, free=())
     with pytest.raises(TypeError):
         R.ran(W, may_create=False, before=("b1",), reached_by=(), placed=(), unplaced=(),  # type: ignore[call-arg]
-              expected=EXPECTED)
+              expected=EXPECTED, free=())
     with pytest.raises(TypeError):
         R.ran(W, since=BORN, before=("b1",), reached_by=(), placed=(), unplaced=(),  # type: ignore[call-arg]
-              expected=EXPECTED)
+              expected=EXPECTED, free=())
+    with pytest.raises(TypeError):
+        R.ran(W, since=BORN, may_create=False, before=("b1",), reached_by=(), placed=(),  # type: ignore[call-arg]
+              unplaced=(), expected=EXPECTED)
 
 
 def test_no_before_print_gives_unknown():
@@ -257,7 +324,7 @@ def test_a_reached_runs_write_is_persisted_only_by_a_committed_print_tied_to_the
 
     def write(*more: R.Placement, committed=("c1",)) -> R.SpanAnswer:
         return R.ran(W, since=BORN, may_create=False, before=("b1",), reached_by=("r1",), placed=[reached, *more],
-                     unplaced=(), expected=EXPECTED, committed=committed)
+                     unplaced=(), expected=EXPECTED, free=(), committed=committed)
 
     got = write(R.Placement("c1", _t(6), R.THIS_ROW, "rec2"))
     assert (got.answer, got.write, got.write_reasons, got.write_evidence) == (
