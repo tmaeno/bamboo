@@ -128,9 +128,10 @@ PREMISE_TEXTS: dict[str, str] = {
     INSTANCE_STORES_SEEN: "every store that may set an attribute a walk binds through is one the walk reads (a plain "
                           "<self>.<attr> = v of the step's family) or one the instance-stores census counts, whose "
                           "step then stops (a record read through an attribute step; design_iss d4)",
-    PANDALOGGER_FILE_RULE: "pandacommon's PandaLogger.getLogger(name) writes <logdir>/panda-<name>.log (read from "
-                           "PandaLogger.py; holds while the pin's file is one of the versions read, "
-                           "censusbuild.FACT_SOURCES)",
+    PANDALOGGER_FILE_RULE: "pandacommon's PandaLogger.getLogger(name) writes <logdir>/panda-<name>.log -- from 0.1.13 "
+                           "on only where the logger had no handler before the first call; one that may have been laid "
+                           "before it is an unread hit of the logger-handlers census (read from PandaLogger.py; holds "
+                           "while the pin's file is one of the versions read, censusbuild.FACT_SOURCES)",
     PANDALOGGER_LINE_FORM: (
         "pandacommon's PandaLogger writes each line of its files with PandaLogger.py's one Formatter: '%(asctime)s "
         "%(name)-12s: %(levelname)-8s %(message)s', the time in logging's default form from the process's localtime; "

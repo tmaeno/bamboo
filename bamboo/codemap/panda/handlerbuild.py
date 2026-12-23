@@ -20,11 +20,14 @@ records, so no reader re-applies it.
   constant propagate; a literal dictConfig, a basicConfig of constant keywords.  Everything else is unread.
 - Applied (:func:`apply`): a hit reaches every base maker whose registry names may be its receiver's -- a shared name
   reaches each maker of it; names from a module's ``__main__`` / ``__mp_main__`` reading only makers in that module
-  (R640 Q1) --, a level every maker below that name in the registry too; a receiver whose names are not read, an unknown
-  one, and logging.disable reach every base maker; root reaches no PandaLogger chain (its getLogger sets propagate
-  False, and ``panda`` has a level of its own).  A read add gives the maker a handler entry; a read level joins the
-  levels the code *may* set (:attr:`~bamboo.codemap.panda.loggers.Logger.levels`: no order of the statements is read, so
-  each counts), one set on a logger's own handler too; an unread hit gives the reason ``handlers changed``.
+  (R640 Q1) --, a level every maker below that name in the registry too; a receiver whose names are not read, an
+  unknown one, and logging.disable reach every base maker; root reaches no PandaLogger chain (its getLogger sets
+  propagate False, and ``panda`` has a level of its own). A read add gives the maker a handler entry -- one laid on a
+  PandaLogger logger by another way to its registry name (``logging.getLogger("panda.log.x")``) is unread: it may come
+  before the first getLogger, which from panda-common 0.1.13 on opens no file for a logger that has a handler --; a
+  read level joins the levels the code *may* set (:attr:`~bamboo.codemap.panda.loggers.Logger.levels`: no order of the
+  statements is read, so each counts), one set on a logger's own handler too; an unread hit gives the reason
+  ``handlers changed``.
 """
 
 from __future__ import annotations
@@ -899,7 +902,9 @@ def hits(flow: FlowView, sites: Sites, walk: WrapsWalk, loggers: Sequence[L.Logg
     for one, over in files:
         if one.module.path not in skipped:
             census.scan(one, over)
-    return sorted(census.found, key=lambda one: (one.module.path, one.line, one.form, one.receiver))
+    reach = _Reach(loggers)
+    return [replace(one, read=one.read and not _may_come_first(one, reach))
+            for one in sorted(census.found, key=lambda one: (one.module.path, one.line, one.form, one.receiver))]
 
 
 def _matches(wanted: Optional[frozenset[tuple[str, Optional[str]]]],
@@ -919,20 +924,15 @@ def _below(wanted: Optional[frozenset[tuple[str, Optional[str]]]],
     return any(other.startswith(f"{name}.") for name, _scope in wanted if name for other, _where in held)
 
 
-def apply(found: Sequence[Hit], loggers: Sequence[L.Logger]) -> list[L.Logger]:
-    """The Loggers with each hit applied to the base makers it reaches: handler entries, the levels the code may set on
-    the logger or above it, those it may set on its own handler, and ``handlers changed`` where an unread hit reaches
-    one.  A handler is told by the file it writes: a level set on a logger's handlers is on every logger's that writes
-    one of those files, and where that logger may hold a handler the census does not know, on any."""
-    by_key = L.by_key(loggers)
-    base = {key: L.registry_names(key, by_key) for key, one in by_key.items() if one.kind in L.REGISTRY_PREFIX}
-    own = {key: _own_files(by_key[key], by_key) for key in base}
-    entries: dict[SiteKey, list[tuple[Entry, Hit]]] = defaultdict(list)
-    levels: dict[SiteKey, set[str]] = defaultdict(set)
-    changed: set[SiteKey] = set()
-    unknown_handler: set[SiteKey] = set()
+class _Reach:
+    """The base makers of *loggers* by the registry names of their loggers, and those that a hit reaches."""
 
-    def reached(hit: Hit, below: bool = False) -> list[SiteKey]:
+    def __init__(self, loggers: Sequence[L.Logger]) -> None:
+        self.by_key = L.by_key(loggers)
+        self.base = {key: L.registry_names(key, self.by_key) for key, one in self.by_key.items()
+                     if one.kind in L.REGISTRY_PREFIX}  # fmt: skip
+
+    def of(self, hit: Hit, below: bool = False) -> list[SiteKey]:
         """The base makers whose names may be the receiver's; *below*: or of one below it in the registry."""
         wanted: Optional[frozenset[tuple[str, Optional[str]]]]
         if hit.receiver == "unknown":
@@ -940,10 +940,35 @@ def apply(found: Sequence[Hit], loggers: Sequence[L.Logger]) -> list[L.Logger]:
         elif hit.names:
             wanted = frozenset((one, None) for one in hit.names)
         else:
-            held = [base.get(key) for key in hit.makers]
+            held = [self.base.get(key) for key in hit.makers]
             wanted = None if any(one is None for one in held) else frozenset().union(
                 *(one for one in held if one is not None))  # fmt: skip
-        return [key for key, names in base.items() if (_below if below else _matches)(wanted, names)]
+        return [key for key, names in self.base.items() if (_below if below else _matches)(wanted, names)]
+
+
+def _may_come_first(hit: Hit, reach: _Reach) -> bool:
+    """Whether *hit* lays a handler that a PandaLogger logger may have before its first getLogger: one on what a
+    getLogger or a setup_logger gave comes after it; by another way to the name, nothing says which is first."""
+    if hit.form not in ("add-handler", "handlers-store", "dict-config") or hit.receiver in ("root", "handler"):
+        return False
+    given = [reach.by_key[one].kind if one in reach.by_key else "" for one in hit.makers]
+    if given and all(kind in _PANDA_MAKERS for kind in given):
+        return False
+    return any(reach.by_key[key].kind in _PANDA_MAKERS for key in reach.of(hit))
+
+
+def apply(found: Sequence[Hit], loggers: Sequence[L.Logger]) -> list[L.Logger]:
+    """The Loggers with each hit applied to the base makers it reaches: handler entries, the levels the code may set on
+    the logger or above it, those it may set on its own handler, and ``handlers changed`` where an unread hit reaches
+    one.  A handler is told by the file it writes: a level set on a logger's handlers is on every logger's that writes
+    one of those files, and where that logger may hold a handler the census does not know, on any."""
+    reach = _Reach(loggers)
+    by_key, base, reached = reach.by_key, reach.base, reach.of
+    own = {key: _own_files(by_key[key], by_key) for key in base}
+    entries: dict[SiteKey, list[tuple[Entry, Hit]]] = defaultdict(list)
+    levels: dict[SiteKey, set[str]] = defaultdict(set)
+    changed: set[SiteKey] = set()
+    unknown_handler: set[SiteKey] = set()
 
     adds = [one for one in found
             if one.form in ("add-handler", "handlers-store") and one.receiver not in ("root", "handler")]  # fmt: skip

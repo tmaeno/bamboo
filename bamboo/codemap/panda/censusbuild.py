@@ -32,8 +32,8 @@ Hit = tuple[Module, int, str]
 
 #: The pandacommon files the table facts were read from, and the git blob of each version read -- every commit
 #: d02ea2d..41295a0 of panda-common holds the first of each, so the stamp's range (4b) and these agree (R570 2); the
-#: second are 0.1.13's (499ebda), where the logging over HTTP is gone and getLogger adds one handler to a logger, not
-#: one at every call: no table fact speaks of either.
+#: second are 0.1.13's (499ebda), where the logging over HTTP is gone, of which no table fact speaks, and getLogger
+#: gives a logger that has a handler as it is, where it added one at every call: the file rule's condition.
 FACT_SOURCES: dict[str, tuple[str, ...]] = {
     "pandacommon/pandalogger/PandaLogger.py": (
         "cceb261e0bbfac11aa651f004450689c15313074", "34143a23f6e97240821e833eb6a60cf222c2bf37"),

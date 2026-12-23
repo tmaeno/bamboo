@@ -505,3 +505,84 @@ def test_logging_s_own_names_are_read_by_their_imports(tmp_path: Path, use: str,
     _hits, loggers = _build(tmp_path / PACKAGE, {"m.py": source})
     named = {name: _of(loggers, f"_{name} = PandaLogger()") for name in _ALL}
     assert tuple(name for name, one in named.items() if one.why("handlers") == "handlers changed") == changed
+
+
+@pytest.mark.parametrize(("use", "file", "changed"), [
+    # on what a getLogger gave: after it
+    ('mine.addHandler(logging.FileHandler("/l/extra.log"))', "extra.log", ()),
+    ('PandaLogger().getLogger("mine").addHandler(logging.FileHandler("/l/extra.log"))', "extra.log", ()),
+    ('setup_logger("mine").addHandler(logging.FileHandler("/l/extra.log"))', "extra.log", ()),
+    # by another way to the name: it may come before the first getLogger, which then opens no file
+    ('logging.getLogger("panda.log.mine").addHandler(logging.FileHandler("/l/extra.log"))', None, ("mine",)),
+    ('(mine if a else logging.getLogger("panda.log.mine")).addHandler(logging.FileHandler("/l/extra.log"))', None,
+     ("mine",)),
+    ('logging.getLogger("panda.log.mine").handlers.append(logging.FileHandler("/l/extra.log"))', None, ("mine",)),
+    ('logging.getLogger("panda.log.mine").handlers = [logging.FileHandler("/l/extra.log")]', None, ("mine",)),
+    ('setattr(logging.getLogger("panda.log.mine"), "handlers", [logging.FileHandler("/l/extra.log")])', None,
+     ("mine",)),
+    ("logging.config.dictConfig(Held.config)", None, ("mine", "other")),  # which names it sets is not read here
+    ('logging.getLogger("elsewhere").addHandler(logging.FileHandler("/l/extra.log"))', None, ()),
+    ('logging.getLogger("panda.log").addHandler(logging.FileHandler("/l/extra.log"))', None, ()),
+])  # fmt: skip
+def test_a_handler_laid_by_another_way_to_the_name_is_unread(tmp_path: Path, use: str, file: Any,
+                                                             changed: tuple) -> None:  # fmt: skip
+    source = f"""\
+import logging
+import logging.config
+
+from pandacommon.pandalogger.logger_utils import setup_logger
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+mine = PandaLogger().getLogger("mine")
+other = PandaLogger().getLogger("other")
+
+
+def lay(a):
+    {use}
+"""
+    hits, loggers = _build(tmp_path / PACKAGE, {"m.py": source})
+    assert [one.read for one in hits] == [not changed]
+    at = {name: loggers[("pkg/m.py", _line(source, f"{name} = PandaLogger()"))] for name in ("mine", "other")}
+    assert tuple(name for name, one in at.items() if one.why("handlers") == "handlers changed") == changed
+    assert [one.file for one in at["mine"].handlers] == ([file] if file is not None else [])
+
+
+@pytest.mark.parametrize(("name", "changed"), [("panda.log.mine", "handlers changed"), ("panda.log.other", None)])
+def test_a_handler_a_walked_past_file_lays_by_name_is_unread(tmp_path: Path, name: str, changed: Any) -> None:
+    source = """\
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+mine = PandaLogger().getLogger("mine")
+"""
+    past = f'import logging\nheld = logging.getLogger("{name}")\nheld.addHandler(logging.FileHandler("/l/extra.log"))\n'
+    hits, loggers = _build(tmp_path / PACKAGE, {"m.py": source}, past)
+    assert [(one.form, one.receiver, one.read) for one in hits] == [("add-handler", "names", changed is None)]
+    mine = loggers[("pkg/m.py", _line(source, "mine ="))]
+    assert mine.why("handlers") == changed and not mine.handlers
+
+
+@pytest.mark.parametrize(("name", "changed"), [("panda.log.mine", "handlers changed"), ("panda.log.other", None)])
+def test_a_literal_config_s_handler_is_unread(tmp_path: Path, name: str, changed: Any) -> None:
+    source = f"""\
+import logging.config
+
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+mine = PandaLogger().getLogger("mine")
+
+
+class Held:
+    _config = {{
+        "version": 1,
+        "disable_existing_loggers": False,
+        "handlers": {{"h": {{"class": "logging.FileHandler", "filename": "/l/extra.log", "level": "INFO"}}}},
+        "loggers": {{"{name}": {{"handlers": ["h"], "level": "INFO"}}}},
+    }}
+
+    def __init__(self):
+        logging.config.dictConfig(self._config)
+"""
+    hits, loggers = _build(tmp_path / PACKAGE, {"m.py": source})
+    assert [(one.form, one.receiver, one.read) for one in hits] == [("dict-config", "names", changed is None)]
+    mine = loggers[("pkg/m.py", _line(source, "mine ="))]
+    assert mine.why("handlers") == changed and not mine.handlers

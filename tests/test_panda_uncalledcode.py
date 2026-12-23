@@ -2,6 +2,7 @@
 
 import ast
 import textwrap
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -233,6 +234,27 @@ def test_an_open_call_is_closed_by_a_rule_or_breaks_it(does: str, more: str, tab
 def test_a_handler_that_is_not_read_breaks_it(does: str) -> None:
     source = f"import atexit, functools, os, signal, sys, threading\ndef f(h):\n    {does}\n"
     assert _asked(source) == ([], {"open-call": 1}, "broken")
+
+
+def test_a_keyword_that_is_no_function_s_is_not_read() -> None:
+    source = "import atexit, os\ndef held(p): p.other()\n"
+    assert _asked(source + "def f(h): os.register_at_fork(after_in_child=held, other=h)\n") == (
+        [("handler", "held", ("beats",), False)], {}, "holds")  # fmt: skip
+    assert _asked(source + "def f(h): atexit.register(held, **h)\n")[1:] == ({}, "holds")  # held is handed them
+
+
+def test_a_handler_whose_record_is_open_in_part_is_read_and_breaks_it() -> None:
+    read = _read("import atexit\ndef held(p): p.other()\ndef f(): atexit.register(held)\n")
+    (site,) = (one for one in read._found[M] if one.site.kind == "handed")
+    more = replace(site, outcomes=(*site.outcomes, Outcome(open="handed-mode-unread")))
+    node = next(one for one in ast.walk(read.index.trees[M])
+                if isinstance(one, ast.expr) and span_of(M, one) == site.site.span)  # fmt: skip
+    assert read._function(M, node, {site.site.span: more}) == ("open-call", [site.outcomes[0].targets[0].def_])
+
+
+def test_a_generator_expression_s_hit_names_the_def_around_it() -> None:
+    assert _asked("def f(ps): return (p.other() for p in ps)\n")[0] == [("generator", "f", ("beats",), False)]
+    assert ("generator", "", ("beats",), False) in _asked("made = (p.other() for p in ps)\n")[0]
 
 
 def test_a_handler_of_an_object_of_no_known_class_is_read_by_its_name() -> None:
