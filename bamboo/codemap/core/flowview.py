@@ -714,6 +714,7 @@ class FlowView:
         start: Optional[StmtKey] = None,
         to_ran: bool = False,
         taken: Sequence[ArmKey] = (),
+        entered: bool = False,
     ) -> bool:
         """Whether every way from *start* to *to* within *region* passes a statement of *through* (11.3, v0.17 /
         v0.18): one statement, "passes it"; several, "passes one of them" (the paper test's ALL with an avoid set).
@@ -731,7 +732,13 @@ class FlowView:
 
         *taken*: only the ways that take these arms wherever they come to their statements (every turn alike), as
         :meth:`values_along` reads its arms: what a run is known to take (panda.rowsshown.arms_where_changed).
-        :class:`ArmsInconsistent` where two exclude each other, or no way of the scope takes them to *to*."""
+        :class:`ArmsInconsistent` where two exclude each other, or no way of the scope takes them to *to*.
+
+        *entered*: a statement of *through* is passed as it is entered, before it can raise: every way **comes to** one,
+        where without it every way gets past one.  ``try: .. log.debug(..); return x / except Exception: return None``:
+        the way that comes to the last ``return`` from the print itself has come to the print.  It says that the run
+        came there, not that the statement did anything: a reader that takes a print so rests its line on what says that
+        a line printed is there, the making of its message included."""
         scope, target, origin = self._placed(to, region, start)
         along = self._along_arms(taken, scope, target)
         killers = [self._stmt(one) for one in through]
@@ -739,7 +746,7 @@ class FlowView:
             return False
         if to_ran and target is not None and any(one is target for one in killers):
             return True
-        return not self._reaches(scope, target, origin, killers, taken=along)
+        return not self._reaches(scope, target, origin, killers, taken=along, entered=killers if entered else ())
 
     def cannot_pass(
         self,
@@ -819,10 +826,10 @@ class FlowView:
 
     @staticmethod
     def _reaches(scope: ast.AST, target: Optional[ast.stmt], origin: ast.AST, killers: Sequence[ast.AST] = (),
-                 taken: _Taken = ()) -> bool:  # fmt: skip
+                 taken: _Taken = (), entered: Sequence[ast.AST] = ()) -> bool:  # fmt: skip
         if target is None:
-            return bool(reaching_end(scope, [origin], killers, taken=taken))
-        return bool(reaching(target, [origin], killers, taken=taken))
+            return bool(reaching_end(scope, [origin], killers, taken=taken, entered=entered))
+        return bool(reaching(target, [origin], killers, taken=taken, entered=entered))
 
     # --- 8.3 bindings_of, 11.3 uses_of ------------------------------------------------------------------------
 

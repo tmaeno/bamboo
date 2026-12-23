@@ -272,6 +272,49 @@ def test_the_ways_along_given_arms():
                        taken=[ArmKey(_at(view, 17), "orelse"), ArmKey(_at(view, 18), "body")])  # fmt: skip
 
 
+def test_must_pass_counts_a_statement_as_it_is_entered_where_asked():
+    """updateTask_JEDI's "updated N rows" below its commit: the one way past the arm without it is its own raise."""
+    view, _ = _view(
+        """\
+        def f(c, xs):
+            try:
+                work()
+                if not commit():
+                    raise E
+                log("updated")
+                return 1
+            except Exception:
+                undo()
+            for x in xs:
+                use(x)
+            log("end")
+
+        def g(c):
+            try:
+                if c:
+                    first()
+                log("one")
+            except Exception:
+                pass
+        """
+    )
+    commit, log, went = _at(view, 4), _at(view, 6), [ArmKey(_at(view, 4), "orelse")]
+    assert view.must_pass([log], _at(view, 7), start=commit, taken=went)
+    assert not view.must_pass([log], _at(view, 9), start=commit, taken=went)
+    assert view.must_pass([log], _at(view, 9), start=commit, taken=went, entered=True)
+    # to the end, and one of two; a way that comes to neither is one still
+    assert view.must_pass([log], END, region=_def("f"), start=commit, taken=went, entered=True)
+    assert not view.must_pass([log], _at(view, 9), start=commit, entered=True)
+    assert view.must_pass([log, _at(view, 5)], _at(view, 9), start=commit, entered=True)
+    assert not view.must_pass([log], _at(view, 9), start=_at(view, 3), taken=went, entered=True)  # commit() may raise
+    assert not view.must_pass([_at(view, 18)], END, region=_def("g"), entered=True)  # as first() may
+    # a loop is entered before its first pass; and what no way reaches is not passed on every way
+    loop = _at(view, 10)
+    assert view.must_pass([loop], _at(view, 12), start=_at(view, 9), entered=True)
+    assert not view.must_pass([loop], _at(view, 12), start=_at(view, 9))
+    assert not view.must_pass([log], _at(view, 7), start=_at(view, 9), entered=True)
+
+
 def test_cannot_pass_reads_ways_through_and_one_turn():
     view, _ = _view(
         """\
