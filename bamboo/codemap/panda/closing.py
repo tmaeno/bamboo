@@ -16,8 +16,8 @@ from typing import Any, Optional
 
 from bamboo.codemap.core import callfacts, closing
 
-#: The next two texts, and that of core.closing's outside_returns_outside, are worded to be premise keys: each stands
-#: in the code word for word as it is asked (tests/test_codemap_closing.py holds the hashes).
+#: The next two, and core.closing's outside_returns_outside, are premise keys whose texts stand here word for word as
+#: they were approved (tests/test_codemap_closing.py holds the hashes): another wording is another premise.
 DRIVER_TALKS_ONLY_TO_DB = closing.register(
     "driver_talks_only_to_db",
     closing.ASSUMPTION,
@@ -26,6 +26,7 @@ DRIVER_TALKS_ONLY_TO_DB = closing.register(
     "(WrappedCursor, SQLDumper, WrappedOracleConn, WrappedPostgresConn).  A transaction ends by the connection's "
     "commit, rollback or close, by leaving a `with` on the connection, or by a statement that ends one; a call the "
     "build does not know by name is read as if it might end it.",
+    "driver-talks-only-to-db",
 ).name
 RUNNER_RUNS_ONLY_SQL = closing.register(
     "runner_runs_only_sql",
@@ -42,6 +43,7 @@ RUNNER_RUNS_ONLY_SQL = closing.register(
     "on to a cursor does besides is not assumed: each build reads that it runs no other statement and changes no "
     "object of a class of the corpus but those that hold the connection.  Such a function may take or renew a "
     "connection, begin, commit or roll back.",
+    "runner-runs-only-sql",
 ).name
 RUNNER_RUNS_CALLERS_SQL = closing.register(
     "runner_runs_callers_sql",

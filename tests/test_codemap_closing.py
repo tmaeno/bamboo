@@ -12,8 +12,16 @@ from bamboo.codemap.panda import closing as panda_closing
 
 def test_a_rule_s_premise_key_is_the_one_the_specs_name_and_none_where_none_is() -> None:
     assert view.premise_key(closing.OUTSIDE_CALLS_BACK_ONLY_HANDED) == "outside-calls-back-only-handed"
-    for name in (closing.OUTSIDE_RETURNS_OUTSIDE, panda_closing.RUNNER_RUNS_ONLY_SQL):
-        assert view.premise_key(name) is None
+    assert view.premise_key(closing.OUTSIDE_RETURNS_OUTSIDE) == "outside-returns-outside"
+    assert view.premise_key(panda_closing.RUNNER_RUNS_ONLY_SQL) == "runner-runs-only-sql"
+    assert view.premise_key(panda_closing.DRIVER_TALKS_ONLY_TO_DB) == "driver-talks-only-to-db"
+    # the assumptions with none: an answer that rests on one is withheld
+    assumed = {one.name for one in closing.rules() if view.is_assumption(one.name)}
+    assert {name for name in assumed if view.premise_key(name) is None} == {
+        "no_runtime_methods", "queue_given_back", "runner_runs_callers_sql", "runner_runs_callees_sql",
+        "select_reads_only",
+    }  # fmt: skip
+    assert view.premise_key(closing.BUILTIN_RUNS_NO_CORPUS_CODE) is None
     assert view.CLOSING_PREMISE_KEYS is closing.PREMISE_KEYS
     with pytest.raises(KeyError):
         view.premise_key("no-rule-of-this-name")
@@ -36,6 +44,24 @@ def test_a_reader_asks_of_a_rule_s_name_whether_it_is_an_assumption() -> None:
 def test_every_rule_with_a_key_is_an_assumption() -> None:
     assert all(closing.rule(name).by == closing.ASSUMPTION for name in closing.PREMISE_KEYS)
     assert len(set(closing.PREMISE_KEYS.values())) == len(closing.PREMISE_KEYS)
+    assert closing.PREMISE_KEYS == {one.name: one.key for one in closing.rules() if one.key is not None}
+    assert all(key == name.replace("_", "-") for name, key in closing.PREMISE_KEYS.items())
+
+
+def test_a_key_is_refused_for_what_python_guarantees_and_where_another_rule_has_it(monkeypatch) -> None:
+    monkeypatch.setattr(closing, "_RULES", dict(closing._RULES))
+    monkeypatch.setattr(closing, "PREMISE_KEYS", dict(closing.PREMISE_KEYS))
+    before = dict(closing.PREMISE_KEYS)
+    with pytest.raises(ValueError, match="a premise needs no key"):
+        closing.register("one", closing.PREMISE, "says", "one")
+    with pytest.raises(ValueError, match="another rule has that key"):
+        closing.register("one", closing.ASSUMPTION, "says", "outside-returns-outside")
+    assert closing.PREMISE_KEYS == before and "one" not in {rule.name for rule in closing.rules()}
+    held = closing.rule(closing.OUTSIDE_RETURNS_OUTSIDE)
+    assert closing.register(held.name, held.by, held.says, held.key) == held  # the same rule again
+    with pytest.raises(ValueError, match="held already"):
+        closing.register(held.name, held.by, held.says)  # the same words with no key are another rule
+    assert closing.PREMISE_KEYS == before
 
 
 def test_the_runner_s_text_says_that_it_may_commit() -> None:
@@ -50,6 +76,6 @@ def test_the_runner_s_text_says_that_it_may_commit() -> None:
     ("runner_runs_only_sql", "b01a40e196edd3db332d033e6c42be5aaacff5f4f4c6a6a1ed877314398e7f8b"),
     ("driver_talks_only_to_db", "ddf3631b4ce365d165cecb68c8211759f41f905b86d618c074872c007f602628"),
 ])  # fmt: skip
-def test_the_texts_asked_to_be_premise_keys_are_held_word_for_word(name: str, sha256: str) -> None:
+def test_the_approved_texts_of_the_keys_are_held_word_for_word(name: str, sha256: str) -> None:
     assert hashlib.sha256(closing.rule(name).says.encode()).hexdigest() == sha256
 

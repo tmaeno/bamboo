@@ -5,9 +5,10 @@ where Python guarantees it -- and the record's ``closed.rule`` says how the site
 ``class-declared:...``, ``name:...``, ``panda:...``).  Python's rules are registered here; a layer above registers its
 own with :func:`register` (``bamboo.codemap.panda.closing``).
 
-Each rule's text is here, one, or where the layer registers it.  An assumption some output names is a premise key there:
-:data:`PREMISE_KEYS` ties the one to the other, and one with no key gives None (:func:`premise_key`): a reader whose
-answer rests on it withholds the answer.  A premise needs no key: None there says nothing against the answer.
+Each rule's text is here, one, or where the layer registers it.  An assumption some output names is a premise key there,
+registered with the rule: :data:`PREMISE_KEYS` ties the one to the other, and one with no key gives None
+(:func:`premise_key`): a reader whose answer rests on it withholds the answer.  A premise needs no key: None there says
+nothing against the answer.
 
 The reasons an outcome is left open are a fixed list too (:data:`OPEN_REASONS`): a record holding any other is refused.
 """
@@ -25,19 +26,31 @@ class Rule:
     name: str
     by: str
     says: str
+    #: The premise key an output names it by; None where it has none.
+    key: Optional[str] = None
 
 
 _RULES: dict[str, Rule] = {}
+#: The premise key of a closing rule, by the rule's name, for those that have one: the keys spec's 1.1 lists each, with
+#: the rule's text.  :func:`register` fills it, so a layer's keys are here once its rules are registered.
+PREMISE_KEYS: dict[str, str] = {}
 
 
-def register(name: str, by: str, says: str) -> Rule:
-    """Add a rule; the same rule again is a no-op, a different one under a name already held is refused."""
+def register(name: str, by: str, says: str, key: Optional[str] = None) -> Rule:
+    """Add a rule, with the premise *key* it is listed under, if any; the same rule again is a no-op, a different one
+    under a name already held is refused.  So is a key for what Python guarantees, and one that another rule has."""
     if by not in (PREMISE, ASSUMPTION):
         raise ValueError(f"a rule is a premise or an assumption: {by!r}")
-    rule = Rule(name, by, says)
+    if key is not None and by != ASSUMPTION:
+        raise ValueError(f"a premise needs no key: {name!r}")
+    if key is not None and any(held == key for one, held in PREMISE_KEYS.items() if one != name):
+        raise ValueError(f"another rule has that key: {key!r}")
+    rule = Rule(name, by, says, key)
     held = _RULES.setdefault(name, rule)
     if held != rule:
         raise ValueError(f"a rule of that name is held already: {name!r}")
+    if key is not None:
+        PREMISE_KEYS[name] = key
     return rule
 
 
@@ -60,16 +73,14 @@ OUTSIDE_CALLS_BACK_ONLY_HANDED = register(
     ASSUMPTION,
     "code outside the corpus calls back into it only through what it is handed (with the exceptions that have rules "
     "of their own: start() running run, the implicit kinds, the overrides of outside bases)",
+    "outside-calls-back-only-handed",
 ).name
-#: The premise key of a closing rule, by the rule's name.  ``outside-calls-back-only-handed`` is the CallSite record's
-#: assumption of that name (keys spec 2.2, named a key in v0.45.19), listed by the output contract since v0.10.5.
-PREMISE_KEYS: dict[str, str] = {OUTSIDE_CALLS_BACK_ONLY_HANDED: "outside-calls-back-only-handed"}
 
 
 def premise_key(name: str) -> Optional[str]:
     """The premise key of the closing rule *name*; None where it has none, as one that Python guarantees needs none
     (*by*, :data:`PREMISE`).  A name no rule has is refused."""
-    return PREMISE_KEYS.get(rule(name).name)
+    return rule(name).key
 
 
 OBJECT_INIT_RUNS_NOTHING = register(
@@ -87,6 +98,7 @@ OUTSIDE_RETURNS_OUTSIDE = register(
     "A value that is of a class outside the corpus by its declared type, or by the source that makes it, or that "
     "comes from a library whose types are not known, is no object of a class of the corpus, even where the library "
     "was handed one.  So a call on it runs no code of the corpus.",
+    "outside-returns-outside",
 ).name
 NO_RUNTIME_METHODS = register(
     "no_runtime_methods",
