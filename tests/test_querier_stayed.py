@@ -939,6 +939,10 @@ def test_a_line_shows_that_a_statement_that_may_leave_the_attribute_out_did_set_
     answer = _of_row(got, _Lines(pin, monkeypatch, *WITHIN), said={0: _shown()})
     made: Any = answer.recorded.made
     assert _told(answer) == (1, True, 0) and made.alone is not None and made.row == ()
+    # whose row it took is known by the line's own text, with what that rests on
+    rests = (("the text", "assumed"),)
+    answer = _of_row(got, _Lines(pin, monkeypatch, *WITHIN), said={0: replace(_shown(), rests=rests)})
+    assert answer.recorded.one is not None and set(rests) <= set(answer.premises)
     # what makes it the last write is known by the line alone, and a pass set aside rests on it as well
     gone = _of_row(got, _Lines(pin, monkeypatch, *WITHIN), said={0: _shown(value="ready")})
     assert _told(gone) == (0, False, 1) and ("no_runtime_methods", None) in gone.premises
@@ -1291,6 +1295,8 @@ def test_every_run_of_a_write_is_read_by_its_own_line(tmp_path: Path, monkeypatc
     prints = next(site for site in one.target.before if site.span.line == pin.pin.line('"F2"'))
     flagged.pin.bind_prints = SimpleNamespace(of=lambda run: [SimpleNamespace(print=prints)])  # type: ignore[assignment]
 
+    rests: list[Any] = []
+
     def runs(*lines: tuple[str, float, str], counts: Sequence[str] = ("1",), files: Sequence[str] = (),
              taken: Optional[float] = None) -> list[tuple[Any, ...]]:  # fmt: skip
         held: Any = _Lines(pin.pin, monkeypatch, *lines, files=files)
@@ -1301,14 +1307,20 @@ def test_every_run_of_a_write_is_read_by_its_own_line(tmp_path: Path, monkeypatc
                                                for column in (CHANGED, BESIDE))  # fmt: skip
         own = [held._held[number].record for number, (word, *_rest) in enumerate(lines) if word == "F2"]
         flagged.pin.own_lines = SimpleNamespace(  # type: ignore[assignment]
-            said=lambda record, *_asked: replace(_shown(GUARDED), times=times) if record in own else None)
-        found = [((each.at - AT).total_seconds(), each.by and (each.by - AT).total_seconds(), each.called is not None,
-                  each.rows, each.stopped) for each in flagged.own_runs(one, held)]  # fmt: skip
+            said=lambda record, *_asked: replace(_shown(GUARDED), times=times, rests=(("the text", "assumed"),))
+            if record in own else None)  # fmt: skip
+        shown, rests[:] = flagged.own_runs(one, held, (("key", "assumed"),))
+        assert all(asked[-1]["key_premises"] == (("key", "assumed"),) for asked in held.asked)
+        found = [((each.at - AT).total_seconds(), each.by and (each.by - AT).total_seconds(), each.called, each.rows,
+                  each.stopped) for each in shown]  # fmt: skip
         assert held.wanted == {prints} | one.target.before | one.target.past
         return found
 
-    assert runs(*MARKED, taken=-2) == [(-1, 2, True, 1, False)]
-    assert runs(*MARKED) == [(-1, 2, False, 1, False)] == runs(*MARKED, taken=-3600)
+    # with all that it rests on (R2062): whose the lines are, whose row the text takes, and the mark
+    ties = [("tied", None), ("by", "assumed"), ("the text", "assumed")]
+    assert runs(*MARKED, taken=-2) == [(-1, 2, True, 1, False)] and rests == [*ties, *MARK_RESTS]
+    assert runs(*MARKED) == [(-1, 2, False, 1, False)] and rests == ties
+    assert runs(*MARKED, taken=-3600) == [(-1, 2, False, 1, False)]
     assert runs(*MARKED, counts=["0"], taken=-2) == [(-1, 2, False, 0, False)]
     assert runs(*MARKED, counts=["many"], taken=-2) == [(-1, 2, False, None, False)]
     # one with no line past the call, and two at once, of which a line past it may be either's
@@ -1326,6 +1338,10 @@ def test_every_run_of_a_write_is_read_by_its_own_line(tmp_path: Path, monkeypatc
     # only a line past the call, and after it, says that it went on
     past, own = ("F3", -9, THIS_ROW), ("F2", -1, THIS_ROW)
     assert runs(past, own) == [(-1, None, False, None, True)] == runs(own, ("F1", 5, THIS_ROW))
+    # a mark that rests on nothing shows the call all the same
+    marks = flagged.pin.own_times
+    flagged.pin.own_times = SimpleNamespace(of=lambda run: tuple(replace(one, rests=()) for one in marks.of(run)))  # type: ignore
+    assert runs(*MARKED, taken=-2) == [(-1, 2, True, 1, False)] and rests == ties
     # an own line alone is a run as well
     assert runs(("F2", -1, THIS_ROW)) == [(-1, None, False, None, True)]
 

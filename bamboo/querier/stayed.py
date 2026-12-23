@@ -165,15 +165,14 @@ class Stayed:
 class OwnRun:
     """A run of a statement by its own line (:meth:`Recorders.own_runs`): what the line *said*, None where it cannot be
     read; its time and place; the first line past the call that its pass shows (*by*), None for none, or where its pass
-    is not told from another; *called*: what it rests on that it called the recorder, None where that is not shown;
-    *rows*: how many rows it changed, by a line past its commit, None where there is none that says so; *stopped*: no
+    is not told from another; *called*: whether it is shown to have called the recorder; *rows*: how many rows it changed, by a line past its commit, None where there is none that says so; *stopped*: no
     line past the call stands after it in its file."""
 
     said: Optional[Said]
     at: datetime.datetime
     place: stays.Place
     by: Optional[datetime.datetime] = None
-    called: Optional[tuple[PremisePair, ...]] = None
+    called: bool = False
     rows: Optional[int] = None
     stopped: bool = False
 
@@ -419,21 +418,24 @@ class Recorders:
                 return row, got.premises
         return None
 
-    def own_runs(self, one: Recording, held: HeldLines) -> list[OwnRun]:
-        """Every run of *one*'s one statement that a held line of it shows, on any host, whatever row it is of."""
+    def own_runs(self, one: Recording, held: HeldLines, key_premises: Sequence[PremisePair]
+                 ) -> tuple[list[OwnRun], tuple[PremisePair, ...]]:  # fmt: skip
+        """Every run of *one*'s one statement that a held line of it shows, on any host, whatever row it is of; and what
+        all that is said of them rests on: whose the lines are, whose row the run took, and that it called the recorder."""
         (statement,) = one.statements
         prints = {shown.print for run in self._runs[statement] for shown in self.pin.bind_prints.of(run)}
         lines = held.at(prints | one.target.before | one.target.past)
-        found = []
+        found, rests = [], list[PremisePair]()
         for host in dict.fromkeys(line.record.machine for line in lines):
             by_place = {(line.record.file, line.record.offset): line for line in lines if line.record.machine == host}
-            _surely, passes, loose = self._passes(one.target, by_place.values(), held, (), [])
+            _surely, passes, loose = self._passes(one.target, by_place.values(), held, key_premises, rests)
             for place, line in by_place.items():
                 if line.sites.isdisjoint(prints):
                     continue
                 assert line.record.time is not None  # HeldLines holds no other
                 said = self.pin.own_lines.said(line.record, line.placed, self._runs[statement], held.identity, held.laid,
                                                self._columns)  # fmt: skip
+                rests += said.rests if said is not None else ()
                 own = [each for each in passes if place in each.places and each.by is not None]
                 if len(own) != 1:
                     later = any(file == place[0] and offset > place[1] and not each.sites.isdisjoint(one.target.past)
@@ -441,10 +443,11 @@ class Recorders:
                     found.append(OwnRun(said, line.record.time, place, stopped=not later))
                     continue
                 past = by_place[own[0].places[-1]]
-                rows = self._count_past_a_commit(statement, past)
-                found.append(OwnRun(said, line.record.time, place, own[0].by,
-                                    self._marked(one, own[0], by_place, held, passes, loose), rows))  # fmt: skip
-        return found
+                called = self._marked(one, own[0], by_place, held, passes, loose)
+                rests += called or ()
+                found.append(OwnRun(said, line.record.time, place, own[0].by, called is not None,
+                                    self._count_past_a_commit(statement, past)))  # fmt: skip
+        return found, tuple(dict.fromkeys(rests))
 
     def own_passes(self, held: HeldLines, key_premises: Sequence[PremisePair]
                    ) -> Optional[tuple[dict[str, tuple[stays.Pass, ...]], tuple[PremisePair, ...]]]:  # fmt: skip
@@ -590,7 +593,7 @@ class Recorders:
         said = self._said(by, one, by_place, held)
         alone, matched, row = one.alone, one.matched, one.same_row
         if said is not None and said.value is not None:
-            (alone, matched), row = self._by_line(one, said), ()
+            (alone, matched), row = self._by_line(one, said), said.rests
         return stays.Made(one.site, by, one.statements, alone, matched.how if matched is not None else None, row,
                           matched.rests if matched is not None else ())  # fmt: skip
 

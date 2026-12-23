@@ -191,6 +191,21 @@ def test_a_print_that_shows_the_binds_of_two_runs_speaks_for_both() -> None:
     assert asked("ours", "ours", both) == (False, "done") and asked("ours", "theirs", both) == (False, None)
 
 
+LOCKS, NAMED = "UPDATE s.tasks SET lockedby=:l WHERE id=:id", "UPDATE s.tasks SET status=:status WHERE name=:id"
+
+
+@pytest.mark.parametrize(("text", "given", "rests"), [
+    (SET, {"status": "done", "id": 7}, (("whole", "assumed"),)), (LOCKS, {"l": "x", "id": 7}, (("whole", "assumed"),)),
+    ("UPDATE s.tasks SET status=oldstatus WHERE id=:id", {"id": 7}, (("whole", "assumed"),)),
+    (NAMED, {"status": "done", "id": 7}, ())])  # fmt: skip
+def test_whose_row_it_is_goes_with_what_the_reading_of_the_text_rests_on(text: str, given: Any, rests: Any) -> None:
+    fixture = Fixture(own=(text,))
+    pin: Any = fixture.lines.pin
+    pin.whole_where = lambda statement: (("whole", "assumed"),)
+    got = fixture.said(_line(text, **given), "own")
+    assert got is not None and got.rests == rests
+
+
 def test_a_row_is_told_only_where_both_the_line_and_the_laid_row_have_its_id() -> None:
     pin, bare = Fixture(own=(SET,)), SimpleNamespace(value=lambda column: None)
     line = _line(SET, status="done")

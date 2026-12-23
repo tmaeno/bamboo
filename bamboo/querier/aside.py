@@ -244,11 +244,11 @@ class Asides:
         if told is None:
             return None
         gaps, on = self._whole(told, stretch, asked)
-        runs = self.recorders.own_runs(told[0], asked.lines)
+        runs, more = self.recorders.own_runs(told[0], asked.lines, asked.keys)
         if gaps or any(run.said is None or run.said.row is not False and not columns.isdisjoint(
                 column for column, _time in run.said.times) for run in runs):  # fmt: skip
             return None
-        return on
+        return (*on, *more)
 
     # --- its own lines ---
 
@@ -266,7 +266,8 @@ class Asides:
         value, row = printed_text(begins.row.value), begins.row.time
         before = (begins.rows[begins.n - 1].time if begins.n else stretch.born) - skew
         again, others = False, []
-        for run in self.recorders.own_runs(told[0], asked.lines):
+        runs, more = self.recorders.own_runs(told[0], asked.lines, asked.keys)
+        for run in runs:
             said = run.said
             if said is None or said.row is None or said.row and (said.sets is None or said.sets and said.value is None):
                 return Open((UNREAD_LINE,))
@@ -275,7 +276,7 @@ class Asides:
             if said.value != value:
                 if run.by is None or run.by >= row - skew:
                     others.append(run)
-            elif run.called is not None:
+            elif run.called:
                 if run.at >= row - skew and (asked.maker is None or run.place not in asked.maker[0].places):
                     return Open((WENT_AND_CAME,))
             elif run.by is None or run.by >= before:
@@ -284,7 +285,7 @@ class Asides:
                 again = True
         if again and not all(run.rows == 0 or run.stopped for run in others):
             return Open((ANOTHER_VALUE,))
-        return Again(on) if again else on
+        return Again((*on, *more)) if again else (*on, *more)
 
     @staticmethod
     def _whole(told: OwnPrint, stretch: Stretch, asked: ForRow) -> tuple[tuple[str, ...], tuple[PremisePair, ...]]:
