@@ -82,7 +82,13 @@ BEGINS, NAMED = "its row is found", "one statement is named"
 NONE_SEEN, SEVERAL = "no call of a recorder is seen", "calls of several statements are seen"
 A_CALL_UNSEEN, NO_STATEMENT = "a call is not seen", "a call records no statement of its def"
 NOT_ALONE, NOT_MATCHED = "another may have written after it", "it may have matched no row"
+NOT_WROTE = "its statement is not shown to have written the row's value"
 CALLS_OPEN = "the calls are not every one"
+#: what the code and a pass's own line say of the calls (design 3.15.141).  What a line sets aside rests on a key that
+#: no contract lists, so nothing settles by it yet
+WROTE = "a call's statement is shown to have written the row's value"
+BY_VALUE = "calls set aside, since no value of theirs is the row's"
+BY_LINE = "passes set aside by their own line, held by a key not listed (log-lines-not-lost)"
 #: a line a print was dropped for (R1832), with what that rests on: the map's premise, and the boundary it names
 DROPPED_BY_NAME = ("held lines with a print dropped by the logger's name (loggers-followed, whose boundary is "
                    "untyped-outside-loggers)")  # fmt: skip
@@ -184,7 +190,8 @@ def lacks(recorded: stays.Recorded) -> tuple[str, ...]:
     found = ((not held, NONE_SEEN), (len(seen) > 1, SEVERAL), (len(held) < len(calls), A_CALL_UNSEEN),
              (any(not one.statements for one in held), NO_STATEMENT),
              (any(one.alone is None for one in held), NOT_ALONE),
-             (any(one.matched is None for one in held), NOT_MATCHED), (not recorded.whole, CALLS_OPEN))  # fmt: skip
+             (any(one.matched is None for one in held), NOT_MATCHED),
+             (any(not one.wrote for one in held), NOT_WROTE), (not recorded.whole, CALLS_OPEN))  # fmt: skip
     return tuple(why for missing, why in found if missing) or (NAMED,)
 
 
@@ -281,8 +288,9 @@ class FirstRun:
                         rows_of=lambda _: None, templates_of=lambda site: [
                             one.template for one in pin.logs.records.get(site, ())])  # fmt: skip
         history = next((one for one in pin.histories_of(spec) if one.followed and one.attribute == attribute), None)
+        never = {one.site: one.premises for one in candidates if one.fit == D.RULED_OUT}
         stay = (stays.NOT_FOLLOWED,) if history is None else self._stay(
-            question, history, laid, R.history_rows(rows, spec, history, *at), lines, keys)  # fmt: skip
+            question, history, laid, R.history_rows(rows, spec, history, *at), lines, keys, never)  # fmt: skip
         return Found(asked.name, kind, ended, len(got.left), len(got.aside), dict(candidate), tuple(back), stay,
                      len(asks.asks), unsaid, untold, len(lines.placed), sum(one.unnamed > 0 for one in lines.placed))
 
@@ -339,17 +347,19 @@ class FirstRun:
         return tuple(dict.fromkeys((value, *looked, *((RUN_SEEN,) if one.state == D.RAN else ()), *added)))
 
     def _stay(self, question: I.Question, history: Any, laid: R.RawValue, read: R.HistoryRows, lines: HeldLines,
-              keys: Sequence[PremisePair]) -> tuple[str, ...]:  # fmt: skip
-        """T-1 to T-3 (module docstring)."""
+              keys: Sequence[PremisePair],
+              never: Mapping[SiteKey, Sequence[PremisePair]]) -> tuple[str, ...]:  # fmt: skip
+        """T-1 to T-3 (module docstring); *never*: the runs whose value is ruled out, with what that rests on."""
         begins = stays.beginning(question, history, laid, read, holds=self.pin.record_holds(history), born=None,
                                  stands_from=self.stands_from)  # fmt: skip
         if isinstance(begins, str):
             return (_name(begins),)
         if question.attribute not in self._recorders:
             self._recorders[question.attribute] = Recorders(self.pin, question.attribute, history)
-        got: Stayed = self._recorders[question.attribute].of_row(begins, lines, self.skew, keys)
+        got: Stayed = self._recorders[question.attribute].of_row(begins, lines, self.skew, keys, ruled_out=never)
         broken = [f"{PREMISE}: {key}" for key, verdict in begins.premises if verdict == CENSUS_BROKEN]
-        return (BEGINS, *broken, *lacks(got.recorded))
+        told = [WROTE] * any(one.wrote for one in got.recorded.calls)
+        return (BEGINS, *broken, *lacks(got.recorded), *told, *[BY_VALUE] * len(got.by_value), *[BY_LINE] * got.by_line)
 
 
 def counts(found: Sequence[Found]) -> dict[str, int]:

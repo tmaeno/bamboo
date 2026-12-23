@@ -51,7 +51,9 @@ from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import Deferred, read_statement, statement_json
 from bamboo.querier import contract as CT
 from bamboo.querier import ownwrite, pinviews, positive, stayed, stays
+from bamboo.querier.aims import LINES_KEPT
 from bamboo.querier.laidrows import HistoryRow, RowsToken
+from bamboo.querier.ownline import Said
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
 from tests.codemap_roots import FIXTURE, fixture_roots
 
@@ -505,10 +507,14 @@ def test_what_the_calls_kept_rest_on_is_in_the_answers_premises(pin: Pin, monkey
         got = _only(pin, "straight", filled=filled)
         assert [one.matched and one.matched.how for one in got.recordings] == [ownwrite.BY_IDENTITY]
         answer = _of_row(got, _Lines(pin, monkeypatch, *S))
-        assert answer.recorded.one is not None and stays_put not in got.premises
+        assert answer.recorded.one is None and stays_put not in got.premises
         assert (stays_put in answer.premises) == bool(filled) and ("no_runtime_methods", None) in answer.premises
         # a rule's name is no premise's key: a claim on it is withheld
         assert ("no_runtime_methods", positive.NO_VERDICT) in positive.stand(answer.premises, None, {}).withheld
+        # the text a line shows has no part to fill
+        shown = _of_row(got, _Lines(pin, monkeypatch, *S), said={0: _shown()})
+        assert shown.recorded.one is not None and stays_put not in shown.premises
+        assert ("no_runtime_methods", None) in shown.premises
 
 
 COPIED, HANDED = (HM.Derivation(HM.COPIED),), (HM.Derivation(HM.PARAMETER),)
@@ -567,7 +573,10 @@ def test_a_broken_history_withholds_the_whole_answer(pin: Pin, monkeypatch: pyte
     """What names the call and the statement rests on the row that begins the stay, so the one pair withholds both."""
     begins = replace(_begins(), premises=(("status-log-records-commits", "broken"),))
     lines: Any = _Lines(pin, monkeypatch, *S)
-    answer = _only(pin, "straight").of_row(begins, lines, datetime.timedelta(seconds=1), ())
+    got = _only(pin, "straight")
+    own: Any = SimpleNamespace(said=lambda record, *rest: _shown() if record.offset == 0 else None)
+    got.pin.own_lines = own
+    answer = got.of_row(begins, lines, datetime.timedelta(seconds=1), (), ruled_out={})
     assert answer.recorded.one is not None
     withheld = positive.stand(answer.premises, None, {}).withheld
     assert ("status-log-records-commits", positive.BROKEN) in withheld
@@ -597,6 +606,12 @@ def _begins() -> stays.Beginning:
     return stays.Beginning(row, 1, (before, row), (("log", "assumed"),))
 
 
+class _Record(SimpleNamespace):
+    """A held record, one by its place."""
+
+    __hash__ = object.__hash__  # type: ignore[assignment]
+
+
 class _Lines:
     """HeldLines' face over (print or prints, second, whose row it is said to be), with what row_said was asked."""
 
@@ -608,7 +623,7 @@ class _Lines:
         self._held, said = [], {}
         for number, (where, second, row) in enumerate(lines):
             sites = frozenset(self._site(pin, word) for word in where.split("+"))
-            record = SimpleNamespace(machine=host, file=files[number] if files else "f", offset=number, token=number,
+            record = _Record(machine=host, file=files[number] if files else "f", offset=number, token=number,
                                      time=AT + datetime.timedelta(seconds=second))  # fmt: skip
             self._held.append(SimpleNamespace(sites=sites, placed=(f"placed {number}",), removed=(f"less {number}",),
                                               record=record))  # fmt: skip
@@ -619,6 +634,8 @@ class _Lines:
             return said[id(record)], SimpleNamespace(premises=("tied", "by"), verdicts=(("by", "assumed"),))
 
         monkeypatch.setattr(stayed, "row_said", row_said)
+        #: what was asked of each of the lines as an own line
+        self.own: list[tuple[Any, ...]] = []
 
     @staticmethod
     def _site(pin: Pin, word: str) -> SiteKey:
@@ -631,8 +648,27 @@ class _Lines:
         return self._held
 
 
-def _of_row(got: stayed.Recorders, lines: Any) -> stayed.Stayed:
-    return got.of_row(_begins(), lines, datetime.timedelta(seconds=1), (("key", "assumed"),))
+def _of_row(got: stayed.Recorders, lines: Any, ruled_out: Any = None, said: Any = None) -> stayed.Stayed:
+    """*said*: what the line of each number says as an own line, by default none anything."""
+    held = {lines._held[number].record: one for number, one in (said or {}).items()}
+    asked: list[Any] = []
+
+    def own(record: Any, placed: Any, runs: Any, *rest: Any) -> Any:
+        asked.append((placed, runs, *rest))
+        return next((one for at, one in held.items() if at is record), None)
+
+    got.pin.own_lines = SimpleNamespace(said=own)  # type: ignore[assignment]
+    answer = got.of_row(_begins(), lines, datetime.timedelta(seconds=1), (("key", "assumed"),),
+                        ruled_out=ruled_out or {})  # fmt: skip
+    lines.own = asked
+    return answer
+
+
+def _shown(text: str = UPDATE, row: Optional[bool] = True, sets: Optional[bool] = True,
+           value: Optional[str] = "done") -> Said:  # fmt: skip
+    """What an own line says that shows *text*."""
+    site = SiteKey(Span(M, 1, 0, 1, 1), "call")
+    return Said(read_statement(SK.StatementKey(site, SK.digest(text)), text, (), lambda column: None), row, sets, value)
 
 
 def _only(pin: Pin, *names: str, **more: Any) -> stayed.Recorders:
@@ -659,11 +695,15 @@ def test_a_callers_write_before_a_statement_that_may_match_no_row_is_not_named(
     seen = _of_row(_only(pin, "maybe"), lines)
     (statement,) = seen.recorded.seen
     assert statement.line == pin.runs["MAYBE"][0].site.span.line and seen.recorded.one is None
-    # the same with a statement whose count is tested is named: only what it took is still open (3.15.129 B)
-    seen = _of_row(_only(pin, "counted"), _Lines(pin, monkeypatch, *C_))
+    # nor does its own line help: it says what the run was handed, and not that a row was there
+    seen = _of_row(_only(pin, "maybe"), lines, said={0: _shown(GUARDED)})
+    assert seen.recorded.one is None and not any(call.wrote for call in seen.recorded.calls)
+    # the same with a statement whose count is tested is named by its line
+    mine = {0: _shown(GUARDED)}
+    seen = _of_row(_only(pin, "counted"), _Lines(pin, monkeypatch, *C_), said=mine)
     assert seen.recorded.one is not None and seen.recorded.one.line == pin.runs["COUNTED"][0].site.span.line
     # and is not where a list is open
-    seen = _of_row(_only(pin, "counted", born=UPDATE), _Lines(pin, monkeypatch, *C_))
+    seen = _of_row(_only(pin, "counted", born=UPDATE), _Lines(pin, monkeypatch, *C_), said=mine)
     assert len(seen.recorded.seen) == 1 and seen.recorded.one is None and not seen.recorded.whole
 
 
@@ -757,3 +797,195 @@ def test_another_hosts_lines_are_not_read(pin: Pin, monkeypatch: pytest.MonkeyPa
     answer = _of_row(_recorders(pin.views()), lines)
     assert lines.asked == [] and answer.match is None and answer.recorded.seen == ()
     assert len(answer.recorded.calls) == 8
+
+
+# --- what a pass's own line says (design 3.15.141) --------------------------------------------------------------------
+
+
+def _told(got: stayed.Stayed) -> tuple[int, bool, int]:
+    """Of the one call kept: its passes and whether they are shown to have written the row's value; the passes gone."""
+    (call,) = got.recorded.calls
+    return len(call.passes), call.wrote, got.by_line
+
+
+def test_a_passs_own_line_shows_that_its_statement_wrote_the_rows_value(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    got, lines = _only(pin, "straight"), _Lines(pin, monkeypatch, *S)
+    answer = _of_row(got, lines, said={0: _shown()})
+    assert _told(answer) == (1, True, 0) and answer.recorded.one is not None
+    # asked of every line of the pass, with the runs of the statement, the row's identity and the attribute's columns
+    runs = {one.site for one in pin.runs["STRAIGHT"]}
+    wanted = (runs, lines.identity, lines.laid, frozenset({SK.ColumnKey(TASKS, "status")}))
+    assert lines.own == [(("placed 0",), *wanted), (("placed 1",), *wanted)]
+    assert (LINES_KEPT, "assumed") not in answer.premises  # nothing is set aside for a line
+
+
+@pytest.mark.parametrize("said", [
+    None, _shown(row=False), _shown(row=None), _shown(sets=False, value=None), _shown(sets=None, value=None),
+    _shown(value=None)])  # fmt: skip
+def test_a_line_that_does_not_say_both_the_row_and_the_value_leaves_the_pass_as_it_was(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch, said: Optional[Said]) -> None:  # fmt: skip
+    answer = _of_row(_only(pin, "straight"), _Lines(pin, monkeypatch, *S), said={0: said} if said else {})
+    assert _told(answer) == (1, False, 0) and answer.recorded.one is None
+
+
+def test_a_pass_whose_line_gives_another_value_did_not_make_the_row(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorder copies the row, so it would hold that value.  The call stays, not seen; and a line lost could make
+    one pass of two, which no contract lists yet."""
+    got = _only(pin, "straight")
+    answer = _of_row(got, _Lines(pin, monkeypatch, *S), said={0: _shown(value="ready")})
+    assert _told(answer) == (0, False, 1) and (LINES_KEPT, "assumed") in answer.premises
+    assert any(key == LINES_KEPT for key, _why in positive.stand(answer.premises, None, {}).withheld)
+    # not where the statement may have matched no row: the recorder copied what stood there
+    guarded = _of_row(_only(pin, "maybe"), _Lines(pin, monkeypatch, ("M1", 0, THIS_ROW), ("M2", 2, THIS_ROW)),
+                      said={0: _shown(GUARDED, value="ready")})  # fmt: skip
+    assert _told(guarded) == (1, False, 0)
+
+
+def test_one_pass_shown_beside_one_that_is_not_leaves_the_call_open(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = _Lines(pin, monkeypatch, *S, *S, files=["f", "f", "g", "g"])
+    assert _told(_of_row(_only(pin, "straight"), lines, said={0: _shown()})) == (2, False, 0)
+    assert _told(_of_row(_only(pin, "straight"), lines, said={0: _shown(), 2: _shown()})) == (2, True, 0)
+    assert _told(_of_row(_only(pin, "straight"), lines, said={0: _shown(), 2: _shown(value="ready")})) == (1, True, 1)
+
+
+def test_two_own_lines_in_a_pass_or_a_pass_not_seen_to_end_say_nothing(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    both = _of_row(_only(pin, "straight"), _Lines(pin, monkeypatch, *S), said={0: _shown(), 1: _shown()})
+    assert _told(both) == (1, False, 0)
+    open_ = _of_row(_only(pin, "straight"), _Lines(pin, monkeypatch, S[0]), said={0: _shown()})
+    assert _told(open_) == (1, False, 0)
+    # two passes at once in one file: whose a line between is is not known, so neither has a word, nor is one dropped
+    lines = _Lines(pin, monkeypatch, S[0], S[0], *[("S2", 2, THIS_ROW)] * 2)
+    for value in ("done", "ready"):
+        assert _told(_of_row(_only(pin, "straight"), lines, said={1: _shown(value=value)})) == (2, False, 0)
+
+
+def test_a_line_shows_that_a_statement_that_may_leave_the_attribute_out_did_set_it(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """updateTask_JEDI: its SET list holds the columns that changed, so by the code its call is not alone."""
+    got = _only(pin, "straight", if_changed="STRAIGHT")
+    assert [one.alone for one in got.recordings] == [None]
+    answer = _of_row(got, _Lines(pin, monkeypatch, *S), said={0: _shown()})
+    assert _told(answer) == (1, True, 0) and answer.recorded.calls[0].alone is not None
+    assert answer.recorded.one is not None
+    # what makes it the last write is known by the line alone, and a pass set aside rests on it as well
+    gone = _of_row(got, _Lines(pin, monkeypatch, *S), said={0: _shown(value="ready")})
+    assert _told(gone) == (0, False, 1) and ("no_runtime_methods", None) in gone.premises
+    assert ("no_runtime_methods", None) not in _of_row(got, _Lines(pin, monkeypatch, *S)).premises
+
+
+def test_a_recorder_that_is_handed_the_value_says_nothing_of_what_the_row_held(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    got = _only(pin, "counted", copy=VALUES)
+    for value in ("done", "ready"):
+        answer = _of_row(got, _Lines(pin, monkeypatch, *C_), said={0: _shown(GUARDED, value=value)})
+        assert _told(answer) == (1, False, 0)
+
+
+RAISING = """\
+        def swallowed(self, task):
+            log.info("W1")
+            try:
+                self.cur.execute("STRAIGHT", {":id": task})
+            except Exception:
+                pass
+            self.record(task)
+            log.info("W2")
+
+        def later(self, task):
+            log.info("L1")
+            self.cur.execute("FIRST", {":id": task})
+            try:
+                len(task)
+            except Exception:
+                pass
+            self.record(task)
+            log.info("L2")
+
+        def other(self, task, parent):
+            self.cur.execute("SECOND", {":id": parent})
+            self.record(task)
+
+        def calling(self, task):
+            log.info("G1")
+            self.cur.execute("STRAIGHT", {":id": task})
+            self.other(task, task)
+            self.record(task)
+            log.info("G2")
+
+        def again(self, tasks):
+            for task in tasks:
+                if task:
+                    self.cur.execute("AFTER", {":id": task})
+            self.record(task)
+
+        def held(self, task):
+            self.cur.execute("OUTER", {":id": task.id})
+            self.record(task.id)
+
+        def zero(self, task):
+            given = {":id": task}
+            if not task:
+                given[":id"] = 0
+            self.cur.execute("NESTED", given)
+            self.record(task)
+"""
+
+
+def test_a_statement_that_raised_and_was_let_go_by_did_not_write(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """R2011, R2012: on such a way the recorder copies what stood there; one that raises later leaves the write."""
+    made = Pin(tmp_path, callers=RAISING)
+    got = {_name(one): one for one in _recorders(made.views()).recordings}
+    assert {name: one.alone is not None for name, one in got.items()} == {
+        "swallowed": False, "later": True, "other": True, "calling": False, "again": False, "held": True,
+        "zero": True}  # fmt: skip
+    assert {len(got[name].statements) for name in ("swallowed", "later", "calling")} == {1}
+    # with its own line the statement is sure to set the attribute, and no surer to have run, or to be the last
+    for name, first, last in (("swallowed", "W1", "W2"), ("calling", "G1", "G2"), ("later", "L1", "L2")):
+        for value in ("done", "ready"):
+            lines = _Lines(made, monkeypatch, (first, 0, THIS_ROW), (last, 2, THIS_ROW))
+            answer = _of_row(_only(made, name), lines, said={0: _shown(value=value)})
+            assert _told(answer) == ((1, False, 0) if name != "later" else (1, True, 0) if value == "done"
+                                     else (0, False, 1))  # fmt: skip
+
+
+def test_a_call_whose_statement_can_write_no_such_value_did_not_make_the_row(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    runs = {word: [one.site for one in pin.runs[word]] for word in TEXTS}
+    lines, never = _Lines(pin, monkeypatch, *S), {site: [("why", None)] for site in runs["STRAIGHT"]}
+    answer = _of_row(_only(pin, "straight"), lines, ruled_out=never)
+    assert answer.recorded.calls == () and len(answer.by_value) == 1 and ("why", None) in answer.premises
+    assert ("no_runtime_methods", None) in answer.premises  # and on what makes it the last write
+    # no row matched for sure; another def writes past it; either of two statements may be the last
+    for name, words, more in (("maybe", ["MAYBE"], ""), ("nested", ["NESTED"], ""),
+                              ("twice", ["FIRST", "SECOND"], "SECOND")):  # fmt: skip
+        ruled = {site: [("why", None)] for word in words for site in runs[word]}
+        held = _of_row(_only(pin, name, if_changed=more), lines, ruled_out=ruled)
+        assert len(held.recorded.calls) == 1 and held.by_value == () and ("why", None) not in held.premises
+    assert _of_row(_only(pin, "straight"), lines, ruled_out={runs["MAYBE"][0]: []}).by_value == ()
+    # every run of the statement, and each thing it rests on
+    got = _only(pin, "straight")
+    (one,), on = got.recordings, ownwrite.Matched(ownwrite.BY_IDENTITY, (("matched", "assumed"),))
+    got.recordings = [replace(one, same_row=(("same", "assumed"),), matched=on)]
+    assert {("matched", "assumed"), ("same", "assumed")} <= set(_of_row(got, lines, ruled_out=never).premises)
+    got._runs[one.statements[0]] = {*runs["STRAIGHT"], *runs["MAYBE"]}
+    assert _of_row(got, lines, ruled_out=never).by_value == ()
+
+
+def test_the_row_a_statement_took_is_the_one_its_call_records_only_by_the_same_name(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """The def updates one row and records another (3.15.129 B), or the name holds another row by then: another turn's, or
+    what was stored in the object between; or a constant may stand under the bind."""
+    made = Pin(tmp_path, callers=RAISING)
+    got = {_name(one): one for one in _recorders(made.views()).recordings}
+    assert {name: one.same_row is not None for name, one in got.items()} == {
+        "swallowed": True, "later": True, "other": False, "calling": True, "again": False, "held": False,
+        "zero": False}  # fmt: skip
+    assert got["again"].statements and got["held"].target.holds is not None and got["zero"].statements
+    answer = _recorders(made.views())
+    answer.recordings = [got["other"]]
+    never: dict[Any, Any] = {one.site: [] for one in made.runs["SECOND"]}
+    assert _of_row(answer, _Lines(made, monkeypatch), ruled_out=never).by_value == ()
+    assert [one.same_row for one in _only(made, "later", copy=VALUES).recordings] == [None]  # it copies no row

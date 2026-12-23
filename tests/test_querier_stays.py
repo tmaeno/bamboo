@@ -310,8 +310,8 @@ def test_a_pass_with_no_line_past_its_call_may_hold_any_later_one():
 
 def _call(site: str, statements: Sequence[str], *found: S.Pass,
           alone: Optional[tuple[tuple[str, Optional[str]], ...]] = (), matched: Optional[str] = "the row count",
-          **shown: Any) -> S.Call:  # fmt: skip
-    return S.Call(site, tuple(statements), found, alone, matched, **shown)
+          wrote: bool = True, **shown: Any) -> S.Call:  # fmt: skip
+    return S.Call(site, tuple(statements), found, alone, matched, wrote=wrote, **shown)
 
 
 RULE = (("a rule with no key", None), ("a-key", "assumed"))
@@ -374,6 +374,24 @@ def test_no_statement_is_named_that_may_have_matched_no_row():
         assert (got.seen, got.one) == (("s1",), None)
     assert _recorded(mine, _call("h2", ["s2"], matched=None, absent=True)).one == "s1"
     assert [call.matched for call in _recorded(mine, other).calls] == ["the row count", None]
+
+
+def test_no_statement_is_named_that_is_not_shown_to_have_given_the_row_its_value():
+    """3.15.141: it may have written another row than the one the call recorded, or another column of this one."""
+    around = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
+    mine, other = _call("h1", ["s1"], around), _call("h2", ["s1"], around, wrote=False)
+    for calls in ((other,), (mine, other), (other, mine)):
+        got = _recorded(*calls)
+        assert (got.seen, got.one) == (("s1",), None)
+    assert _recorded(mine, _call("h2", ["s2"], wrote=False, absent=True)).one == "s1"
+
+
+def test_a_pass_keeps_where_each_of_its_lines_stands():
+    (one,) = _in("f", ("start", 0, 100), ("binds", 0, 104), ("done", 1, 110))
+    assert one.places == (("f", 100), ("f", 104), ("f", 110)) and (one.after_place, one.by_place) == one.places[1:]
+    (open_,) = _in("f", ("start", 0, 100))
+    assert open_.places == (("f", 100),)
+    assert S.passes("mover", [Placement("start", _at(0), THIS_ROW)], ["start"], ["done"])[0].places == ()
 
 
 def test_without_a_recorders_pass_the_calls_are_tried_against_the_rows_time():

@@ -31,14 +31,28 @@ leave no match.  With no match the row's time decides, and not the recorder's pa
 that did may be missing from the files.  A line that may stand at a print before the target or at one past it cuts no
 pass, and counts as one that is not surely of the row.
 
+**What a pass's own line says** (design 3.15.141).  Where the recorder copies the row, R holds what the last write
+before the call left there.  For a call with one statement S:
+
+- a pass seen past the call that holds one own line of S (ownline), on the asked row, says what S was to write.  The
+  line shows the text S ran, so whether only S can be the last, and how it matched a row, are read again with that text
+  alone, and S set the attribute.  Where both hold and the value is R's, S wrote it (``Call.wrote``).  Where it is
+  another, R would hold that one: the pass did not make R and is left out (``by_line``).  Were a line lost, two runs
+  could read as one pass, so that rests on LINES_KEPT, which no contract lists yet: a claim on it is withheld;
+- where S can write no such value, whatever run it is, the call made no R at all (``by_value``): only S can be the last,
+  it matched a row, and that row is the one the call hands over, by the same name with the same bindings.
+
+A way on which S raised and the call still ran has S not written; such a call is not alone (PATH.alone wants every way
+to the call past S once it has run).
+
 What the answer rests on is in one list, ``Stayed.premises``: for the row that begins the stay, for the calls being
 every one, for each call kept that it is alone and matched (Recorded.rests), and for what the lines rest on."""
 
 from __future__ import annotations
 
 import datetime
-from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from bamboo.codemap.core import expr as E
@@ -47,10 +61,12 @@ from bamboo.codemap.core.view import CENSUS_ASSUMED
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey, StatementKey
 from bamboo.querier import ownwrite, stays
+from bamboo.querier.aims import LINES_KEPT
 from bamboo.querier.heldlines import Held, HeldLines
+from bamboo.querier.ownline import Said
 from bamboo.querier.path import premises_of
 from bamboo.querier.pinviews import PinViews
-from bamboo.querier.place import PremisePair
+from bamboo.querier.place import PremisePair, printed_text
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW, Placement
 from bamboo.querier.targetholds import TargetHolds, Value, filled_by, row_said, value_of
 
@@ -89,23 +105,32 @@ class Target:
 
 @dataclass(frozen=True)
 class Recording:
-    """One call of a recorder (module docstring), and where its def's lines are cut."""
+    """One call of a recorder (module docstring), and where its def's lines are cut.  *copied_by*: the column by which
+    the recorder picks the row it copies, None where it is handed the value; *same_row*: what it rests on that its one
+    statement takes the very row the call hands over, None where that is not shown; *inserts*: the recorder's texts."""
 
     site: SiteKey
     target: Target
     statements: tuple[StmtKey, ...]
     alone: Optional[tuple[PremisePair, ...]]
     matched: Optional[ownwrite.Matched]
+    copied_by: Optional[ColumnKey] = None
+    same_row: Optional[tuple[PremisePair, ...]] = None
+    inserts: tuple[Insert, ...] = ()
 
 
 @dataclass(frozen=True)
 class Stayed:
     """The calls that may have written the row (*recorded*), the recorder's own pass matched with it (*match*, None
-    where no line held is one of the recorder's on the row), and what the answer rests on."""
+    where no line held is one of the recorder's on the row), and what the answer rests on, what sets a call or a pass
+    aside included."""
 
     recorded: stays.Recorded
     match: Optional[stays.Match]
     premises: tuple[PremisePair, ...] = field(default=())
+    #: the calls whose statement can write no value of the row's, and how many passes their own line sets aside
+    by_value: tuple[SiteKey, ...] = ()
+    by_line: int = 0
 
 
 class Recorders:
@@ -120,6 +145,11 @@ class Recorders:
             if write.statement is not None:
                 own.setdefault(write.scope, set()).add(self._statement(write.site))
         self._own = own
+        self._runs: dict[StmtKey, set[SiteKey]] = {}
+        for write in writers.writes:
+            if write.statement is not None and isinstance(write.site, SiteKey):
+                self._runs.setdefault(self._statement(write.site), set()).add(write.site)
+        self._columns = frozenset(pin.columns_of(attribute))
         self._sure = {self._statement(site) for site in ownwrite.surely_set(writers.writes, pin.writes.statements,
                                                                             pin.columns_of(attribute))}  # fmt: skip
         self._texts: dict[StmtKey, list[Any]] = {}
@@ -212,20 +242,47 @@ class Recorders:
             args = pin.flow.arguments_at(site, recorder, caller.via, launched=caller.launched)
             arg = args.get(value.name)
             handed = value_of(pin.flow.expr_of(arg.expr)) if arg is not None and arg.expr is not None else None
-        commits, rollbacks = pin.ends_of(def_)
-        ends = [*(commits or ()), *rollbacks]
-        own = sorted(self._own.get(def_, ()), key=lambda one: one.line)
+        own, ends = self._around(def_)
         last = pin.path.last_before(statement, own, ends, sure=self._sure)
         picked = {one.picked_by for one in inserts}
         by = next(iter(picked)) if len(picked) == 1 else None
-        matched = ownwrite.matched(pin.flow, last[0], statement, self._texts.get(last[0], ()), copied_by=by,
-                                   whole=pin.whole_where) if len(last) == 1 else None  # fmt: skip
-        return Recording(site, self._target(def_, statement, handed, True), last,
-                         self._alone(site, own, ends, pin.may_end_of(def_), inserts, handed=by is None),
-                         matched)  # fmt: skip
+        target = self._target(def_, statement, handed, True)
+        alone = self._alone(site, def_, inserts, sure=self._sure, handed=by is None)
+        if len(last) != 1:
+            return Recording(site, target, last, alone, None, by, None, tuple(inserts))
+        return Recording(site, target, last, alone,
+                         self._matched(last[0], statement, self._texts.get(last[0], ()), by), by,
+                         self._same_row(last[0], target, by), tuple(inserts))  # fmt: skip
 
-    def _alone(self, site: SiteKey, own: Sequence[StmtKey], ends: Sequence[StmtKey],
-               may_end: Optional[Sequence[StmtKey]], inserts: Sequence[Insert], *,
+    def _around(self, def_: DefKey) -> tuple[list[StmtKey], list[StmtKey]]:
+        """The statements of *def_* that write the attribute, and its own commits and rollbacks."""
+        commits, rollbacks = self.pin.ends_of(def_)
+        return sorted(self._own.get(def_, ()), key=lambda one: one.line), [*(commits or ()), *rollbacks]
+
+    def _matched(self, statement: StmtKey, call: StmtKey, texts: Sequence[Any],
+                 by: Optional[ColumnKey]) -> Optional[ownwrite.Matched]:  # fmt: skip
+        return ownwrite.matched(self.pin.flow, statement, call, texts, copied_by=by, whole=self.pin.whole_where)
+
+    def _same_row(self, statement: StmtKey, target: Target, by: Optional[ColumnKey]
+                  ) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
+        """What it rests on that *statement* takes the very row the call at *target* hands over; None where that is not
+        shown: the recorder copies no row, one of the texts takes its rows by more or by a name of its own, or the name
+        may hold another value by then."""
+        texts = self._texts.get(statement, ())
+        if by is None or target.holds is None or not target.holds.sure or not texts:
+            return None
+        binds = []
+        for text in texts:
+            picked = ownwrite.takes_by(text, {by}, self.pin.whole_where) if text.op == "update" else None
+            fills = self.pin.fills_of(text, picked.bind) if picked is not None else None
+            if picked is None or fills is None or not all(
+                    target.holds.same_at(self.pin.flow.statement_of(one.value)) for one in fills.fills):  # fmt: skip
+                return None
+            binds.append((picked.rests, fills))
+        got = filled_by(self.pin.flow, binds)
+        return got.rests if got is not None and got.only and got.value == target.holds.value else None
+
+    def _alone(self, site: SiteKey, def_: DefKey, inserts: Sequence[Insert], *, sure: Collection[StmtKey],
                handed: bool) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
         """PATH.alone of the call, and PATH.quiet of each INSERT it leads to; None where one is put aside: its row is
         written when the runner comes to it, whatever stands before the call.  The assumptions are the names of the
@@ -233,7 +290,9 @@ class Recorders:
         name with no verdict, so that a claim on it is withheld."""
         if any(insert.aside for insert in inserts):
             return None
-        parts = [self.pin.path.alone(site, own, ends, set(self._own), may_end=may_end, sure=self._sure, handed=handed),
+        own, ends = self._around(def_)
+        parts = [self.pin.path.alone(site, own, ends, set(self._own), may_end=self.pin.may_end_of(def_), sure=sure,
+                                     handed=handed),
                  *(self.pin.path.quiet(insert.at, set(self._own)) for insert in inserts)]  # fmt: skip
         held = [part for part in parts if part is not None]
         if len(held) != len(parts):
@@ -243,8 +302,9 @@ class Recorders:
     # --- the lines ---
 
     def of_row(self, begins: stays.Beginning, held: HeldLines, skew: datetime.timedelta,
-               key_premises: Sequence[PremisePair]) -> Stayed:
-        """The calls that may have written the row *begins* names, by the *held* lines of its host."""
+               key_premises: Sequence[PremisePair], *, ruled_out: Mapping[SiteKey, Sequence[PremisePair]]) -> Stayed:
+        """The calls that may have written the row *begins* names, by the *held* lines of its host.  *ruled_out*: the
+        runs that can write no value of the row's, each with what that rests on."""
         lines = [one for one in held.at(self._prints) if one.record.machine == begins.row.host]
         rests: list[PremisePair] = []
         sure: list[stays.Pass] = []
@@ -257,13 +317,70 @@ class Recorders:
             loose += neither
         match = stays.matched(begins, sorted(sure, key=lambda one: one.after), skew, may_be=may,
                               loose=loose) if sure or may or loose else None  # fmt: skip
-        calls = []
+        calls, by_value = [], []
         for one in self.recordings:
+            never = self._never(one, ruled_out)
+            if never is not None:
+                by_value.append(one.site)
+                rests += never
+                continue
             _surely, both, _neither = self._passes(one.target, lines, held, key_premises, rests)
             how, on = (one.matched.how, one.matched.rests) if one.matched is not None else (None, ())
             calls.append(stays.Call(one.site, one.statements, both, one.alone, how, rests=on))
         found = stays.recorded(begins, calls, skew, match.one if match is not None else None, whole=self.whole)
-        return Stayed(found, match, tuple(dict.fromkeys([*begins.premises, *self.premises, *found.rests, *rests])))
+        by_place = {(one.record.file, one.record.offset): one for one in lines}
+        places = {one.site: one for one in self.recordings}
+        told = [self._told(call, places[call.site], by_place, held, begins.row.value, rests) for call in found.calls]
+        found = replace(found, calls=tuple(call for call, _dropped in told))
+        return Stayed(found, match, tuple(dict.fromkeys([*begins.premises, *self.premises, *found.rests, *rests])),
+                      tuple(by_value), sum(dropped for _call, dropped in told))  # fmt: skip
+
+    def _never(self, one: Recording, ruled_out: Mapping[SiteKey, Sequence[PremisePair]]
+               ) -> Optional[list[PremisePair]]:  # fmt: skip
+        """What it rests on that no pass of *one*'s def made it write the row's value; None where one may have."""
+        if len(one.statements) != 1 or one.alone is None or one.matched is None or one.same_row is None:
+            return None
+        runs = self._runs[one.statements[0]]
+        if not runs <= set(ruled_out):
+            return None
+        return [*one.alone, *one.matched.rests, *one.same_row, *(pair for run in runs for pair in ruled_out[run])]
+
+    def _told(self, call: stays.Call, one: Recording, by_place: Mapping[stays.Place, Held], held: HeldLines, value: Any,
+              rests: list[PremisePair]) -> tuple[stays.Call, int]:  # fmt: skip
+        """*call* by what its passes' own lines say of *value*, the row's, and how many of the passes they set aside;
+        what that rests on goes into *rests*."""
+        if len(one.statements) != 1 or one.copied_by is None:
+            return call, 0
+        (statement,), kept, shown = one.statements, [], []
+        for each in call.passes:
+            said = self._said(each, statement, by_place, held) if each.by is not None else None
+            if said is None or not said.row or said.value is None:
+                kept.append(each)
+                continue
+            def_ = one.target.def_
+            alone = self._alone(one.site, def_, one.inserts, sure=self._sure | {statement}, handed=False)
+            matched = self._matched(statement, one.target.statement, (said.statement,), one.copied_by)
+            if alone is None or matched is None:
+                kept.append(each)
+            elif said.value == printed_text(value):
+                kept.append(each)
+                shown.append((alone, matched))
+            else:
+                rests += [*alone, *matched.rests, (LINES_KEPT, CENSUS_ASSUMED)]
+        dropped = len(call.passes) - len(kept)
+        if not kept or len(shown) != len(kept):
+            return replace(call, passes=tuple(kept)), dropped
+        by_these = tuple(dict.fromkeys(pair for alone, _how in shown for pair in alone))
+        on = tuple(dict.fromkeys(pair for _alone, how in shown for pair in how.rests))
+        return replace(call, passes=tuple(kept), alone=by_these, matched=shown[0][1].how, wrote=True, rests=on), dropped
+
+    def _said(self, one: stays.Pass, statement: StmtKey, by_place: Mapping[stays.Place, Held], held: HeldLines
+              ) -> Optional[Said]:  # fmt: skip
+        """What the one own line of *statement* among the lines of the pass *one* says; None for none and for more."""
+        found = [said for place in one.places if place in by_place and (said := self.pin.own_lines.said(
+            by_place[place].record, by_place[place].placed, self._runs[statement], held.identity, held.laid,
+            self._columns)) is not None]
+        return found[0] if len(found) == 1 else None
 
     def _passes(self, target: Target, lines: Iterable[Held], held: HeldLines, key_premises: Sequence[PremisePair],
                 rests: list[PremisePair]) -> tuple[tuple[stays.Pass, ...], tuple[stays.Pass, ...],

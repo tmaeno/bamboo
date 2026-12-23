@@ -179,6 +179,28 @@ def test_a_print_no_logger_of_the_lines_name_comes_to_is_dropped(pin: PinViews) 
     assert left("monitor") == ([()], [("before", None)])
 
 
+def test_a_line_keeps_the_prints_whose_statement_its_text_may_be(pin: PinViews) -> None:
+    """3.15.141: of the prints of one form.  Were none left, what they are taken to show would be wrong: all stay."""
+    got = _held(pin, _ask((1, [_head(1, "7")])))
+    record: Any = SimpleNamespace()
+    one, two, three = (SimpleNamespace(site=site) for site in "abc")
+
+    def left(*placed: Any, no_line_of: str = "") -> list[str]:
+        asked: list[Any] = []
+
+        def not_of(of: Any, at: Any) -> bool:
+            asked.append(of)
+            return at.site in no_line_of
+
+        got.pin = SimpleNamespace(own_lines=SimpleNamespace(not_of=not_of))  # type: ignore[assignment]
+        kept: Any = got._by_text(record, placed)
+        assert all(of is record for of in asked) and (asked or len(placed) < 2)
+        return [at.site for at in kept]
+
+    assert left(one, two, three, no_line_of="b") == ["a", "c"] and left(one, two, no_line_of="ab") == ["a", "b"]
+    assert left(one, two) == ["a", "b"] and left(one, no_line_of="a") == ["a"] and left() == []
+
+
 # --- as RAN takes them ------------------------------------------------------------------------------------------------
 
 
