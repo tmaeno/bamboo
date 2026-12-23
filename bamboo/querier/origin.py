@@ -81,7 +81,9 @@ Increment 7.5 (querier-inc75-design.draft3.md section 3, tmaeno 2026-12-09) adds
 
 :meth:`Origin.handed_sources` reads the map's 2.1 ``callers_of``: each caller's hand-in, and where the callers are
 not every one (``complete`` false, read as such: never by its stops' names), one more entry with no caller and the
-stop ``callers-not-known``, the stops in *what* (R94 r2).  A caller no statement holds (8.3 ``statement_of``
+stop ``callers-not-known``, the stops in *what* (R94 r2).  No way and no stop here carries a premise, so nothing here
+rests on one: a list that is every one by a premise or by a closing rule that is an assumption is read as one that is
+not (design 3.15.138; :func:`_whole`).  A caller no statement holds (8.3 ``statement_of``
 raises) stops ``map-raised`` with the error, and the other callers are read: a guard, since 8.3 places a
 decorator's call at the def it decorates from the map's v0.34 (the auditor's R136 B and R142).
 
@@ -113,6 +115,7 @@ from bamboo.codemap.core.view import (
     ValueStop,
     ViewError,
     forwards,
+    is_assumption,
     routes,
 )
 from bamboo.codemap.panda.view import route_hops
@@ -259,6 +262,17 @@ _Read = tuple[list[SourceWay], list[SourceStop]]
 _Classes = tuple[DefKey, ...]
 
 
+def _rests(callers: Callers) -> tuple[str, ...]:
+    """What 2.1's list is every one by, beside the calls it read: its premises, and each closing rule that is an
+    assumption by which a call of the def's name is no caller of it."""
+    return (*callers.premises, *(name for name in callers.closed_by if is_assumption(name)))
+
+
+def _whole(callers: Callers) -> bool:
+    """Whether 2.1's list is every caller, resting on nothing ORIGIN would have to say (the module's docstring)."""
+    return callers.complete and not _rests(callers)
+
+
 class Origin:
     """ORIGIN's handed values over the map's views (*entry*: ENTRY's routes on the same views)."""
 
@@ -307,8 +321,9 @@ class Origin:
         hands *parameter*, read in the caller, the call last on each way's *through* (a ParameterFrom's).
 
         Where the callers are not every one (2.1's ``complete`` false: a call missed by name, no call at all, a site
-        reaching *def_* otherwise than by a call or a launch, a send), one more entry, last, with no caller: the stop
-        ``callers-not-known`` at *def_*, 2.1's stops in *what* (R94 r2).  A caller no statement holds (8.3
+        reaching *def_* otherwise than by a call or a launch, a send; or they are by what this module cannot say,
+        :func:`_whole`), one more entry, last, with no caller: the stop ``callers-not-known`` at *def_*, 2.1's stops
+        and what else keeps the list from being whole in *what* (R94 r2).  A caller no statement holds (8.3
         ``statement_of`` raises) stops ``map-raised`` with the error; the other callers are read."""
         callers = self._callers_of(def_)
         found: list[tuple[Optional[SiteKey], Sources]] = []
@@ -331,11 +346,11 @@ class Origin:
                     ),
                 )
             )
-        if not callers.complete:
+        if not _whole(callers):
             unknown = SourceStop(
                 STOP_CALLERS,
                 self.view.index.records[def_].span,
-                "; ".join(callers.stops),
+                "; ".join((*callers.stops, *_rests(callers))),
             )
             found.append((None, Sources((), (unknown,))))
         return found
@@ -727,8 +742,8 @@ class Origin:
     def _continuations(self, here: Through) -> list[tuple[Caller, ...]]:
         """What continues a path out of *here*'s call (draft 2 sections 1 and 2): each of 2.3's routes into its callee
         that starts at the call, its calls after the first, cut after the first step (the call itself included) that
-        forwards (2.3 ``forwards``) where the def holding it has callers not every one (2.1 ``complete`` false).  A
-        call no route starts at has one empty continuation."""
+        forwards (2.3 ``forwards``) where the def holding it has callers not every one (:func:`_whole`).  A call no
+        route starts at has one empty continuation."""
         caller = here.caller
         assert caller is not None
         key = (caller.site.site, here.callee)
@@ -745,7 +760,7 @@ class Origin:
                     if (
                         isinstance(scope, DefKey)
                         and forwards(self.view, step, inner)
-                        and not self._callers_of(scope).complete
+                        and not _whole(self._callers_of(scope))
                     ):
                         calls = route.calls[: index + 1]
                         break

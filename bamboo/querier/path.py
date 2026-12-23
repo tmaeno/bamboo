@@ -51,6 +51,7 @@ from bamboo.codemap.core.view import (
     Sites,
     StmtRef,
     ViewError,
+    is_assumption,
     premise_key,
 )
 from bamboo.codemap.panda.view import StandIn, runner_names
@@ -159,11 +160,11 @@ def _way(view: FlowView, start: StmtKey, to: StmtKey, avoiding: Sequence[StmtKey
 
 
 def premises_of(names: Collection[str]) -> tuple[PremisePair, ...]:
-    """What an answer rests on whose assumptions are the *names* of closing rules (:meth:`Path.alone`,
-    :meth:`Path.committed_by`): each by its premise key, assumed, and one that has none by its own name with no verdict,
-    so that a claim on it is withheld."""
+    """What an answer rests on that rests on the closing rules *names* (:meth:`Path.alone`, :meth:`Path.committed_by`,
+    the map's Callers.closed_by): each by its premise key, assumed, and one that has none by its own name with no
+    verdict, so that a claim on it is withheld.  A rule Python itself guarantees is no assumption, and says nothing."""
     return tuple((key, CENSUS_ASSUMED) if (key := premise_key(name)) is not None else (name, None)
-                 for name in sorted(names))  # fmt: skip
+                 for name in sorted(names) if is_assumption(name))  # fmt: skip
 
 
 def _inside(key: Span, outer: Span) -> bool:

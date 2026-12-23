@@ -18,9 +18,11 @@ subclass or a non-plain binding of it, or an unread hook, ties nothing).  A held
 on as (key, verdict) pairs (design 3.15.94): the class answers' (annotation-holds, self-is-its-class,
 subclasses-in-corpus) as class_of gives them, verdict "assumed"; and at depth 1 the callers list's held premises at
 verdict None.  Those are premise_facts keys (mcp-dated; a lift's bound premises), which the stated-fact path judges, so
-no producer verdict is read for them (R1536 1).  Each key comes once, in order of first appearance; the same key with
-two verdicts raises :class:`VerdictConflict` (place.py's), never a silent first-wins (R1536 2).  ORIGIN's ways carry
-no premise of their own.  Depth 2 and more is not followed: a caller handing p by its own parameter is a named no.
+no producer verdict is read for them (R1536 1).  With them go the closing rules by which a call of the def's name is no
+caller (Callers.closed_by; path.premises_of).  Each key comes once, in order of first appearance; the same key with two
+verdicts raises :class:`VerdictConflict` (place.py's), never a silent first-wins (R1536 2).  ORIGIN's ways carry no
+premise of their own, and rest on none.  Depth 2 and more is not followed: a caller handing p by its own parameter is a
+named no.
 :meth:`TieHolds.explain` says why a hole is not held, for the measure; ``__call__`` is the HoldsFn place.tie() reads,
 and gives Held's pairs as they are, which tie() unions into Tie.verdicts (design 3.15.96).
 
@@ -43,6 +45,7 @@ from bamboo.codemap.core.view import (
 )
 from bamboo.querier.laidrows import TableRecordLike, identity_column
 from bamboo.querier.origin import END_PARAMETER
+from bamboo.querier.path import premises_of
 from bamboo.querier.place import Placed, PremisePair, VerdictConflict
 
 #: core.classes' ReadChange kind and form P-d2 ties through (the map's names, published through core.view, R1239)
@@ -232,4 +235,4 @@ class TieHolds:
                 return checked
             premises += list(checked.premises)
         # the callers list's held premises are premise_facts keys: verdict None, the stated-fact path judges them
-        return Held(1, _union(premises, ((key, None) for key in callers.premises)))
+        return Held(1, _union(premises, (*((key, None) for key in callers.premises), *premises_of(callers.closed_by))))
