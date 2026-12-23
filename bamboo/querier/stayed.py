@@ -35,7 +35,8 @@ target or at one past it cuts no pass, and counts as one that is not surely of t
 **A pass ran its call** (design 3.15.142, B) where every way from its last line before the call to its first line past it
 passes the call (PATH.only_through), and all its lines are surely the row's.  Which pass made the row rests on every
 line of the recorder and of that def being held, over the time counted: that they were written and are still there is
-LINES_KEPT, and that the asks brought them is *missing*'s to say.
+LINES_KEPT, and that the asks brought them is *missing*'s to say.  The row names the host, so which machines there are
+does not matter.
 
 **What a pass's own line says** (design 3.15.141).  Where the recorder copies the row, R holds what the last write
 before the call left there.  For a call with one statement S:
@@ -70,6 +71,7 @@ from bamboo.codemap.sql.keys import ColumnKey, StatementKey
 from bamboo.querier import ownwrite, stays
 from bamboo.querier.aims import LINES_KEPT
 from bamboo.querier.heldlines import Held, HeldLines
+from bamboo.querier.laidrows import HistoryRow
 from bamboo.querier.ownline import Said
 from bamboo.querier.path import premises_of
 from bamboo.querier.pinviews import PinViews
@@ -356,6 +358,23 @@ class Recorders:
         return Stayed(recorded, match, tuple(dict.fromkeys(
             [*begins.premises, *self.premises, *recorded.rests, *rests])), tuple(by_value),
                       sum(dropped for _call, dropped in told))  # fmt: skip
+
+    def newest_shown(self, begins: stays.Beginning, held: HeldLines, skew: datetime.timedelta,
+                     key_premises: Sequence[PremisePair], missing: Missing
+                     ) -> Optional[tuple[HistoryRow, tuple[PremisePair, ...]]]:  # fmt: skip
+        """The newest row before the one *begins* names whose maker is shown, by a statement whose row count says that it
+        changed the row, and what that rests on (design 3.15.142, C): its run held the row then.  Not one that is shown
+        to have matched by its identity alone: that rests on the history's premise, which this is to give."""
+        for n in range(begins.n - 1, -1, -1):
+            row = begins.rows[n]
+            if n and begins.rows[n - 1].value == row.value:
+                continue  # it does not show that its run changed the value
+            got = self.of_row(stays.Beginning(row, n, begins.rows, ()), held, skew, key_premises, ruled_out={},
+                              missing=missing)  # fmt: skip
+            made = got.recorded.made
+            if got.recorded.one is not None and not isinstance(made, str) and made.matched == ownwrite.COUNTED:
+                return row, got.premises
+        return None
 
     def _never(self, one: Recording, ruled_out: Mapping[SiteKey, Sequence[PremisePair]]
                ) -> Optional[list[PremisePair]]:  # fmt: skip

@@ -44,7 +44,15 @@ from dataclasses import dataclass
 from typing import Collection, Literal, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core import expr as E
-from bamboo.codemap.core.keys import ArmKey, DefKey, SiteKey, Span, StmtKey, display
+from bamboo.codemap.core.keys import (
+    ArmKey,
+    Binding,
+    DefKey,
+    SiteKey,
+    Span,
+    StmtKey,
+    display,
+)
 from bamboo.codemap.core.view import (
     CENSUS_ASSUMED,
     ArmsInconsistent,
@@ -170,6 +178,15 @@ def premises_of(names: Collection[str]) -> tuple[PremisePair, ...]:
     verdict, so that a claim on it is withheld.  A rule Python itself guarantees is no assumption, and says nothing."""
     return tuple((key, CENSUS_ASSUMED) if (key := premise_key(name)) is not None else (name, None)
                  for name in sorted(names) if is_assumption(name))  # fmt: skip
+
+
+def _plain(value: E.Expr) -> bool:
+    """Whether to read *value* cannot fail: a constant, a name the def binds, or a display of them, whose keys and set
+    members are constants (any other is hashed by its own code)."""
+    if isinstance(value, E.Container):
+        hashed = value.elts if value.kind == "set" else value.keys or ()
+        return all(isinstance(one, E.Constant) for one in hashed) and all(_plain(one) for one in value.elts)
+    return isinstance(value, E.Constant) or isinstance(value, E.Name) and bool(value.bindings)
 
 
 def _inside(key: Span, outer: Span) -> bool:
@@ -324,22 +341,24 @@ class Path:
     def after(self, target: StmtKey, statements: Collection[StmtKey], *, commits: Collection[StmtKey],
               rollbacks: Collection[StmtKey], taken: Sequence[ArmKey]) -> bool:  # fmt: skip
         """Whether every run that leaves *target* along the arms *taken* comes to one of *statements* before its write
-        can
-        stand (design 3.15.142): before each of *commits* -- the def's own, and its statements with a call that may end
-        the transaction -- and before the def hands the transaction to its caller, by a return, by its end or by an
+        can stand (design 3.15.142): before each of *commits* -- the def's own, and its statements with a call that may
+        end the transaction -- and before the def hands the transaction to its caller, by a return, by its end or by an
         exception that may leave it.  A way that rolled back first left no write.  Within one turn of the innermost loop
         that holds *target*, whose next turn is another row's: before the turn ends as well, and what an exception leads
-        to past the loop is the def's as before."""
+        to past the loop is the def's as before.  A statement counts as the run comes to it, before it can raise: that a
+        print come to wrote its line is for the reader to rest on."""
         def_ = self._def_of(target)
         held = self._def(def_)
         around = held.loops.get(target) or []
         turn = around[-1] if around else None
 
-        def reached(to: StmtKey, past: Collection[StmtKey] = ()) -> bool:
-            """Whether a way along the arms leads from *target* to *to* that passes none of *past*."""
+        def reached(to: StmtKey, past: Collection[StmtKey] = (), entered: Sequence[StmtKey] = ()) -> bool:
+            """Whether a way along the arms leads from *target* to *to* that passes none of *past*, or one that comes
+            to none of *entered*."""
             try:
                 return not self.view.cannot_pass([to], to, start=target, to_ran=True, taken=taken) and not (
-                    past and self.view.must_pass([*past], to=to, start=target, taken=taken))  # fmt: skip
+                    past and self.view.must_pass([*past], to=to, start=target, taken=taken)) and not (
+                    entered and self.view.must_pass(entered, to=to, start=target, taken=taken, entered=True))  # fmt: skip
             except ArmsInconsistent:  # no way takes the arms and comes to it
                 return False
 
@@ -354,9 +373,10 @@ class Path:
         leaves = [*commits, *(one for one in region if held.kind[one] in _LEAVES), *falls, *(
             one.key for one in held.refs if one.stmt_type == "Return" and one.key not in region)]  # fmt: skip
         gone = {*inside, *rollbacks}
-        if any(reached(one, gone) for one in leaves if one not in gone):
+        if any(reached(one, gone, inside) for one in leaves if one not in gone):
             return False
-        return not any(reached(one, gone) for one in region if one not in gone and self._may_leave(held, one))
+        return not any(reached(one, gone, inside) for one in region
+                       if one not in gone and self._may_leave(held, one))  # fmt: skip
 
     def _may_leave(self, held: _Def, stmt: StmtKey) -> bool:
         """Whether an exception *stmt* raises may leave its def: no ``try`` whose body holds it catches every one."""
@@ -375,6 +395,35 @@ class Path:
     def _is_every(self, test: Span) -> bool:
         caught = self.view.expr_of(test)
         return isinstance(caught, E.Name) and caught.id in ("Exception", "BaseException") and not caught.bindings
+
+    def comes_first(self, site: SiteKey) -> bool:
+        """Whether every run of its def comes to the print at *site* before it does anything that may fail but the making
+        of the logger the print goes to.  What leads to it stands in a row: the docstring, ``pass``, the one statement
+        that binds that logger's name, and one name bound to a constant, to a name of the def's own, or to a display of
+        them.  Anything else may raise with no call written: an attribute read, a subscript, a sum, a format."""
+        place = self._statement(site)
+        def_ = self._def_of(place)
+        said = self.view.expr_of(site.span)
+        to = said.func.value if isinstance(said, E.Call) and isinstance(said.func, E.Attribute) else None
+        making = {one.stmt for one in to.bindings} if isinstance(to, E.Name) else set()
+        bound: dict[StmtKey, list[str]] = {}
+        for ref in self.view.bindings_of(def_):
+            bound.setdefault(ref.binding.stmt, []).append(ref.binding.name)
+        return all(one.key in making or self._raises_nothing(one, bound.get(one.key, [])) for one in self._def(def_).refs
+                   if one.key != place and leads(self.view, one.key, place, None))  # fmt: skip
+
+    def _raises_nothing(self, one: StmtRef, names: Sequence[str]) -> bool:
+        """Whether *one*, which binds *names*, is one of those that cannot fail (:meth:`comes_first`)."""
+        if one.stmt_type == "Pass":
+            return True
+        if one.stmt_type == "Expr":
+            return isinstance(self.view.expr_of(one.key), E.Constant)
+        if one.stmt_type not in ("Assign", "AnnAssign") or len(names) != 1:
+            return False
+        value = self.view.value_of(Binding(one.key, names[0]))
+        # a plain ``name = value``: with another target between them, an object's attribute, the value stands further on
+        return isinstance(value, Span) and (one.stmt_type == "AnnAssign" or (value.line, value.col) == (
+            one.key.line, one.key.col + len(names[0]) + len(" = "))) and _plain(self.view.expr_of(value))  # fmt: skip
 
     def past_lock(self, target: StmtKey, stmt: StmtKey, locks: Collection[StmtKey], ends: Collection[StmtKey],
                   runs: Collection[StmtKey], runners: Collection[DefKey]) -> Optional[tuple[str, ...]]:  # fmt: skip
