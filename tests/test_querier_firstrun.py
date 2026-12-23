@@ -135,6 +135,21 @@ def test_the_value_alone_sets_a_candidate_aside(pin: Pin, monkeypatch: pytest.Mo
         assert kept.ended == ended and any(why.startswith(f"{F.PREMISE}: ") for why in kept.question)
 
 
+def test_a_claim_is_judged_by_the_status_the_build_gave_each_premise(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """The dump holds them as a list of a key and a status each, and a claim on a stated fact stands on "held"."""
+    said, real = {"mcp-dated": "held", "log-dir-no-links": "pin changed: a file"}, positive.stand
+    given: list[dict[str, str]] = []
+
+    def stand(premises: Any, facts: Any, status: Any) -> positive.Standing:
+        given.append(dict(status))
+        return real(premises, facts, status)
+
+    monkeypatch.setattr(positive, "stand", stand)
+    assert _run(pin, status=said).of(_asked()).ended == D.POSSIBILITIES
+    assert given == [said]
+
+
 def test_a_flush_or_a_copy_is_not_set_aside_by_the_value_read_of_it(pin: Pin) -> None:
     """D1's step 2: a statement some store reaches its row by writes what the object holds."""
     others = {word: _literal("running") for word in WORDS if word != "MAYBE"}
