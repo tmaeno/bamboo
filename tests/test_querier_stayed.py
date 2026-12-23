@@ -28,6 +28,7 @@ from bamboo.codemap.core.models import (
     FunctionTransactions,
     MapFragment,
     PrintStatement,
+    ThroughEnd,
 )
 from bamboo.codemap.panda import archive
 from bamboo.codemap.panda import premises as MP
@@ -161,12 +162,14 @@ class Pin:
 
     def views(self, *, aside: str = "", if_changed: str = "", copy: str = COPY, born: str = TEXTS["BORN"][0],
               runs_at: str = "", queued: str = "", filled: str = "", scope: Any = None, more: Sequence[str] = (),
-              values: Optional[dict[str, MW.WriteValue]] = None, **parts: Any) -> pinviews.PinViews:  # fmt: skip
+              values: Optional[dict[str, MW.WriteValue]] = None, through: Sequence[FunctionTransactions] = (),
+              **parts: Any) -> pinviews.PinViews:  # fmt: skip
         """*aside*, *runs_at*, *queued*: the word of the text put aside, each way the map says so; *if_changed*: of one
         that may leave the status out; *filled*: of one whose schema's name the code fills in; *copy*: the history
         INSERT's text; *born*: the text that makes a row of the tasks; *scope*: where its Writes stand; *more*: texts
         beside it at the recorder's one call; *values*: what a word's statement sets the status to, where the map reads
-        it; *parts*: records of the dump beside these."""
+        it; *through*: transactions records beside that of the one def with a commit; *parts*: records of the dump
+        beside these."""
         statements, writes = [], []
         for word, (text, table) in TEXTS.items():
             for run in self.runs[word]:
@@ -204,7 +207,7 @@ class Pin:
             call_sites=[site_json(one) for one in self.built], defs=[def_json(one) for one in defs_in_order(index)],
             censuses=[C.census_json(census)], statements=statements, writes=writes, function_prints=self._prints(),
             hand_ins=view.hand_ins_json(view.Sites(self.built, index, unheld={}), {}),
-            transactions=[FunctionTransactions(owner="pkg/m.py::Proxy.ended", commits=commits)],
+            transactions=[FunctionTransactions(owner="pkg/m.py::Proxy.ended", commits=commits, through=[]), *through],
             write_premises=[MP.premise_json(MP.Premise(key, "holds", 1)) for key in (
                 MP.NO_WALKED_PAST_STORES, MP.NO_WALKED_PAST_SQL, MP.PLUGIN_INTERFACE)],
             archive=archive.facts(),  # read, and naming no table of this pin
@@ -394,6 +397,38 @@ def test_an_insert_put_aside_leaves_no_call_alone(pin: Pin, how: str) -> None:
     """R1792 3: the row is written when the runner comes to it, whatever stands before the call."""
     got = _recorders(pin.views(**{how: "COPY"}))  # type: ignore[arg-type]
     assert {alone for _, alone, _ in _said(got).values()} == {False} and got.own_targets == []
+
+
+def _through(def_: str, line: int, **more: Any) -> FunctionTransactions:
+    return FunctionTransactions(owner=f"pkg/m.py::Proxy.{def_}",
+                                through=[ThroughEnd(line=line, ends="commit", way=("f:1",), **more)])  # fmt: skip
+
+
+def test_a_call_that_may_end_the_transaction_opens_who_wrote_last_and_drops_no_statement(pin: Pin) -> None:
+    """3.15.135: it may have ended nothing, so the statement before it may still be the one recorded."""
+    at = pin.line('"STRAIGHT"')
+    before, own, call, after = at - 1, at, at + 1, at + 2
+    for line, alone in ((before, True), (own, False), (call, False), (after, True)):
+        got = _said(_recorders(pin.views(through=[_through("straight", line)])))
+        assert got["straight"] == (1, alone, ownwrite.BY_IDENTITY) and got["counted"][1]
+    # on every way from the statement to the call
+    got = _said(_recorders(pin.views(through=[_through("counted", pin.line('"COUNTED"') + 1)])))
+    assert got["counted"] == (1, False, ownwrite.COUNTED) and got["straight"][1]
+    # where the end comes at no one statement, anywhere in the def; and where a record was made with no call read, in
+    # every def
+    assert not _said(_recorders(pin.views(through=[_through("straight", after, leaves=True)])))["straight"][1]
+    unread = pin.views(through=[FunctionTransactions(owner="pkg/m.py::elsewhere")])
+    assert {alone for _, alone, _ in _said(_recorders(unread)).values()} == {False}
+
+
+def test_an_assumption_is_told_by_its_premise_key_where_it_has_one(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The map ties a closing rule to its key (core.closing); one with none keeps its own name and has no verdict."""
+    views = pin.views()
+    monkeypatch.setattr(type(views.path), "alone", lambda *_, **__: ("runner_runs_only_sql",
+                                                                    "outside_calls_back_only_handed"))  # fmt: skip
+    rests = {one.alone for one in _recorders(views).recordings}
+    assert rests == {(("no_runtime_methods", None), ("outside-calls-back-only-handed", "assumed"),
+                      ("runner_runs_only_sql", None))}  # fmt: skip
 
 
 def test_the_calls_are_whole_only_where_every_list_is(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -613,7 +648,7 @@ def test_a_line_is_said_to_be_the_targets_with_all_it_rests_on(pin: Pin, monkeyp
         "S1", "S2", "M1", "M2", "C1", "C2", "E1", "E2", "R1", "R2")}  # fmt: skip
     assert lines.asked == [(("placed 0",), target.before | target.past, lines.identity, lines.laid, target.holds,
                             {"narrowed": ("less 0",), "key_premises": (("key", "assumed"),)})]  # fmt: skip
-    alone = [(name, None) for name in got.recordings[0].alone or ()]
+    alone = got.recordings[0].alone or ()
     assert answer.premises == (("log", "assumed"), *got.premises, *alone, ("tied", None), ("by", "assumed"))
     assert ("no_runtime_methods", None) in alone
     assert got.premises != ()
