@@ -46,6 +46,7 @@ def test_the_facts_name_every_window_and_whether_a_class_keeps_its_rows() -> Non
     assert held == {
         "DATASETS": "DatasetSpec", "HARVESTER_WORKERS": "WorkerSpec", "HARVESTER_METRICS": "HarvesterMetricsSpec",
         "JOBS_STATUSLOG": "history of JobSpec", "TASKS_STATUSLOG": "history of JediTaskSpec", "TASK_ATTEMPTS": None,
+        "TASKS_COMMANDLOG": None,
         "HARVESTER_DIALOGS": None, "PANDALOG": None, "PILOT_ATTRIBUTES": None, "JEDI_EVENTS": None,
     }  # fmt: skip
     cited = json.dumps(_FACTS)
@@ -59,7 +60,7 @@ def test_the_facts_are_held_to_the_schema_s_bytes(tmp_path: Path) -> None:
     assert D.check(None, facts) is None and D.check(schema, facts) is None  # another experiment's schema: no facts
     (schema / "a.sql").write_bytes(b"x")
     stamp = D.check(schema, facts)
-    assert stamp is not None and stamp["premise"] == D.ROWS_WRITTEN_BY_CORPUS and len(stamp["windows"]) == 9
+    assert stamp is not None and stamp["premise"] == D.ROWS_WRITTEN_BY_CORPUS and len(stamp["windows"]) == 10
     (schema / "a.sql").write_bytes(b"X")
     with pytest.raises(archive.ArchiveFactsError, match="ddl writer facts were read off another DDL"):
         D.check(schema, facts)
@@ -80,7 +81,7 @@ def test_a_window_bounds_a_drop_from_below_only() -> None:
 
 def test_every_window_names_what_its_answer_rests_on() -> None:
     windows = D.windows_of(_FACTS, [one["table"] for one in _FACTS["windows"]])
-    assert len(windows) == 9 and [one.table for one in windows] == sorted(one.table for one in windows)
+    assert len(windows) == 10 and [one.table for one in windows] == sorted(one.table for one in windows)
     assert all(one.premises == ((D.ROWS_WRITTEN_BY_CORPUS, ASSUMED),) for one in windows)
     assert D.windows_of(None, ["datasets"]) == () and D.windows_of(_FACTS, ["jedi_tasks", "jedi_events"]) == ()
 

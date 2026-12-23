@@ -30,13 +30,17 @@ from bamboo.codemap.panda.loggerbuild import (
 
 Hit = tuple[Module, int, str]
 
-#: The pandacommon files the table facts were read from, and each one's git blob there -- every commit
-#: d02ea2d..41295a0 of panda-common holds these, so the stamp's range (4b) and these agree (R570 2).
-FACT_SOURCES = {
-    "pandacommon/pandalogger/PandaLogger.py": "cceb261e0bbfac11aa651f004450689c15313074",
-    "pandacommon/pandalogger/LogWrapper.py": "cb2533663003b992efdb84110d27d94048bbcf7f",
-    "pandacommon/pandalogger/logger_utils.py": "731e885b2b80795579c4172150de0d2afb9b2bcf",
-}
+#: The pandacommon files the table facts were read from, and the git blob of each version read -- every commit
+#: d02ea2d..41295a0 of panda-common holds the first of each, so the stamp's range (4b) and these agree (R570 2); the
+#: second are 0.1.13's (499ebda), where the logging over HTTP is gone and getLogger adds one handler to a logger, not
+#: one at every call: no table fact speaks of either.
+FACT_SOURCES: dict[str, tuple[str, ...]] = {
+    "pandacommon/pandalogger/PandaLogger.py": (
+        "cceb261e0bbfac11aa651f004450689c15313074", "34143a23f6e97240821e833eb6a60cf222c2bf37"),
+    "pandacommon/pandalogger/LogWrapper.py": (
+        "cb2533663003b992efdb84110d27d94048bbcf7f", "28c22bc184c70b1a52575e89d8f6da7da0ecbe33"),
+    "pandacommon/pandalogger/logger_utils.py": ("731e885b2b80795579c4172150de0d2afb9b2bcf",),
+}  # fmt: skip
 #: Each table fact's sources: the files whose code the fact describes (make_logger's wraps a LogWrapper).
 FACT_FILES: dict[str, tuple[str, ...]] = {
     C.PANDALOGGER_FILE_RULE: ("pandacommon/pandalogger/PandaLogger.py",),
@@ -113,20 +117,20 @@ FACT_KINDS = frozenset(kind for kind, facts in L.MAKERS.items()
 
 
 def table_fact_hits(pandacommon: Optional[Path], corpus: Corpus) -> Optional[list[Hit]]:
-    """The table facts' source files whose blob in the pin differs from the one the facts were read from, or that the
+    """The table facts' source files whose blob in the pin is none of those the facts were read from, or that the
     pin's pandacommon lacks: each breaks the facts read from it (R570 2).  *pandacommon*: the package's directory in
     the pin; None where the build reads no pandacommon -- the census did not run, and its name is left out of the
     stamp (a fixture's build)."""
     if pandacommon is None:
         return None
     found: list[Hit] = []
-    for path, blob in FACT_SOURCES.items():
+    for path, blobs in FACT_SOURCES.items():
         held = Path(pandacommon).parent / path
         if not held.is_file():
             found.append((Module(corpus, path), 0, "file missing"))
             continue
         data = held.read_bytes()
-        if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != blob:
+        if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() not in blobs:
             found.append((Module(corpus, path), 0, "blob differs"))
     return found
 

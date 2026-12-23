@@ -203,7 +203,7 @@ def test_the_table_facts_hold_on_their_own_files_and_break_on_another(tmp_path: 
     every fact unknown)."""
     from bamboo.codemap.panda import corpora
 
-    monkeypatch.setattr(CB, "FACT_SOURCES", {f"pandacommon/pandalogger/{name}": _blob(text)
+    monkeypatch.setattr(CB, "FACT_SOURCES", {f"pandacommon/pandalogger/{name}": (_blob(text),)
                                              for name, text in _SOURCES.items()})  # fmt: skip
     corpus = corpora.PANDA_CORPORA["pandacommon"]
     same = CB.table_fact_hits(_pandacommon(tmp_path / "same"), corpus)
@@ -216,6 +216,14 @@ def test_the_table_facts_hold_on_their_own_files_and_break_on_another(tmp_path: 
     assert C.premise_of(held, "LogWrapper:wrapped-name") == C.BROKEN
     assert C.premise_of(held, "make_logger:none-prints-nothing") == C.BROKEN
     assert C.premise_of(held, C.PANDALOGGER_FILE_RULE) == C.HOLDS
+    # a version read later beside the first: a pin may hold either, and no third
+    both = {**CB.FACT_SOURCES, "pandacommon/pandalogger/LogWrapper.py": (
+        *CB.FACT_SOURCES["pandacommon/pandalogger/LogWrapper.py"], _blob("class Later: pass\n"))}  # fmt: skip
+    with monkeypatch.context() as patch:
+        patch.setattr(CB, "FACT_SOURCES", both)
+        for name, text, differ in (("first", _SOURCES["LogWrapper.py"], 0), ("later", "class Later: pass\n", 0),
+                                   ("third", "class Other: pass\n", 1)):  # fmt: skip
+            assert len(CB.table_fact_hits(_pandacommon(tmp_path / name, LogWrapper_py=text), corpus) or []) == differ
     gone = CB.table_fact_hits(_pandacommon(tmp_path / "gone", PandaLogger_py=None), corpus)
     assert gone is not None
     assert [one[2] for one in gone] == ["file missing"]
@@ -260,7 +268,7 @@ def test_a_build_refuses_a_pin_whose_pandacommon_breaks_a_table_fact(tmp_path: P
     from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
     from tests.codemap_roots import write_pin_pyproject
 
-    monkeypatch.setattr(CB, "FACT_SOURCES", {f"pandacommon/pandalogger/{name}": _blob(text)
+    monkeypatch.setattr(CB, "FACT_SOURCES", {f"pandacommon/pandalogger/{name}": (_blob(text),)
                                              for name, text in _SOURCES.items()})  # fmt: skip
     for name, changed in (("same", {}), ("changed", {"logger_utils_py": "def make_logger(x): pass\n"}),
                           ("gone", {"LogWrapper_py": None})):  # fmt: skip
@@ -278,7 +286,8 @@ def test_a_build_refuses_a_pin_whose_pandacommon_breaks_a_table_fact(tmp_path: P
 
 def test_the_recorded_blobs_are_git_s_hash_of_a_file():
     """The recorded blobs are 40 hex digits, and the hash the census computes is git's blob hash."""
-    assert all(len(one) == 40 and set(one) <= set("0123456789abcdef") for one in CB.FACT_SOURCES.values())
+    assert all(len(one) == 40 and set(one) <= set("0123456789abcdef") for blobs in CB.FACT_SOURCES.values()
+               for one in blobs)  # fmt: skip
     assert _blob("") == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"  # git's empty blob
 
 
@@ -320,7 +329,7 @@ def test_a_build_reading_no_pandacommon_refuses_a_table_maker_s_logger(tmp_path:
     from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
     from tests.codemap_roots import write_pin_pyproject
 
-    monkeypatch.setattr(CB, "FACT_SOURCES", {f"pandacommon/pandalogger/{name}": _blob(text)
+    monkeypatch.setattr(CB, "FACT_SOURCES", {f"pandacommon/pandalogger/{name}": (_blob(text),)
                                              for name, text in _SOURCES.items()})  # fmt: skip
     if common:
         _pandacommon(tmp_path)

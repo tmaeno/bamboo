@@ -122,18 +122,20 @@ PREMISE_TEXTS: dict[str, str] = {
                           "<self>.<attr> = v of the step's family) or one the instance-stores census counts, whose "
                           "step then stops (a record read through an attribute step; design_iss d4)",
     PANDALOGGER_FILE_RULE: "pandacommon's PandaLogger.getLogger(name) writes <logdir>/panda-<name>.log (read from "
-                           "PandaLogger.py; holds while the pin's file is that one)",
+                           "PandaLogger.py; holds while the pin's file is one of the versions read, "
+                           "censusbuild.FACT_SOURCES)",
     PANDALOGGER_LINE_FORM: (
         "pandacommon's PandaLogger writes each line of its files with PandaLogger.py's one Formatter: '%(asctime)s "
         "%(name)-12s: %(levelname)-8s %(message)s', the time in logging's default form from the process's localtime; "
-        "the code sets TZ=UTC at import (PandaLogger.py:18), whose effect depends on the C library and on later TZ "
-        "re-reads in the process, so the zone is not fixed by code (read from PandaLogger.py; holds while the pin's "
-        "file is that one)"
+        "the code sets TZ=UTC at import, whose effect depends on the C library and on later TZ re-reads in the "
+        "process, so the zone is not fixed by code (read from PandaLogger.py; holds while the pin's file is one of the "
+        "versions read, censusbuild.FACT_SOURCES)"
     ),
     PANDALOGGER_LOGGER_NAMES: "pandacommon's PandaLogger.getLogger(name) names its logger panda.log.<name>, and "
                               "setup_logger(name) is getLogger(name) (read from PandaLogger.py and logger_utils.py; "
-                              "holds while the pin's files are those); a store to a logger's name attribute, which "
-                              "would rename its later lines, is read by no census (R1188 3)",
+                              "holds while the pin's files are of the versions read, censusbuild.FACT_SOURCES); "
+                              "a store to a logger's name attribute, which would rename its later lines, is read "
+                              "by no census (R1188 3)",
     STANDARD_LEVEL_NAMES: "every level a line's level name shows is one of logging's (DEBUG, INFO, WARNING, ERROR, "
                           "CRITICAL) or 'Level <n>': no code the census reads adds a level name or logs at a level "
                           "it does not name",

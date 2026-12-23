@@ -399,8 +399,8 @@ PREMISE_TEXTS: dict[str, str] = {
 }  # fmt: skip
 PREMISE_KEYS = tuple(PREMISE_TEXTS)
 #: The name a line carries for each naming maker kind's logger (v0.45.15, R1164 - R1166): PandaLogger.getLogger(name)
-#: makes panda.log.<name> (PandaLogger.py:274), setup_logger is getLogger (logger_utils.py:21-31); the standard
-#: library's logger carries its name as given.  Another naming kind: unknown.
+#: makes panda.log.<name> (PandaLogger.py:274, :61 in 0.1.13), setup_logger is getLogger (logger_utils.py:21-31); the
+#: standard library's logger carries its name as given.  Another naming kind: unknown.
 LINE_PREFIXES = {"getLogger": "panda.log.", "setup_logger": "panda.log.", KIND_STDLIB: ""}
 #: The standard library's names its loggers' lines carry otherwise (R1188 1): getLogger("") and getLogger("root") are
 #: the root logger, whose lines carry "root" (logging.getLogger("").name, CPython 3.11).  getLogger() with no argument
@@ -631,8 +631,9 @@ def _prints_nothing_on_none(logger: Logger) -> bool:
 
 # --- the line form of PandaLogger's files (spec v0.44 N6, built at v0.45.13; design_lineform d3, R1117 / R1118) ---
 
-#: PandaLogger.py:211's one Formatter, on its two file handlers: 241 (panda.log, on "panda.mon") and 327 (getLogger's
-#: panda-<x>.log, on ``panda.log.<x>``); 224 / 236 are HTTP handlers.  No datefmt: the time is logging's default form.
+#: PandaLogger.py's one Formatter, on its two file handlers: panda.log's, on "panda.mon", and getLogger's
+#: panda-<x>.log, on ``panda.log.<x>`` (lines 211, 241, 327; 30, 39, 121 in 0.1.13, whose HTTP handlers are gone).  No
+#: datefmt: the time is logging's default form.
 #: A table fact read from PandaLogger.py, pinned with the file rule's blob (censusbuild.FACT_SOURCES): premise
 #: pandalogger-line-form.
 PANDALOGGER_FORMAT = "%(asctime)s %(name)-12s: %(levelname)-8s %(message)s"
