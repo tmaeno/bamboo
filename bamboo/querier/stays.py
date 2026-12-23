@@ -61,7 +61,7 @@ statement is then the one P's call carries, where only it can be the last, it ma
 one.  Every statement that writes the attribute has to be known, and every recorder (*listed*): alone and the match rest
 on it.  And every line of the two defs has to be held for that time (*gaps*): a pass of the recorder not held may be the
 one P led to, or make a wrong match.  It holds under rows-written-by-corpus, and as long as one run at a time uses a
-connection (aims.ONE_RUN).
+connection (assumed.ONE_RUN).
 
 - With the recorder's own pass matched, a def's pass is set against that pass: it must hold it.  Both are log lines of
   one host, so there is no skew.  In one file the file's order decides; in two, equal times set nothing aside.

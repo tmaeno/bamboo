@@ -15,6 +15,7 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import Module, SiteKey, Span
 from bamboo.querier import ran as R
 from bamboo.querier import stayask as S
+from bamboo.querier.assumed import ID_DIGITS
 from bamboo.querier.logrecords import read_records
 from bamboo.querier.targetholds import Wanted
 from bamboo.scripts.panda.fieldtest import record as H
@@ -128,7 +129,7 @@ def test_what_was_searched_is_told_print_by_print_of_all_its_texts(pin: Any, tmp
     whole = asks.covered(read)
     assert set(whole) == {ONE, TWO} and set(whole[ONE]) == {"a.log", "b.log"}
     assert [one.string for one in whole[ONE]["a.log"]] == ["':id': 7", "':id': '7", "f < id=7"]
-    assert all(one.premises == ("host-clocks-in-step", S.LOG_CLOCK, S.ID_DIGITS) for one in whole[ONE]["a.log"])
+    assert all(one.premises == ("host-clocks-in-step", S.LOG_CLOCK, ID_DIGITS) for one in whole[ONE]["a.log"])
     assert len(asks.answered(read)) == len(asks.asks) == len(read) - 1  # another ask's record is none of them
 
     def gaps(**more: Any) -> dict[SiteKey, tuple[str, ...]]:
