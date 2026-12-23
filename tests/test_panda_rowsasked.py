@@ -9,6 +9,7 @@ from typing import Any, Optional
 import pytest
 
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
+from bamboo.codemap.core import census
 from bamboo.codemap.core.callsites import CallSite, Closed, Outcome, Target
 from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.flowview import FlowView
@@ -24,6 +25,7 @@ from tests.codemap_roots import FIXTURE
 
 M = Module(FIXTURE, "pkg/m.py")
 STAYS, STAMPED = (("filled-part-stays-in-place", "assumed"), ("schema-is-stamped-ddl", "assumed"))
+SEEN = ("callers-seen", None)  # what a list of callers rests on; no census is recorded here
 TABLES = [SimpleNamespace(name="tasks", key=["taskid"], identity=["taskid"], family=""),
           SimpleNamespace(name="files", key=["fileid", "taskid"], identity=["fileid", "taskid"], family=""),
           SimpleNamespace(name="jobs", key=["jobid", "modified"], identity=["jobid"], family="jobs"),
@@ -31,12 +33,12 @@ TABLES = [SimpleNamespace(name="tasks", key=["taskid"], identity=["taskid"], fam
 
 
 def _read(source: str, stops: Optional[dict[str, tuple[str, ...]]] = None, complete: bool = True,
-          closed: tuple[str, ...] = (), status: Optional[dict[str, str]] = None
+          closed: tuple[str, ...] = (), status: Optional[dict[str, str]] = None, seen: Optional[str] = None
           ) -> tuple[AskedRows, list[SiteKey]]:  # fmt: skip
     """The answers over *source* as the build renders its statements, and the ``cur.execute`` calls by place.  A call
     ``x.name(..)`` or ``name(..)`` of a def of the source runs it; *stops*, by a def's name, leave its callers' list
     open, less those that a premise of *status* drops; a call ``other.name(..)`` of one spelled so is *closed* by those
-    rules, and ``either.name(..)`` may run P's or the Buffer's."""
+    rules, and ``either.name(..)`` may run P's or the Buffer's.  *seen*: the census's verdict of callers-seen."""
     text = textwrap.dedent(source)
     view = FlowView(read_modules([(M, text.encode())]))
     known = {key.qualname.rsplit(".", 1)[-1]: key for key, one in view.index.records.items() if one.kind == "function"}
@@ -69,6 +71,11 @@ def _read(source: str, stops: Optional[dict[str, tuple[str, ...]]] = None, compl
     statements, records, _counts = statement_records(view, runs, texts_at, lambda column: None, lambda column: None)
     fragment = SimpleNamespace(statements=[statement_json(one) for one in statements],
                                statement_runs=[run_json(one) for one in records], tables=TABLES)  # fmt: skip
+    if seen is not None:
+        name = census.UNHELD_REFERENCES
+        stamp = census.CensusStamp(name, census.OVER[name], (), census.BOUNDARIES[name], 0, (),
+                                   premises=(census.Verdict(census.CALLERS_SEEN, seen),))  # fmt: skip
+        fragment.censuses = [census.census_json(stamp)]
     return AskedRows.of_fragment(fragment, held), sorted((one.site for one in records), key=lambda one: one.span.line)
 
 
@@ -130,7 +137,7 @@ def test_a_where_made_of_a_dict_s_keys(loop: str, after: str, calls: str, column
     if after.startswith("sql +="):
         columns = sorted([*columns, ("x", ":x")])
     assert _said(asked) == (columns, True, True, "") and asked.whole
-    assert asked.premises == (STAYS, STAMPED) and len(asked.calls) == calls.count("p.update(")
+    assert asked.premises == (SEEN, STAYS, STAMPED) and len(asked.calls) == calls.count("p.update(")
 
 
 @pytest.mark.parametrize("calls", [
@@ -219,7 +226,7 @@ def test_a_part_repeated_before_the_where_is_no_term() -> None:
     """bindUpdateChangesExpression's columns, one a turn."""
     asked = _asked(before="sets = ''\nfor one in spec:\n    sets += f'{one}=:{one},'", last="""
         cur.execute(f"UPDATE tasks SET {sets} a=:a " + sql, binds)""")
-    assert _said(asked) == ([ID], True, True, "") and asked.premises == (STAYS, STAMPED)
+    assert _said(asked) == ([ID], True, True, "") and asked.premises == (SEEN, STAYS, STAMPED)
 
 
 def test_what_else_the_loop_does_changes_nothing() -> None:
@@ -409,10 +416,18 @@ def outer(b, spec):
     assert _asked(calls="pass", more=alone).why == RA.CALLERS
 
 
+@pytest.mark.parametrize("seen", ["holds", "broken"])
+def test_every_list_of_callers_rests_on_the_census_of_the_calls(seen: str) -> None:
+    passed = _asked(calls="pass", more=PASSED.format(before="pass"), seen=seen)
+    assert passed.identity and passed.premises == (("callers-seen", seen), STAYS, STAMPED)
+    answers, runs = _read("def f(cur):\n    cur.execute('DELETE FROM ATLAS.tasks WHERE taskID=:t')\n", seen=seen)
+    assert answers.of(runs[0]).premises == (STAMPED,)  # no caller is asked
+
+
 def test_what_the_lists_of_callers_rest_on_is_named_at_every_hop() -> None:
     rule, key = "outside_returns_outside", ("outside-returns-outside", "assumed")
     near = _asked(calls=ONE + '\nother.update(spec, {"status": 1})', closed=(rule,))
-    assert _said(near) == ([ID], True, True, "") and near.premises == (STAYS, key, STAMPED)
+    assert _said(near) == ([ID], True, True, "") and near.premises == (SEEN, STAYS, key, STAMPED)
     far = _asked(calls='other.update_on(p, spec, {"status": 1})', more=PASSED.format(before="pass"), closed=(rule,))
     assert _said(far) == ([ID], True, True, "") and key in far.premises
     dated = _asked(stops={"update": (f"{MCP_STOP}a.py:1",)}, status={"mcp-dated": "held"})

@@ -20,7 +20,8 @@ equal one bind, whatever else the text asks.
 - **The keys** are those of the display that every call writes as the argument, each a string constant; a def that hands
   its own parameter on whole, once, is followed to its callers.  Neither def may bind the name again or use it for
   anything but reading (:meth:`AskedRows._only_read`).  Each list of callers has to be every one
-  (``Sites.callers_of``); what the lists rest on is in :attr:`RowsAsked.premises`.
+  (``Sites.callers_of``); what the lists rest on is in :attr:`RowsAsked.premises`: callers-seen, with its census's
+  verdict, for each of them, and what each names of its own.
 
 Any other part that the code fills in the ``WHERE`` leaves the answer open: it may be filled with an ``OR``.  Not read:
 what value a bind holds, and whether the row asked for was there.
@@ -38,7 +39,7 @@ from typing import Any, Optional, Union
 from bamboo.codemap.core import calls as C
 from bamboo.codemap.core import flagways, pathcond
 from bamboo.codemap.core.callsites import CallSite
-from bamboo.codemap.core.census import ASSUMED
+from bamboo.codemap.core.census import ASSUMED, CALLERS_SEEN, premise_of
 from bamboo.codemap.core.closing import is_assumption, premise_key
 from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import DefKey, SiteKey, from_json
@@ -95,7 +96,8 @@ class RowsAsked:
     """What every text of a run asks of its rows: *columns*, each with the one bind it equals, sorted; *identity*,
     whether they hold every column that names a row of *table*, and then *unique*, whether the DDL lets no second row
     have it (:func:`movers.identity_unique_answer`; None where the DDL has no key, or the identity is not asked).
-    *premises* as (key, verdict) pairs: a rule of a callers' list by its key, one with none by its own name and None.
+    *premises* as (key, verdict) pairs, the verdict of callers-seen None where no census was recorded: a rule of a
+    callers' list by its key, one with none by its own name and None.
     *calls*: those whose dicts were read, a def's that hands its own on too.  *why* it is open (:data:`WHYS`), with
     *place*; then the rest says nothing."""
 
@@ -138,12 +140,13 @@ class AskedRows:
     """The answers over one fragment."""
 
     def __init__(self, sites: Sites, statements: Mapping[SiteKey, Sequence[Statement]], whole_runs: frozenset[SiteKey],
-                 tables: Mapping[str, Any]) -> None:  # fmt: skip
+                 tables: Mapping[str, Any], callers_seen: Optional[str]) -> None:  # fmt: skip
         """*statements*: by the run's site; *whole_runs*: the runs whose texts are every one (StatementRun.complete);
-        *tables*: the TableRecords by name."""
+        *tables*: the TableRecords by name; *callers_seen*: the verdict of that premise."""
         assert sites.index is not None
         self.sites, self.flow = sites, FlowView(sites.index)
         self._statements, self._whole_runs, self._tables = statements, whole_runs, tables
+        self._callers_seen = callers_seen
 
     @classmethod
     def of_fragment(cls, fragment: Any, sites: Sites) -> AskedRows:
@@ -154,8 +157,9 @@ class AskedRows:
             statements[one.key.site].append(one)
         runs = (one if isinstance(one, dict) else one.model_dump() for one in fragment.statement_runs)
         whole = (from_json(one["site"], "SiteKey") for one in runs if one["complete"])
-        return cls(sites, dict(statements), frozenset(one for one in whole if isinstance(one, SiteKey)),
-                   {str(one.name).lower(): one for one in fragment.tables})  # fmt: skip
+        tables = {str(one.name).lower(): one for one in fragment.tables}
+        return cls(sites, dict(statements), frozenset(one for one in whole if isinstance(one, SiteKey)), tables,
+                   premise_of(fragment, CALLERS_SEEN))  # fmt: skip
 
     def of(self, run: SiteKey) -> RowsAsked:
         """What every text that the run at *run* may execute asks of its rows."""
@@ -318,6 +322,7 @@ class AskedRows:
         callers = self.sites.callers_of(key)
         if not callers.complete:
             raise _Open(CALLERS, f"{key.qualname}: {', '.join(callers.stops)}")
+        rests.premises.add((CALLERS_SEEN, self._callers_seen))
         rests.premises.update((one, self.sites.premise_status.get(one)) for one in callers.premises)
         rests.premises.update((premise_key(one) or one, ASSUMED if premise_key(one) else None)
                               for one in callers.closed_by if is_assumption(one))  # fmt: skip
