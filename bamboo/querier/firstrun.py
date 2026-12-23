@@ -61,12 +61,19 @@ CLOCKS = ("host-clocks-in-step",)
 ANOTHER_KIND, DEADLINE = "a kind D1 does not answer", "the deadline passed"
 NO_ROWS, NO_READ_TIME = "no rows file is held", "the row's read time is not laid"
 NO_IDENTITY, WITHHELD = "no table's whole identity is laid", "settled, and a premise withholds"
+INTAKE_STOPS = "INTAKE stops"
 #: what is known of a candidate left: its value, and what its def's lines give
 VALUE_FITS, VALUE_OPEN, A_COPY = "its value is V's", "its value is not known", "it copies another row"
 NO_BEFORE, FILES_UNKNOWN = "no print before it", "its prints' files are not known"
 NO_LINE, ANOTHER_PRINTS = "no line held", "a line that may be another print's"
-NAMES_NO_ROW, NOT_COMMITTED = "a line that does not name the row", "a run whose commit is not shown"
-RUN_SEEN = "its run seen"
+NAMES_NO_ROW, RUN_SEEN = "a line that does not name the row", "its run seen"
+#: two controls: a candidate left of which the report says its value and nothing more, and one for which D1 gave a
+#: reason that the report does not tell
+UNSAID, UNTOLD = "candidates left with no reason", "candidates left with a reason of D1's not told"
+#: every way a question ends, by its words before a colon; a control counts the ends that are none
+ENDS = frozenset({D.SETTLED, D.POSSIBILITIES, D.WRITERS_OPEN, D.NONE_LEFT, D.CARRIER, ANOTHER_KIND, DEADLINE, NO_ROWS,
+                  NO_READ_TIME, NO_IDENTITY, WITHHELD, INTAKE_STOPS})  # fmt: skip
+NO_END = "questions with no named end"
 #: what holds the question
 NO_LOWER_END, NO_RECORDS = "a window with no lower end", "no records are held"
 RECORDS_UNREAD, LIST_OPEN, PREMISE = "its records are not read", "the statements' list is open", "a premise withholds"
@@ -117,8 +124,10 @@ class Asked:
 class Found:
     """How a question ended, and what holds it back (module docstring): *left* and *aside* count its candidates,
     *candidate* what holds each one left, by name, *question* the question, and *stay* T-1 to T-3: where the row that
-    begins the stay is had, BEGINS and what its one statement lacks.  *asks*: the asks A1 would make; *lines*: the held
-    lines read, *unnamed* those a print was dropped for as no logger of the line's name comes to it."""
+    begins the stay is had, BEGINS and what its one statement lacks.  *asks*: the asks A1 would make; *unsaid*: how
+    many of the candidates left have no reason told but their value, where the question is not settled, and *untold* how
+    many a reason D1 gave that is not told; *lines*: the held lines read, *unnamed* those a print was dropped for as no
+    logger of the line's name comes to it."""
 
     name: str
     kind: str
@@ -129,6 +138,8 @@ class Found:
     question: tuple[str, ...] = ()
     stay: tuple[str, ...] = ()
     asks: int = 0
+    unsaid: int = 0
+    untold: int = 0
     lines: int = 0
     unnamed: int = 0
 
@@ -217,7 +228,7 @@ class FirstRun:
         pin, at = self.pin, (asked.round, asked.rows_file)
         question = I.intake(asked.question, rows, pin, pin.tables, pin, *at)
         if isinstance(question, I.Stop):
-            return Found(asked.name, kind, f"INTAKE stops: {question.form}")
+            return Found(asked.name, kind, f"{INTAKE_STOPS}: {question.form}")
         attribute = question.attribute
         spec = str(getattr(attribute.owner, "qualname", "")).rsplit(".", 1)[-1]
         laid = R.raw_value(rows, spec, attribute.name, *at)
@@ -255,7 +266,11 @@ class FirstRun:
                                verdicts=dict.fromkeys(CLOCKS, CENSUS_ASSUMED)))  # fmt: skip
         listed = writes.statement_list(answer)
         got = D.outcome(told, listed, spans)
-        candidate = Counter(why for one in got.left for why in self._holds(one, held_by[one.statement.site]))
+        holds = [self._holds(one, held_by[one.statement.site]) for one in got.left]
+        candidate = Counter(why for one in holds for why in one)
+        unsaid = sum(len(one) == 1 for one in holds) if got.kind != D.SETTLED else 0
+        untold = sum(not {_name(why) for why in one.reasons[len(one.statement.reasons):]} <= set(said)
+                     for one, said in zip(got.left, holds, strict=True))  # fmt: skip
         stand = positive.stand(got.premises, PV.premise_facts_of(pin.fragment), self._status())
         ended = got.kind if got.kind != D.SETTLED or stand.stands else WITHHELD
         back += [NO_LOWER_END] if any(spans[one.statement.site][0] == NO_ROW_BEFORE for one in got.left) else []
@@ -267,7 +282,7 @@ class FirstRun:
         stay = (stays.NOT_FOLLOWED,) if history is None else self._stay(
             question, history, laid, R.history_rows(rows, spec, history, *at), lines, keys)  # fmt: skip
         return Found(asked.name, kind, ended, len(got.left), len(got.aside), dict(candidate), tuple(back), stay,
-                     len(asks.asks), len(lines.placed), sum(one.unnamed > 0 for one in lines.placed))  # fmt: skip
+                     len(asks.asks), unsaid, untold, len(lines.placed), sum(one.unnamed > 0 for one in lines.placed))
 
     def _status(self) -> Mapping[str, str]:
         """Each premise key's status as the build read it."""
@@ -300,8 +315,9 @@ class FirstRun:
             return None, (target.why,), ()
         held = [one for one in near if not one.sites.isdisjoint(target.prints)]
         placed = placements(held, target.prints, whose)
-        # no absence is read (module docstring), so nothing is said of the files searched or of the lines not placed
-        got = ran(span, since=Since(NO_ROW_BEFORE, NO_ROW_BEFORE), may_create=True, before=target.before,
+        # no absence is read (module docstring): with no file told as searched none can be, and RAN says "not asked".
+        # So the lines not placed are left out, and whether the def may create the row is not asked of the map
+        got = ran(span, since=Since(NO_ROW_BEFORE, NO_ROW_BEFORE), may_create=False, before=target.before,
                   reached_by=target.reached_by, placed=placed, unplaced=(), expected={})  # fmt: skip
         files = [self.pin.files_of(site) for site in target.before]
         found = ((not target.before, NO_BEFORE),
@@ -312,10 +328,11 @@ class FirstRun:
 
     @staticmethod
     def _holds(one: D.Told, looked: Sequence[str]) -> tuple[str, ...]:
-        """What is known of a candidate left, and what holds it back."""
+        """What is known of a candidate left: its value first, then what its def's lines say, then every reason D1 adds
+        to the statement's own, by its words."""
         value = A_COPY if D.COPY in one.statement.reasons else VALUE_FITS if one.statement.fit == D.FITS else VALUE_OPEN
-        seen = (RUN_SEEN,) if one.state == D.RAN else (NOT_COMMITTED,) if D.NOT_COMMITTED in one.reasons else ()
-        return value, *looked, *seen
+        added = tuple(_name(why) for why in one.reasons[len(one.statement.reasons):])
+        return tuple(dict.fromkeys((value, *looked, *((RUN_SEEN,) if one.state == D.RAN else ()), *added)))
 
     def _stay(self, question: I.Question, history: Any, laid: R.RawValue, read: R.HistoryRows, lines: HeldLines,
               keys: Sequence[PremisePair]) -> tuple[str, ...]:  # fmt: skip
@@ -341,7 +358,9 @@ def counts(found: Sequence[Found]) -> dict[str, int]:
     for section, held in (("left", (one.candidate for one in into)), ("question", (one.question for one in into)),
                           ("stay", (one.stay for one in into))):  # fmt: skip
         rows |= _rows(section, sum(map(Counter, held), Counter()))
-    return {**rows, "asks": sum(one.asks for one in into), "held lines read": sum(one.lines for one in into),
+    return {**rows, UNSAID: sum(one.unsaid for one in into), UNTOLD: sum(one.untold for one in into),
+            NO_END: sum(_name(one.ended) not in ENDS for one in found), "asks": sum(one.asks for one in into),
+            "held lines read": sum(one.lines for one in into),
             DROPPED_BY_NAME: sum(one.unnamed for one in into)}  # fmt: skip
 
 
