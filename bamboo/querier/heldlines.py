@@ -96,6 +96,7 @@ class HeldLines:
         self.lines = tuple(one for one in timed if self._holds_id(one))
         self.without_id = tuple(one for one in timed if not self._holds_id(one))
         self._placed: dict[int, Held] = {}
+        self._at: dict[frozenset[SiteKey], tuple[int, ...]] = {}
 
     def _holds_id(self, record: Record) -> bool:
         printed = "\n".join((*(message for _, _, message in record.cuts), *record.continuation))
@@ -112,10 +113,13 @@ class HeldLines:
 
     def at(self, sites: Collection[SiteKey]) -> list[Held]:
         """The lines that may stand at one of the prints *sites*, each placed at every print it may come from."""
-        prints = [one for site in sites for one in self.pin.logs.records.get(site, ())]
-        found = (self._line(number) for number, record in enumerate(self.lines)
-                 if number in self._placed or self._among(record, prints, [])[0])  # fmt: skip
-        return [one for one in found if not one.sites.isdisjoint(sites)]
+        asked = frozenset(sites)
+        if asked not in self._at:
+            prints = [one for site in asked for one in self.pin.logs.records.get(site, ())]
+            found = (number for number, record in enumerate(self.lines)
+                     if number in self._placed or self._among(record, prints, [])[0])  # fmt: skip
+            self._at[asked] = tuple(number for number in found if not self._line(number).sites.isdisjoint(asked))
+        return [self._line(number) for number in self._at[asked]]
 
     def _line(self, number: int) -> Held:
         one = self._placed.get(number)

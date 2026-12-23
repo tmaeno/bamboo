@@ -161,6 +161,23 @@ class Stayed:
     by_line: int = 0
 
 
+@dataclass(frozen=True)
+class OwnRun:
+    """A run of a statement by its own line (:meth:`Recorders.own_runs`): what the line *said*, None where it cannot be
+    read; its time and place; the first line past the call that its pass shows (*by*), None for none, or where its pass
+    is not told from another; *called*: what it rests on that it called the recorder, None where that is not shown;
+    *rows*: how many rows it changed, by a line past its commit, None where there is none that says so; *stopped*: no
+    line past the call stands after it in its file."""
+
+    said: Optional[Said]
+    at: datetime.datetime
+    place: stays.Place
+    by: Optional[datetime.datetime] = None
+    called: Optional[tuple[PremisePair, ...]] = None
+    rows: Optional[int] = None
+    stopped: bool = False
+
+
 class Recorders:
     """See the module docstring; one per attribute and pin.  *history*: the followed HistoryOf of *attribute*."""
 
@@ -196,6 +213,8 @@ class Recorders:
                             if text.op in _ADDS and key not in tabled)  # fmt: skip
         #: whether the statements that write the attribute, and those that write the history, are every one
         self.listed = bool(writers.statements_complete) and not outside and not self.unread
+        #: whether every row of the history is put there by one statement, where it stands: a pass of the one recorder
+        self.one_recorder = self.listed and [one.aside for inserts in found.values() for one in inserts] == [False]
         for def_, inserts in found.items():
             callers = pin.sites.callers_of(def_)
             value, only, rests = self._row_value(inserts)
@@ -400,6 +419,49 @@ class Recorders:
                 return row, got.premises
         return None
 
+    def own_runs(self, one: Recording, held: HeldLines) -> list[OwnRun]:
+        """Every run of *one*'s one statement that a held line of it shows, on any host, whatever row it is of."""
+        (statement,) = one.statements
+        prints = {shown.print for run in self._runs[statement] for shown in self.pin.bind_prints.of(run)}
+        lines = held.at(prints | one.target.before | one.target.past)
+        found = []
+        for host in dict.fromkeys(line.record.machine for line in lines):
+            by_place = {(line.record.file, line.record.offset): line for line in lines if line.record.machine == host}
+            _surely, passes, loose = self._passes(one.target, by_place.values(), held, (), [])
+            for place, line in by_place.items():
+                if line.sites.isdisjoint(prints):
+                    continue
+                assert line.record.time is not None  # HeldLines holds no other
+                said = self.pin.own_lines.said(line.record, line.placed, self._runs[statement], held.identity, held.laid,
+                                               self._columns)  # fmt: skip
+                own = [each for each in passes if place in each.places and each.by is not None]
+                if len(own) != 1:
+                    later = any(file == place[0] and offset > place[1] and not each.sites.isdisjoint(one.target.past)
+                                for (file, offset), each in by_place.items())  # fmt: skip
+                    found.append(OwnRun(said, line.record.time, place, stopped=not later))
+                    continue
+                past = by_place[own[0].places[-1]]
+                rows = self._count_past_a_commit(statement, past)
+                found.append(OwnRun(said, line.record.time, place, own[0].by,
+                                    self._marked(one, own[0], by_place, held, passes, loose), rows))  # fmt: skip
+        return found
+
+    def own_passes(self, held: HeldLines, key_premises: Sequence[PremisePair]
+                   ) -> Optional[tuple[dict[str, tuple[stays.Pass, ...]], tuple[PremisePair, ...]]]:  # fmt: skip
+        """Every pass of the history's one recorder on the row, by its host, with what the lines rest on; None where a
+        line held may be one of its and is not surely of the row, and where one past its INSERT has no line before it in
+        its file: that one is missing then, and so is its pass."""
+        rests: list[PremisePair] = []
+        (target,), found = self.own_targets, {}
+        lines = held.at(target.before | target.past)
+        for host in dict.fromkeys(line.record.machine for line in lines):
+            surely, may_be, loose = self._passes(
+                target, [line for line in lines if line.record.machine == host], held, key_premises, rests)  # fmt: skip
+            if surely != may_be or loose or not self._begun(target, [one for one in lines if one.record.machine == host]):
+                return None
+            found[host] = surely
+        return found, tuple(dict.fromkeys(rests))
+
     def _never(self, one: Recording, ruled_out: Mapping[SiteKey, Sequence[PremisePair]]
                ) -> Optional[list[PremisePair]]:  # fmt: skip
         """What it rests on that no pass of *one*'s def made it write the row's value; None where one may have."""
@@ -431,7 +493,7 @@ class Recorders:
                 if taken is not None and by.first is not None and by.first <= taken < at + LOGGED \
                         and self._told_apart(one.target, by, at, by_place, every, loose) \
                         and self._leads_to_the_call(mark.mark, statement, one.target.statement) \
-                        and self._past_a_commit(statement, by_place[by.places[-1]]):  # fmt: skip
+                        and self._count_past_a_commit(statement, by_place[by.places[-1]]):  # fmt: skip
                     return mark.rests
         return None
 
@@ -463,15 +525,32 @@ class Recorders:
             self._leads[mark, statement, call] = said
         return self._leads[mark, statement, call]
 
-    def _past_a_commit(self, statement: StmtKey, line: Held) -> bool:
-        """Whether *line* stands past a commit of its def's own on every way from *statement*, and gives the count of the
-        rows that one changed, which is not 0."""
+    @staticmethod
+    def _begun(target: Target, lines: Sequence[Held]) -> bool:
+        """Whether each of *lines*, one host's, that stands past *target* has a line before it since the last at its own
+        print, in its file."""
+        past: dict[str, set[SiteKey]] = {}
+        for one in sorted(lines, key=lambda line: line.record.offset):
+            if one.sites & target.before:
+                past[one.record.file] = set()
+            elif past.get(one.record.file, one.sites) & one.sites:
+                return False
+            else:
+                past[one.record.file] |= one.sites
+        return True
+
+    def _count_past_a_commit(self, statement: StmtKey, line: Held) -> Optional[int]:
+        """How many rows *statement* changed, by *line*, which stands past a commit of its def's own on every way from the
+        statement; None where it does not, or gives no count."""
+        if len(line.sites) != 1:
+            return None
         (site,), commits = line.sites, self._commits(statement)
         to = self._statement(site)
         if not commits or to in commits or not self.pin.flow.must_pass(commits, to=to, start=statement):
-            return False
-        return all(any(hole in one.sole and _count(text) and self._shows_count(statement, hole_expr(one, hole))
-                       for hole, text in one.captures.items()) for one in line.placed)  # fmt: skip
+            return None
+        counts = {next((int(text) for hole, text in one.captures.items() if hole in one.sole and text.isdigit()
+                        and self._shows_count(statement, hole_expr(one, hole))), None) for one in line.placed}  # fmt: skip
+        return next(iter(counts)) if len(counts) == 1 else None
 
     def _commits(self, statement: StmtKey) -> Sequence[StmtKey]:
         """The commits of *statement*'s def of its own."""
@@ -568,11 +647,6 @@ class Recorders:
                 key=lambda one: one.after))  # fmt: skip
 
         return cut((THIS_ROW,)), cut((THIS_ROW, MAY_BE_THIS_ROW)), neither
-
-
-def _count(text: str) -> bool:
-    """Whether *text* is a number of rows, and not none."""
-    return text.isdigit() and int(text) > 0
 
 
 def _pairs(tied: Any) -> list[PremisePair]:

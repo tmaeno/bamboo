@@ -271,6 +271,28 @@ def test_a_match_says_over_which_time_its_rows_and_passes_were_counted():
     assert _match(_begun(), ()).until is None
 
 
+def test_each_pass_left_a_row_where_as_many_rows_as_passes_hang_together():
+    """3.15.142, C: by number, over all that hang together by the clocks, whatever each took from its line to its row."""
+    rows = [R.HistoryRow("x", _at(t), R.RowsToken(1, "rows.json", f"/{t}"), "m3") for t in (0, 3, 40)]
+    over = (_at(-1), _at(60))
+
+    def each(*found, of=rows, over=over):
+        return S.each_left_a_row(of, found, SKEW, over)
+
+    a, b, late = (S.Pass("rec", _at(t), _at(t + 0.5), first=_at(t)) for t in (-0.1, 2.9, 39.9))
+    assert each(a, b, late) and each()
+    assert not each(a, b, late, S.Pass("rec", _at(1), _at(1.5), first=_at(1)))
+    # one row to spare hides none: it hangs together with its own pass, begun long before
+    slow = S.Pass("rec", _at(-60), _at(0.1), first=_at(-60))
+    assert each(slow, b, late) and not each(slow, b, S.Pass("rec", _at(1), _at(1.5), first=_at(1)), late)
+    # one that is not seen to end may have written any row from its line on
+    assert not each(S.Pass("rec", _at(-60), None, first=_at(-60)), a, b, late)
+    # what does not hang together with a pass begun in the time asked about is of no matter
+    alone = S.Pass("rec", _at(-60), _at(-59), first=_at(-60))
+    assert each(alone, a, b, late) and not each(alone, a, b, late, over=(_at(-60), _at(60)))
+    assert each(a, b, over=(_at(50), _at(60))) and not each(alone, over=(_at(-90), _at(-60)))
+
+
 def test_the_candidates_own_passes_are_every_one_that_may_hold_the_time():
     found = (S.Pass("a", _at(-1), _at(1)), S.Pass("b", _at(-9), _at(-6)), S.Pass("c", _at(4), None))
     assert S.holding(_begun(), found, SKEW) == (found[0], found[2])

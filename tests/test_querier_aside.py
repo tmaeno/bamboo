@@ -15,11 +15,16 @@ import pytest
 from bamboo.codemap.core.keys import Module, SiteKey, Span
 from bamboo.codemap.core.models import FunctionTransactions
 from bamboo.codemap.panda import view as PV
+from bamboo.codemap.sql import keys as K
+from bamboo.codemap.sql.statement import read_statement
 from bamboo.querier import aims, aside, stayed
 from bamboo.querier import ran as R
 from bamboo.querier.laidrows import HistoryRow, RowsToken
+from bamboo.querier.ownline import Said
+from bamboo.querier.stayed import OwnRun
+from bamboo.querier.stays import Beginning, Pass
 from tests.codemap_roots import FIXTURE
-from tests.test_querier_stayed import CALLERS, HISTORY, STATUS, Pin, _through
+from tests.test_querier_stayed import CALLERS, HISTORY, STATUS, TASKS, Pin, _through
 
 M = Module(FIXTURE, "pkg/m.py")
 T0 = datetime.datetime(2026, 12, 2, 9)
@@ -65,16 +70,22 @@ class Lines:
     def at(self, sites: Any) -> list[Any]:
         return [one for one in self.held if one.sites & set(sites)]
 
+    def by_class(self, keys: Any) -> Any:
+        return lambda one: (one.row, None)
+
     def for_ran(self, sites: Any, whose: Any) -> tuple[list[R.Placement], list[R.Unplaced]]:
         return ([R.Placement(next(iter(one.sites)), one.record.time, whose(one)[0]) for one in self.at(sites)],
                 [R.Unplaced(one.record.time) for one in self.held if not one.sites])  # fmt: skip
 
 
-def _asked(*lines: Any, rows: Sequence[tuple[float, str]] = (), coverage: Any = (SEARCHED,)) -> aside.ForRow:
-    laid = tuple(HistoryRow("x", _at(second), RowsToken(1, "rows.json", "/"), host) for second, host in rows)
+def _asked(*lines: Any, rows: Sequence[tuple[float, str]] = (), coverage: Any = (SEARCHED,), n: int = -1,
+           maker: Any = None) -> aside.ForRow:  # fmt: skip
+    """*n*: the row that begins the stay, the last by default; each holds "x", and that one "done"."""
+    laid = [HistoryRow("x", _at(second), RowsToken(1, "rows.json", "/"), host) for second, host in rows or [(0, "m1")]]
+    laid[n] = replace(laid[n], value="done")
+    begins = Beginning(laid[n], range(len(laid))[n], tuple(laid) if rows else (), ())
     found: Any = Lines(*lines)
-    whose: Any = lambda one: (one.row, None)  # noqa: E731
-    return aside.ForRow(found, whose, {} if coverage is None else {"a.log": coverage}, laid, SKEW)
+    return aside.ForRow(found, (("one row", "holds"),), {} if coverage is None else {"a.log": coverage}, begins, SKEW, maker)
 
 
 def _telling(side: str, *sites: SiteKey) -> aims.Telling:
@@ -88,10 +99,11 @@ def _asides(telling: Sequence[aims.Telling] = (), aim: Any = None, backs: Any = 
     got.excepted, got._backs = frozenset({WRITE}), {} if backs is None else {WRITE: SimpleNamespace(premises=backs)}
     found = aim or aims.Aim(WRITE, None, None, (BEFORE,), (REACHED,), (), (), tuple(telling))  # type: ignore[arg-type]
     got._aim_of = lambda site: found
-    got.pin = SimpleNamespace(flow=SimpleNamespace(statement_of=lambda span: "S"))
+    got.pin = SimpleNamespace(flow=SimpleNamespace(statement_of=lambda span: "S"), writes=SimpleNamespace(writes=[]))
     call = SimpleNamespace(statements=("S",), same_row=())
     got.recorders = SimpleNamespace(recordings=[] if recorded is None else [call])
     got._first_line = lambda one, statement: recorded
+    got._own_print = lambda site, asked: None
     made: aside.Asides = got
     return made
 
@@ -152,39 +164,248 @@ def test_a_run_that_reached_the_write_is_no_absence() -> None:
 RECORDED = (START, {"a": (FILE,)}, (("same row", "holds"),))
 
 
-def _started(*starts: tuple[float, str], rows: Sequence[tuple[float, str]], row: str = R.THIS_ROW, **more: Any) -> aside.Answer:
-    lines = [(START, second, host, row) for second, host in starts]
-    return _asides(recorded=RECORDED).of(OVER, _asked(*lines, rows=rows, **more), NEVER)
+def _started(*starts: Any, rows: Sequence[tuple[float, str]], sure: bool = True,
+             lines: Any = (), one_recorder: bool = True, **more: Any) -> aside.Answer:  # fmt: skip
+    """The recorder's passes, each with its first line's second and host, and its last line's, half a second on by default."""
+    got: Any = _asides(recorded=RECORDED)
+    found: dict[str, tuple[Pass, ...]] = {}
+    for at, host, *by in starts:
+        past = _at(by[0]) if by and by[0] is not None else None if by else _at(at + 0.5)
+        found[host] = (*found.get(host, ()), Pass("rec", _at(at), past, first=_at(at)))
+    got.recorders.own_passes = lambda held, keys: (found, (*keys, ("its id", "holds"))) if sure else None
+    got.recorders.one_recorder, got.recorders.premises = one_recorder, (("the history's rows", "assumed"),)
+    answer: aside.Answer = got.of(OVER, _asked(*lines, rows=rows, **more), NEVER)
+    return answer
 
 
-def test_a_write_whose_next_step_is_the_recorder_is_away_where_each_of_its_lines_has_its_row() -> None:
+def test_a_write_whose_next_step_is_the_recorder_is_away_where_each_of_its_passes_left_a_row() -> None:
     """retryChildTasks_JEDI: a run that left no row printed the recorder's first line all the same."""
     away = _started((0, "m1"), (50, "m1"), rows=[(0.1, "m1"), (50.1, "m1")])
     assert away.open == {} and set(away.rests) == {
-        ("same row", "holds"), ("landed", "holds"), ("host-clocks-in-step", "assumed")}  # fmt: skip
+        ("same row", "holds"), ("landed", "holds"), ("host-clocks-in-step", "assumed"), ("one row", "holds"),
+        ("its id", "holds"), ("the history's rows", "assumed")}  # fmt: skip
     assert _started(rows=[]).open == {} == _started(rows=[(50, "m1")]).open
     # by number, by host, and each within the clocks' 5 s
     for starts, rows in ((((50, "m1"),), []), (((50, "m1"), (51, "m1")), [(50, "m1")]), (((50, "m1"),), [(50, "m2")]),
-                         (((50, "m1"),), [(56.1, "m1")]), (((50, "m1"),), [(44.9, "m1")])):  # fmt: skip
-        assert _why(_started(*starts, rows=rows)) == (aside.A_START_WITH_NO_ROW,)
+                         (((50, "m1"),), [(55.6, "m1")]), (((50, "m1"),), [(43.9, "m1")])):  # fmt: skip
+        assert _why(_started(*starts, rows=rows)) == (aside.A_PASS_WITH_NO_ROW,)
     assert _started((50, "m1"), (51, "m1"), rows=[(46, "m1"), (55, "m1")]).open == {}
-    assert _started((50, "m1"), rows=[(55.9, "m1")]).open == {}  # the clocks, and a second from the line to its row
     assert _started((50, "m1"), (50, "m2"), rows=[(50, "m1"), (50, "m2")]).open == {}
-    # no row to spare for a run that left none (R2057): one before the stretch or past it, whose own line may stand
-    # outside the time looked at; and the line of a row at its start is looked for as far back as it may stand
-    for spare, own in ((-4, -6), (99, 101)):
-        assert _why(_started((spare, "m1"), rows=[(own, "m1")])) == (aside.A_START_WITH_NO_ROW,)
-    assert _why(_started((-5.9, "m1"), (3, "m1"), rows=[(0, "m1")])) == (aside.A_START_WITH_NO_ROW,)
-    assert _started((-4, "m1"), rows=[(-6, "m1"), (0, "m1")]).open == {}
-    assert _started((-5.9, "m1"), (3, "m1"), rows=[(0, "m1"), (3, "m1")]).open == {}
-    assert _why(_started((104.9, "m1"), rows=[])) == (aside.A_START_WITH_NO_ROW,)
-    # a line further off is not asked about; one that may be another's is
-    assert _started((-6.1, "m1"), (105.1, "m1"), rows=[]).open == {}
-    assert _why(_started((50, "m1"), rows=[(50, "m1")], row="a refusal")) == (aside.MAY_BE_ANOTHERS,)
-    loose = _asides(recorded=RECORDED).of(OVER, _asked((None, 50, "m1", R.THIS_ROW)), NEVER)
-    assert _why(loose) == (aside.MAY_BE_ANOTHERS,)
-    assert _asides(recorded=RECORDED).of(OVER, _asked((None, 110, "m1", R.THIS_ROW)), NEVER).open == {}
+
+
+def test_a_row_of_a_pass_that_took_long_does_not_stand_in_for_one_that_is_missing() -> None:
+    """R2059: from its first line to its INSERT a pass may wait, so a row in the stretch may be of a pass begun before."""
+    slow = (-60, "m1", 3)
+    assert _why(_started(slow, (2, "m1"), rows=[(2.5, "m1")])) == (aside.A_PASS_WITH_NO_ROW,)
+    assert _started(slow, (2, "m1"), rows=[(2.2, "m1"), (2.5, "m1")]).open == {}
+    assert _why(_started((-60, "m1", None), (2, "m1"), rows=[(2.5, "m1")])) == (aside.A_PASS_WITH_NO_ROW,)
+    # a row past the fetch is not read: its pass began after the time looked at, or stays without one
+    assert _why(_started((99, "m1"), rows=[(101, "m1")])) == (aside.A_PASS_WITH_NO_ROW,)
+    # only the passes that began in the stretch have to have one, the clocks' 5 s at both ends
+    for second, open_ in ((-60, False), (-5.1, False), (-4.9, True), (104.9, True), (105.1, False)):
+        assert bool(_started((second, "m1"), rows=[]).open) == open_
+
+
+def test_the_recorders_passes_say_nothing_where_one_may_be_missing_or_another_puts_rows_there() -> None:
+    whole = {"starts": ((50, "m1"),), "rows": [(50, "m1")]}
+    assert _started(*whole["starts"], rows=whole["rows"]).open == {}  # type: ignore[arg-type]
+    assert _why(_started((50, "m1"), rows=[(50, "m1")], sure=False)) == (aside.MAY_BE_ANOTHERS,)
+    assert _why(_started((50, "m1"), rows=[(50, "m1")], one_recorder=False)) == (aside.NO_LINE_TELLS,)
+    born = -3600
+    for second, open_ in ((born - 86_500, False), (born - 86_300, True), (50, True), (104.9, True), (110, False)):
+        loose = _started((50, "m1"), rows=[(50, "m1")], lines=[(None, second, "m1", R.THIS_ROW)])
+        assert loose.open == ({WRITE: (aside.MAY_BE_ANOTHERS,)} if open_ else {})
     assert _why(_started(rows=[], coverage=None)) == (f"{R.NOT_ASKED}: a.log",)
+    late = Cov(((_at(born - 86_000), _at(106)),))
+    assert R.NOT_SEARCHED in _why(_started(rows=[], coverage=[late]))[0]
+
+
+# --- by the row's birth -----------------------------------------------------------------------------------------------
+
+BIRTH, STATE = K.ColumnKey(K.TableKey("t"), "born"), K.ColumnKey(K.TableKey("t"), "state")
+FLUSH, CLOCKED = _site(20), _site(21)
+
+
+def _write(site: SiteKey, kind: str = "insert", column: K.ColumnKey = BIRTH, clock: Optional[str] = "db", offset: Any = None,
+           changed: bool = False) -> Any:  # fmt: skip
+    return SimpleNamespace(site=site, statement="its text", kind=kind, attribute=column.column, columns=(column,),
+                           changed_set=changed, value=SimpleNamespace(clock=clock, offset=offset))  # fmt: skip
+
+
+def _born(at: Optional[float], *writes: Any, since: float = 0, whole: bool = True, own: Any = None, lines: Any = (),
+          told: Sequence[aims.Telling] = (), **more: Any) -> aside.Answer:  # fmt: skip
+    """The fetched row's birth column holds *at* seconds; *writes*: every one of the corpus, the excepted INSERT's by
+    default; *own*: the runs that FLUSH's own lines show, *told* what tells of it."""
+    got: Any = _asides()
+    every = list(writes) or [_write(WRITE)]
+    got.pin.writes = SimpleNamespace(writes=every, writers_of=lambda attribute: SimpleNamespace(
+        writes=[one for one in every if one.attribute == attribute], statements_complete=whole,
+        statements_assumed=(("typed", "assumed"),)))  # fmt: skip
+    plain = got._aim_of
+    got._aim_of = lambda site: plain(site) if site == WRITE else aims.Aim(  # type: ignore[arg-type]
+        site, None, None, (), (), (), (), tuple(told))  # type: ignore[arg-type]
+    got._own_print = lambda site, asked: None if own is None or site != FLUSH else ("the call", LINE, {"a": (FILE,)}, CALLED)
+    got.recorders.own_runs = lambda call, lines: list(own)
+    asked = replace(_asked(*lines, **more), laid=lambda column: None if at is None or column != BIRTH else _at(at))
+    answer: aside.Answer = got.of(replace(OVER, lo=_at(since)), asked, NEVER)
+    return answer
+
+
+def test_an_insert_is_away_where_the_row_there_is_older_than_the_stretch() -> None:
+    """getTasksToRefine_JEDI makes the row with the database's time in it."""
+    away = _born(-1)
+    assert away.away == {WRITE: (("typed", "assumed"),)}
+    # by a second or more, since the column keeps no part of one
+    assert _born(-1, since=0.9).open == {} and _born(0, since=1).open == {}
+    for at, since in ((-0.5, 0), (-0.5, 0.9), (0, 0), (0, 0.9), (5, 0), (None, 0)):
+        assert _why(_born(at, since=since)) == (aside.NO_LINE_TELLS,)  # type: ignore[arg-type]
+    # not by a column that holds another time, nor for a statement that makes no row
+    for write in (_write(WRITE, clock=None), _write(WRITE, clock="local"), _write(WRITE, offset="a day"),
+                  _write(WRITE, column=STATE), _write(WRITE, kind="update")):  # fmt: skip
+        assert _why(_born(-1, write)) == (aside.NO_LINE_TELLS,)
+    assert _born(-1, _write(WRITE, column=STATE), _write(WRITE)).open == {}
+    assert _why(_born(-1, _write(WRITE), _write(WRITE, kind="update", column=STATE))) == (aside.NO_LINE_TELLS,)
+
+
+def test_a_column_that_another_statement_may_have_given_an_older_time_says_nothing_of_the_birth() -> None:
+    made, flush = _write(WRITE), _write(FLUSH, kind="update", clock=None, changed=True)
+    assert _why(_born(-1, made, whole=False)) == (aside.NO_LINE_TELLS,)
+    assert _why(_born(-1, made, _write(CLOCKED, kind="update"))) == (aside.NO_LINE_TELLS,)  # one that sets it always
+    assert _why(_born(-1, made, flush, own=[], coverage=None)) == (aside.NO_LINE_TELLS,)  # with no line of it asked for
+    assert _born(-1, made, _write(CLOCKED)).open == {}  # another INSERT gives its own time as well
+    store = SimpleNamespace(**{**vars(_write(CLOCKED, kind="assign")), "statement": None})  # what an object is given is flushed by a statement
+    assert _born(-1, made, store).open == {}
+    # one that sets what an object changed: by its own lines, or by a line of its that is not there
+    assert _why(_born(-1, made, flush)) == (aside.NO_LINE_TELLS,)
+    plain = replace(_run(20), said=Said(SAYS, True, True, "x", ((STATE, T0),)))
+    older = replace(_run(20), said=Said(SAYS, True, True, "x", ((STATE, T0), (BIRTH, T0))))
+    other = replace(older, said=replace(older.said, row=False))  # type: ignore[type-var]
+    away = _born(-1, made, flush, own=[plain, other])
+    assert away.open == {} and set(away.rests) >= {("typed", "assumed"), *CALLED, ("landed", "holds")}
+    for run in (older, replace(older, said=replace(older.said, row=None)), replace(older, said=None)):  # type: ignore[type-var]
+        assert _why(_born(-1, made, flush, own=[plain, run])) == (aside.NO_LINE_TELLS,)
+    tells = [_telling(R.AFTER, TELLS)]
+    assert _born(-1, made, flush, told=tells).open == {}
+    assert _why(_born(-1, made, flush, told=tells, lines=[(TELLS, 9, "m1", R.THIS_ROW)])) == (aside.NO_LINE_TELLS,)
+
+
+# --- by its own lines -------------------------------------------------------------------------------------------------
+
+LINE = SiteKey(Span(M, 9, 0, 9, 1), "call")
+SAYS = read_statement(K.StatementKey(LINE, K.digest("s")), "UPDATE t SET a=:a WHERE id=:id", (), lambda column: None)
+CALLED = (("the mark", "assumed"),)
+#: the row before the stay's at 0 s, the stay's own at 50 s, made by the pass whose line stands at 49 s
+ROWS = [(0, "m1"), (50, "m1")]
+MAKER = (Pass("def", _at(49), _at(51), places=(("a.log", 49),)), (("made", "assumed"),))
+
+
+def _run(at: float, value: Optional[str] = "done", by: Optional[float] = None, *, called: bool = False,
+         rows: Optional[int] = 1, row: Optional[bool] = True, sets: Optional[bool] = True, **more: Any) -> OwnRun:  # fmt: skip
+    """A run whose own line stands at *at* seconds; seen past its call half a second on, or at *by*."""
+    past = _at(at + 0.5 if by is None else by)
+    return OwnRun(**{"said": Said(SAYS, row, sets, value), "at": _at(at), "place": ("a.log", int(at)), "by": past,
+                     "called": CALLED if called else None, "rows": rows, **more})  # type: ignore[arg-type]  # fmt: skip
+
+
+def _by_lines(*runs: OwnRun, maker: Any = MAKER, rows: Any = ROWS, others: Any = None, lines: Any = (),
+              never: Mapping[SiteKey, Any] = NEVER, **more: Any) -> aside.Answer:  # fmt: skip
+    got: Any = _asides()
+    got._own_print = lambda site, asked: ("the call", LINE, {"a": (FILE,)}, (("the id", "holds"),)) if site == WRITE else None
+    got.recorders.own_runs = lambda call, lines: list(runs)
+    if others is not None:  # a second excepted write, and what its line says over each stretch it is asked about
+        got.excepted = frozenset({WRITE, BEFORE})
+        plain = got._no_line
+        got._no_line = lambda site, stretch, row: others(stretch) if site == BEFORE else plain(site, stretch, row)
+    answer: aside.Answer = got.of(OVER, _asked(*lines, rows=rows, maker=maker, **more), never)
+    return answer
+
+
+MADE_IT = _run(49, called=True)
+
+
+def test_a_write_whose_every_run_prints_its_value_is_away_where_none_can_have_begun_the_stay() -> None:
+    """updateTask_JEDI: its line stands before it holds the row, so every one since a day before the row counts."""
+    away = _by_lines(MADE_IT)
+    assert away.open == {} and set(away.rests) == {
+        ("the id", "holds"), ("landed", "holds"), ("host-clocks-in-step", "assumed")}  # fmt: skip
+    assert _by_lines().open == {}
+    # another row's, no status, and one that is seen past its write before the row before the stay's
+    harmless = [_run(20, row=False), _run(20, value=None, sets=False), _run(-9, by=-6)]
+    assert _by_lines(*harmless, MADE_IT).open == {}
+    # what a line does not say may be the value
+    for run in (replace(MADE_IT, said=None), _run(20, row=None), _run(20, value=None, sets=None), _run(20, value=None)):
+        assert _why(_by_lines(run)) == (aside.UNREAD_LINE,)
+    assert _by_lines(_run(20, value=None, row=False)).open == {}
+    # and what no ask searched since then, says nothing; nor where a line may stand at any print
+    late = Cov(((_at(-3600 - 86_000), _at(106)),))
+    assert R.NOT_SEARCHED in _why(_by_lines(MADE_IT, coverage=[late]))[0]
+    for second, open_ in ((-3600 - 86_500, False), (-3600 - 86_300, True), (104.9, True), (105.1, False)):
+        assert _by_lines(MADE_IT, lines=[(None, second, "m1", R.THIS_ROW)]).open == (
+            {WRITE: (R.UNPLACED_IN_SPAN,)} if open_ else {})  # fmt: skip
+
+
+@pytest.mark.parametrize(("run", "why"), [
+    (_run(20), aside.MAY_HAVE_BEGUN), (_run(-9, by=-4.9), aside.MAY_HAVE_BEGUN), (_run(-9, by=20), aside.MAY_HAVE_BEGUN),
+    (replace(_run(-9), by=None), aside.MAY_HAVE_BEGUN),  # not seen past its write
+    (_run(54.9), aside.MAY_HAVE_BEGUN),  # the clocks may differ by so much
+    (_run(20, called=True), None),  # it left a row where it stood, and there is none
+    (_run(49, called=True, place=("a.log", 48)), aside.WENT_AND_CAME), (_run(70, called=True), aside.WENT_AND_CAME),
+    (_run(20, value="other"), None), (_run(70, value="other"), None),  # with V not written again it is not the row's
+])  # fmt: skip
+def test_a_run_that_was_to_write_the_value_is_the_maker_too_early_or_leaves_the_question_open(
+        run: OwnRun, why: Optional[str]) -> None:  # fmt: skip
+    got = _by_lines(MADE_IT, run)
+    assert got.open == ({} if why is None else {WRITE: (why,)})
+
+
+def test_a_run_shown_to_have_called_the_recorder_is_the_rows_maker_only_where_that_is_known() -> None:
+    assert _why(_by_lines(MADE_IT, maker=None)) == (aside.WENT_AND_CAME,)
+    assert _by_lines(replace(MADE_IT, at=_at(44.9)), maker=None).open == {}
+
+
+def test_a_run_before_the_first_row_of_the_history_counts_where_the_row_was_there_when_it_wrote() -> None:
+    first = [(50, "m1")]
+    assert _why(_by_lines(MADE_IT, _run(-3604), rows=first)) == (aside.MAY_HAVE_BEGUN,)
+    assert _why(_by_lines(MADE_IT, _run(-9000, by=-3604), rows=first)) == (aside.MAY_HAVE_BEGUN,)
+    assert _by_lines(MADE_IT, _run(-3606), rows=first).open == {}  # it was past its write before the row was there
+
+
+def test_a_value_written_over_itself_asks_for_every_other_value_from_the_stays_row_on() -> None:
+    """V may have gone and come back by it; the other excepted writes are asked about again, of any value."""
+    again = _run(70)
+    assert _by_lines(MADE_IT, again).open == {}
+    assert _by_lines(MADE_IT, again, _run(60, value=None, sets=False)).open == {}
+    # its own runs of another value: away where one changed no row, or did not come past its commit
+    for other, there in ((_run(60, "other"), True), (_run(60, "other", rows=0), False), (_run(46, "other"), True),
+                         (_run(44, "other"), False), (replace(_run(60, "other"), rows=None), True),
+                         (replace(_run(60, "other"), rows=None, by=None, stopped=True), False),
+                         (replace(_run(60, "other"), rows=None, by=None), True),
+                         (replace(_run(20, "other"), rows=None, by=None), True)):  # fmt: skip
+        assert _by_lines(MADE_IT, again, other).open == ({WRITE: (aside.ANOTHER_VALUE,)} if there else {})
+    # the others: over the time from the row on, which its maker held
+    seen: list[Any] = []
+
+    def line(stretch: aside.Stretch) -> Any:
+        seen.append((stretch.lo, stretch.hi, stretch.free))
+        return (("a line" if len(seen) == 1 else "another", "holds"),) if len(seen) < 3 else aside.Open(("a run",))
+
+    got = _by_lines(MADE_IT, again, others=line)
+    assert got.open == {} and set(got.away) == {WRITE, BEFORE}
+    assert got.away[BEFORE] == (("a line", "holds"), ("another", "holds"))
+    assert seen == [(_at(0), _at(100), FREE), (_at(50), _at(100), MAKER[1])]
+    assert _by_lines(MADE_IT, again, others=line).open == {BEFORE: ("a run",)}
+    left = _by_lines(MADE_IT, again, others=lambda stretch: (("a line", "holds"),) if stretch.lo == _at(0) else aside.Open(("a run",)))
+    assert left.open == {BEFORE: ("a run",)} and set(left.away) == {WRITE}
+    # that it can write no such value says nothing of another
+    seen.clear()
+    never = {BEFORE: (("its value", "holds"),)}
+    assert _by_lines(MADE_IT, again, others=lambda stretch: aside.Open(("a run",)), never=never).open == {BEFORE: ("a run",)}
+    assert _by_lines(MADE_IT, others=line, never=never).open == {} and seen == []
+    seen.clear()
+    _by_lines(MADE_IT, others=line)
+    assert len(seen) == 1  # not where V is not written again
+    seen.clear()
+    assert _by_lines(MADE_IT, again, others=line, maker=(MAKER[0], ())).open == {} and [free for *_, free in seen] == [FREE, ()]
 
 
 # --- by the code ------------------------------------------------------------------------------------------------------
@@ -283,6 +504,48 @@ def test_the_next_step_of_a_write_is_the_recorders_call_where_no_way_stands_with
         assert not any(_next(tmp_path / str(more), monkeypatch, **more).values())  # type: ignore[arg-type]
     # nor where the INSERT is put aside to run later
     assert not any(_next(tmp_path / "b", monkeypatch, aside="COPY").values())
+
+
+KEY = K.ColumnKey(TASKS, "id")
+
+
+def test_an_own_line_names_the_row_where_every_text_of_the_run_asks_for_it_by_its_id(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """What a line that is not there says rests on this: that a run on the row would have printed the row's id."""
+    made = Pin(tmp_path)
+    views: Any = made.views()
+    monkeypatch.setattr(PV, "write_backs_of", lambda fragment: {})
+    monkeypatch.setattr(type(views), "excepted", lambda self, history: frozenset())
+    landed: Any = {"files": {"a": (FILE,)}}
+    monkeypatch.setattr(aside, "landing_of", lambda pin, site: (landed["files"], (("landing", "holds"),)) if landed["files"] else None)
+    before, past = (next(one.site for one in made.built if one.site.span.line == made.line(word)) for word in ('"S1"', '"S2"'))
+    run = made.runs["STRAIGHT"][0].site
+    asked = replace(_asked(), lines=SimpleNamespace(identity=(KEY,)))  # type: ignore[arg-type]
+    recorders = stayed.Recorders(views, STATUS, HISTORY)
+    got = aside.Asides(views, STATUS, recorders, lambda site: aims.NoAim(site, "x"))
+    whole = PV.RowsAsked(TASKS, ((KEY, ":id"),), True, True, (("filled", "assumed"),))
+
+    def told(rows: Any = whole, *prints: SiteKey) -> Any:
+        views.asked_rows = SimpleNamespace(of=lambda site: rows if site == run else None)
+        views.bind_prints = SimpleNamespace(of=lambda site: [SimpleNamespace(print=one) for one in prints or (before,)])
+        return got._own_print(run, asked)
+
+    call, print_, files, rests = told()
+    assert call.target.def_.qualname.endswith("straight") and print_ == before and files == {"a": (FILE,)}
+    assert rests == (("filled", "assumed"), ("landing", "holds"), *aims.NO_OTHER_PROCESS, *aims.EVERY_LINE)
+    other = K.ColumnKey(TASKS, "name")
+    for rows in (replace(whole, why="a computed key"), replace(whole, unique=None), replace(whole, unique=False),
+                 replace(whole, columns=()), replace(whole, columns=((other, ":id"),))):  # fmt: skip
+        assert told(rows) is None
+    assert told(replace(whole, columns=((KEY, ":id"), (other, ":n")))) is not None
+    # by a print that every run passes before the write, and whose files are known
+    assert told(whole, past) is None and told(whole, past, before)[1] == before
+    landed["files"] = None
+    assert told() is None
+    # nor for a write whose def calls no recorder for it
+    landed["files"] = {"a": (FILE,)}
+    recorders.recordings = []
+    assert told() is None
 
 
 @pytest.mark.parametrize(("lines", "first"), [
