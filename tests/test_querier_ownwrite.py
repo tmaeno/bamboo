@@ -211,6 +211,33 @@ def test_the_tree_must_hold_one_comparison_and_nothing_beside_it():
     assert picked(beside) == W.Picked(_STATUS, ":id", ())
 
 
+@pytest.mark.parametrize(("where", "bind"), [
+    ("id=:id", ":id"),
+    ("status=:old AND id=:id", ":id"),
+    ("id=:id AND (status=:a OR status=:b)", ":id"),
+    ("id=:id AND lockedBy IS NULL AND modified<:at", ":id"),
+    ("id=:id OR status=:old", None),  # a row of another id may change
+    ("(id=:id OR id=:other) AND status=:old", None),
+    ("status=:old", None),
+    ("id<=:id", None),
+    ("id=7", None),  # by no bind
+    ("id=:id AND id=:other", None),  # which one it is does not matter: not two
+    ("id=:id {}", None),  # what the code fills in may begin with an OR
+])
+def test_every_row_a_statement_changes_has_the_one_bind_where_the_where_asks_it_of_each(
+        where: str, bind: Optional[str]) -> None:  # fmt: skip
+    """3.15.139: unlike the identity alone, it may ask more of the row."""
+    got = W.takes_by(_statement("UPDATE tasks SET status=:s WHERE " + where), {_ID}, _whole)
+    assert got == (None if bind is None else W.Picked(_ID, bind, ()))
+
+
+def test_what_a_statement_takes_its_rows_by_rests_on_its_where_being_whole() -> None:
+    filled = _statement("UPDATE {}.tasks SET status=:s WHERE id=:id AND status=:old")
+    got = W.takes_by(filled, {_ID}, _whole)
+    assert got == W.Picked(_ID, ":id", ((PV.FILLED_STAYS, "assumed"),))
+    assert W.takes_by(_statement(BY_ID), {_STATUS}, _whole) is None  # not the asked row's identity
+
+
 # --- locks: what is not read yet --------------------------------------------------------------------------------------
 
 

@@ -47,7 +47,7 @@ from bamboo.querier.heldlines import Held, HeldLines, Whose, placements
 from bamboo.querier.logrecords import RecordsError, read_records
 from bamboo.querier.pinviews import PinViews
 from bamboo.querier.place import PremisePair
-from bamboo.querier.ran import THIS_ROW, Placement, Since, ran
+from bamboo.querier.ran import THIS_ROW, Expected, Placement, Since, ran
 from bamboo.querier.stayed import Recorders, Stayed
 
 #: before every row PanDA holds: the lower end of a window whose row's birth is not known
@@ -255,12 +255,14 @@ class FirstRun:
         before: list[SiteKey] = []
         whose = lines.by_class(keys)
         candidates = D.statements(answer, flushed)
-        aims = [self._aim(one) for one in candidates if one.fit != D.RULED_OUT]
-        near = lines.at({site for one in aims if isinstance(one, Aim) for site in one.prints})
+        # one column that alone names the row, of each table that keeps it
+        alone = frozenset(one[0] for one in columns if len(one) == 1)
+        aims = {one.site: self._aim(one, alone) for one in candidates if one.fit != D.RULED_OUT}
+        near = lines.at({site for one in aims.values() if isinstance(one, Aim) for site in one.prints})
         for one in candidates:
             span = D.window(one, value_at=R.when(question.value), grain=SECOND, born=NO_ROW_BEFORE, fetched=fetched)
             spans[one.site] = span
-            looked, held_by[one.site], sites = self._looked(one, span, near, whose)
+            looked, held_by[one.site], sites = self._looked(aims.get(one.site), span, near, whose)
             before += sites
             told.append(D.told(one, span, looked, born=NO_ROW_BEFORE, skew=self.skew, clocks=CLOCKS,
                                verdicts=dict.fromkeys(CLOCKS, CENSUS_ASSUMED)))  # fmt: skip
@@ -299,26 +301,28 @@ class FirstRun:
                 back.append(RECORDS_UNREAD)
         return HeldLines(self.pin, read, identity, values)
 
-    def _aim(self, candidate: D.Statement) -> Union[Aim, NoAim]:
-        at = (candidate.site, tuple(write.statement for write in candidate.writes))
+    def _aim(self, candidate: D.Statement, identity: frozenset[ColumnKey]) -> Union[Aim, NoAim]:
+        at = (candidate.site, tuple(write.statement for write in candidate.writes), identity)
         if at not in self._aims:
-            self._aims[at] = aim(self.pin, candidate)
+            self._aims[at] = aim(self.pin, candidate, identity)
         return self._aims[at]
 
-    def _looked(self, candidate: D.Statement, span: D.Span, near: Sequence[Held], whose: Whose
+    def _looked(self, target: Union[Aim, NoAim, None], span: D.Span, near: Sequence[Held], whose: Whose
                 ) -> tuple[Optional[D.Looked], tuple[str, ...], tuple[SiteKey, ...]]:  # fmt: skip
-        """What the lines held say of *candidate*, what holds that back, and the prints to ask for."""
-        if candidate.fit == D.RULED_OUT:
+        """What the lines held say of the candidate *target* is the aim of (None: its value rules it out), what holds
+        that back, and the prints to ask for."""
+        if target is None:
             return None, (), ()
-        target = self._aim(candidate)
         if isinstance(target, NoAim):
             return None, (target.why,), ()
         held = [one for one in near if not one.sites.isdisjoint(target.prints)]
         placed = placements(held, target.prints, whose)
-        # no absence is read (module docstring): with no file told as searched none can be, and RAN says "not asked".
-        # So the lines not placed are left out, and whether the def may create the row is not asked of the map
+        # no absence is read (module docstring): with no ask told as searched none can be, and RAN says "not asked" of a
+        # print whose missing line would tell.  So the lines not placed are left out, and whether the def may create the
+        # row is not asked of the map
+        expected = {one.site: Expected.of(one, {}, "no ask") for one in target.telling}
         got = ran(span, since=Since(NO_ROW_BEFORE, NO_ROW_BEFORE), may_create=False, before=target.before,
-                  reached_by=target.reached_by, placed=placed, unplaced=(), expected={})  # fmt: skip
+                  reached_by=target.reached_by, placed=placed, unplaced=(), expected=expected)  # fmt: skip
         files = [self.pin.files_of(site) for site in target.before]
         found = ((not target.before, NO_BEFORE),
                  (any(answer is None or not answer.files for answer in files), FILES_UNKNOWN), (not held, NO_LINE),

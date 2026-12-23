@@ -20,14 +20,14 @@ then call the same function.  It reads only placed records and what the asks sea
   earliest time a run on this row could have started, to the span's end: a before-print tied to the row in [since, the
   span's start) gives unknown (``RUN_BEFORE_SPAN``).  That time is the identity's first birth, never the insert into
   the row's present table (``Since``); a run that creates the row starts before it, so a target whose def may do that
-  gives unknown (``RUN_MAY_CREATE``).  And for every before-print, every file of its files answer was
-  found ``followed``, or ``stream`` with files (their premises named, B.11 (iii)), was asked, and on every machine
-  RECORDS' coverage() gives searched stretches covering [since, the span's end] with no unsearched part touching it (a
-  machine's list cut or failed, a file not answered, a truncated read, a clock not known all show there as unsearched,
-  in record.py's words).  A machine holding no such log is no gap.  The print's line must also be one its logger and
-  handler write, by its level (3.15.108, B.7 F01, B.11 (iii)): the files answer's ``landing`` says what that rests on.
-  An answer that does not say (a dump before the field), or names a key that does not hold (an assumed one included,
-  until it is settled), gives no not-seen (unknown, ``LEVEL_UNKNOWN``);
+  gives unknown (``RUN_MAY_CREATE``).  And one before-print **tells** (3.15.139): every run passes it, its line surely
+  names the row the target takes, and it is surely in a file, whichever logger it went through.  aims.Telling says so
+  of the code, *expected* what the asks searched.  A line is in the files of ONE of the logger's names, and which one
+  is the run's: so for every name one of its files was asked, and on every machine RECORDS' coverage() gives searched
+  stretches covering [since, the span's end] with no unsearched part touching it (a machine's list cut or failed, a
+  file not answered, a truncated read, a clock not known all show there as unsearched, in record.py's words).  A
+  machine holding no such log is no gap.  A before-print that does not tell, or was not searched so, keeps nothing
+  back where another one does;
 - a record the asks fetched in [since, the span's end] that PLACE placed at no site, or placed run-ambiguous among
   sites that include a before or reached_by print (R1578), holds one of the asked strings and may be this print's
   record for this row: it blocks not-seen (unknown, ``UNPLACED_IN_SPAN``).  A record placed at another def's print is
@@ -51,7 +51,7 @@ transactions record (panda.view.transactions_of), by called name only.
 from __future__ import annotations
 
 import datetime
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Protocol, Sequence
 
 REACHED, CAME, NOT_SEEN, UNKNOWN = "reached", "came", "not-seen", "unknown"
@@ -62,10 +62,9 @@ THIS_ROW, OTHER_ROW, NO_ID_HOLE = "this row", "another row", "no identity hole"
 #: a line that another print may have written too, and that names the row if it is the one looked for (design 3.15.123):
 #: RAN reads it as it reads a refused tie, and only T-2 and T-3 (stays) take it, as a possibility
 MAY_BE_THIS_ROW = "may be this row"
-#: the files answers RAN-a can rest a not-seen on (B.11 (iii))
-FOLLOWED, STREAM = "followed", "stream"
 NO_BEFORE_PRINT = "no print must show before the target"
 NOT_ASKED, NOT_SEARCHED, FILES_HOW = "not asked", "not searched", "files"
+NOT_TELLING = "a print whose missing line tells nothing"
 ONLY_IN_W = "came / reached hold over W only"
 PERSISTED, WRITE_UNKNOWN = "persisted", "unknown"
 ROWS_MATCHED_UNKNOWN = "rows matched unknown"
@@ -74,10 +73,12 @@ UNPLACED_IN_SPAN = "a record of the asked strings in the span not placed"
 RUN_BEFORE_SPAN = "a run came before the span and may write in it"
 RUN_MAY_CREATE = "the target's def may create the row, so its run may start before the row's birth"
 LEVEL_UNKNOWN = "the print's level not known to be logged"
-#: the one verdict of a landing key a not-seen may rest on
-HOLDS = "holds"
+#: the verdicts of a landing key a not-seen may rest on; any other, or none, gives no absence
+HOLDS, ASSUMED = "holds", "assumed"
 
 Span = tuple[datetime.datetime, datetime.datetime]
+#: a premise's key and its verdict, None where none is known (place's)
+PremisePair = tuple[str, Optional[str]]
 
 
 @dataclass(frozen=True)
@@ -111,16 +112,15 @@ class CoverageLike(Protocol):
     def nothing_to_search(self) -> bool: ...
 
 
-class FilesAnswer(Protocol):
-    """The map's log_files_of answer (panda LogFiles): each file and how it was found, the premises, the reasons.  Its
-    ``landing`` comes with the log-premises build (3.15.40); a dump before it has none."""
+class TellingLike(Protocol):
+    """aims.Telling: a before-print whose missing line says that no run of the target passed for the row."""
 
     @property
-    def files(self) -> Sequence[Any]: ...
+    def site(self) -> Any: ...
     @property
-    def premises(self) -> tuple[tuple[str, str], ...]: ...
+    def files(self) -> Mapping[str, Sequence[Any]]: ...
     @property
-    def reasons(self) -> tuple[str, ...]: ...
+    def rests(self) -> tuple[PremisePair, ...]: ...
 
 
 @dataclass(frozen=True)
@@ -147,34 +147,52 @@ class Unplaced:
 
 @dataclass(frozen=True)
 class FileAsked:
-    """One file of an expected print's files answer: how it was found, and the coverage of the asks' records over it
-    (None: not asked, or no record came back)."""
+    """One file a telling print's line is surely in where it went through a logger of one name: what that *landing*
+    rests on (the map's LogFile.landing), and the coverage of the asks' records over it (None: not asked, or no record
+    came back)."""
 
     file: str
-    how: str
+    landing: tuple[PremisePair, ...]
     coverage: Optional[Sequence[CoverageLike]]
 
 
 @dataclass(frozen=True)
 class Expected:
-    """A before-print RAN-a looks for: its files, the files answer's premises and reasons, and A1's why where it was not
-    asked at all.  *landing* is the files answer's own (3.15.40): the (key, verdict) pairs a line's landing rests on
-    past the file list, () where it rests on nothing more, None where the answer does not say (keyword-only with no
-    default: a caller that forgets it fails instead of reading not-seen past it)."""
+    """What the asks searched for the lines of a print that tells (aims.Telling): its files by the logger's *names*, one
+    entry for every name it may have; what an absence of its lines *rests* on beside a file's landing and coverage; and
+    A1's why where it was not asked at all."""
 
     site: Any
-    files: tuple[FileAsked, ...]
-    premises: tuple[tuple[str, str], ...] = ()
-    reasons: tuple[str, ...] = ()
+    names: Mapping[str, tuple[FileAsked, ...]]
+    rests: tuple[PremisePair, ...] = ()
     not_asked: Optional[str] = None
-    landing: Optional[tuple[tuple[str, str], ...]] = field(kw_only=True)
 
     @classmethod
-    def of(cls, site: Any, answer: FilesAnswer, coverage: Mapping[str, Sequence[CoverageLike]],
+    def of(cls, telling: TellingLike, coverage: Mapping[str, Sequence[CoverageLike]],
            not_asked: Optional[str] = None) -> Expected:
-        """*site*'s, from its files *answer* and each asked file's *coverage*; a file not in it was not asked."""
-        return cls(site, tuple(FileAsked(one.file, one.how, coverage.get(one.file)) for one in answer.files),
-                   answer.premises, answer.reasons, not_asked, landing=getattr(answer, "landing", None))
+        """*telling*'s, with each asked file's *coverage*, of a string every line of the print holds for the asked row;
+        a file not in it was not asked."""
+        return cls(telling.site, {name: tuple(FileAsked(one.file, tuple(one.landing), coverage.get(one.file))
+                                              for one in files) for name, files in telling.files.items()},
+                   telling.rests, not_asked)  # fmt: skip
+
+    def left_none(self, span: Span) -> tuple[tuple[str, ...], tuple[PremisePair, ...]]:
+        """Why the asks do not show that a run would have been seen by this print over *span*, () where they do; and
+        what that they do rests on."""
+        if self.not_asked is not None:
+            return (f"{NOT_ASKED}: {self.not_asked}",), ()
+        if not self.names or not all(self.names.values()):
+            return (f"{FILES_HOW}: none",), ()
+        why: list[str] = []
+        rests = list(self.rests)
+        for files in self.names.values():
+            tried = [_searched(one, span) for one in files]
+            whole = next((held for gaps, held in tried if not gaps), None)
+            if whole is None:
+                why += [gap for gaps, _held in tried for gap in gaps]
+            else:
+                rests += whole
+        return tuple(dict.fromkeys(why)), tuple(dict.fromkeys(rests))
 
 
 @dataclass(frozen=True)
@@ -225,6 +243,17 @@ def _gaps(span: Span, coverage: Sequence[CoverageLike]) -> tuple[list[str], list
     return gaps, premises
 
 
+def _searched(asked: FileAsked, span: Span) -> tuple[list[str], list[PremisePair]]:
+    """Why *asked* does not show that *span* holds no line of the print, and what it rests on.  A landing key the build
+    says is broken, or says nothing of, is no ground for an absence; an assumed one is the reader's to judge, with the
+    others (positive.stand; R1677 2)."""
+    why = [f"{LEVEL_UNKNOWN}: {key} {verdict}" for key, verdict in asked.landing if verdict not in (HOLDS, ASSUMED)]
+    if asked.coverage is None:
+        return [*why, f"{NOT_ASKED}: {asked.file}"], []
+    gaps, premises = _gaps(span, asked.coverage)
+    return [*why, *(f"{asked.file}: {gap}" for gap in gaps)], [*asked.landing, *((key, ASSUMED) for key in premises)]
+
+
 def _write(inside: Sequence[Placement], committed: Sequence[Any]) -> tuple[str, tuple[str, ...], tuple[Any, ...]]:
     """A reached answer's write (module docstring): (PERSISTED or WRITE_UNKNOWN, reasons, evidence)."""
     if not committed:
@@ -243,8 +272,8 @@ def ran(span: Span, *, since: Since, may_create: bool, before: Sequence[Any], re
         committed: Sequence[Any] = ()) -> SpanAnswer:
     """RAN-a's answer over *span* (module docstring): *before* and *reached_by* the target's print sites, *placed* the
     def's placed records, *unplaced* the asks' records PLACE did not place (R1578; keyword-only with no default, so a
-    caller that forgets them fails instead of reading not-seen past them), *expected* each before-print's files and
-    what the asks searched.  *since* (3.15.111): no run on this row started before it -- the identity's first birth
+    caller that forgets them fails instead of reading not-seen past them), *expected* what the asks searched for each
+    before-print that tells.  *since* (3.15.111): no run on this row started before it -- the identity's first birth
     across the tables it stands in, never the insert into the present one, unless something later is shown; *placed* and
     *unplaced* hold the records from there on.  *may_create* (3.15.112): the target's def may insert the identity's
     first row, itself or through what it calls."""
@@ -278,33 +307,10 @@ def ran(span: Span, *, since: Since, may_create: bool, before: Sequence[Any], re
     if may_create:
         return SpanAnswer(span, UNKNOWN, None, reasons=(RUN_MAY_CREATE,))
     reasons: list[str] = []
-    premises: list[Any] = [] if since.shown is None else [since.shown]
-    for site in before:
-        one = expected.get(site)
-        if one is None or one.not_asked is not None:
-            reasons.append(f"{NOT_ASKED}: {one.not_asked if one is not None else 'no ask'}")
-            continue
-        reasons.extend(one.reasons)
-        premises.extend(one.premises)
-        if one.landing is None:
-            reasons.append(LEVEL_UNKNOWN)
-        else:
-            # R1677 2: once an assumed landing key (level-logged) is listed, positive.stand decides it as it does every
-            # other assumed key.  Then this rule refuses only a key that is neither held nor assumed.
-            reasons.extend(f"{LEVEL_UNKNOWN}: {key} {verdict}" for key, verdict in one.landing if verdict != HOLDS)
-            premises.extend(one.landing)
-        if not one.files:
-            reasons.append(f"{FILES_HOW}: none")
-        for file in one.files:
-            if file.how not in (FOLLOWED, STREAM):
-                reasons.append(f"{FILES_HOW}: {file.how}")
-                continue
-            if file.coverage is None:
-                reasons.append(f"{NOT_ASKED}: {file.file}")
-                continue
-            gaps, held = _gaps((first, hi), file.coverage)
-            reasons.extend(f"{file.file}: {gap}" for gap in gaps)
-            premises.extend(held)
-    if reasons:
-        return SpanAnswer(span, UNKNOWN, None, reasons=tuple(dict.fromkeys(reasons)))
-    return SpanAnswer(span, NOT_SEEN, None, premises=tuple(dict.fromkeys(premises)))
+    for one in (expected[site] for site in before if site in expected):
+        why, rests = one.left_none((first, hi))
+        if not why:
+            shown = [] if since.shown is None else [since.shown]
+            return SpanAnswer(span, NOT_SEEN, None, premises=tuple(dict.fromkeys([*shown, *rests])))
+        reasons += why
+    return SpanAnswer(span, UNKNOWN, None, reasons=tuple(dict.fromkeys(reasons)) or (NOT_TELLING,))
