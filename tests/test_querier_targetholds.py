@@ -293,6 +293,7 @@ def test_the_value_a_target_takes_its_row_by_is_the_one_name_under_its_binds(vie
         tid, True, (("a", "assumed"), ("b", "holds")))  # fmt: skip
     assert filled(((), fills("tid")), ((), fills("tid"))) == T.Filled(tid, True, ())  # two texts, one value
     assert filled(((), fills("tid")), ((), fills("other"))) is None  # and by two names
+    assert filled(((), fills("tid", "tid"))) == T.Filled(tid, True, ())  # stored on two ways, one value (3.15.142)
     assert filled(((), fills("tid", "other"))) is None is filled(((), fills("int(tid)")))
     assert filled(((), fills("tid", why=("not whole",)))) is None is filled(((), None))
     assert filled() is None
