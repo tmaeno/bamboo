@@ -452,7 +452,7 @@ def test_a_print_tells_past_the_rows_lock_and_after_the_write(pin: Pin) -> None:
 def test_no_other_sql_runs_past_a_line_that_tells_past_the_lock(
         pin: Pin, monkeypatch: pytest.MonkeyPatch, said: Any) -> None:  # fmt: skip
     """PATH.past_lock is asked with every statement of the def that runs SQL and every def with one, and what the calls
-    it read rest on goes with the absence."""
+    it read rest on goes with the absence; and that no other run commits on the connection meanwhile (R2069)."""
     asked: list[Any] = []
 
     def past_lock(path: Any, target: Any, stmt: Any, locks: Any, ends: Any, runs: Any, runners: Any) -> Any:
@@ -470,7 +470,13 @@ def test_no_other_sql_runs_past_a_line_that_tells_past_the_lock(
     monkeypatch.setattr(aims, "Telling", telling)
     assert _sides(pin, "held").get(R.LOCKED) == (None if said is None else [HELD])
     before, *locked = made
-    assert [set(one.rests) - set(before.rests) for one in locked] == ([] if said is None else [set(premises_of(said))])
+    assert [set(one.rests) - set(before.rests) for one in locked] == (
+        [] if said is None else [{*premises_of(said), (aims.ONE_RUN, "assumed")}])  # fmt: skip
+    # the same on the side after the write, and not before it
+    made.clear()
+    _sides(pin, "one", "other")
+    assert [(one.side, (aims.ONE_RUN, "assumed") in one.rests) for one in made] == [(R.AFTER, True)]
+    assert (aims.ONE_RUN, "assumed") not in before.rests
     assert asked == [(_lines('"SELECT locked"') + _lines('"UPDATE locked"'), ["Proxy.locked"])]
 
 
@@ -590,3 +596,16 @@ def test_a_statement_in_no_def_has_no_aim(pin: Pin) -> None:
     views: Any = V.opened([pin.dump()], pin.root, keys=HERE)
     views.flow = SimpleNamespace(statement_of=lambda span: span, function_of=lambda statement: None)
     assert aims.aim(views, pin.candidate("straight")) == aims.NoAim(pin.runs["straight"], aims.NO_DEF)
+
+
+def test_a_census_key_is_judged_by_its_census_and_a_write_premise_by_its_attributes(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """The output contract v0.10.9, (4): the census speaks of every attribute at once, its writers' answer of one."""
+    views = V.opened([pin.dump()], pin.root, keys=HERE)
+    monkeypatch.setattr(V.PV, "census_premise_of", lambda fragment, key: f"{key}'s census" if fragment is views.fragment else None)
+    given = [("callers-seen", None), ("callers-seen", "holds"), ("no-walked-past-stores", "holds"), ("no-walked-past-sql", None),
+             ("host-clocks-in-step", "assumed"), ("a rule", None)]  # fmt: skip
+    assert views.judged(given) == (("callers-seen", "callers-seen's census"), *given[2:])
+    # what a producer found broken for the case is not made whole by the head's word
+    assert views.judged([("callers-seen", "broken"), ("callers-seen", None)]) == (
+        ("callers-seen", "broken"), ("callers-seen", "callers-seen's census"))  # fmt: skip

@@ -32,7 +32,7 @@ bind, whatever else the WHERE asks (ownwrite.takes_by), or an INSERT gives it on
 at every run (targetholds.filled_by).  What such an absence rests on besides goes with it: that no process outside the
 services the landing speaks of runs the target, by hand (rows-written-by-corpus) or as MCP (mcp-dated); that a line
 written is still there, and that the machines asked are every one (two keys no contract lists yet, so that a claim on
-them is withheld)."""
+them is withheld).  On the last two sides also that no other run uses the run's connection meanwhile (ONE_RUN)."""
 
 from __future__ import annotations
 
@@ -59,6 +59,10 @@ _SKIPS = re.compile(r"\bskip\s+locked\b", re.IGNORECASE)
 #: a line written is still in its file, or in the one a rotation made of it; the machines asked are every one that runs
 #: the services (design 3.15.139: no contract lists them yet)
 LINES_KEPT, MACHINES_LISTED = "log-lines-not-lost", "log-machines-listed"
+#: while a run's transaction is open, from its first statement to its commit or rollback, no other run executes a statement
+#: on that run's database connection (R2069: no contract lists it yet).  Else another's commit would let the row go, and
+#: another's write could stand between a run's own and what it did next
+ONE_RUN = "one-run-a-connection"
 #: what every absence of a line of a print that tells rests on, beside the print's own naming and landing
 NO_OTHER_PROCESS: tuple[PremisePair, ...] = (("rows-written-by-corpus", CENSUS_ASSUMED), ("mcp-dated", None))
 EVERY_LINE: tuple[PremisePair, ...] = ((LINES_KEPT, CENSUS_ASSUMED), (MACHINES_LISTED, CENSUS_ASSUMED))
@@ -192,9 +196,9 @@ def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKe
         runs, runners = _runs(pin, def_)
         for site in (one for one in before if one in named):
             quiet = pin.path.past_lock(statement, at[site], locks, every_end, runs, runners)
-            found += [telling(LOCKED, site, rests=premises_of(quiet))] if quiet is not None else []
+            found += [telling(LOCKED, site, rests=(*premises_of(quiet), (ONE_RUN, CENSUS_ASSUMED)))] if quiet is not None else []
     past = _past(pin, statement, at, ends)
-    return [*found, *([telling(AFTER, *past)] if past else [])]
+    return [*found, *([telling(AFTER, *past, rests=((ONE_RUN, CENSUS_ASSUMED),))] if past else [])]
 
 
 Landing = tuple[Mapping[str, tuple[Any, ...]], tuple[PremisePair, ...]]

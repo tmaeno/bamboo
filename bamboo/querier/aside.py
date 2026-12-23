@@ -36,7 +36,7 @@ stands before it holds the row.  With R the row that begins V's stay and r1 the 
 from __future__ import annotations
 
 import datetime
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Optional, Union
@@ -58,16 +58,15 @@ from bamboo.querier.place import printed_text
 from bamboo.querier.ran import (
     NOT_SEEN,
     UNPLACED_IN_SPAN,
-    CoverageLike,
+    Covered,
     Expected,
-    FileAsked,
     PremisePair,
     Since,
     ran,
 )
 from bamboo.querier.stayed import Recorders, Recording
 from bamboo.querier.stays import Beginning, Pass, each_left_a_row
-from bamboo.querier.targetholds import names_the_row
+from bamboo.querier.targetholds import TargetHolds, Wanted, names_the_row
 
 DAY, SECOND = datetime.timedelta(days=1), datetime.timedelta(seconds=1)
 #: a write's own print: the recorder's call for it, the print, its files by the logger's name, and what it rests on that
@@ -98,14 +97,14 @@ class Stretch:
 
 @dataclass(frozen=True)
 class ForRow:
-    """What the asks brought for the row: its *lines*, what its identity being one row's rests on (*keys*), the *coverage*
-    of each file over them, the history's rows with the one that *begins* the stay, and how far a host's clock may be
+    """What the asks brought for the row: its *lines*, what its identity being one row's rests on (*keys*), what was
+    searched for them (*covered*), the history's rows with the one that *begins* the stay, and how far a host's clock may be
     from the database's (*skew*).  *maker*: the pass shown to have made that row, with what that rests on; None where
     none is."""
 
     lines: HeldLines
     keys: Sequence[PremisePair]
-    coverage: Mapping[str, Sequence[CoverageLike]]
+    covered: Covered
     begins: Beginning
     skew: datetime.timedelta
     maker: Optional[tuple[Pass, tuple[PremisePair, ...]]] = None
@@ -156,6 +155,24 @@ class Asides:
         self._aim_of = aim_of
         columns = set(pin.columns_of(attribute))
         self._backs = {site: one for (site, column), one in PV.write_backs_of(pin.fragment).items() if column in columns}
+
+    def looked_for(self, identity: Collection[ColumnKey]) -> Wanted:
+        """The prints whose lines tell of an excepted write and name the row whose *identity* columns are these.  Of one of
+        which none does so by a value, those that show its binds: many defs print the id under one bind's name, so that
+        is asked for only where nothing else tells.  Not of a write that puts back what it read; but of one that can
+        write no value asked about too: where the value was written over itself, every other is asked about."""
+        holds: dict[SiteKey, tuple[TargetHolds, ...]] = {}
+        binds: dict[SiteKey, tuple[str, ...]] = {}
+        for site in sorted((self.excepted or frozenset()) - set(self._backs), key=str):
+            rows, aim = self.pin.asked_rows.of(site), self._aim_of(site)
+            named = [(print_, one.holds) for one in (() if isinstance(aim, NoAim) else aim.telling) for print_ in one.sites
+                     if names_the_row(self.pin.logs.records.get(print_, ()), one.holds, None)]  # fmt: skip
+            for print_, held in named:
+                holds[print_] = tuple(dict.fromkeys((*holds.get(print_, ()), held)))
+            by = tuple(bind for column, bind in rows.columns if column in identity) if rows.whole and rows.unique else ()
+            for shown in self.pin.bind_prints.of(site) if not named and by and len(by) == len(set(identity)) else ():
+                binds[shown.print] = tuple(dict.fromkeys((*binds.get(shown.print, ()), *by)))
+        return Wanted(holds, binds)
 
     def of(self, stretch: Stretch, asked: ForRow, never: Mapping[SiteKey, Sequence[PremisePair]]) -> Answer:
         """Each excepted write, away or open, over *stretch*.  *never*: the writes that can write no value asked about,
@@ -293,9 +310,7 @@ class Asides:
         where each is; and what that rests on.  A line that holds the id and stands at no print may be one."""
         _call, print_, landing, rests = told
         span = _since(stretch), stretch.hi + asked.skew
-        gaps, on = Expected({print_: {name: tuple(FileAsked(one.file, tuple(one.landing), asked.coverage.get(one.file))
-                                                  for one in files) for name, files in landing.items()}},
-                            rests).left_none(span)  # fmt: skip
+        gaps, on = Expected.of_print(print_, landing, asked.covered, rests).left_none(span)
         _placed, unplaced = asked.lines.for_ran((), asked.whose)
         loose = (UNPLACED_IN_SPAN,) if any(span[0] <= one.at <= span[1] for one in unplaced) else ()
         return (*gaps, *loose), on
@@ -332,7 +347,7 @@ class Asides:
         # a run that makes the row begins before it is there, and is looked for from a day before
         got = ran(span, since=Since(first, stretch.born), may_create=False, before=aim.before,
                   reached_by=aim.reached_by, placed=placed, unplaced=unplaced, free=stretch.free,
-                  expected=[Expected.of(one, asked.coverage) for one in aim.telling])  # fmt: skip
+                  expected=[Expected.of(one, asked.covered) for one in aim.telling])  # fmt: skip
         return got.premises if got.answer == NOT_SEEN else Open(got.reasons or (got.answer,))
 
     # --- each of its runs is recorded ---
@@ -347,9 +362,7 @@ class Asides:
             return None
         print_, landing, rests = said
         span = _since(stretch), stretch.hi + asked.skew
-        gaps, on = Expected({print_: {name: tuple(FileAsked(one.file, tuple(one.landing), asked.coverage.get(one.file))
-                                                  for one in files) for name, files in landing.items()}},
-                            rests).left_none(span)  # fmt: skip
+        gaps, on = Expected.of_print(print_, landing, asked.covered, rests).left_none(span)
         if gaps:
             return Open(gaps)
         _placed, unplaced = asked.lines.for_ran({print_}, asked.whose)

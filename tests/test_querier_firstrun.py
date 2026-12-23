@@ -23,7 +23,7 @@ from bamboo.codemap.core.view import FlowView
 from bamboo.codemap.panda import histories as MH
 from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.sql import keys as SK
-from bamboo.querier import aside, pinviews, positive, stays
+from bamboo.querier import aside, byhistory, pinviews, positive, stays
 from bamboo.querier import driver as D
 from bamboo.querier import firstrun as F
 from bamboo.querier import ran as R
@@ -168,6 +168,17 @@ def test_a_claim_is_judged_by_the_status_the_build_gave_each_premise(
     monkeypatch.setattr(positive, "stand", stand)
     assert _run(pin, status=said).of(_asked()).ended == D.POSSIBILITIES
     assert given == [said]
+    # and with the verdicts that the pin's views give them
+    handed: list[Any] = []
+    monkeypatch.setattr(pinviews.PinViews, "judged", lambda self, premises: (("a key", "judged"),))
+
+    def stands(premises: Any, facts: Any, status: Any) -> positive.Standing:
+        handed.append(premises)
+        return real((), facts, status)
+
+    monkeypatch.setattr(positive, "stand", stands)
+    _run(pin).of(_asked())
+    assert handed == [(("a key", "judged"),)]
 
 
 def test_a_flush_or_a_copy_is_not_set_aside_by_the_value_read_of_it(pin: Pin) -> None:
@@ -340,7 +351,7 @@ def test_each_excepted_write_is_told_as_away_or_by_why_it_is_not(pin: Pin, monke
     ((stretch, row, never, none),) = asked
     first, last = (one.time for one in row.begins.rows)
     assert (stretch.lo, stretch.free, stretch.born) == (first, None, first) and stretch.hi > last
-    assert row.coverage == {} and none == NoAim("no candidate", F.NOT_LISTED) and isinstance(never, dict)
+    assert row.covered == {} and none == NoAim("no candidate", F.NOT_LISTED) and isinstance(never, dict)
     assert F.counts([got])["excepted: not asked"] == 2
     # nothing is told where the stay's row is not had
     assert _run(pin, followed=None).of(_asked()).excepted == {} and len(asked) == 1
@@ -570,3 +581,120 @@ def test_the_report_sets_each_count_beside_the_number_expected_the_kinds_not_tri
     # one expected and not counted is told, and only a question past its deadline is named
     assert said[-2:] == ["they end: settled: 0 (expected 0)", "past the deadline: case-e"]
     assert len(said) == len(got) + 2 and not any("case-" in line for line in said[:-1])
+
+
+# --- by the history (design 3.15.143) ---------------------------------------------------------------------------------
+
+
+class _Way:
+    """ByHistory's face: what it was made of and asked, and the answer it gives."""
+
+    made: list[Any] = []
+    answer: Any = "a reason: of its own"
+
+    def __init__(self, *parts: Any) -> None:
+        self.made.append(parts)
+
+    def asks(self, row: Any) -> Any:
+        return "asks", row
+
+    def of(self, row: Any, read: Any, never: Any) -> Any:
+        self.handed = row, read, never
+        return self.answer
+
+
+def _by_history(pin: Pin, monkeypatch: pytest.MonkeyPatch, answer: Any = "a reason: of its own", **more: Any) -> F.FirstRun:
+    monkeypatch.setattr(F, "ByHistory", type("Way", (_Way,), {"made": [], "answer": answer}))
+    run = _run(pin, **more)
+    run.by_history = True
+    return run
+
+
+def _named(statement: Any = None, rests: Any = (), opened: Any = None, one: bool = True) -> Any:
+    made: Any = _made() if one else stays.NO_MATCH
+    recorded = stays.Recorded((CALL,), True, made, ("a gap: x.log",))
+    named: Any = byhistory.Named
+    away: Any = {"a": ()}
+    return named(SimpleNamespace(recorded=recorded), aside.Answer(away, opened or {}), SimpleNamespace(asks={1: {}, 2: {}}), 5,
+                 statement, rests, AT)  # fmt: skip
+
+
+def test_a_question_is_asked_by_the_history_alone_where_the_run_is_told_so(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:  # fmt: skip
+    run = _by_history(pin, monkeypatch)
+    run._into = None  # type: ignore[assignment, method-assign]
+    assert run.of(_asked()) == F.Found("a case", "default", F.NOT_NAMED, question=(F.NO_RECORDS,), stay=("a reason",))
+    ((views, history, recorders, asides, skew, stands_from),) = F.ByHistory.made  # type: ignore[attr-defined]
+    assert views is run.pin and history.followed and (skew, stands_from) == (run.skew, run.stands_from)
+    assert recorders.history == history and asides.recorders is recorders and asides.excepted is None
+    way: Any = run._ways[STATUS]
+    row, read, never = way.handed
+    tasks = SK.TableKey("tasks")
+    assert (row.question.value, row.laid.laid.value, row.identity, read, never) == ("done", "done", [SK.ColumnKey(tasks, "id")],
+                                                                                    {}, {})
+    assert [one.value for one in row.history.rows] == ["running", "done"] and row.fetched == AT + datetime.timedelta(hours=1)
+    assert row.keys and row.values.value(row.identity[0]).value == 7
+    # the row's own times, by the column; one way for all the questions on it
+    timed = _rows()
+    timed["rows"]["one"]["born"] = {"value": "2026-12-01T10:00:00"}
+    (tmp_path / "records-r1.jsonl").write_text(json.dumps({"ask": {"name": "a.log"}, "round": 1}) + "\n")
+    run.of(_asked(rows=timed, records=tmp_path))
+    row, read, never = way.handed
+    assert row.time(SK.ColumnKey(tasks, "born")) == AT - datetime.timedelta(hours=2) and len(read) == 1
+    assert row.time(SK.ColumnKey(tasks, "status")) is None and row.time(SK.ColumnKey(tasks, "none")) is None
+    assert len(F.ByHistory.made) == 1  # type: ignore[attr-defined]
+    # what stops a question before stops it here
+    assert run.of(_asked(key="8")).ended == "INTAKE stops: row-missing" and run.of(_asked("late")).ended == F.ANOTHER_KIND
+
+
+def test_the_asks_are_made_from_the_rows_alone(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _by_history(pin, monkeypatch)
+    got: Any = run.asks(_asked())
+    said, row = got
+    assert said == "asks" and row.question.value == "done"
+    assert run.asks(_asked("late")) == F.ANOTHER_KIND and run.asks(_asked(key="8")) == "INTAKE stops: row-missing"
+    assert run.asks(replace(_asked(), rows=None)) == F.NO_ROWS
+    assert _by_history(pin, monkeypatch, followed=None).asks(_asked()) == stays.NOT_FOLLOWED
+    run.stands_from, run._ways = None, {}
+    assert run.asks(_asked()) == stays.NO_CODE_TIME
+
+
+STATEMENT = Span(M, 12, 0, 12, 9)
+
+
+@pytest.mark.parametrize(("statement", "rests", "ended"), [
+    (STATEMENT, (("host-clocks-in-step", "assumed"),), F.NAMED_BY), (STATEMENT, (("log-lines-not-lost", "assumed"),),
+                                                                     F.NAMED_WITHHELD),
+    (None, (("host-clocks-in-step", "assumed"),), F.NOT_NAMED), (None, (("log-lines-not-lost", "assumed"),), F.NOT_NAMED)])  # fmt: skip
+def test_what_is_named_stands_by_the_listed_premises(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch, statement: Any, rests: Any, ended: str) -> None:  # fmt: skip
+    opened = {"b": ("not asked: x.log", "not asked: y.log", "a line: z"), "c": ("a line: w",)}
+    got = _by_history(pin, monkeypatch, _named(statement, rests, opened)).of(_asked())
+    assert got.ended == ended and ended in F.ENDS
+    assert got.question == (F.NO_RECORDS, *([f"{F.PREMISE}: log-lines-not-lost"] if "log" in rests[0][0] else []))
+    assert (got.asks, got.lines, got.excepted) == (2, 5, {F.SET_ASIDE: 1, "not asked": 1, "a line": 2})
+    assert got.stay == (F.BEGINS, "a gap") and got.statement == ("pkg/m.py:12" if statement else None)
+    named = {row: n for row, n in F.counts([got]).items() if row.startswith("named: ")}
+    assert named == ({"named: pkg/m.py:12": 1} if statement else {})
+
+
+def test_a_premise_that_holds_from_a_day_on_is_read_from_the_first_line_looked_for(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """status-log-records-commits is listed from 2026-11-12 20:20 on; and a census key is judged by its census."""
+    key = ("status-log-records-commits", "assumed")
+    for since, ended in ((AT, F.NAMED_BY), (datetime.datetime(2026, 11, 12, 20, 19), F.NAMED_WITHHELD)):
+        got = _by_history(pin, monkeypatch, replace(_named(STATEMENT, (key,)), since=since)).of(_asked())
+        assert got.ended == ended
+    # what the question itself rests on counts as well
+    run, real = _by_history(pin, monkeypatch, _named(STATEMENT, ())), F.I.intake
+    for more, ended in (((), F.NAMED_BY), ((("log-lines-not-lost", "assumed"),), F.NAMED_WITHHELD)):
+        monkeypatch.setattr(F.I, "intake", lambda *asked, more=more: replace(real(*asked), premises=more))
+        assert run.of(_asked()).ended == ended
+    monkeypatch.setattr(F.I, "intake", real)
+    run = _by_history(pin, monkeypatch, _named(STATEMENT, (("callers-seen", None),)))
+    for verdict, ended in (("holds", F.NAMED_BY), ("broken", F.NAMED_WITHHELD)):
+        monkeypatch.setattr(pinviews.PV, "census_premise_of", lambda fragment, key, verdict=verdict: verdict)
+        assert run.of(_asked()).ended == ended
+    monkeypatch.setattr(pinviews.PV, "census_premise_of", lambda fragment, key: "holds")
+    broken = _by_history(pin, monkeypatch, _named(STATEMENT, (("callers-seen", "broken"),))).of(_asked())
+    assert broken.ended == F.NAMED_WITHHELD and f"{F.PREMISE}: callers-seen" in broken.question

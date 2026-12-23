@@ -17,7 +17,7 @@ from bamboo.codemap.core.models import FunctionTransactions
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql import keys as K
 from bamboo.codemap.sql.statement import read_statement
-from bamboo.querier import aims, aside, stayed
+from bamboo.querier import aims, aside, stayed, targetholds
 from bamboo.querier import ran as R
 from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.ownline import Said
@@ -85,7 +85,9 @@ def _asked(*lines: Any, rows: Sequence[tuple[float, str]] = (), coverage: Any = 
     laid[n] = replace(laid[n], value="done")
     begins = Beginning(laid[n], range(len(laid))[n], tuple(laid) if rows else (), ())
     found: Any = Lines(*lines)
-    return aside.ForRow(found, (("one row", "holds"),), {} if coverage is None else {"a.log": coverage}, begins, SKEW, maker)
+    # of any print
+    covered: Any = SimpleNamespace(get=lambda site, none: none if coverage is None else {"a.log": coverage})
+    return aside.ForRow(found, (("one row", "holds"),), covered, begins, SKEW, maker)
 
 
 def _telling(side: str, *sites: SiteKey) -> aims.Telling:
@@ -139,6 +141,7 @@ def test_a_write_is_away_where_the_line_each_run_prints_while_it_holds_the_row_i
     assert _why(got.of(OVER, _asked((None, 50, "m1", R.THIS_ROW)), NEVER)) != ()  # a line at no print may be it
     # what no ask searched, or not over the whole of it, says nothing; and nothing does with no maker known at its start
     assert _why(got.of(OVER, _asked(coverage=None), NEVER)) == (f"{R.NOT_ASKED}: a.log", R.NOT_TELLING)[:1]
+    assert _why(got.of(OVER, _asked(coverage=()), NEVER)) == (f"a.log: {R.NO_MACHINE}",)
     short = Cov(((_at(0), _at(105)),))
     assert R.NOT_SEARCHED in _why(got.of(OVER, _asked(coverage=[short]), NEVER))[0]
     assert R.MAY_BE_HELD in _why(got.of(replace(OVER, free=None), _asked(), NEVER))
@@ -588,3 +591,60 @@ def test_the_attributes_write_backs_are_those_of_its_columns(tmp_path: Path, mon
     monkeypatch.setattr(type(views), "excepted", lambda self, history: frozenset({WRITE}))
     got = aside.Asides(views, STATUS, stayed.Recorders(views, STATUS, HISTORY), lambda site: aims.NoAim(site, "x"))
     assert set(got._backs) == {WRITE} and got.excepted == {WRITE}
+
+
+# --- the prints looked for (3.15.143) ---------------------------------------------------------------------------------
+
+ROW_ID, SECOND_ID = K.ColumnKey(K.TableKey("t"), "id"), K.ColumnKey(K.TableKey("t"), "part")
+
+
+def _looked(monkeypatch: pytest.MonkeyPatch, tells: Mapping[SiteKey, Sequence[SiteKey]], shows: Mapping[SiteKey, SiteKey],
+            rows: Any = None, backs: Any = None, none: Sequence[SiteKey] = ()) -> Any:  # fmt: skip
+    """The excepted writes are the keys of *tells*, each with the prints that tell of it; *shows*: the print of a write's
+    own binds; *rows*: what each asks its rows by, its id under ":id" by default; *none*: the prints that name no row."""
+    got = _asides(backs=backs)
+    pin: Any = got.pin
+    got.excepted = frozenset(tells)
+    got._aim_of = lambda site: aims.NoAim(site, aims.ELSEWHERE) if not tells[site] else aims.Aim(  # type: ignore[arg-type]
+        site, None, None, (), (), (), (), (_telling(R.BEFORE, *tells[site]),))  # type: ignore[arg-type]
+    whole = PV.RowsAsked(K.TableKey("t"), ((ROW_ID, ":id"),), True, True)
+    pin.asked_rows = SimpleNamespace(of=lambda site: (rows or {}).get(site, whole))
+    pin.bind_prints = SimpleNamespace(of=lambda site: [SimpleNamespace(print=shows[site])] if site in shows else [])
+    pin.logs = SimpleNamespace(records=SimpleNamespace(get=lambda site, other: site))
+    monkeypatch.setattr(aside, "names_the_row", lambda prints, holds, column: prints not in none)
+    return got
+
+
+def test_the_prints_that_tell_of_an_excepted_write_are_looked_for_and_its_binds_only_where_none_does(
+        monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """Many defs print the id under ":jediTaskID", so it is asked for only for updateTask_JEDI, ":cr_jediTaskID"."""
+    got = _looked(monkeypatch, {WRITE: [TELLS], FLUSH: [], START: [REACHED]}, {WRITE: BEFORE, FLUSH: LINE})
+    wanted = got.looked_for({ROW_ID})
+    assert set(wanted.holds) == {TELLS, REACHED} and wanted.binds == {LINE: (":id",)} and wanted.needed
+    # a print of its own binds tells of it too, and names the row by them alone
+    own = _looked(monkeypatch, {WRITE: [BEFORE]}, {WRITE: BEFORE}, none=[BEFORE]).looked_for({ROW_ID})
+    assert (own.holds, own.binds) == ({}, {BEFORE: (":id",)})
+    # nor is one asked for that puts back what it read; one print may tell of two, or show the binds of two
+    back = _looked(monkeypatch, {WRITE: [REACHED], FLUSH: [TELLS]}, {WRITE: LINE}, backs=()).looked_for({ROW_ID})
+    assert back == targetholds.Wanted({TELLS: (None,)}, {})  # type: ignore[dict-item]
+    of_two = _looked(monkeypatch, {WRITE: [TELLS], FLUSH: [TELLS]}, {})
+    plain = of_two._aim_of
+    of_two._aim_of = lambda site: replace(plain(site), telling=(replace(plain(site).telling[0], holds=f"of {site.span.line}"),))
+    assert of_two.looked_for({ROW_ID}).holds == {TELLS: ("of 1", "of 20")}
+    named = PV.RowsAsked(K.TableKey("t"), ((ROW_ID, ":key"),), True, True)
+    two = _looked(monkeypatch, {WRITE: [], FLUSH: []}, {WRITE: LINE, FLUSH: LINE}, {FLUSH: named}).looked_for({ROW_ID})
+    assert two.binds == {LINE: (":id", ":key")}
+    got.excepted = None
+    assert got.looked_for({ROW_ID}) == targetholds.Wanted({}, {})
+
+
+@pytest.mark.parametrize(("rows", "identity", "binds"), [
+    ({"why": "a computed key"}, [ROW_ID], None), ({"unique": None}, [ROW_ID], None), ({"unique": False}, [ROW_ID], None),
+    ({}, [ROW_ID, SECOND_ID], None), ({}, [SECOND_ID], None),
+    ({"columns": ((ROW_ID, ":id"), (SECOND_ID, ":p"))}, [ROW_ID, SECOND_ID], (":id", ":p")),
+    ({"columns": ((ROW_ID, ":id"), (SECOND_ID, ":p"))}, [ROW_ID], (":id",))])  # fmt: skip
+def test_binds_are_looked_for_where_every_text_asks_the_row_by_its_id(
+        monkeypatch: pytest.MonkeyPatch, rows: Any, identity: Any, binds: Any) -> None:  # fmt: skip
+    whole = PV.RowsAsked(K.TableKey("t"), ((ROW_ID, ":id"),), True, True)
+    got = _looked(monkeypatch, {WRITE: []}, {WRITE: LINE}, {WRITE: replace(whole, **rows)}).looked_for(identity)
+    assert got.binds == ({} if binds is None else {LINE: binds})

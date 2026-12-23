@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 import pytest
 
+from bamboo.codemap.core import expr as E
 from bamboo.querier import ask as A
 from bamboo.scripts.panda.fieldtest import record as R
 
@@ -186,3 +187,40 @@ def test_a_real_print_whose_logger_is_not_held_is_not_asked_with_the_maps_reason
     got = _real(fragment, sites)
     assert got.asks == ()
     assert [(one.why, "logger not held" in one.reasons) for one in got.not_asked] == [(A.NO_FILES, True)] * 2
+
+
+# --- a print's text beside the row's id (design 3.15.143) ---------------------------------------------------------------
+
+
+def _hole(**more: Any) -> E.Hole:
+    return E.Hole(None, **more)
+
+
+@pytest.mark.parametrize(("parts", "prefix", "text"), [
+    (["start"], ["f < id=", "ID", " > "], "f < id=7"), (["done id=", "ID", " of ", "X"], (), "done id=7"),
+    # from the last hole or line break on, with no blank at its head, and nothing past the id
+    (["X", " on id=", "ID"], (), "on id=7"), (["a line\n  id=", "ID", "\nmore"], (), "id=7"),
+    (["start id=", "ID"], ["X", " > "], "> start id=7"),
+    # the longest, where the id stands twice
+    (["id=", "ID", " again by id=", "ID"], (), "again by id=7"),
+    # none with no text before it
+    (["ID", " is done"], (), None), (["X", "ID"], (), None), (["a\n", "ID"], (), None), (["start"], (), None),
+])  # fmt: skip
+def test_a_prints_text_is_what_stands_before_the_id_with_the_id(parts: Any, prefix: Any, text: Optional[str]) -> None:
+    named: list[E.Hole] = []
+
+    def read(each: Any) -> tuple[Any, ...]:
+        out: list[Any] = [_hole() if one in ("ID", "X") else E.Literal(one) for one in each]
+        named.extend(hole for one, hole in zip(each, out, strict=True) if one == "ID")
+        return tuple(out)
+
+    template = E.Template("fstring", read(parts), None, read(prefix))
+    assert A.row_string(template, named, "7") == text
+
+
+@pytest.mark.parametrize(("hole", "text"), [
+    (_hole(conversion="s"), "id=7"), (_hole(written="%s"), "id=7"), (_hole(written="%d"), "id=7"), (_hole(written="{}"), "id=7"),
+    (_hole(conversion="r"), None), (_hole(spec=E.Template("fstring", (E.Literal(">9"),))), None), (_hole(written="%05d"), None),
+    (_hole(after=" "), None)])  # fmt: skip
+def test_a_hole_that_may_print_the_id_in_another_form_gives_no_text(hole: E.Hole, text: Optional[str]) -> None:
+    assert A.row_string(E.Template("fstring", (E.Literal("id="), hole)), [hole], "7") == text
