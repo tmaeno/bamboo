@@ -24,7 +24,7 @@ surely names it, and may be this one's where one of the target's own prints name
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Collection, Iterable, Optional, Sequence
+from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import StmtKey
@@ -99,10 +99,37 @@ def names_the_row(prints: Sequence[Any], holds: TargetHolds, column: Any) -> boo
     """Whether every line of a log call names the row *holds*' target takes, surely: each of *prints*, the records of
     the call (one for each logger and template), has a hole that holds the target's value (design 3.15.139).  A value of
     the row's class is not enough: it may be another object's id, and a run on this row would be read as one on that."""
+    return holds.sure and shows_the_value(prints, holds, column)
+
+
+def shows_the_value(prints: Sequence[Any], holds: TargetHolds, column: Any) -> bool:
+    """Whether every line of a log call shows the value *holds*' target takes its row by."""
+    return bool(prints) and all(value_holes(one, holds, column) for one in prints)
+
+
+def value_holes(print_: Any, holds: TargetHolds, column: Any) -> list[E.Hole]:
+    """The holes in which every line of the record *print_* of a log call shows the value *holds*' target takes its row
+    by.  Where that is an object's attribute, it is the row's while nothing stores another there."""
     # as a line of it would be placed, with nothing read off the line
-    lines = [Placed(one, None, {}, 0, "", template=one.template) for one in prints]
-    return holds.sure and bool(lines) and all(
-        any(holds(line, hole, column) is not None for hole in _holes(line.template)) for line in lines)  # fmt: skip
+    line = Placed(print_, None, {}, 0, "", template=print_.template)
+    found = [one for one in _holes(line.template) if holds(line, one, column) is not None]
+    return [_region(line.template, one)[one.index] for one in found]
+
+
+@dataclass(frozen=True)
+class Wanted:
+    """Prints whose lines a reading wants together (design 3.15.143): of each, the values by which its lines show the
+    row's id (*holds*), and the names of the binds that hold it where they show a statement's (*binds*).  *needed*:
+    whether the reading is of no use without them."""
+
+    holds: Mapping[Any, tuple[TargetHolds, ...]]
+    binds: Mapping[Any, tuple[str, ...]]
+    needed: bool = True
+
+
+def _region(template: Any, hole: _Hole) -> list[E.Hole]:
+    region = template.prefix if hole.in_prefix else template.suffix if hole.in_suffix else template.parts
+    return [part for part in region or () if isinstance(part, E.Hole)]
 
 
 def _holes(template: Any) -> list[_Hole]:

@@ -44,6 +44,7 @@ from bamboo.codemap.core.keys import AttributeKey, DefKey, SiteKey
 from bamboo.codemap.core.view import (
     CENSUS_ASSUMED,
     CENSUS_BROKEN,
+    CENSUS_PREMISE_KEYS,
     ClassIndex,
     FlowView,
     Sites,
@@ -57,7 +58,7 @@ from bamboo.querier.origin import Origin
 from bamboo.querier.ownline import OwnLines
 from bamboo.querier.owntime import OwnTimes
 from bamboo.querier.path import Path
-from bamboo.querier.place import PrintIndex
+from bamboo.querier.place import PremisePair, PrintIndex
 from bamboo.querier.tieholds import TieHolds
 
 #: The keys versions of a dump these parts read (B.14).  One: it moves with the map's builds, by a commit here.
@@ -137,6 +138,19 @@ class PinViews:
 
     def histories_of(self, spec_class: str) -> Sequence[Any]:
         return self.histories.of_class(spec_class)
+
+    def judged(self, premises: Iterable[PremisePair]) -> tuple[PremisePair, ...]:
+        """*premises* with the verdicts a claim stands by: a census key's is what the build recorded of its census, whatever
+        the producer that named it handed on, which may be nothing (place.union_verdicts); but a "broken" it was handed
+        with stays, since that may be said of the case at hand.  A write premise's is its producer's alone: the census
+        speaks of every attribute at once, and a claim of one (the output contract v0.10.9, (4))."""
+        def verdict_of(key: str, verdict: Optional[str]) -> Optional[str]:
+            if key not in CENSUS_PREMISE_KEYS or key in PV.WRITE_PREMISES or verdict == CENSUS_BROKEN:
+                return verdict
+            said: Optional[str] = PV.census_premise_of(self.fragment, key)
+            return said
+
+        return tuple(dict.fromkeys((key, verdict_of(key, verdict)) for key, verdict in premises))
 
     def record_holds(self, history: Any, aside: Collection[SiteKey] = ()) -> str:
         """The verdict of the premise *history* is followed on, for a claim read off its rows (module docstring):

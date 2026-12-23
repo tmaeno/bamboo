@@ -80,7 +80,7 @@ from bamboo.codemap.core.view import CENSUS_ASSUMED, ViewError
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey, StatementKey
 from bamboo.querier import ownwrite, stays
-from bamboo.querier.aims import LINES_KEPT
+from bamboo.querier.aims import LINES_KEPT, ONE_RUN
 from bamboo.querier.heldlines import Held, HeldLines
 from bamboo.querier.laidrows import HistoryRow
 from bamboo.querier.ownline import Said
@@ -89,7 +89,15 @@ from bamboo.querier.path import premises_of
 from bamboo.querier.pinviews import PinViews
 from bamboo.querier.place import PremisePair, printed_text
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW, Placement
-from bamboo.querier.targetholds import TargetHolds, Value, filled_by, row_said, value_of
+from bamboo.querier.targetholds import (
+    TargetHolds,
+    Value,
+    Wanted,
+    filled_by,
+    row_said,
+    shows_the_value,
+    value_of,
+)
 from bamboo.querier.tieholds import hole_expr
 
 #: no client but the corpus puts a row into a history's table (R1853 1); what the database itself does there is to drop
@@ -99,8 +107,16 @@ HISTORY_ROWS = PV.HISTORY_ROWS_WRITTEN_BY_CORPUS
 #: was there, since a pass that began long ago may be open, and one of the recorder's not held may be a row's, to the
 #: this time
 Missing = Callable[[frozenset[SiteKey], datetime.datetime], Sequence[str]]
+#: no code that runs where no call is written (a special method, a property, a generator's body) writes a row of a
+#: followed history or of the table it follows: the map's census uncalled-code to say, which no build makes yet (R2070).
+#: Till then it has no verdict, and a claim on it is withheld
+UNCALLED = "uncalled-code-writes-no-followed-row"
+#: what a pass that is said to have written, by the statement its call records, rests on beside what the code closed
+_MADE_BY: tuple[PremisePair, ...] = ((LINES_KEPT, CENSUS_ASSUMED), (ONE_RUN, CENSUS_ASSUMED), (UNCALLED, None))
 #: what a line's time is cut to, and how near another pass of the def on the row may not come
 LOGGED, SECOND = datetime.timedelta(milliseconds=1), datetime.timedelta(seconds=1)
+#: why the lines held show no pass of a def to be there or not
+NAMES_NO_ROW = "no line before the call shows the row's id"
 #: the ops that make a row
 _ADDS = ("insert", "merge")
 
@@ -122,13 +138,15 @@ class Insert:
 @dataclass(frozen=True)
 class Target:
     """A place in a def, the prints before it on every way and those past it, and the value that names its row there
-    (None: not read)."""
+    (None: not read).  *named*: those of the prints whose every line shows that value.  Each pass that comes to the place
+    prints every one before it, so where one of these is named, the lines of the named alone show them all."""
 
     def_: DefKey
     statement: StmtKey
     before: frozenset[SiteKey]
     past: frozenset[SiteKey]
     holds: Optional[TargetHolds]
+    named: frozenset[SiteKey] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -271,8 +289,32 @@ class Recorders:
 
     def _target(self, def_: DefKey, statement: StmtKey, value: Optional[Value], only: bool) -> Target:
         path = self.pin.path
-        return Target(def_, statement, frozenset(path.must_show(statement).before), frozenset(path.past(statement)),
-                      None if value is None else TargetHolds(self.pin.flow, statement, value, only=only))  # fmt: skip
+        before, past = frozenset(path.must_show(statement).before), frozenset(path.past(statement))
+        if value is None:
+            return Target(def_, statement, before, past, None)
+        holds = TargetHolds(self.pin.flow, statement, value, only=only)
+        return Target(def_, statement, before, past, holds, frozenset(
+            one for one in before | past if shows_the_value(self.pin.logs.records.get(one, ()), holds, None)))  # fmt: skip
+
+    def looked_for(self) -> list[Wanted]:
+        """The prints whose lines the reading of a stay wants: the recorder's, and those of each def by whose lines a pass
+        can be shown to have made the row; without these its maker is not."""
+        def wanted(target: Target, needed: bool) -> Wanted:
+            holds = () if target.holds is None else (target.holds,)
+            return Wanted(dict.fromkeys(sorted(target.named, key=str), holds), {}, needed)
+
+        return [*(wanted(one, True) for one in self.own_targets),
+                *(wanted(one.target, False) for one in self.recordings if self._may_show(one))]  # fmt: skip
+
+    def _may_show(self, one: Recording) -> bool:
+        """Whether two lines of a pass that name the row, or its own line, can show that it ran the call *one*."""
+        target, at = one.target, self._statement
+        if len(one.statements) != 1:
+            return False
+        return any(self.pin.path.only_through(target.statement, at(before), at(past)) for before in target.named & target.before
+                   for past in target.named & target.past) or any(
+            self._leads_to_the_call(mark.mark, one.statements[0], target.statement) for run in self._runs[one.statements[0]]
+            for mark in self.pin.own_times.of(run))  # fmt: skip
 
     def _recording(self, caller: Any, recorder: DefKey, inserts: Sequence[Insert], value: Optional[Value]) -> Recording:
         pin, site = self.pin, caller.site.site
@@ -394,9 +436,11 @@ class Recorders:
         else:
             assert match is not None and match.until is not None and found[1].by is not None  # one holds the matched
             by, target = self._made(places[found[0].site], found[1], by_place, held), places[found[0].site].target
-            prints = target.before.union(target.past, *(one.before | one.past for one in self.own_targets))
-            recorded = stays.Recorded(kept, self.listed, by, tuple(missing(prints, max(match.until, found[1].by))))
-            rests += [*(called(*found) or ()), (LINES_KEPT, CENSUS_ASSUMED)]
+            read = [target, *self.own_targets]
+            gaps = missing(frozenset().union(*(one.named for one in read)), max(match.until, found[1].by))
+            recorded = stays.Recorded(kept, self.listed, by, (*gaps, *(
+                [] if all(one.named & one.before for one in read) else [NAMES_NO_ROW])))  # fmt: skip
+            rests += [*(called(*found) or ()), *_MADE_BY]
         return Stayed(recorded, match, tuple(dict.fromkeys(
             [*begins.premises, *self.premises, *recorded.rests, *rests])), tuple(by_value),
                       sum(dropped for _call, dropped in told))  # fmt: skip
@@ -436,11 +480,13 @@ class Recorders:
                 said = self.pin.own_lines.said(line.record, line.placed, self._runs[statement], held.identity, held.laid,
                                                self._columns)  # fmt: skip
                 rests += said.rests if said is not None else ()
-                own = [each for each in passes if place in each.places and each.by is not None]
+                its = [each for each in passes if place in each.places]
+                own = [each for each in its if each.by is not None]
                 if len(own) != 1:
                     later = any(file == place[0] and offset > place[1] and not each.sites.isdisjoint(one.target.past)
                                 for (file, offset), each in by_place.items())  # fmt: skip
-                    found.append(OwnRun(said, line.record.time, place, stopped=not later))
+                    # the pass's other lines are looked for by the id that this one shows for its def's own value
+                    found.append(OwnRun(said, line.record.time, place, stopped=bool(its) and not later))
                     continue
                 past = by_place[own[0].places[-1]]
                 called = self._marked(one, own[0], by_place, held, passes, loose)
@@ -505,7 +551,10 @@ class Recorders:
                     every: Sequence[stays.Pass], loose: Sequence[datetime.datetime]) -> bool:  # fmt: skip
         """Whether no other pass of *target*'s def on the row has a line on the host from a second before *by* begins to
         *until*, or is open when it begins: one of *every* that began before it and is not seen past the target before
-        it, or a line of *loose*, which may be one's."""
+        it, or a line of *loose*, which may be one's.  By the lines held: where they were asked for by the row's id
+        (3.15.143), these are the passes on this row.  A pass on another row, whose object's state would have to come into
+        this one's, is not seen then; that no code of the corpus does that in a pass stands in design 3.15.142 ("Another
+        row", R2053), read in the source of both pins."""
         assert by.first is not None
         near = [one.record.time for place, one in by_place.items()
                 if place not in by.places and one.sites & (target.before | target.past)]  # fmt: skip
@@ -582,7 +631,7 @@ class Recorders:
             if said is not None and said.value is not None and said.value != printed_text(value):
                 alone, matched = self._by_line(one, said)
                 if alone is not None and matched is not None:
-                    rests += [*alone, *matched.rests, (LINES_KEPT, CENSUS_ASSUMED)]
+                    rests += [*alone, *matched.rests, *_MADE_BY]
                     continue
             kept.append(each)
         return replace(call, passes=tuple(kept)), len(call.passes) - len(kept)

@@ -271,6 +271,25 @@ def test_a_print_names_the_row_where_each_of_its_lines_holds_the_targets_own_val
     assert not _named(view, "plain", [])
 
 
+def test_a_print_shows_the_value_in_its_holes_though_it_may_not_name_the_row_by_it(view: FlowView) -> None:
+    """updateTask_JEDI: its tag holds the id of the object it is handed (3.15.143)."""
+    want, where = _call(view, "attribute", "record(", "spec.tid")
+    held = T.value_of(want)
+    assert held is not None
+    holds = T.TargetHolds(view, where, held, only=True)
+    prints = [_record(view, "attribute", ("log.info(spec.name)", "spec.name"), ("log.info(spec.tid)", "spec.tid"))]
+    assert T.shows_the_value(prints, holds, COLUMN) and not T.names_the_row(prints, holds, COLUMN)
+    assert T.value_holes(prints[0], holds, COLUMN) == [prints[0].template.parts[1]]
+    other = _record(view, "attribute", ("log.info(spec.name)", "spec.name"))
+    assert not T.shows_the_value([*prints, other], holds, COLUMN) and not T.shows_the_value([], holds, COLUMN)
+    # by the very hole of the template, of its message or of its logger's mark
+    want, where = _call(view, "plain", "record(", "tid")
+    value = T.value_of(want)
+    assert value is not None
+    mark = _record(view, "plain", ("log.info(other)", "other"), prefix="make(tid)")
+    assert T.value_holes(mark, T.TargetHolds(view, where, value, only=True), COLUMN)[0] is mark.template.prefix[0]
+
+
 def test_a_print_does_not_surely_name_the_row_where_the_value_may_be_another_by_then(view: FlowView) -> None:
     assert not _named(view, "rebound", [_record(view, "rebound", ('"first"', "tid"))])
     assert not _named(view, "between", [_record(view, "between", ('"top"', "tid"))])
