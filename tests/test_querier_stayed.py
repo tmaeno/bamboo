@@ -41,7 +41,6 @@ from bamboo.codemap.core.models import (
 from bamboo.codemap.panda import archive
 from bamboo.codemap.panda import histories as HM
 from bamboo.codemap.panda import premises as MP
-from bamboo.codemap.panda import recorded as RM
 from bamboo.codemap.panda import speccolumns as SC
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.panda import writes as MW
@@ -504,7 +503,7 @@ def _record(views: pinviews.PinViews, derived: tuple[HM.Derivation, ...] = COPIE
     its kinds."""
     writes = tuple({one.site for one in views.writes.writers_of(STATUS).writes})
     between = tuple(SimpleNamespace(write=writes[0], kinds=kinds) for kinds in parts.pop("between", ()))
-    said = {"writes": writes, "between": between, "unrecorded": (), "not_read": (), **parts}
+    said = {"writes": writes, "between": between, "unrecorded": (), "not_read": (), "row_not_shown": (), **parts}
     return SimpleNamespace(attribute=STATUS, derivations=derived, recorded=SimpleNamespace(**said))
 
 
@@ -512,7 +511,8 @@ def test_a_history_is_taken_at_its_word_only_where_no_write_is_excepted(pin: Pin
     """3.15.136: one write whose row may be missing or false is enough, whichever row is asked about."""
     views = pin.views()
     assert views.record_holds(_record(views)) == "assumed" == views.record_holds(_record(views, HANDED))
-    for more in ({"unrecorded": ("a write",)}, {"not_read": ("a write",)}, {"between": [("commit",)]},
+    for more in ({"unrecorded": ("a write",)}, {"not_read": ("a write",)}, {"row_not_shown": ("a write",)},
+                 {"between": [("commit",)]},
                  {"between": [("commit", "rollback")]}, {"between": [("rollback",), ("commit",)]}):
         assert views.record_holds(_record(views, **more)) == "broken"
     # undone and then copied from the row, the history says what the row holds; handed over, it says what was undone
@@ -520,7 +520,6 @@ def test_a_history_is_taken_at_its_word_only_where_no_write_is_excepted(pin: Pin
     assert views.record_holds(_record(views, **undone)) == "assumed"
     assert views.record_holds(_record(views, HANDED, **undone)) == "broken"
     assert views.record_holds(_record(views, COPIED + HANDED, **undone)) == "broken"
-    assert (pinviews._COPIED, pinviews._ROLLBACK) == (HM.COPIED, RM.ROLLBACK)
 
 
 def test_a_history_whose_writes_are_not_all_read_is_not_taken_at_its_word(pin: Pin) -> None:
