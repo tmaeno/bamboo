@@ -159,6 +159,7 @@ from bamboo.codemap.panda.recorded import Unrecorded as Unrecorded
 from bamboo.codemap.panda.rowsshown import RowsShown as RowsShown
 from bamboo.codemap.panda.rowsshown import arms_where_changed as arms_where_changed
 from bamboo.codemap.panda.rowsshown import rows_shown as rows_shown
+from bamboo.codemap.panda.rowsshown import shows_count as shows_count
 from bamboo.codemap.panda.speccolumns import Named as Named
 from bamboo.codemap.panda.speccolumns import SpecColumn as SpecColumn
 from bamboo.codemap.panda.speccolumns import SpecColumns as SpecColumns

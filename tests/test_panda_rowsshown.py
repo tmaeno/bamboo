@@ -6,10 +6,15 @@ from typing import Optional
 
 import pytest
 
-from bamboo.codemap.core.corpus import read_modules
+from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import Module, Span
-from bamboo.codemap.panda.view import RowsShown, arms_where_changed, rows_shown
+from bamboo.codemap.panda.view import (
+    RowsShown,
+    arms_where_changed,
+    rows_shown,
+    shows_count,
+)
 from tests.codemap_roots import FIXTURE
 
 M = Module(FIXTURE, "pkg/m.py")
@@ -46,6 +51,7 @@ FLAG = "flag = False\n" + COUNT + "if n > 0:\n    flag = True\n"
     (COUNT + "if given and n:\n    self.record()\n", [(5, "body")], []),
     (RUN + "if self.cur.rowcount > 0:\n    self.record()\n", [(4, "body")], []),
     (RUN + "said = str(len(keys))\nif self.cur.rowcount > 0:\n    self.record()\n", [(5, "body")], []),
+    (RUN + "if str(keys) and self.cur.rowcount > 0:\n    self.record()\n", [(4, "body")], []),
     # nearer than an outer test that says the same
     (COUNT + "if n > 0:\n    if n >= 1:\n        self.record()\n", [(6, "body")], []),
     # a flag set under such a test, or bound to it
@@ -86,6 +92,8 @@ ONE_TURN = ("flag = False\nonce = 1\nfor i in range(once):\n    self.cur.execute
     RUN + "self.cur.execute(other)\nn = self.cur.rowcount\nif n > 0:\n    self.record()\n",
     RUN + "self.helper()\nn = self.cur.rowcount\nif n > 0:\n    self.record()\n",
     RUN + "if given:\n    self.helper()\nif self.cur.rowcount > 0:\n    self.record()\n",
+    RUN + "if self.helper() and self.cur.rowcount > 0:\n    self.record()\n",
+    RUN + "said = str(self.helper())\nif self.cur.rowcount > 0:\n    self.record()\n",
     # a method by a print's name on what no one says is a logger, and a builtin's name bound here (R1790)
     RUN + "log.debug('done')\nif self.cur.rowcount > 0:\n    self.record()\n",
     "str = keys.get\n" + RUN + "said = str('k')\nif self.cur.rowcount > 0:\n    self.record()\n",
@@ -221,3 +229,150 @@ def test_a_statement_that_runs_nothing_has_no_count_and_one_row_is_not_taken_uns
     view = FlowView(read_modules([(M, text)]))
     assert arms_where_changed(view, Span(M, 5, 4, 5, 16)) is None
     assert arms_where_changed(view, Span(M, 2, 4, 2, 16)) == ()
+
+
+def _shown(body: str, shown: str = "n", run: str = "self.cur.execute(S") -> bool:
+    """shows_count for the last *shown* that a print hands on, and a method's first statement that begins with *run*."""
+    text = "class P:\n    def f(self, keys, given=False, n=0):\n" + textwrap.indent(textwrap.dedent(body), "        ")
+    view = FlowView(read_modules([(M, text.encode())]))
+    tree = view.index.trees[M]
+    at = next(one for one in ast.walk(tree) if isinstance(one, ast.stmt) and ast.unparse(one).startswith(run))
+    hole = [part.value for one in ast.walk(tree) if isinstance(one, ast.FormattedValue) for part in [one]
+            if ast.unparse(part.value) == shown][-1]  # fmt: skip
+    return shows_count(view, span_of(M, at), span_of(M, hole))
+
+
+PRINT = "log.debug(f'updated {n} rows')\n"
+
+
+@pytest.mark.parametrize("body", [
+    COUNT + PRINT, COUNT + "if n > 0:\n    " + PRINT, "n = None\n" + COUNT + PRINT,
+    COUNT + "if given:\n    self.helper()\nself.cur.execute(other)\n" + PRINT,  # read at once, printed late
+    "for k in keys:\n" + textwrap.indent(COUNT + PRINT, "    "),
+    RUN + "said = str(1)\nn = self.cur.rowcount\n" + PRINT, RUN + "given = keys\nn = self.cur.rowcount\n" + PRINT,
+    "for k in keys:\n    with k:\n" + textwrap.indent(COUNT + PRINT, "        "),  # within both, not between
+    RUN + "if given:\n    n = self.cur.rowcount\nelse:\n    n = self.cur.rowcount\n" + PRINT,
+])  # fmt: skip
+def test_a_hole_shows_the_run_s_own_row_count(body: str) -> None:
+    assert _shown(body)
+
+
+@pytest.mark.parametrize("body", [
+    # another run's, or it may be
+    RUN + "self.cur.execute(other)\nn = self.cur.rowcount\n" + PRINT,
+    RUN + "self.helper()\nn = self.cur.rowcount\n" + PRINT,
+    RUN + "if given:\n    self.cur.execute(other)\nn = self.cur.rowcount\n" + PRINT,
+    "if given:\n    self.cur.execute(S)\nelse:\n    self.cur.execute(other)\nn = self.cur.rowcount\n" + PRINT,
+    COUNT + "self.cur.execute(other)\nn = self.cur.rowcount\n" + PRINT,
+    RUN + "if given:\n    n = self.cur.rowcount\nelse:\n    self.helper()\n    n = self.cur.rowcount\n" + PRINT,
+    # the run stands on one way only, or below the print in its loop: an earlier run's count, or the turn before's
+    "if given:\n    " + RUN + "n = self.cur.rowcount\n" + PRINT,
+    "for k in keys:\n    " + PRINT + "    self.cur.execute(S)\n    n = self.cur.rowcount\n",
+    # other code has its turn between the two with no call written
+    *(RUN + between + "\nn = self.cur.rowcount\n" + PRINT for between in (
+        "for k in keys:\n    pass", "with keys:\n    pass", "yield", "yield from keys", "given = [k for k in keys]",
+        "given = [*keys]")),
+    # something else on a way to the print, or no count at all
+    RUN + "if given:\n    n = self.cur.rowcount\n" + PRINT, COUNT + "if given:\n    n = 0\n" + PRINT,
+    COUNT + "n += 1\n" + PRINT, RUN + "n = len(keys)\n" + PRINT, RUN + "n, m = self.cur.rowcount, 1\n" + PRINT,
+    RUN + PRINT, "n = self.cur.rowcount\n" + RUN + PRINT,
+    # the count of many
+    COUNT.replace("execute", "executemany") + PRINT,
+])  # fmt: skip
+def test_a_hole_that_may_show_another_number(body: str) -> None:
+    assert not _shown(body, run="self.cur.execute")
+
+
+@pytest.mark.parametrize("between", [
+    # each way of binding the name, between the count and the print
+    "def n():\n    pass", "class n:\n    pass", "import n", "from m import n", "import n.m", "(n := 5)", "n: int = 5",
+    "match keys:\n    case n:\n        pass", "match keys:\n    case [*n]:\n        pass", "for n in keys:\n    pass",
+    "with keys as n:\n    pass", "[n] = keys", "n = m = 5", "del n",
+    # by a def inside, called or not
+    "def g():\n    nonlocal n\n    n = 5\ng()", "def g():\n    def h():\n        nonlocal n\n        n = 5\n    h()",
+])  # fmt: skip
+def test_a_name_that_may_hold_something_else_by_the_print(between: str) -> None:
+    assert not _shown(COUNT + between + "\n" + PRINT)
+
+
+def test_an_exception_s_name_is_gone_below_its_handler() -> None:
+    """Below it the name is unbound on the handler's way, and no line is printed there."""
+    body = COUNT + "try:\n    self.helper()\nexcept Exception as n:\n    pass\n"
+    assert not _shown(body.replace("    pass\n", "    " + PRINT)) and _shown(body + PRINT)
+
+
+def test_a_global_name_is_anyone_s() -> None:
+    body = RUN + "m = self.cur.rowcount\nlog.debug(f'{m}')\n"
+    assert _shown(body, "m") and not _shown("global m\n" + body, "m")
+    assert not _shown(body + "def g():\n    global m\n", "m")
+
+
+LOCAL = "cur = self.cur\ncur.execute(S)\nn = cur.rowcount\n" + PRINT
+
+
+@pytest.mark.parametrize(("body", "own"), [
+    (LOCAL, True), (LOCAL.replace("cur = self.cur\n", "cur = self.cur\nif given:\n    cur = self.other\n"), True),
+    ("for cur in keys:\n    cur.execute(S)\n    log.debug(f'{cur.rowcount}')\n", True),
+    ("given.a.cur.execute(S)\nlog.debug(f'{given.a.cur.rowcount}')\n", True),
+    ("given.a.cur.execute(S)\ngiven.b = 1\nlog.debug(f'{given.a.cur.rowcount}')\n", True),
+    # another cursor's count, or one that may be
+    (RUN + "n = self.other.rowcount\n" + PRINT, False), (LOCAL.replace("n = cur", "n = self.cur"), False),
+    (LOCAL.replace("n = cur", "cur = self.other\nn = cur"), False),
+    (LOCAL.replace("n = cur", "import cur\nn = cur"), False),
+    (LOCAL.replace("n = cur", "if given:\n    cur = self.other\nn = cur"), False),
+    (LOCAL.replace("n = cur", "for cur in keys:\n    pass\nn = cur"), False),
+    (LOCAL.replace("cur.execute(S)", "cur = cur.execute(S)"), False), ("global cur\n" + LOCAL, False),
+    (LOCAL.replace("cur = self.cur\n", ""), False), (LOCAL.replace("cur = self.cur", "cur, a = keys"), False),
+    (RUN + "self.cur = given\nn = self.cur.rowcount\n" + PRINT, False),
+    (RUN + "self = given\nn = self.cur.rowcount\n" + PRINT, False),
+    ("given.a.cur.execute(S)\ngiven.a = 1\nlog.debug(f'{given.a.cur.rowcount}')\n", False),
+    ("keys[0].execute(S)\nlog.debug(f'{keys[0].rowcount}')\n", False),
+    ("keys[given].execute(S)\nlog.debug(f'{keys[given].rowcount}')\n", False),
+    ("self.get().execute(S)\nlog.debug(f'{self.get().rowcount}')\n", False),
+    (RUN + "log.debug(f'{self.cur.arraysize}')\n", False),
+])  # fmt: skip
+def test_the_count_is_of_the_cursor_that_ran(body: str, own: bool) -> None:
+    run = next(line.strip() for line in body.split("\n") if ".execute(S)" in line)
+    shown = next(line for line in body.split("\n") if "log.debug" in line).split("{")[1].split("}")[0]
+    assert _shown(body, shown, run) is own
+
+
+def test_the_count_itself_in_a_hole_and_what_is_beside_it() -> None:
+    said = RUN + "log.debug(f'{given} {self.cur.rowcount} {n}')\n"
+    assert _shown(said, "self.cur.rowcount") and not _shown(said, "given") and not _shown(said, "n")
+    assert not _shown(RUN + "self.helper()\nlog.debug(f'{self.cur.rowcount}')\n", "self.cur.rowcount")
+    assert not _shown(RUN + "log.debug(f'{self.helper()} {self.cur.rowcount}')\n", "self.cur.rowcount")
+    assert not _shown("if given:\n    pass\nlog.debug(f'{n}')\n", run="if given")  # it runs nothing
+    said = "log.debug(f'{self.cur.rowcount}')\n"
+    assert not _shown("for k in keys:\n    " + said + "    " + RUN, "self.cur.rowcount")  # the turn before's
+    assert _shown("for k in keys:\n    " + RUN + "    " + said, "self.cur.rowcount")
+    assert not _shown("m = 0\n" + RUN + "for k in keys:\n    log.debug(f'{m}')\n    m = self.cur.rowcount\n", "m")
+    assert not _shown("while keys:\n    if given:\n        log.debug(f'{m}')\n        continue\n"
+                      "    self.cur.execute(S)\n    m = self.cur.rowcount\n", "m")  # fmt: skip
+
+
+@pytest.mark.parametrize(("run", "whole"), [
+    ("self.cur.execute(S)", True), ("done = self.cur.execute(S.format(len(keys)))", True),
+    # what stands beside the call may run after it, and in a comprehension it runs many times
+    ("self.wrap(self.cur.execute(S))", False), ("[self.cur.execute(S) for k in keys]", False),
+    ("given and self.cur.execute(S)", False), ("self.cur.execute(S), self.cur.execute(other)", False),
+    ("later = lambda: self.cur.execute(S)", False), ("self.cur.executemany(S, keys)", False),
+    ("keys[self.cur.execute(S)] = 1", False), ("execute(S)", False),
+])  # fmt: skip
+def test_only_a_run_that_is_the_whole_of_its_statement_has_a_count_here(run: str, whole: bool) -> None:
+    body = run + "\nn = self.cur.rowcount\nif n > 0:\n    self.record()\n" + PRINT
+    view = FlowView(read_modules([(M, ("def f(self, keys, given):\n" + textwrap.indent(body, "    ")).encode())]))
+    tree = view.index.trees[M]
+    at, place = (span_of(M, next(one for one in ast.walk(tree) if isinstance(one, ast.stmt) and one.lineno == line))
+                 for line in (2, 5))  # fmt: skip
+    hole = next(one.value for one in ast.walk(tree) if isinstance(one, ast.FormattedValue))
+    assert shows_count(view, at, span_of(M, hole)) is whole
+    assert (rows_shown(view, [at], place) is not None) is whole and bool(arms_where_changed(view, at)) is whole
+
+
+def test_a_run_and_a_hole_of_two_defs_are_no_question() -> None:
+    view = FlowView(read_modules([(M, b"def f(c):\n    c.execute(S)\ndef g(c, n):\n    c.log(n)\nx.execute(S)\n")]))
+    names = [one for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.Name) and one.id == "n"]
+    for run in (Span(M, 2, 4, 2, 16), Span(M, 5, 0, 5, 12)):
+        with pytest.raises(ViewError):
+            shows_count(view, run, span_of(M, names[0]))

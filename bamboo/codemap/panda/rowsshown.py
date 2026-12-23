@@ -36,11 +36,16 @@ from functools import partial
 from typing import Optional, Union
 
 from bamboo.codemap.core import calls as C
-from bamboo.codemap.core import pathcond
+from bamboo.codemap.core import flagways, pathcond
 from bamboo.codemap.core.flowview import FlowView, StmtKey, ViewError
-from bamboo.codemap.core.keys import ArmKey
+from bamboo.codemap.core.keys import ArmKey, Span
 from bamboo.codemap.core.models import ROWS_NONE, ROWS_NOT_ONE, ROWS_ONE, ROWS_SOME
-from bamboo.codemap.core.reaching import is_the_builtin, reaching, runs_exactly_once
+from bamboo.codemap.core.reaching import (
+    is_the_builtin,
+    reaching,
+    reaching_from,
+    runs_exactly_once,
+)
 from bamboo.codemap.panda import flow as panda_flow
 from bamboo.codemap.panda import rowcounts
 
@@ -52,6 +57,9 @@ Taken = list[tuple[ast.AST, str, int]]
 #: The builtins a call of which between a run and the read of its count runs no statement: they format and convert.
 #: What they call themselves with no call written, an object's ``__str__`` or a property, is not read.
 _NO_RUN = frozenset({"str", "int", "len", "repr", "format", "print"})
+#: What gives another's code its turn with no call written: an iterator, a context manager, whoever waits for this def.
+_HANDS_ON = (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.comprehension, ast.Starred, ast.Yield, ast.YieldFrom,
+             ast.Await)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -76,7 +84,7 @@ def rows_shown(flow: FlowView, runs: Sequence[StmtKey], place: StmtKey) -> Optio
         raise ViewError("a place of a def, and at least one run")
     if any(flow._enclosing_scope(one) is not func for one in ran):
         raise ViewError("a run of another def than the place's")
-    if not all(_runs_once(one) for one in ran):
+    if any(_run_of(one) is None for one in ran):
         return None
     return _Reading(func, ran, at).answer()
 
@@ -84,6 +92,61 @@ def rows_shown(flow: FlowView, runs: Sequence[StmtKey], place: StmtKey) -> Optio
 def counts_the_run(func: _Function, run: ast.stmt, test: ast.If) -> bool:
     """Whether the count *test* reads (:func:`rowcounts.tests_from`) is *run*'s and nobody else's (see the module)."""
     return _Reading(func, [run], test)._is_own(run, test.test)
+
+
+def shows_count(flow: FlowView, run: StmtKey, value: Span) -> bool:
+    """Whether the expression at *value*, a print's hole of *run*'s def (``Hole.value`` of its template), is the row
+    count of *run*, a statement that runs SQL, and of no other: ``updated {nRows} rows`` below ``nRows =
+    self.cur.rowcount``.  The count itself (:func:`_counts`), or a name that every way to the hole binds to it, one the
+    def binds by plain statements alone (:func:`flagways.plain_bindings`).  What another thread runs on the same cursor
+    is not read.  :class:`ViewError` where the two are not of one def."""
+    write, node = flow._stmt(run), flow._expr(value)
+    func = flow._enclosing_scope(write)
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or flow._enclosing_scope(node) is not func:
+        raise ViewError("a run and a value of one def")
+    counts: list[Optional[ast.expr]] = [node]
+    if isinstance(node, ast.Name):
+        plain, other = flagways.plain_bindings(func)
+        if node.id in other:
+            return False
+        held = reaching(node, [func.args, *plain.get(node.id, ())])  # past every binding: a parameter's own value
+        counts = [one.value if isinstance(one, (ast.Assign, ast.AnnAssign)) else None for one in held]
+    return bool(counts) and all(one is not None and _counts(func, write, one) for one in counts)
+
+
+def _counts(func: _Function, write: ast.stmt, count: ast.expr) -> bool:
+    """Whether *count* is the ``rowcount`` of the cursor that *write* runs on, as *write* left it: every way to it
+    passes *write* (a loop's first turn is a way too), and nothing between makes a call that may run a statement (see
+    the module), hands on to other code (:data:`_HANDS_ON`), binds the cursor's name or stores an attribute of the name
+    it goes by.  An attribute's own code, a property's or an operator's, is not read."""
+    run = _run_of(write)
+    if run is None or not isinstance(run.func, ast.Attribute) or not isinstance(count, ast.Attribute):
+        return False
+    if count.attr != "rowcount" or ast.dump(count.value) != ast.dump(run.func.value):
+        return False
+    cursor = [one for one in ast.walk(count.value) if isinstance(one, ast.expr)]
+    root = cursor[-1]
+    if not isinstance(root, ast.Name) or not all(isinstance(one, ast.Attribute) for one in cursor[:-1]):
+        return False  # an element, or what a call gives: another each time, for all that is read here
+    plain, other = flagways.plain_bindings(func)
+    if root.id in other or not (root.id in plain or root.id in C.parameter_names(func)):
+        return False
+    names = {one.attr for one in cursor if isinstance(one, ast.Attribute)}
+    moved = [*plain.get(root.id, ()), *(pathcond.site_of(one) for one in C.own_nodes(func) if isinstance(
+        one, ast.Attribute) and not isinstance(one.ctx, ast.Load) and one.attr in names)]  # fmt: skip
+    read = pathcond.site_of(count)
+    if any(one is write for one in moved) or any(one is not write for one in reaching_from(write, read, moved)):
+        return False
+    inside = {id(one) for one in pathcond.ancestors(count)}  # the print itself runs after its hole
+    return not (reaching(read, [func.args], [write])
+                or _Reading(func, [write], write)._stands_between(write, read, _may_run)
+                or any(not _runs_nothing(one) for one in _calls_of(read) if id(one) not in inside))  # fmt: skip
+
+
+def _may_run(statement: ast.AST) -> bool:
+    """Whether *statement* makes a call that may run SQL, or hands on to code that may."""
+    return isinstance(statement, _HANDS_ON) or any(
+        isinstance(one, _HANDS_ON) or isinstance(one, ast.Call) and not _runs_nothing(one) for one in _own(statement))
 
 
 def arms_where_changed(flow: FlowView, run: StmtKey, one_row: bool = False) -> Optional[tuple[ArmKey, ...]]:
@@ -96,15 +159,17 @@ def arms_where_changed(flow: FlowView, run: StmtKey, one_row: bool = False) -> O
     func = flow._enclosing_scope(write)
     if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
         raise ViewError("a run of a def")
-    if not _runs_once(write):
+    if _run_of(write) is None:
         return None
     taken = arms_taken(func, write, panda_flow.loops_around(write), [], one_row)
     return tuple(sorted((ArmKey(flow._span(test), side, at) for test, side, at in taken), key=str))
 
 
-def _runs_once(run: ast.stmt) -> bool:
-    kind = {one.func.attr for one in _calls_of(run) if isinstance(one.func, ast.Attribute)}
-    return "execute" in kind and "executemany" not in kind
+def _run_of(run: ast.stmt) -> Optional[ast.Call]:
+    """The ``execute`` that is the whole of what the statement *run* does, after which nothing of it runs; None for any
+    other: an ``executemany``, one in a comprehension, under an ``and``, or handed to a call."""
+    value = getattr(run, "value", None)
+    return value if isinstance(value, ast.Call) and getattr(value.func, "attr", None) == "execute" else None
 
 
 def arms_taken(func: _Function, write: ast.stmt, once: Sequence[ast.AST], given: Taken, one_row: bool,
@@ -253,13 +318,17 @@ def _constant(func: _Function, name: str, write: ast.stmt, test: ast.If, taken: 
     return values[0]
 
 
-def _calls_of(statement: ast.AST) -> Iterator[ast.Call]:
-    """The calls *statement* makes itself: those of its own expressions, a compound statement's body apart."""
+def _own(statement: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of *statement*'s own expressions, a compound statement's body apart."""
     for name, value in ast.iter_fields(statement):
         if name not in ("body", "orelse", "finalbody", "handlers", "cases"):
             for one in value if isinstance(value, list) else [value]:
-                yield from (node for node in ast.walk(one) if isinstance(node, ast.Call)) if isinstance(
-                    one, ast.AST) else ()  # fmt: skip
+                yield from ast.walk(one) if isinstance(one, ast.AST) else ()
+
+
+def _calls_of(statement: ast.AST) -> Iterator[ast.Call]:
+    """The calls *statement* makes itself (:func:`_own`)."""
+    return (one for one in _own(statement) if isinstance(one, ast.Call))
 
 
 #: The lines of the bindings that make a flag true, and the values that make it false.
@@ -330,14 +399,19 @@ class _Reading:
         return self._own[key]
 
     def _may_run_between(self, run: ast.AST, read: ast.AST) -> bool:
+        return self._stands_between(run, read) or any(not _runs_nothing(call) for call in _calls_of(read))
+
+    def _stands_between(self, run: ast.AST, read: ast.AST,
+                        may_run: Optional[Callable[[ast.AST], bool]] = None) -> bool:  # fmt: skip
+        """Whether a way from *run* to *read* passes a statement that *may_run* another: by its calls, if not given."""
+        may_run = may_run or (lambda one: any(not _runs_nothing(call) for call in _calls_of(one)))
         around = panda_flow.loops_around(read)
         loops = [one for one in panda_flow.loops_around(run) if any(one is two for two in around)]
         for one in C.own_nodes(self.func):
-            if isinstance(one, ast.stmt) and one is not run and one is not read and any(
-                    not _runs_nothing(call) for call in _calls_of(one)) and reaching(one, [run], loops) and reaching(
-                    read, [one], [run, *loops], entered=[one]):  # fmt: skip
+            if isinstance(one, ast.stmt) and one is not run and one is not read and may_run(one) and reaching(
+                    one, [run], loops) and reaching(read, [one], [run, *loops], entered=[one]):  # fmt: skip
                 return True
-        return any(not _runs_nothing(call) for call in _calls_of(read))
+        return False
 
     # --- the flags ---
 

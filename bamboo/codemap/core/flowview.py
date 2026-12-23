@@ -32,11 +32,13 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Final,
     Iterable,
     Iterator,
     Literal,
@@ -50,6 +52,7 @@ if TYPE_CHECKING:
     from bamboo.codemap.core.models import DistributionStamp
 
 from bamboo.codemap.core import calls as _calls
+from bamboo.codemap.core import flagways
 from bamboo.codemap.core.calls import is_test_module, left_out
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, span_of
 from bamboo.codemap.core.expr import Builder as ExprBuilder
@@ -83,7 +86,7 @@ _Taken = Sequence[tuple[ast.stmt, str, int]]
 _TRIES: tuple[type[ast.AST], ...] = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
 
 #: ``to`` in :meth:`FlowView.must_pass` / :meth:`FlowView.cannot_pass`: where the region's body runs off its end.
-END = "end"
+END: Final = "end"
 #: The stop for a read the view's binders leave out (step 5a-3; spec 8.3 v0.44.11): (a) a read under a lambda or a
 #: comprehension whose name a function or an inner scope binds, (b) a variable a nested scope rebinds by ``nonlocal``.
 SCOPE_NOT_READ = "scope-not-read"
@@ -715,6 +718,7 @@ class FlowView:
         to_ran: bool = False,
         taken: Sequence[ArmKey] = (),
         entered: bool = False,
+        flags: bool = False,
     ) -> bool:
         """Whether every way from *start* to *to* within *region* passes a statement of *through* (11.3, v0.17 /
         v0.18): one statement, "passes it"; several, "passes one of them" (the paper test's ALL with an avoid set).
@@ -738,15 +742,22 @@ class FlowView:
         where without it every way gets past one.  ``try: .. log.debug(..); return x / except Exception: return None``:
         the way that comes to the last ``return`` from the print itself has come to the print.  It says that the run
         came there, not that the statement did anything: a reader that takes a print so rests its line on what says that
-        a line printed is there, the making of its message included."""
+        a line printed is there, the making of its message included.
+
+        *flags*: only the ways that the def's own flags allow (:mod:`bamboo.codemap.core.flagways`): one on which a test
+        goes against the constant that a local name was last given on it is no way.  ``toSkip = True`` in the handler of
+        a failed lock, and a write under ``if not toSkip:``: every way to the write passes the lock.  The ways are read
+        from the def's entry, so a constant given before *start* counts too."""
         scope, target, origin = self._placed(to, region, start)
         along = self._along_arms(taken, scope, target)
         killers = [self._stmt(one) for one in through]
-        if not self._reaches(scope, target, origin, taken=along):
+        reaches = partial(flagways.reaches, near=[one for one in (target, origin, *killers) if one is not None]) if (
+            flags) else self._reaches  # fmt: skip
+        if not reaches(scope, target, origin, taken=along):
             return False
         if to_ran and target is not None and any(one is target for one in killers):
             return True
-        return not self._reaches(scope, target, origin, killers, taken=along, entered=killers if entered else ())
+        return not reaches(scope, target, origin, killers, taken=along, entered=killers if entered else ())
 
     def cannot_pass(
         self,
