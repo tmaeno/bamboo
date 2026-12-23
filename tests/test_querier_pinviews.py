@@ -13,10 +13,11 @@ import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import census as C
+from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import store, view
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core.callsites import Builder, def_json, defs_in_order, site_json
-from bamboo.codemap.core.keys import SiteKey
+from bamboo.codemap.core.keys import SiteKey, Span
 from bamboo.codemap.core.models import (
     KEYS_SCHEMA,
     Anchor,
@@ -26,9 +27,10 @@ from bamboo.codemap.core.models import (
     PrintStatement,
 )
 from bamboo.codemap.panda import writes as MW
+from bamboo.codemap.panda.logfiles import LogFile, LogFiles
 from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import Deferred, read_statement, statement_json
-from bamboo.querier import aims, driver, laidrows
+from bamboo.querier import aims, driver, laidrows, positive
 from bamboo.querier import pinviews as V
 from tests.codemap_roots import fixture_roots
 
@@ -278,6 +280,85 @@ def test_an_aim_carries_what_its_commit_prints_rest_on(pin: Pin, monkeypatch: py
     got = aims.aim(views, pin.candidate("straight"))
     assert isinstance(got, aims.Aim) and got.committed == ("a print",)
     assert got.committed_rests == (("no_runtime_methods", None), ("outside-calls-back-only-handed", "assumed"))
+
+
+# --- the prints that tell (3.15.139) ----------------------------------------------------------------------------------
+
+ROW = SK.ColumnKey(SK.TableKey("things"), "id")
+FILES = LogFiles((LogFile("panda-x.log", "followed", ("x", "y"), (("log-level-debug", "assumed"),)),
+                  LogFile("panda-y.log", "followed", ("y",), ())), (("handler-settings-read", "holds"),))  # fmt: skip
+
+
+def _telling(pin: Pin, text: str = "UPDATE things SET a=:a WHERE id=:id AND a=:b", *, files: Any = FILES,
+             printed: str = "v", kind: str = "update", identity: Any = frozenset({ROW}),
+             columns: tuple[SK.ColumnKey, ...] = (),
+             beside: tuple[str, ...] = ()) -> tuple[aims.Telling, ...]:  # fmt: skip
+    """The telling prints of the statement *text* at ``straight``, whose identity bind the code fills with ``v``, or on
+    some way with one of *beside*; its print "start" writes ``v``, or another name, to *files*."""
+    site = pin.runs["straight"]
+    read = read_statement(SK.StatementKey(site, SK.digest(text)), text, (), lambda column: None)
+    views: Any = V.opened([pin.dump("tells.json", statements=[statement_json(read)])], pin.root, keys=HERE)
+    views.whole_where = lambda one: () if one.key == read.key else None
+    value = _name(views, site)
+    views.fills_of = lambda _text, bind: SimpleNamespace(
+        whole=bind == ":id", premises=(("a fill", "holds"),),
+        fills=[SimpleNamespace(value=one) for one in (value[0], *(_place(site, one) for one in beside))])  # fmt: skip
+    (start,) = views.path.must_show(views.flow.statement_of(site.span)).before
+    hole = value[1] if printed == "v" else E.Name(printed, value[1].bindings)
+    views.files_of = lambda _site: files
+    views.logs = SimpleNamespace(records={start: [SimpleNamespace(
+        key=SimpleNamespace(site=start, logger=None), template=E.Template("fstring", (E.Hole(hole),)))]})  # fmt: skip
+    made = MW.Write(site, MW.ModuleBody(site.span.module), None, None, kind, MW.WriteValue("runtime", bind=":id"),
+                    statement=read.key, columns=columns)  # fmt: skip
+    views.writes = SimpleNamespace(statements={read.key: read}, writes=[made])
+    got = aims.aim(views, driver.Statement(site, (made,), driver.OPEN), identity)
+    assert isinstance(got, aims.Aim) and got.before == (start,)
+    return got.telling
+
+
+def _place(site: SiteKey, text: str) -> Span:
+    """Where *text*, an argument, stands in the call at *site*."""
+    at = _SOURCE.splitlines()[site.span.line - 1].index(text)
+    return Span(site.span.module, site.span.line, at, site.span.line, at + len(text))
+
+
+def _name(views: Any, site: SiteKey) -> tuple[Any, Any]:
+    """The place of ``v`` in the call at *site*, and what the view reads there."""
+    after = _place(site, ", v)")
+    span = replace(after, col=after.col + 2, end_col=after.col + 3)
+    return span, views.flow.expr_of(span)
+
+
+def test_a_print_tells_where_its_line_surely_lands_and_names_the_row_taken(pin: Pin) -> None:
+    (one,) = _telling(pin)
+    assert _at((one.site,)) == _lines('"start"') and one.holds.sure
+    assert one.files == {"x": (FILES.files[0],), "y": FILES.files}
+    assert one.rests == (("a fill", "holds"), ("handler-settings-read", "holds"), ("rows-written-by-corpus", "assumed"),
+                         ("mcp-dated", None), ("log-lines-not-lost", "assumed"), ("log-machines-listed", "assumed"))
+    # an INSERT that gives the row its identity takes it by that
+    insert = "INSERT INTO things (id,a) VALUES (:id,:a)"
+    assert len(_telling(pin, insert, kind="insert", columns=(ROW,))) == 1
+    assert _telling(pin, insert, kind="insert") == ()
+
+
+def test_a_print_does_not_tell_where_a_run_could_pass_and_leave_no_line_of_the_row(pin: Pin) -> None:
+    assert _telling(pin, printed="other") == ()  # it names another value
+    assert _telling(pin, beside=('"UPDATE straight"',)) == ()  # on some way it takes its row by a constant
+    for where in ("id=:id OR a=:b", "a=:b", "id<:id"):
+        assert _telling(pin, "UPDATE things SET a=:a WHERE " + where) == ()  # a row of another id may be taken
+    assert _telling(pin, identity=frozenset()) == ()  # by which column a row is named is not known
+    # a file of one name is a "may", or is not known: a line by that name may be nowhere it is looked for
+    for files in (None, LogFiles((), (), ("unknown record",)), replace(FILES, unfiled=("z",)),
+                  replace(FILES, files=(FILES.files[0], replace(FILES.files[1], names=("z",), landing=None)))):
+        assert _telling(pin, files=files) == ()
+
+
+def test_the_two_keys_an_absence_rests_on_are_listed_by_no_contract_yet() -> None:
+    """tmaeno has not been asked for them: until then a claim on an absence is withheld."""
+    for key in (aims.LINES_KEPT, aims.MACHINES_LISTED):
+        assert not any(key in one.assumed | one.facts for one in positive.LISTED.values())
+    held = positive.stand(aims.EVERY_LINE, None, {}).withheld
+    assert held == tuple((key, positive.UNLISTED_ASSUMED) for key in (aims.LINES_KEPT, aims.MACHINES_LISTED))
 
 
 def test_a_statement_put_aside_is_not_looked_for_where_it_stands(pin: Pin) -> None:

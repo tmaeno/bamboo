@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from bamboo.codemap.panda.logfiles import LogFile, LogFiles
+from bamboo.codemap.panda.logfiles import LogFile
 from bamboo.querier import place as P
 from bamboo.querier import ran as R
 
@@ -29,9 +29,20 @@ class Cov:
     nothing_to_search: bool = False
 
 
-FULL = R.FileAsked("panda-x.log", R.FOLLOWED, (Cov("m1"), Cov("m2"), Cov("m3", nothing_to_search=True)))
+LEVEL = ("log-level-debug", "assumed")
+WHOLE = (Cov("m1"), Cov("m2"), Cov("m3", nothing_to_search=True))
+FULL = R.FileAsked("panda-x.log", (LEVEL,), WHOLE)
 BORN = R.Since(W[0], W[0])
-EXPECTED = {"b1": R.Expected("b1", (FULL,), (("handlers-read", "assumed"),), landing=())}
+EXPECTED = {"b1": R.Expected("b1", {"x": (FULL,)}, (("handler-settings-read", "holds"),))}
+
+
+def _file(coverage, *landing: tuple[str, str], file: str = "panda-x.log") -> R.FileAsked:
+    return R.FileAsked(file, landing, coverage)
+
+
+def _asked(*files: R.FileAsked, **more) -> dict:
+    """What was searched for the one print that tells, in *files* of its one logger's name."""
+    return {"b1": R.Expected("b1", {"x": files}, **more)}
 
 
 def _ran(placed=(), expected=EXPECTED, before=("b1",), reached_by=("r1",), unplaced=(), since=W[0],
@@ -76,33 +87,60 @@ def test_a_refused_tie_or_a_print_with_no_identity_hole_is_unknown_never_not_see
         assert may.answer == R.UNKNOWN and may.reasons == (R.MAY_BE_THIS_ROW,)
 
 
-def test_not_seen_rests_on_every_file_searched_over_the_span_and_names_its_premises():
+def test_not_seen_names_what_it_rests_on():
     got = _ran()
     assert got.answer == R.NOT_SEEN and got.scope is None
-    assert set(got.premises) == {("handlers-read", "assumed"), "host-clocks-in-step"}
+    assert got.premises == (("handler-settings-read", "holds"), LEVEL, ("host-clocks-in-step", "assumed"))
 
 
 def test_not_seen_is_refused_naming_each_gap():
     """R1573 3, in record.py's words: a file not asked, a machine's list cut, a truncated read in the span, a part no
-    stretch covers; a files answer neither followed nor stream; a print A1 did not ask."""
-    def one(file: R.FileAsked) -> R.SpanAnswer:
-        return _ran(expected={"b1": R.Expected("b1", (file,), landing=())})
+    stretch covers; a print A1 did not ask, and one with no file."""
+    def one(coverage) -> R.SpanAnswer:
+        return _ran(expected=_asked(_file(coverage)))
 
-    assert one(R.FileAsked("panda-x.log", R.FOLLOWED, None)).reasons == (f"{R.NOT_ASKED}: panda-x.log",)
+    assert one(None).reasons == (f"{R.NOT_ASKED}: panda-x.log",)
     cut = Cov("m1", searched=(), unsearched=((W[0], W[1], "machine-status list cut"),))
-    assert one(R.FileAsked("panda-x.log", R.FOLLOWED, (cut,))).reasons == (
-        "panda-x.log: m1: machine-status list cut", f"panda-x.log: m1: {R.NOT_SEARCHED}")
+    assert one((cut,)).reasons == ("panda-x.log: m1: machine-status list cut", f"panda-x.log: m1: {R.NOT_SEARCHED}")
     truncated = Cov("m1", unsearched=((_t(10), _t(12), "truncated"),))
-    assert one(R.FileAsked("panda-x.log", R.FOLLOWED, (truncated,))).reasons == ("panda-x.log: m1: truncated",)
+    assert one((truncated,)).reasons == ("panda-x.log: m1: truncated",)
+    assert one((Cov("m0"), truncated)).answer == R.UNKNOWN  # one machine searched whole does not stand for another
     half = Cov("m1", searched=((W[0], _t(30)),))
-    assert one(R.FileAsked("panda-x.log", R.FOLLOWED, (half,))).reasons == (f"panda-x.log: m1: {R.NOT_SEARCHED}",)
-    assert one(R.FileAsked("panda-x.log", "partly", (Cov("m1"),))).answer == R.UNKNOWN
-    unasked = _ran(expected={"b1": R.Expected("b1", (), not_asked="no literal", landing=())})
-    assert unasked.reasons == (f"{R.NOT_ASKED}: no literal",)
+    assert one((half,)).reasons == (f"panda-x.log: m1: {R.NOT_SEARCHED}",)
+    assert _ran(expected=_asked(_file(WHOLE), not_asked="no literal")).reasons == (f"{R.NOT_ASKED}: no literal",)
+    for names in ({}, {"x": ()}, {"x": (FULL,), "y": ()}):
+        assert _ran(expected={"b1": R.Expected("b1", names)}).reasons == (f"{R.FILES_HOW}: none",)
     # an unsearched part outside the span is no gap
     before_w = Cov("m1", unsearched=((W[0] - datetime.timedelta(hours=2), W[0] - datetime.timedelta(hours=1),
                                       "truncated"),))
-    assert one(R.FileAsked("panda-x.log", R.FOLLOWED, (before_w,))).answer == R.NOT_SEEN
+    assert one((before_w,)).answer == R.NOT_SEEN
+
+
+def test_an_absence_is_read_over_a_file_of_every_name_the_logger_may_have():
+    """3.15.139: a line is in the files of one of the names, and which one is the run's."""
+    def over(**names) -> R.SpanAnswer:
+        return _ran(expected={"b1": R.Expected("b1", names)})
+
+    other, missed = _file(WHOLE, file="panda-y.log"), _file(None, file="panda-z.log")
+    assert over(x=(FULL,), y=(other,)).answer == R.NOT_SEEN
+    assert over(x=(FULL,), y=(missed,)).reasons == (f"{R.NOT_ASKED}: panda-z.log",)
+    # one file of a name is enough, each of them holds the line; what an answer rests on is that file's
+    either = over(x=(missed, _file(WHOLE, ("of y", "assumed"), file="panda-y.log")))
+    assert either.answer == R.NOT_SEEN and ("of y", "assumed") in either.premises
+    assert over(x=(missed, _file(None))).reasons == (f"{R.NOT_ASKED}: panda-z.log", f"{R.NOT_ASKED}: panda-x.log")
+
+
+def test_one_print_that_tells_is_enough_and_one_that_does_not_keeps_nothing_back():
+    both, asked = ("b0", "b1"), _asked(FULL)
+    assert _ran(before=both, expected=asked).answer == R.NOT_SEEN  # b0 names no row, or lands nowhere for sure
+    assert _ran(before=both, expected={**asked, "b0": R.Expected("b0", {"x": (_file(None),)})}).answer == R.NOT_SEEN
+    assert _ran(before=("b0",), expected=asked).reasons == (R.NOT_TELLING,)
+    none = _ran(before=both, expected=_asked(_file(None)))
+    assert none.reasons == (f"{R.NOT_ASKED}: panda-x.log",)  # what is missing is said of the one that would tell
+    # a line of this row at the print that does not tell says that a run came all the same, or may have
+    came = _ran([R.Placement("b0", _t(5), R.THIS_ROW, "rec")], before=both, expected=asked)
+    assert came.answer == R.CAME
+    assert _ran([R.Placement("b0", _t(5), R.NO_ID_HOLE, "rec")], before=both, expected=asked).answer == R.UNKNOWN
 
 
 def test_not_seen_looks_for_a_run_that_started_before_the_span():
@@ -120,8 +158,7 @@ def test_not_seen_looks_for_a_run_that_started_before_the_span():
     # what is not known before the span blocks it as inside: a refused tie, an unplaced record, a part not searched
     assert _ran([R.Placement("b1", _t(-1), P.NOT_COVERED, "rec1")], since=birth).reasons == (P.NOT_COVERED,)
     assert _ran(unplaced=[R.Unplaced(_t(-1), "rec9")], since=birth).reasons == (R.UNPLACED_IN_SPAN,)
-    late = R.FileAsked("panda-x.log", R.FOLLOWED, (Cov("m1", searched=(W,)),))
-    asked = {"b1": R.Expected("b1", (late,), landing=())}
+    asked = _asked(_file((Cov("m1", searched=(W,)),)))
     assert _ran(expected=asked).answer == R.NOT_SEEN
     assert _ran(expected=asked, since=birth).reasons == (f"panda-x.log: m1: {R.NOT_SEARCHED}",)
     # a run seen in the span is still seen
@@ -156,47 +193,38 @@ def test_a_target_whose_def_may_create_the_row_gives_no_not_seen():
 
 def test_not_seen_needs_the_prints_level_known_to_be_logged():
     """3.15.108 (R1672 4): a DEBUG print on a host that logs INFO is absent though its run came.  Not-seen rests on the
-    files answer's landing: not said (a dump before the field) or resting on a key that does not hold, it is unknown;
-    on nothing more, or on keys that hold, it stands and names them.  A run that was seen needs no level."""
-    def level(landing, placed=()) -> R.SpanAnswer:
-        return _ran(placed, expected={"b1": R.Expected("b1", (FULL,), landing=landing)})
+    file's landing: a key that holds or is assumed goes with the answer, and positive.stand judges it (R1677 2); on a
+    broken one, or one with no verdict, there is no absence.  A run that was seen needs no level."""
+    def level(verdict, placed=()) -> R.SpanAnswer:
+        return _ran(placed, expected=_asked(_file(WHOLE, ("level-logged", verdict))))
 
-    assert level(None).answer == R.UNKNOWN and level(None).reasons == (R.LEVEL_UNKNOWN,)
-    for verdict in ("assumed", "broken"):
-        got = level((("level-logged", verdict),))
+    for verdict in ("assumed", "holds"):
+        assert level(verdict).answer == R.NOT_SEEN and ("level-logged", verdict) in level(verdict).premises
+    for verdict in ("broken", None):
+        got = level(verdict)
         assert got.answer == R.UNKNOWN and got.reasons == (f"{R.LEVEL_UNKNOWN}: level-logged {verdict}",)
-    assert level(()).answer == R.NOT_SEEN
-    held = level((("host-log-level", "holds"),))
-    assert held.answer == R.NOT_SEEN and ("host-log-level", "holds") in held.premises
-    # one print's level known does not stand for another's
-    two = _ran(before=("b1", "b2"), expected={"b1": R.Expected("b1", (FULL,), landing=()),
-                                              "b2": R.Expected("b2", (FULL,), landing=None)})
-    assert two.answer == R.UNKNOWN and two.reasons == (R.LEVEL_UNKNOWN,)
     assert level(None, [R.Placement("r1", _t(5), R.THIS_ROW, "rec1")]).answer == R.REACHED
-    with pytest.raises(TypeError):
-        R.Expected("b1", (FULL,))  # type: ignore[call-arg]
 
 
-def test_a_files_answer_without_landing_gives_no_not_seen():
-    """R1675 2: the map's answer today has no landing field, so whole coverage still gives no not-seen.  If this fails
-    because the map now fills the field, read what it says of a dump before the field: that must stay None here."""
-    today = LogFiles((LogFile("panda-x.log", R.FOLLOWED),), (("handlers-read", "assumed"),))
-    one = R.Expected.of("b1", today, {"panda-x.log": FULL.coverage})
-    assert one.files == (FULL,) and one.premises == (("handlers-read", "assumed"),) and one.landing is None
-    got = _ran(expected={"b1": one})
-    assert got.answer == R.UNKNOWN and got.reasons == (R.LEVEL_UNKNOWN,)
+@dataclass(frozen=True)
+class Tells:
+    """aims.Telling, as far as RAN reads it."""
 
-    @dataclass(frozen=True)
-    class WithLanding:
-        files: tuple = (LogFile("panda-x.log", R.FOLLOWED),)
-        premises: tuple = ()
-        reasons: tuple = ()
-        landing: tuple = (("host-log-level", "holds"),)
+    files: dict
+    site: str = "b1"
+    rests: tuple = (("a key", "assumed"),)
 
-    held = R.Expected.of("b1", WithLanding(), {"panda-x.log": FULL.coverage})
-    assert _ran(expected={"b1": held}).answer == R.NOT_SEEN
-    unasked = _ran(expected={"b1": R.Expected.of("b1", WithLanding(), {})})
+
+def test_what_was_asked_of_a_print_that_tells_is_read_off_its_files_and_their_coverage():
+    file = LogFile("panda-x.log", "followed", ("x",), (LEVEL,))
+    one = R.Expected.of(Tells({"x": (file,)}), {"panda-x.log": WHOLE})
+    assert one == R.Expected("b1", {"x": (FULL,)}, (("a key", "assumed"),))
+    assert ("a key", "assumed") in _ran(expected={"b1": one}).premises
+    unasked = _ran(expected={"b1": R.Expected.of(Tells({"x": (file,)}), {})})
     assert unasked.reasons == (f"{R.NOT_ASKED}: panda-x.log",)
+    # a file whose landing the map does not know is none a telling print names (LogFiles.surely_in)
+    with pytest.raises(TypeError):
+        R.Expected.of(Tells({"x": (LogFile("panda-x.log", "followed", ("x",)),)}), {})
 
 
 def test_a_record_of_the_asked_strings_not_placed_in_the_span_blocks_not_seen():

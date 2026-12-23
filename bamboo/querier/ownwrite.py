@@ -157,3 +157,20 @@ def picked_by(statement: StatementLike, whole: WholeWhere) -> Optional[Picked]:
         return None
     rests = whole(statement)
     return None if rests is None else Picked(one.column, one.values[0].binds[0], rests)
+
+
+def takes_by(statement: StatementLike, identity: Collection[ColumnKey], whole: WholeWhere) -> Optional[Picked]:
+    """The column of *identity* that every row *statement* changes has equal to one bind, whatever else its WHERE asks:
+    a condition that every such row must meet (design 3.15.139).  None for an OR, a NOT, or two of them."""
+    found: list[Any] = []
+    open_: list[Any] = [statement.where]
+    while open_:
+        one = open_.pop()
+        if one.node == "all" or one.node == "any" and len(one.items) == 1:
+            open_ += one.items
+        elif (one.node, one.op) == ("equal", "=") and [x.kind for x in one.values] == ["bind"]:
+            found += [one] if one.column in identity else []
+    if len(found) != 1 or found[0].column is None:
+        return None
+    rests = whole(statement)
+    return None if rests is None else Picked(found[0].column, found[0].values[0].binds[0], rests)

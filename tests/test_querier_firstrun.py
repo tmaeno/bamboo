@@ -26,7 +26,7 @@ from bamboo.querier import driver as D
 from bamboo.querier import firstrun as F
 from bamboo.querier import pinviews, positive, stays
 from bamboo.querier import ran as R
-from bamboo.querier.aims import ELSEWHERE, Aim
+from bamboo.querier.aims import ELSEWHERE, Aim, Telling
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
 from tests.test_querier_stayed import LOG, STATUS, M, Pin
 
@@ -107,12 +107,29 @@ def test_each_candidate_left_says_what_is_known_of_it_and_what_holds_it_back(pin
     got = _run(pin, runs_at="BORN").of(_asked())
     assert (got.ended, got.left, got.aside) == (D.POSSIBILITIES, 11, 0)
     assert got.candidate == {F.VALUE_OPEN: 11, ELSEWHERE: 1, D.NOT_LOOKED: 1, F.NO_BEFORE: 6, R.NO_BEFORE_PRINT: 6,
-                             F.NO_LINE: 10, F.FILES_UNKNOWN: 4, R.NOT_ASKED: 4}  # fmt: skip
+                             F.NO_LINE: 10, F.FILES_UNKNOWN: 4, R.NOT_TELLING: 4}  # fmt: skip
     assert got.question == (F.NO_RECORDS, F.NO_LOWER_END)
     # this history's record of its writes was not made, so nothing read off its rows stands
     assert got.stay == (F.BEGINS, f"{F.PREMISE}: status-log-records-commits", F.NONE_SEEN, F.A_CALL_UNSEEN)
     # what the statement's own values say is its value's, and no reason D1 adds
     assert (got.asks, got.unsaid, got.untold, got.lines, got.unnamed) == (0, 0, 0, 0, 0)
+
+
+def test_a_candidate_whose_missing_line_would_tell_is_told_as_not_asked_for(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """3.15.139: no ask is held, so what is missing is the ask; of the others nothing would be known by one."""
+    def aim(views: Any, candidate: Any, identity: Any) -> Any:
+        got = real(views, candidate, identity)
+        assert identity == {SK.ColumnKey(SK.TableKey("tasks"), "id")}
+        if not isinstance(got, Aim) or candidate.site != pin.runs["STRAIGHT"][0].site:
+            return got
+        file, holds = SimpleNamespace(file="a.log", landing=()), SimpleNamespace()
+        return replace(got, telling=(Telling(got.before[0], {"a": (file,)}, holds, ()),))  # type: ignore[arg-type]
+
+    real = F.aim
+    monkeypatch.setattr(F, "aim", aim)
+    got = _run(pin, runs_at="BORN").of(_asked())
+    assert got.candidate[R.NOT_ASKED] == 1 and got.candidate[R.NOT_TELLING] == 3
 
 
 WORDS = ("STRAIGHT", "MAYBE", "OUTER", "COUNTED", "FIRST", "SECOND", "ENDED", "NESTED", "AFTER", "BORN")
@@ -122,7 +139,7 @@ def test_the_value_alone_sets_a_candidate_aside(pin: Pin, monkeypatch: pytest.Mo
     others = {word: _literal("running") for word in WORDS if word != "MAYBE"}
     one = _run(pin, values={**others, "MAYBE": _literal("done")}).of(_asked())
     assert (one.ended, one.left, one.aside) == (D.SETTLED, 1, 10)
-    assert one.candidate == {F.VALUE_FITS: 1, F.NO_LINE: 1, F.FILES_UNKNOWN: 1, R.NOT_ASKED: 1}
+    assert one.candidate == {F.VALUE_FITS: 1, F.NO_LINE: 1, F.FILES_UNKNOWN: 1, R.NOT_TELLING: 1}
     # a list the map does not have whole settles nothing, and its cause is told
     opened = _run(pin, values={**others, "MAYBE": _literal("done"), "BORN": _literal("running")},
                   born="UPDATE tasks SET status=:s WHERE id=:id").of(_asked())  # fmt: skip
@@ -173,7 +190,7 @@ def test_the_asks_are_those_of_the_prints_before_each_candidate_left(pin: Pin) -
         run = _run(pin, values=values)
         views: Any = run.pin
         views.files_of = lambda site: SimpleNamespace(files=[SimpleNamespace(file="a.log", how="followed")],
-                                                      premises=(), reasons=())  # fmt: skip
+                                                      premises=(), reasons=(), surely_in=None)  # fmt: skip
         text = SimpleNamespace(template=E.Template("fstring", (E.Literal("a line"),)))
         at = {pin.line(f'"{word}"') for word in ("S1", "M1", "C1", "E1", "R1", "S2")}
         views.logs = SimpleNamespace(records={one.site: [text] for one in pin.built if one.site.span.line in at})
@@ -384,7 +401,7 @@ class _Lines:
     ([(-2, "S1", THIS_ROW)], (D.CAME_ONLY,)),
     ([(-1, "S2", THIS_ROW)], (D.ACROSS,)),  # with no print before it held, when that run began is not known
     ([(-2, "S1", THIS_ROW), (-1, "S2", THIS_ROW)], (D.NOT_COMMITTED,)),
-    ([(-2, "S1+S2", THIS_ROW)], (F.ANOTHER_PRINTS, R.NOT_ASKED)),
+    ([(-2, "S1+S2", THIS_ROW)], (F.ANOTHER_PRINTS, R.NOT_TELLING)),
     ([(-2, "S1", "a refusal")], (F.NAMES_NO_ROW, "a refusal")),  # the tie's own words, by RAN and D1
     ([(-2, "S1", R.NO_ID_HOLE), (-1, "S1+M1", THIS_ROW)], (F.NAMES_NO_ROW, F.ANOTHER_PRINTS, D.NAMES_NO_ROW)),
 ])  # fmt: skip
@@ -409,7 +426,7 @@ def test_a_line_is_told_of_the_candidate_whose_print_it_stands_at_alone(
     monkeypatch.setattr(run, "_stay", lambda *_: ())
     got = run.of(_asked())
     assert got.candidate == {F.VALUE_OPEN: 2, F.FILES_UNKNOWN: 2, F.NAMES_NO_ROW: 1, F.NO_LINE: 1, D.CAME_ONLY: 1,
-                             R.NOT_ASKED: 1}  # fmt: skip
+                             R.NOT_TELLING: 1}  # fmt: skip
     assert (got.lines, got.unnamed) == (2, 1)  # a line counts once, however many prints were dropped for it
 
 
