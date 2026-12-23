@@ -222,8 +222,15 @@ class Tells:
 
 def test_what_was_asked_of_a_print_that_tells_is_read_off_its_files_and_their_coverage():
     file = LogFile("panda-x.log", "followed", ("x",), (LEVEL,))
-    one = R.Expected.of(Tells({"x": (file,)}), {"panda-x.log": WHOLE})
+    one = R.Expected.of(Tells({"x": (file,)}), {"b1": {"panda-x.log": WHOLE}})
     assert one == R.Expected({"b1": {"x": (FULL,)}}, (("a key", "assumed"),))
+    assert R.Expected.of_print("b1", {"x": (file,)}, {"b1": {"panda-x.log": WHOLE}}, (("a key", "assumed"),)) == one
+    # of that print, and not of another whose line may stand in the same file
+    other = _ran(expected=(R.Expected.of(Tells({"x": (file,)}), {"b2": {"panda-x.log": WHOLE}}),))
+    assert other.reasons == (f"{R.NOT_ASKED}: panda-x.log",)
+    # nor by an answer in which no machine speaks
+    silent = _ran(expected=(R.Expected.of(Tells({"x": (file,)}), {"b1": {"panda-x.log": ()}}),))
+    assert silent.answer != R.NOT_SEEN and silent.reasons == (f"panda-x.log: {R.NO_MACHINE}",)
     after = R.Expected.of(Tells({"x": (file,)}, side=R.AFTER), {})
     assert after.side == R.AFTER
     assert ("a key", "assumed") in _ran(expected=(one,)).premises

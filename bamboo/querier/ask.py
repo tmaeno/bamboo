@@ -37,8 +37,11 @@ literals).
 from __future__ import annotations
 
 import datetime
+import itertools
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional, Protocol, Sequence
+
+from bamboo.codemap.core import expr as E
 
 #: record.py's ASK_KEYS values A1 writes: no machine (every machine whose list holds the file), the service never
 #: said, whole records
@@ -122,6 +125,23 @@ def one_line_string(literals: Iterable[str]) -> Optional[str]:
             if segment.strip() and (best is None or len(segment.strip()) > len(best.strip())):
                 best = segment
     return best
+
+
+def row_string(template: E.Template, holes: Iterable[E.Hole], row: str) -> Optional[str]:
+    """The text that every line of *template* holds which names the row *row*, an id's text (design 3.15.143): the constant
+    text before the id, from the last hole or line break, and the id, by the one of *holes*, those that name it, that has
+    the longest; None where none has any, or may show the id otherwise than it is.  Not what follows the id: a value that
+    is spelled by the id's digits and more would then bring no line, where a line that is brought says whose it is."""
+    parts = [*template.prefix, *template.parts, *template.suffix]
+    found = []
+    for hole in holes:
+        if hole.conversion in (None, "s") and hole.spec is None and hole.written in (None, "%s", "%d", "{}") \
+                and hole.after is None:  # fmt: skip
+            at = next(number for number, part in enumerate(parts) if part is hole)
+            texts = itertools.takewhile(lambda one: isinstance(one, E.Literal), reversed(parts[:at]))
+            before = "".join(reversed([one.text for one in texts if isinstance(one, E.Literal)]))
+            found.append(before.rsplit("\n", 1)[-1].lstrip())
+    return max(found, key=len) + row if any(found) else None
 
 
 def _second(at: datetime.datetime, up: bool) -> str:

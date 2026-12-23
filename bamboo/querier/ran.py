@@ -72,6 +72,7 @@ THIS_ROW, OTHER_ROW, NO_ID_HOLE = "this row", "another row", "no identity hole"
 MAY_BE_THIS_ROW = "may be this row"
 NO_BEFORE_PRINT = "no print must show before the target"
 NOT_ASKED, NOT_SEARCHED, FILES_HOW = "not asked", "not searched", "files"
+NO_MACHINE = "no machine answered"
 NOT_TELLING = "a print whose missing line tells nothing"
 #: on which side of the target a print tells (aims.Telling)
 BEFORE, LOCKED, AFTER = "before", "past the lock", "after"
@@ -121,6 +122,11 @@ class CoverageLike(Protocol):
     def premises(self) -> Sequence[str]: ...
     @property
     def nothing_to_search(self) -> bool: ...
+
+
+#: per print and file, what was searched for a string that every line of the print holds for the asked row; a print, or a
+#: file of it, that is not there was not asked
+Covered = Mapping[Any, Mapping[str, Sequence[CoverageLike]]]
 
 
 class TellingLike(Protocol):
@@ -180,13 +186,16 @@ class Expected:
     side: str = BEFORE
 
     @classmethod
-    def of(cls, telling: TellingLike, coverage: Mapping[str, Sequence[CoverageLike]],
-           not_asked: Optional[str] = None) -> Expected:
-        """*telling*'s, with each asked file's *coverage*, of a string every line of its prints holds for the asked row;
-        a file not in it was not asked."""
-        return cls({site: {name: tuple(FileAsked(one.file, tuple(one.landing), coverage.get(one.file))
-                                       for one in files) for name, files in of_name.items()}
-                    for site, of_name in telling.files.items()}, telling.rests, not_asked, telling.side)  # fmt: skip
+    def of(cls, telling: TellingLike, covered: Covered, not_asked: Optional[str] = None) -> Expected:
+        """*telling*'s, with what was searched of its files (*covered*)."""
+        return cls({site: _asked(site, files, covered) for site, files in telling.files.items()}, telling.rests,
+                   not_asked, telling.side)  # fmt: skip
+
+    @classmethod
+    def of_print(cls, site: Any, files: Mapping[str, Sequence[Any]], covered: Covered, rests: tuple[PremisePair, ...]
+                 ) -> Expected:  # fmt: skip
+        """One print's, of the *files* its line is surely in, by the logger's name."""
+        return cls({site: _asked(site, files, covered)}, rests)
 
     def left_none(self, span: Span) -> tuple[tuple[str, ...], tuple[PremisePair, ...]]:
         """Why the asks do not show that a run would have been seen by one of these prints over *span*, () where they
@@ -233,6 +242,11 @@ class SpanAnswer:
                           self.write_reasons, self.write_evidence)
 
 
+def _asked(site: Any, files: Mapping[str, Sequence[Any]], covered: Covered) -> dict[str, tuple[FileAsked, ...]]:
+    return {name: tuple(FileAsked(one.file, tuple(one.landing), covered.get(site, {}).get(one.file)) for one in each)
+            for name, each in files.items()}  # fmt: skip
+
+
 def _gaps(span: Span, coverage: Sequence[CoverageLike]) -> tuple[list[str], list[str]]:
     """The gaps of *coverage* over *span* (record.py's words, "not searched" for a part no stretch covers) and the
     premises the searched stretches rest on."""
@@ -262,6 +276,8 @@ def _searched(asked: FileAsked, span: Span) -> tuple[list[str], list[PremisePair
     why = [f"{LEVEL_UNKNOWN}: {key} {verdict}" for key, verdict in asked.landing if verdict not in (HOLDS, ASSUMED)]
     if asked.coverage is None:
         return [*why, f"{NOT_ASKED}: {asked.file}"], []
+    if not asked.coverage:  # with no machine to be silent, a missing line says nothing
+        return [*why, f"{asked.file}: {NO_MACHINE}"], []
     gaps, premises = _gaps(span, asked.coverage)
     return [*why, *(f"{asked.file}: {gap}" for gap in gaps)], [*asked.landing, *((key, ASSUMED) for key in premises)]
 
