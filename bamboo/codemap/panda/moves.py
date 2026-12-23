@@ -77,6 +77,7 @@ from bamboo.codemap.panda.movers import (
     SCHEMA_IS_STAMPED_DDL,
     identity_unique,
 )
+from bamboo.codemap.sql.statement import where_is_filled
 
 TRANSACTION, ALL_OR_NOTHING, CALLER_OWNED, IDENTITY = "transaction", "all-or-nothing", "caller-owned", "identity"
 PAIRED_TWICE = "paired-twice"
@@ -286,7 +287,8 @@ class Context:
     definition (module path, qualname, ordinal) -- (path, line, col) each; None where not every one is known --, the
     definitions a call at (path, line, col) may run -- (path, qualname) each; None where not every one is placed --,
     each module's text by path, its calls that may end their function's transaction (:class:`Through`), and the WHERE of
-    each text a run may run (Statement.where; None: it has none); empty where not every text is read."""
+    each text a run may run (Statement.where; None: it has none, or the code fills a part of it, which may be an ``OR``:
+    ``AND`` binds tighter); empty where not every text is read."""
 
     key_froms: Sequence[Any]
     callers: Callable[[str, str, int], Optional[list[tuple[str, int, int]]]]
@@ -299,7 +301,8 @@ class Context:
 def wheres_of(statements: Iterable[Mapping[str, Any]], runs: Iterable[Mapping[str, Any]]
               ) -> Callable[[SiteKey], Sequence[Optional[Mapping[str, Any]]]]:  # fmt: skip
     """:attr:`Context.wheres` off a build's Statements and its runs of them (JSON)."""
-    held = {(_site(one["key"]["site"], None), one["key"]["text"]): one["where"] for one in statements}
+    held = {(_site(one["key"]["site"], None), one["key"]["text"]):
+            None if where_is_filled(one["text"]) else one["where"] for one in statements}  # fmt: skip
     texts = {_site(one["site"], None): [held[_site(two["statement"]["site"], None), two["statement"]["text"]]
                                         for two in one["statements"]] for one in runs if one["complete"]}  # fmt: skip
     return lambda site: texts.get(site, ())
@@ -309,7 +312,19 @@ def names_one_row(where: Optional[Mapping[str, Any]], columns: Iterable[str], ta
     """Whether *where* (Statement.where) holds each of *columns*, of one of *tables*, to one value in every row: by
     ``=`` with a bind or a constant, under no OR.  updateEventRanges runs ``WHERE PandaID=:pandaID`` or the same with
     ``OR jobsetID=:pandaID``: the second does not."""
-    held, met = [where] if where is not None else [], set()
+    return set(columns) <= {column for column, _value in _held_to_one(where, tables)}
+
+
+def bound_to(where: Optional[Mapping[str, Any]], column: str, tables: Iterable[str]) -> Optional[str]:
+    """The one bind *where* holds *column* to, as :func:`names_one_row` reads it; None for none or several."""
+    found = {str(value["binds"][0]) if value["kind"] == "bind" else None
+             for held, value in _held_to_one(where, tables) if held == column}  # fmt: skip
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _held_to_one(where: Optional[Mapping[str, Any]], tables: Iterable[str]) -> list[tuple[str, Mapping[str, Any]]]:
+    """Each column of *tables* that *where* compares by ``=`` with a bind or a constant, under no OR, and that value."""
+    held, met = [where] if where is not None else [], []
     named = frozenset(tables)
     while held:
         one = held.pop()
@@ -317,8 +332,8 @@ def names_one_row(where: Optional[Mapping[str, Any]], columns: Iterable[str], ta
             held.extend(one["items"])
         elif one["op"] == "=" and one["column"] is not None and one["values"][0]["kind"] in ("bind", "constant") and (
                 one["column"]["table"]["name"].lower() in named):  # fmt: skip
-            met.add(one["column"]["column"].lower())
-    return set(columns) <= met
+            met.append((one["column"]["column"].lower(), one["values"][0]))
+    return met
 
 
 def _get(obj: Any, name: str, default: Any = None) -> Any:

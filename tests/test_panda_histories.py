@@ -105,7 +105,8 @@ def _tasks(status: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
 def _build(writes: list[dict[str, Any]], source: str | ast.Module = _RECORDERS, known: bool = True, own: bool = False,
            types: Any = None,
            sources: tuple[str, ...] = ("tasks_statuslog", "jedi_tasks"),
-           below: Any = None, one_row: Any = lambda _write: False) -> dict[str, H.HistoryOf]:  # fmt: skip
+           below: Any = None, one_row: Any = lambda _write: False,
+           rows: Any = lambda _cls: lambda *_: "") -> dict[str, H.HistoryOf]:  # fmt: skip
     tree = ast.parse(source) if isinstance(source, str) else source
     functions = {f"M.{one.name}": one for one in tree.body[0].body}  # type: ignore[attr-defined]
 
@@ -120,7 +121,7 @@ def _build(writes: list[dict[str, Any]], source: str | ast.Module = _RECORDERS, 
         return found if known else None
 
     ctx = H.Context(lambda _p, q, _o: functions.get(q), callers, _TYPES if types is None else types, _SOLID, _PARTS,
-                    lambda _p, _q, _o: own, below, one_row)  # fmt: skip
+                    lambda _p, _q, _o: own, below, one_row, rows)  # fmt: skip
     found = H.build(writes, _TABLES, _COLUMNS, {"c": frozenset(sources), "t": frozenset({"jobs_statuslog"})}, ctx)
     return {f"{one.table.name}.{one.value.column}": one for one in found}
 
@@ -224,8 +225,13 @@ def test_a_followed_history_says_where_its_status_is_written_and_no_row_may_say_
     assert asked == {30, 31, first, second, 90}
     held = json.loads(json.dumps(H.history_json(built["jobs_statuslog.jobstatus"])))
     assert H.history_from_json(held) == built["jobs_statuslog.jobstatus"]
-    # not read: the calls that may end a transaction are not handed in
+    # not read: the calls that may end a transaction are not handed in, or the class's rows are named by no one column
     assert _build(writes, tree)["jobs_statuslog.jobstatus"].recorded is None
+    known = _build(writes, tree, below=lambda _def: [], rows={"JobSpec": lambda *_: "another id"}.get)
+    said = known["jobs_statuslog.jobstatus"].recorded
+    assert said is not None and [one.why for one in said.row_not_shown] == ["another id"]
+    unnamed = _build(writes, tree, below=lambda _def: [], rows=lambda _cls: None)
+    assert unnamed["jobs_statuslog.jobstatus"].recorded is None
 
 
 def test_a_copy_holds_the_row_s_value_only_off_the_class_s_own_row() -> None:
@@ -277,8 +283,8 @@ def test_the_records_come_back_from_a_dump_by_attribute_and_by_class() -> None:
     assert [one.value.column for one in held.of(AttributeKey(_TASK, "status"))] == ["status"]
     assert held.of(AttributeKey(_JOB, "PandaID")) == ()
     assert {one.attribute.name for one in held.of_class("JobSpec")} == {"jobStatus", "cloud"}
-    # 0.45.36: followed with no call of the recorder read as an end; 0.45.37: no recorded
-    for stamp in ("0.45.25", "0.45.36", "0.45.37"):
+    # 0.45.36: followed with no call of the recorder read as an end; 0.45.37: no recorded; 0.45.38: no row_not_shown
+    for stamp in ("0.45.25", "0.45.36", "0.45.37", "0.45.38"):
         with pytest.raises(H.HistoriesMissing):
             H.Histories.of_fragment(SimpleNamespace(keys_schema=stamp, histories=rows))
     for broken in ({**rows[0], "followed": "other"}, {**rows[0], "extra": 1},

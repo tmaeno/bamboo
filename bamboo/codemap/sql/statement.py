@@ -477,8 +477,13 @@ def filled_where(statement: Statement) -> bool:
 
     What this and :func:`reads_whole` rest on where the text has a part filled at all (:func:`filled_at_all`), and
     nothing checks: it stays in its place -- a schema's name is a name, what a ``SET`` is given ends no ``SET``."""
-    first = re.search(r"(?i)\bwhere\b", statement.text)
-    return first is not None and _FILLED.search(statement.text, first.end()) is not None
+    return where_is_filled(statement.text)
+
+
+def where_is_filled(text: str) -> bool:
+    """:func:`filled_where` of a Statement's *text*."""
+    first = re.search(r"(?i)\bwhere\b", text)
+    return first is not None and _FILLED.search(text, first.end()) is not None
 
 
 def filled_at_all(statement: Statement) -> bool:

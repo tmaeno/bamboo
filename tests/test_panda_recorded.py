@@ -15,7 +15,7 @@ from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.corpus import read_modules
 from bamboo.codemap.core.keys import Corpus, DefKey, KeyFormError, Module, SiteKey, Span
 from bamboo.codemap.core.models import EndWay, ThroughEnd
-from bamboo.codemap.panda import recorded
+from bamboo.codemap.panda import recorded, rowids
 
 _M = Module(Corpus("panda", "panda-server"), "mod.py")
 _DEF = DefKey(_M, "P.f")
@@ -25,8 +25,8 @@ _BELOW: dict[str, tuple[tuple[Literal["commit", "rollback"], ...], bool]] = {
     "within": (("commit",), True)}  # fmt: skip
 
 
-def _read(body: str, below: bool = True, runs: Optional[int] = None, one_row: tuple[bool, ...] = (True,)
-          ) -> recorded.Recorded:  # fmt: skip
+def _read(body: str, below: bool = True, runs: Optional[int] = None, one_row: tuple[bool, ...] = (True,),
+          rows: recorded.Rows = lambda _func, _run, _record: "") -> recorded.Recorded:  # fmt: skip
     """The reading of ``P.f`` with *body*: its status writes run ``UPDATE``, a Write for each of *one_row*, its recorder
     is ``self.record(..)``."""
     head = ("class P:\n    def f(self, job, given: list, useCommit=True, keep: bool = given, kind=None, *, "
@@ -47,7 +47,7 @@ def _read(body: str, below: bool = True, runs: Optional[int] = None, one_row: tu
     ends = [(one, ThroughEnd(line=one.lineno, leaves=held[1], ends=tuple(
         EndWay(kind=kind, way=("load:9",)) for kind in held[0])))
         for one in calls if (held := _BELOW.get(getattr(one.func, "attr", "")))]  # fmt: skip
-    return recorded.read(writes, records, lambda def_: ends if below else [])
+    return recorded.read(writes, records, lambda def_: ends if below else [], rows)
 
 
 def _between(found: recorded.Recorded) -> list[tuple[int, int, bool, tuple[str, ...], int]]:
@@ -265,11 +265,12 @@ def test_a_write_whose_ways_are_not_read_says_why() -> None:
     for one, why in ((recorded.Write(site, None, None), "no statement of a def"),
                      (recorded.Write(site, _DEF, None, None, recorded.NO_COLUMNS), "its columns are not read"),
                      (recorded.Write(site, _DEF, None, None, recorded.NO_TABLE), "its table is not read")):  # fmt: skip
-        assert recorded.read([one, one], {}, lambda def_: []) == recorded.Recorded(
-            (site,), (), (), (recorded.NotRead(site, one.def_, why),))  # fmt: skip
+        assert recorded.read([one, one], {}, lambda def_: [], lambda *_: "") == recorded.Recorded(
+            (site,), (), (), (recorded.NotRead(site, one.def_, why),), ())  # fmt: skip
         if one.open:  # one Write of it that does set the status is enough
             for both in ([one, replace(one, open="")], [replace(one, open=""), one]):
-                assert [x.why for x in recorded.read(both, {}, lambda def_: []).not_read] == ["no statement of a def"]
+                found = recorded.read(both, {}, lambda def_: [], lambda *_: "")
+                assert [x.why for x in found.not_read] == ["no statement of a def"]
     with pytest.raises(KeyFormError):
         recorded.NotRead(site, None, "harmless")
 
@@ -278,10 +279,78 @@ def test_a_def_that_never_records_and_the_form() -> None:
     found = _read("self.cur.execute('UPDATE t')\nself._commit()\n")
     assert _unrecorded(found) == [(1, [2], [])]
     met = _read("self.cur.execute('UPDATE t')\nself.loads()\nself.record(job)\n")
-    every = recorded.Recorded(found.writes, met.between, found.unrecorded,
-                              _read("self.cur.execute('UPDATE t')\n", runs=400).not_read)  # fmt: skip
+    every = recorded.Recorded(
+        found.writes, met.between, found.unrecorded, _read("self.cur.execute('UPDATE t')\n", runs=400).not_read,
+        (recorded.RowNotShown(found.writes[0], met.between[0].record, rowids.ANOTHER),))  # fmt: skip
     held = json.loads(json.dumps(recorded.recorded_json(every)))
     assert recorded.recorded_from_json(held) == every and every.between and every.not_read
+    assert set(held["row_not_shown"][0]) == {"write", "record", "why"}
+    with pytest.raises(KeyFormError):
+        recorded.RowNotShown(found.writes[0], met.between[0].record, "harmless")
     assert set(held["between"][0]) == {"write", "def", "end", "own", "kinds", "record"}
     with pytest.raises(KeyFormError):
-        recorded.recorded_from_json({"writes": [], "between": [], "unrecorded": []})
+        recorded.recorded_from_json({"writes": [], "between": [], "unrecorded": [], "not_read": []})
+
+
+def _not_shown(found: recorded.Recorded) -> list[tuple[int, int, str]]:
+    return [(one.write.span.line - 2, one.record.span.line - 2, one.why) for one in found.row_not_shown]
+
+
+def test_the_recorder_s_calls_a_write_comes_to_first_are_asked_for_its_row() -> None:
+    asked: list[tuple[int, int]] = []
+
+    def rows(_func: ast.AST, run: ast.Call, record: ast.Call) -> str:
+        asked.append((run.lineno - 2, record.lineno - 2))
+        return rowids.ANOTHER if record.lineno == 6 else ""
+
+    body = """\
+        self.record(given)
+        self.cur.execute('UPDATE t')
+        if given:
+            self.record(job)
+        else:
+            self.record(job)
+        self.record(job)
+        """
+    found = _read(textwrap.dedent(body), rows=rows)
+    # not the one before the write, nor the last, which no way comes to first
+    assert asked == [(2, 4), (2, 6)] and _not_shown(found) == [(2, 4, rowids.ANOTHER)]
+    # the ways a changed row takes alone
+    counted = "self.cur.execute('UPDATE t')\nif self.cur.rowcount == 0:\n    self.record(job)\n"
+    asked.clear()
+    assert _not_shown(_read(counted, rows=rows)) == [] and asked == []
+
+
+def test_a_call_in_a_loop_that_does_not_hold_the_write_is_no_record_of_it() -> None:
+    """restartTasksForContentsUpdate_JEDI 1858 comes to 1921 in the loop after its own, for another task (R1935)."""
+    later = """\
+        for one in given:
+            self.cur.execute('UPDATE t')
+        for one in given:
+            self.record(one)
+        self._commit()
+        """
+    inner = "self.cur.execute('UPDATE t')\nfor one in given:\n    self.record(one)\nself._commit()\n"
+    ends = "self.cur.execute('UPDATE t')\nself.metrics()\nfor one in given:\n    self.record(one)\nself._commit()\n"
+    own = "for one in given:\n    self.cur.execute('UPDATE t')\n    self.record(one)\nself._commit()\n"
+    outer = """\
+        for one in given:
+            for two in job:
+                self.cur.execute('UPDATE t')
+            self.record(one)
+        self._commit()
+        """
+    for body, write, record, commit in ((textwrap.dedent(later), 2, 4, 5), (inner, 1, 3, 4), (ends, 1, 4, 5)):
+        found = _read(body)
+        assert (_unrecorded(found), _not_shown(found), found.between) == (
+            [(write, [commit], [])], [(write, record, recorded.LATER_LOOP)], ()), body  # fmt: skip
+    for body in (own, textwrap.dedent(outer)):
+        found = _read(body)
+        assert (found.unrecorded, found.row_not_shown) == ((), ()), body
+    # it stands before no other call: the write's own behind it is asked too
+    behind = "self.cur.execute('UPDATE t')\nwhile True:\n    self.record(given)\n    break\nself.record(job)\n"
+    found = _read(behind, rows=lambda _func, _run, _record: rowids.ANOTHER)
+    assert _not_shown(found) == [(1, 3, recorded.LATER_LOOP), (1, 5, rowids.ANOTHER)]
+    # nor is one that only the next turn comes to
+    turn = "for one in given:\n    if one:\n        self.record(one)\n    else:\n        self.cur.execute('UPDATE t')\n"
+    assert _not_shown(_read(turn, rows=lambda _func, _run, _record: rowids.ANOTHER)) == []

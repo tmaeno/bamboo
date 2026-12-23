@@ -5539,7 +5539,7 @@ DUMP_FORMAT_PUTS = 2
 #: written, its conditions the attribute where the key is tested; writers_of's tables come from them.  And the HistoryOf
 #: records (panda.histories): MapFragment.histories, one per attribute whose past values a table keeps, with how its
 #: value was come by, its finest clock and its partition's, their DDL types and nullability, and the premise its last
-#: row may be read under (status-log-records-commits, which PremiseKey gains; listed by no output contract yet).
+#: row may be read under (status-log-records-commits, which PremiseKey gains; listed since output contract v0.10.11).
 #: Readers: panda.view's SpecColumns, attribute_named, Histories, writers_of, and through them the querier's INTAKE.
 #: 0.45.27: the class families (M3 row 2, plan_row2 d1, R1636; panda.writesreader): MapFragment.class_families, one per
 #: class writers_of can be asked about -- the owner of a Write's attribute, a spec class with a SpecColumn, a class
@@ -5593,7 +5593,10 @@ DUMP_FORMAT_PUTS = 2
 #: through_of answers None on the older versions, and life_of and Histories refuse them.  And a store of a loop's turn
 #: before no longer passes the binding that makes a new object (values_along), nor is a call that cannot hand a def its
 #: parameters a way into it (callers_of).
-KEYS_SCHEMA = "0.45.38"
+#: 0.45.39: HistoryOf.recorded names each recorder's call not shown to be handed the row its write changes
+#: (``row_not_shown``, panda.rowids; R1929, R1935), and takes no call of another loop for a write's record.  Histories
+#: refuses the older versions.  A statement whose WHERE the code fills in part changes one row for nobody (R1932).
+KEYS_SCHEMA = "0.45.39"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

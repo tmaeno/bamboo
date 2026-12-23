@@ -10,13 +10,16 @@ and commits both.  :func:`read` follows each write of a followed attribute throu
   (:class:`Unrecorded`).  Why a def does so is not read, and no reason is given: ``updateJob`` compares the status with
   the row's first.  Behind a commit below a call an exception is enough: ``killJob``'s own rollback then undoes nothing;
 - each write whose ways are not read (:class:`NotRead`);
+- each recorder's call a write comes to first that is not shown to be handed the write's own row
+  (:class:`RowNotShown`; :mod:`panda.rowids`);
 
-beside every write it took (``writes``), so that one in none of the three was read and has nothing to say.  A run whose
+beside every write it took (``writes``), so that one in none of the four was read and has nothing to say.  A run whose
 text is not read makes no Write; the build stops at one unless its every text starts with SELECT or it runs statements
 stored elsewhere, whose Writes stand where they are stored (:func:`sqlqueue.refuse_unread_runs`).
 
 **The ways.**  From the write once it has run (one that raised wrote nothing), any statement able to raise, in one turn
 of the loops around it: a recorder's call that only the next turn reaches records another row, and is not this write's.
+Nor is a call in a loop that does not hold the write, a later one or one inside its turn: it runs for that loop's rows.
 A write that changed no row is none: a test of its row count (:func:`rowcounts.tests_from`) does not go the way of no
 row, nor, where its statement changes one row at most (:meth:`moves._Reader.one_row`), the way of any other number but
 one; and a test of a name that holds one constant on every way there from the write goes that way.  The parameter the
@@ -24,7 +27,7 @@ def's own commits are conditional on (``useCommit``), found by the tests around 
 def, has one value in every test: the ways are read once for each, by the moves' own reading (:func:`moves._owner`,
 :func:`moves._decided`).  A call handed it may commit under either (FunctionTransactions.through).
 Any other test goes both ways.  An exception out of the def hands the transaction to the caller, who is told: where no
-commit went before, such a way is not named.  **Not checked**: that the recorder's call names the row the write changed.
+commit went before, such a way is not named.
 
 What a kind of end breaks depends on how the recorder came by the value (HistoryOf.derivations): one that copies the row
 records what the row holds, after a rollback too; one handed the value does not.
@@ -44,7 +47,7 @@ from bamboo.codemap.core.keys import from_json as key_from_json
 from bamboo.codemap.core.keys import to_json as key_json
 from bamboo.codemap.core.models import ROWS_NONE, ROWS_NOT_ONE, ThroughEnd
 from bamboo.codemap.core.reaching import catches_all, may_raise, reaching, reaching_end
-from bamboo.codemap.panda import flow, moves, rowcounts, rowsshown, transactions
+from bamboo.codemap.panda import flow, moves, rowcounts, rowids, rowsshown, transactions
 
 COMMIT, ROLLBACK = "commit", "rollback"
 KINDS = (COMMIT, ROLLBACK)
@@ -55,6 +58,9 @@ KINDS = (COMMIT, ROLLBACK)
 ELSEWHERE, WHERE_LEFT, NO_STATEMENT = "runs in another def", "an end as a with is left", "no statement of a def"
 NO_COLUMNS, NO_TABLE = "its columns are not read", "its table is not read"
 WHYS = (ELSEWHERE, WHERE_LEFT, NO_STATEMENT, NO_COLUMNS, NO_TABLE)
+#: Why a call is no record of the write at all, beside what :mod:`panda.rowids` says of one that is.
+LATER_LOOP = "the call of another loop"
+ROW_WHYS = (*rowids.WHYS, LATER_LOOP)
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _Taken = list[tuple[ast.AST, str, int]]
@@ -102,6 +108,20 @@ class NotRead:
 
 
 @dataclass(frozen=True)
+class RowNotShown:
+    """A recorder's call *record* that a way from *write* comes to before any other, and *why* it is not shown to be
+    handed the id of the row *write* changes (:data:`rowids.WHYS`, :data:`LATER_LOOP`)."""
+
+    write: SiteKey
+    record: SiteKey
+    why: str
+
+    def __post_init__(self) -> None:
+        if self.why not in ROW_WHYS:
+            raise KeyFormError(f"why a row is not shown is one of {ROW_WHYS}: {self.why!r}")
+
+
+@dataclass(frozen=True)
 class Recorded:
     """What was read of the *writes* of one followed attribute, each statement that sets it once.  An empty part says
     that there is none."""
@@ -110,6 +130,7 @@ class Recorded:
     between: tuple[Between, ...]
     unrecorded: tuple[Unrecorded, ...]
     not_read: tuple[NotRead, ...]
+    row_not_shown: tuple[RowNotShown, ...]
 
 
 @dataclass(frozen=True)
@@ -128,11 +149,15 @@ class Write:
 
 #: The calls below which a def's transaction may end, each with its expression.
 Below = Callable[[DefKey], Sequence[tuple[ast.expr, ThroughEnd]]]
+#: Why the recorder's call (the third) is not shown to be handed the row that the run (the second) writes, both of the
+#: def; "" where it is.
+Rows = Callable[[_Function, ast.Call, ast.Call], str]
 
 
 def read(writes: Iterable[Write], records: Mapping[DefKey, Sequence[tuple[SiteKey, ast.Call]]],
-         below: Below) -> Recorded:  # fmt: skip
+         below: Below, rows: Rows) -> Recorded:  # fmt: skip
     """The reading of *writes*; *records*: every call of the attribute's recorders, by the def making it."""
+    not_shown: list[RowNotShown] = []
     between: list[Between] = []
     unrecorded: list[Unrecorded] = []
     not_read: list[NotRead] = []
@@ -159,6 +184,11 @@ def read(writes: Iterable[Write], records: Mapping[DefKey, Sequence[tuple[SiteKe
         assert func is not None
         ways = _Ways(func, [two for _one, two in held], records.get(def_, ()), below(def_))
         for one, statement in held:
+            for record, call, own in ways.first_met(statement, one.one_row):
+                run = _call_at(func, one.site.span)
+                why = LATER_LOOP if not own else rows(func, run, call) if run is not None else rowids.VALUE_NOT_READ
+                if why:
+                    not_shown.append(RowNotShown(one.site, record, why))
             found, commits, out = ways.of(statement, one.one_row)
             between += [Between(one.site, def_, line, own, kinds, record) for line, own, kinds, record in found]
             if commits or out:
@@ -166,7 +196,8 @@ def read(writes: Iterable[Write], records: Mapping[DefKey, Sequence[tuple[SiteKe
     return Recorded(tuple(sorted(every, key=_place)),
                     tuple(sorted(between, key=lambda one: (_place(one.write), one.end, _place(one.record)))),
                     tuple(sorted(unrecorded, key=lambda one: _place(one.write))),
-                    tuple(sorted(not_read, key=lambda one: _place(one.write))))  # fmt: skip
+                    tuple(sorted(not_read, key=lambda one: _place(one.write))),
+                    tuple(sorted(not_shown, key=lambda one: (_place(one.write), _place(one.record)))))  # fmt: skip
 
 
 def _place(site: SiteKey) -> tuple[str, int, int]:
@@ -184,6 +215,12 @@ def _statement(write: Write) -> Optional[ast.stmt]:
     return found
 
 
+def _call_at(func: _Function, span: Span) -> Optional[ast.Call]:
+    at = span.line, span.col, span.end_line, span.end_col
+    return next((one for one in C.own_nodes(func) if isinstance(one, ast.Call)
+                 and (one.lineno, one.col_offset, one.end_lineno, one.end_col_offset) == at), None)  # fmt: skip
+
+
 def _holds(write: Write, span: Span) -> bool:
     func = write.func
     assert func is not None
@@ -196,7 +233,8 @@ class _Ways:
     def __init__(self, func: _Function, writes: list[ast.stmt], records: Sequence[tuple[SiteKey, ast.Call]],
                  below: Sequence[tuple[ast.expr, ThroughEnd]]) -> None:  # fmt: skip
         self.func, self.writes = func, writes
-        self.records = [(site, one) for site, call in records if (one := transactions._statement_of(call)) is not None]
+        self.records = [(site, one, call) for site, call in records
+                        if (one := transactions._statement_of(call)) is not None]  # fmt: skip
         begins, commits, rollbacks = transactions._ends_of(func)
         self.own = [*commits, *rollbacks]
         flag = moves._owner(func, begins, commits)[1]
@@ -207,18 +245,37 @@ class _Ways:
               if (one := transactions._statement_of(call)) is not None)]  # fmt: skip
         self.returns = [one for one in C.own_nodes(func) if isinstance(one, ast.Return)]
 
+    def _own(self, write: ast.stmt) -> list[tuple[SiteKey, ast.stmt]]:
+        """The recorder's calls that may be *write*'s: those in no loop that does not hold it."""
+        around = flow.loops_around(write)
+        return [(site, one) for site, one, _call in self.records
+                if all(any(loop is two for two in around) for loop in flow.loops_around(one))]  # fmt: skip
+
+    def first_met(self, write: ast.stmt, one_row: bool) -> list[tuple[SiteKey, ast.Call, bool]]:
+        """The recorder's calls a way from *write* comes to before any other of its own, each with whether it may be
+        its own (:meth:`_own`)."""
+        once, own = flow.loops_around(write), [one for _site, one in self._own(write)]
+        found: list[tuple[SiteKey, ast.Call, bool]] = []
+        for site, one, call in self.records:
+            stops = [two for two in own if two is not one]
+            if any(reaching(one, [write], stops, taken=_taken(self.func, write, once, value, one_row), once=once)
+                   for value in self.values):  # fmt: skip
+                found.append((site, call, any(one is two for two in own)))
+        return found
+
     def of(self, write: ast.stmt, one_row: bool) -> tuple[list[tuple[int, bool, tuple[str, ...], SiteKey]],
                                                           tuple[int, ...], tuple[int, ...]]:  # fmt: skip
         """What :class:`Between` says for *write*, the commits and the ways out :class:`Unrecorded` does."""
         once = flow.loops_around(write)
         others = [one for one in self.writes if one is not write]
-        called = [one for _site, one in self.records]
+        records = self._own(write)
+        called = [one for _site, one in records]
         between: dict[tuple[int, bool, SiteKey], tuple[str, ...]] = {}
         commits: set[int] = set()
         out: set[int] = set()
         for value in self.values:
             taken = _taken(self.func, write, once, value, one_row)
-            self._ends(write, others, called, taken, once, between, commits)
+            self._ends(write, others, records, taken, once, between, commits)
             stops = [*called, *self.own, *others]
             out |= {one.lineno for one in self.returns if reaching(one, [write], stops, taken=taken, once=once)}
             if reaching_end(self.func, [write], stops, taken=taken, once=once):
@@ -226,16 +283,17 @@ class _Ways:
         return [(line, own, kinds, site) for (line, own, site), kinds in between.items()], \
             tuple(sorted(commits)), tuple(sorted(out))  # fmt: skip
 
-    def _ends(self, write: ast.stmt, others: list[ast.stmt], called: list[ast.stmt], taken: _Taken,
+    def _ends(self, write: ast.stmt, others: list[ast.stmt], records: list[tuple[SiteKey, ast.stmt]], taken: _Taken,
               once: Sequence[ast.AST], between: dict[tuple[int, bool, SiteKey], tuple[str, ...]],
               commits: set[int]) -> None:  # fmt: skip
-        """The ends a way from *write* meets before any recorder's call, into *between* and *commits*."""
+        """The ends a way from *write* meets before any recorder's call of its own, into *between* and *commits*."""
+        called = [one for _site, one in records]
         for end, own, kinds in self.ends:
             stops = [one for one in (*called, *self.own, *others) if one is not end]
             if end is not write and not reaching(end, [write], stops, taken=taken, once=once):
                 continue
             # past the end another status write or end may stand before the call: this one was ended before either
-            for site, call in self.records:
+            for site, call in records:
                 further = [one for one in called if one is not call]
                 if call is end or reaching(call, [end], further, entered=[end], taken=taken, once=once):
                     held = between.get((end.lineno, own, site), ())
@@ -344,11 +402,13 @@ def recorded_json(one: Recorded, table: Optional[ModuleTable] = None) -> dict[st
                         "commits": list(two.commits), "out": list(two.out)} for two in one.unrecorded],
         "not_read": [{"write": key_json(two.write, table), "why": two.why,
                       "def": key_json(two.def_, table) if two.def_ is not None else None} for two in one.not_read],
+        "row_not_shown": [{"write": key_json(two.write, table), "record": key_json(two.record, table), "why": two.why}
+                          for two in one.row_not_shown],
     }  # fmt: skip
 
 
 def recorded_from_json(value: Mapping[str, Any], table: Optional[ModuleTable] = None) -> Recorded:
-    if set(value) != {"writes", "between", "unrecorded", "not_read"}:
+    if set(value) != {"writes", "between", "unrecorded", "not_read", "row_not_shown"}:
         raise KeyFormError(f"a Recorded's fields: {sorted(value)}")
 
     def site(held: Any) -> SiteKey:
@@ -369,4 +429,5 @@ def recorded_from_json(value: Mapping[str, Any], table: Optional[ModuleTable] = 
               for one in value["unrecorded"]),
         tuple(NotRead(site(one["write"]), def_(one["def"]) if one["def"] is not None else None, one["why"])
               for one in value["not_read"]),
+        tuple(RowNotShown(site(one["write"]), site(one["record"]), one["why"]) for one in value["row_not_shown"]),
     )  # fmt: skip

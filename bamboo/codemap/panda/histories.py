@@ -58,7 +58,7 @@ from bamboo.codemap.sql.keys import ColumnKey, TableKey
 COPIED, PARAMETER, SPEC_OBJECT, HANDED_DICT = "copied", "parameter", "spec-object", "handed-dict"
 DERIVATIONS = (COPIED, PARAMETER, SPEC_OBJECT, HANDED_DICT)
 
-#: The premise *followed* names: assumed, listed by no output contract yet (R1627), so what rests on it withholds.
+#: The premise *followed* names: assumed (R1627), listed by the output contract since v0.10.11.
 STATUS_LOG_RECORDS_COMMITS = "status-log-records-commits"
 #: The columns the premise covers, by (table, column): the status-log premise (2026-12-17), its words settled in R1627
 #: and narrowed by the *recorded* parts on 2026-12-23.  The build stops where a table here is written and its pair is
@@ -85,9 +85,9 @@ PREMISE_TEXTS = {
 }
 
 #: The keys-schema versions whose fragments carry the HistoryOf records in this meaning.  Those of 0.45.26 - 0.45.36
-#: read a recorder's own transaction ends alone, not a call that may end it, and that of 0.45.37 holds no *recorded*:
-#: refused.
-HISTORY_KEYS = ("0.45.38",)
+#: read a recorder's own transaction ends alone, not a call that may end it, that of 0.45.37 holds no *recorded*, and
+#: that of 0.45.38 does not say whether a recorder is handed the write's own row: refused.
+HISTORY_KEYS = ("0.45.39",)
 
 
 @dataclass(frozen=True)
@@ -196,7 +196,8 @@ class Context:
     of it, None where not every one is known; *types* / *not_null* / *partitions* the DDL's, by table, lowered;
     *own_ends* whether a definition begins or ends a transaction itself, or makes a call that may end one; *below* the
     calls below which a definition's transaction may end (panda.hiddenends), None where they are not read; *one_row*
-    whether a Write's statement changes one row at most (panda.moves.one_row_reader)."""
+    whether a Write's statement changes one row at most (panda.moves.one_row_reader); *rows* for a class whether a
+    recorder's call is handed the row a run writes (panda.rowids), None where it is not read."""
 
     function: Callable[[str, str, int], Optional[_Function]]
     callers: Callable[[str, str, int], Optional[list[Caller]]]
@@ -206,6 +207,7 @@ class Context:
     own_ends: Callable[[str, str, int], bool]
     below: Optional[recorded_mod.Below] = None
     one_row: Callable[[Mapping[str, Any]], bool] = lambda _write: False
+    rows: Callable[[str], Optional[recorded_mod.Rows]] = lambda _cls: None
 
 
 def _name(value: Mapping[str, Any]) -> str:
@@ -302,17 +304,18 @@ def _of_class(table: str, cls: str, held: list[Mapping[str, Any]], identities: s
                 timed[0], timed[1], tuple(ColumnKey(TableKey(table), one) for one in sorted(keys[0])),
                 STATUS_LOG_RECORDS_COMMITS if followed else None,
                 _recorded(writes, {(one.column.table.name, one.column.column) for one in columns.records
-                                   if one.role == ROW and one.attribute == attribute}, recorders, ctx)
+                                   if one.role == ROW and one.attribute == attribute}, recorders, ctx, ctx.rows(cls))
                 if followed else None,
             ))  # fmt: skip
     return found
 
 
 def _recorded(writes: list[Mapping[str, Any]], columns: set[tuple[str, str]],
-              recorders: Iterable[tuple[str, str, int]], ctx: Context) -> Optional[Recorded]:  # fmt: skip
+              recorders: Iterable[tuple[str, str, int]], ctx: Context,
+              rows: Optional[recorded_mod.Rows]) -> Optional[Recorded]:  # fmt: skip
     """The reading of every statement that sets one of *columns*, (table, column) lowered, and of one that may: on
     such a table with its columns not read, or on a table not read (:mod:`panda.recorded`)."""
-    if ctx.below is None:
+    if ctx.below is None or rows is None:
         return None
     records: dict[DefKey, list[tuple[SiteKey, ast.Call]]] = defaultdict(list)
     for recorder in recorders:
@@ -344,7 +347,7 @@ def _recorded(writes: list[Mapping[str, Any]], columns: set[tuple[str, str]],
         found.append(recorded_mod.Write(
             site, def_ if isinstance(def_, DefKey) else None, ctx.function(*scope) if scope is not None else None,
             runs.span if isinstance(runs, SiteKey) else None, why, ctx.one_row(write)))  # fmt: skip
-    return recorded_mod.read(found, records, ctx.below)
+    return recorded_mod.read(found, records, ctx.below, rows)
 
 
 def _times(table: str, clocks: list[str], ctx: Context) -> Optional[tuple[Clock, Optional[Clock]]]:

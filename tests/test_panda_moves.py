@@ -352,9 +352,15 @@ def test_an_identity_of_two_columns_is_named_by_both():
 def test_the_texts_of_a_run_are_told_where_every_one_is_read():
     key = {"site": _writes(_OWNED)[0]["site"], "text": "a"}
     run = {"site": key["site"], "statements": [{"statement": key}], "complete": True}
-    site = moves._site(key["site"], None)
-    assert moves.wheres_of([{"key": key, "where": None}], [run])(site) == [None]
-    assert not moves.wheres_of([{"key": key, "where": None}], [{**run, "complete": False}])(site)
+    site, where = moves._site(key["site"], None), _texts(_KEYED)(None)[0]
+    held = {"key": key, "text": _KEYED, "where": where}
+    assert moves.wheres_of([held], [run])(site) == [where]
+    assert not moves.wheres_of([held], [{**run, "complete": False}])(site)
+    # a part the code fills, but for a schema's name: ``AND {}`` with ``a=1 OR b=2`` takes other rows (R1932)
+    for text, said in ((_KEYED.replace("jobsactive4", "{}.jobsactive4"), where), (_KEYED + " AND {}", None),
+                       (_KEYED + " AND ({} IS NULL)", None)):  # fmt: skip
+        assert moves.wheres_of([{**held, "text": text}], [run])(site) == [said], text
+    assert not moves.names_one_row(None, ["pandaid"], ["jobsactive4"])
 
 
 # --- caller-owned ---------------------------------------------------------------------------------------------------
@@ -957,7 +963,7 @@ def test_a_run_on_a_table_named_at_run_time_holds_every_table_one_of_them_per_ru
 # --- life_of --------------------------------------------------------------------------------------------------------
 
 
-def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.38",
+def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.39",
               stamped: Optional[dict[str, Any]] = None, extra: tuple[dict[str, Any], ...] = ()) -> Any:  # fmt: skip
     found, strays = _build(source, keys=keys)
     return SimpleNamespace(

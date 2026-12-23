@@ -47,7 +47,7 @@ from bamboo.codemap.panda.transactions import through_of, transactions_of
 #: The keys-schema versions whose fragments carry the moves and archive records in this meaning.  Those of 0.45.25 -
 #: 0.45.36 close a move by its function's own transaction ends alone, not a call that may end it, and those of 0.45.37
 #: name one kind of end where both are open: refused.
-LIFE_KEYS = ("0.45.38",)
+LIFE_KEYS = ("0.45.38", "0.45.39")
 #: What births and deletions rest on: the DDL's tables, the runs read on them.
 RUN_PREMISES = ((SCHEMA_IS_STAMPED_DDL, ASSUMED),)
 #: What the archive part rests on: the copy and drop as the DDL defines them, and a copy being the same object.

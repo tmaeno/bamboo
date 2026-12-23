@@ -105,6 +105,7 @@ from bamboo.codemap.panda.ddlwriters import (
     HISTORY_ROWS_WRITTEN_BY_CORPUS as HISTORY_ROWS_WRITTEN_BY_CORPUS,
 )
 from bamboo.codemap.panda.ddlwriters import Window as Window
+from bamboo.codemap.panda.histories import COPIED as COPIED
 from bamboo.codemap.panda.histories import Histories as Histories
 from bamboo.codemap.panda.histories import HistoryOf as HistoryOf
 from bamboo.codemap.panda.life import Life as Life
@@ -137,9 +138,12 @@ from bamboo.codemap.panda.movers import identity_unique as identity_unique
 from bamboo.codemap.panda.movers import identity_unique_answer as identity_unique_answer
 from bamboo.codemap.panda.movers import moving_off as moving_off
 from bamboo.codemap.panda.movers import values_of as values_of
+from bamboo.codemap.panda.recorded import COMMIT as COMMIT
+from bamboo.codemap.panda.recorded import ROLLBACK as ROLLBACK
 from bamboo.codemap.panda.recorded import Between as Between
 from bamboo.codemap.panda.recorded import NotRead as NotRead
 from bamboo.codemap.panda.recorded import Recorded as Recorded
+from bamboo.codemap.panda.recorded import RowNotShown as RowNotShown
 from bamboo.codemap.panda.recorded import Unrecorded as Unrecorded
 from bamboo.codemap.panda.rowsshown import RowsShown as RowsShown
 from bamboo.codemap.panda.rowsshown import rows_shown as rows_shown
