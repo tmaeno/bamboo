@@ -111,12 +111,14 @@ def test_a_step_id_moves_with_its_about_and_not_with_other_fields():
 
 
 def test_another_revision_is_refused():
-    """v0.10.12 (R1852): this module writes and reads "0.10.12"; a "0.10.11" and a "0.10.10" result list other keys, a
-    "0.10.9" one has no stop of a claim withheld, a "0.10.8" one names a row in the old form, a "0.10.6" one lists other
-    keys (3.15.91) and a "0.9" one (the form of v0.9 .. v0.10.5) is read by that form's reader, so all are refused."""
-    assert C.CONTRACT == "0.10.12"
-    C.check_contract({"version": 5, "contract": "0.10.12"})
-    for bad in ({"version": 4, "contract": "0.10.12"}, {"version": 5, "contract": "0.10.11"},
+    """v0.10.13: this module writes and reads "0.10.13"; a "0.10.12", a "0.10.11" and a "0.10.10" result list other
+    keys, a "0.10.9" one has no stop of a claim withheld, a "0.10.8" one names a row in the old form, a "0.10.6" one
+    lists other keys (3.15.91) and a "0.9" one (the form of v0.9 .. v0.10.5) is read by that form's reader, so all are
+    refused."""
+    assert C.CONTRACT == "0.10.13"
+    C.check_contract({"version": 5, "contract": "0.10.13"})
+    for bad in ({"version": 4, "contract": "0.10.13"}, {"version": 5, "contract": "0.10.12"},
+                {"version": 5, "contract": "0.10.11"},
                 {"version": 5, "contract": "0.10.10"},
                 {"version": 5, "contract": "0.10.9"}, {"version": 5, "contract": "0.10.8"},
                 {"version": 5, "contract": "0.10.6"}, {"version": 5, "contract": "0.9"},
