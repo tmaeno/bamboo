@@ -95,11 +95,13 @@ class Reach:
 
 @dataclass(frozen=True)
 class Reading:
-    """The reading over one build: every source's reach, and the prints a value from outside the files, or one whose way
-    back is not read, may come to (*opened*), each with where that way ends."""
+    """The reading over one build: every source's reach; the prints a value from outside the files, or one whose way
+    back is not read, may come to (*opened*), each with where that way ends; and the calls that spread what they hand to
+    a def such a way comes to (*spreading*), which is not read: None where the record does not name them (0.45.36)."""
 
     reaches: tuple[Reach, ...]
     opened: tuple[tuple[SiteKey, F.Lost], ...] = ()
+    spreading: Optional[tuple[SiteKey, ...]] = ()
 
 
 @dataclass(frozen=True)
@@ -267,7 +269,8 @@ def read(files: F.Files, follower: F.Follower, loggers: Mapping[SiteKey, L.Logge
             if end is not None:
                 said = F.Lost(files.module_of(end), getattr(end, "lineno", 0), ast.unparse(end)[:80])
                 opened.append((SiteKey(span_of(module, call), "call"), said))
-    return Reading(reaches, tuple(opened))
+    spreading = [one for one in files.calls if id(one) in follower.spreading]
+    return Reading(reaches, tuple(opened), _in_order(files, spreading))
 
 
 #: The ends of a value's way back that leave a print's list open.
@@ -279,7 +282,11 @@ def _where(step: F.Lost) -> tuple[str, int, str]:
 
 
 def _sites(files: F.Files, followed: F.Followed) -> tuple[SiteKey, ...]:
-    sites = {SiteKey(span_of(files.module_of(one), one), "call") for one in followed.uses}
+    return _in_order(files, followed.uses)
+
+
+def _in_order(files: F.Files, calls: Iterable[ast.AST]) -> tuple[SiteKey, ...]:
+    sites = {SiteKey(span_of(files.module_of(one), one), "call") for one in calls}
     return tuple(sorted(sites, key=lambda one: (one.span.module.path, one.span.line, one.span.col, one.span.end_line,
                                                 one.span.end_col)))  # fmt: skip
 
@@ -298,7 +305,7 @@ def _said(one: Any) -> str:
 # --- the record ---
 
 #: The keys-schema versions whose fragments carry the reading.
-LOGGER_REACH_KEYS = ("0.45.36",)
+LOGGER_REACH_KEYS = ("0.45.36", "0.45.37")
 #: What the census counts: a source whose logger is followed whole, one that is lost; of both, those that are of no
 #: listed form, whose names may be any (unlisted).
 FORMS = ("followed", "lost", "unlisted")
@@ -346,8 +353,8 @@ def _step_json(one: F.Lost) -> dict[str, Any]:
 
 def reading_json(reading: Reading, asked: Callable[[SiteKey], bool], held: Iterable[Held] = ()) -> dict[str, Any]:
     """The reading as MapFragment.logger_reach holds it: {sources: [{site, names, prefix, lost, prints}],
-    opened: [{site, end}], held: [{attribute, store, prints}]}; the *prints* and the *opened* ones, those a reader asks
-    of here (*asked*, :func:`asked_here`), and every print *held* (panda.loggerheld)."""
+    opened: [{site, end}], held: [{attribute, store, prints}], spreading: [site]}; the *prints* and the *opened* ones,
+    those a reader asks of here (*asked*, :func:`asked_here`), and every print *held* (panda.loggerheld)."""
     return {
         "sources": [{"site": to_json(one.source.site), "names": list(one.source.names) if one.source.names is not None
                      else None, "prefix": one.source.prefix, "lost": [_step_json(step) for step in one.lost],
@@ -355,6 +362,7 @@ def reading_json(reading: Reading, asked: Callable[[SiteKey], bool], held: Itera
         "opened": [{"site": to_json(site), "end": _step_json(end)} for site, end in reading.opened if asked(site)],
         "held": [{"attribute": one.attribute, "store": to_json(one.store),
                   "prints": [to_json(two) for two in one.prints]} for one in held],
+        "spreading": [to_json(site) for site in reading.spreading or ()],
     }  # fmt: skip
 
 
@@ -365,7 +373,7 @@ def of_fragment(fragment: Any) -> LoggerReach:
     if version not in LOGGER_REACH_KEYS:
         raise LoggerReachMissing(f"keys schema {version!r} carries no reading of the loggers ({LOGGER_REACH_KEYS})")
     held = fragment.logger_reach
-    if set(held) != {"sources", "opened", "held"}:
+    if set(held) != {"sources", "opened", "held"} | (set() if version == "0.45.36" else {"spreading"}):
         raise KeyFormError(f"logger_reach's parts: {sorted(held)}")
     made = []
     for one in held["sources"]:
@@ -375,8 +383,9 @@ def of_fragment(fragment: Any) -> LoggerReach:
                           tuple(_step(two, site) for two in one["lost"])))  # fmt: skip
     through = [Held(one["attribute"], _span(one["store"]), tuple(_site(two) for two in one["prints"]))
                for one in held["held"]]  # fmt: skip
-    return LoggerReach(Reading(tuple(made), tuple((_site(one["site"]), _step(one["end"], _site(one["site"])))
-                                                  for one in held["opened"])), through)  # fmt: skip
+    opened = tuple((_site(one["site"]), _step(one["end"], _site(one["site"]))) for one in held["opened"])
+    spreading = tuple(_site(one) for one in held["spreading"]) if "spreading" in held else None
+    return LoggerReach(Reading(tuple(made), opened, spreading), through)
 
 
 def _site(value: Any) -> SiteKey:

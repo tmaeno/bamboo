@@ -60,7 +60,9 @@ if TYPE_CHECKING:
     from bamboo.codemap.core.view import Edge, Hole, Spelled
 
 #: What every answer rests on.  Said once, to every reader, rather than
-#: counted per answer: no answer could be given without them.
+#: counted per answer: no answer could be given without them.  Of a rule that
+#: core.closing or panda.closing registers too, the text a CallSite rests on
+#: is the one there: these are the reach record's own readers'.
 PREMISES: dict[str, str] = {
     "declared_types_hold": (
         "A value declared as a class is an instance of it or of one of its "
@@ -81,7 +83,8 @@ PREMISES: dict[str, str] = {
 }
 
 #: The assumptions a closure can rely on, each one closing calls a premise
-#: does not: a reader dropping a mover names the ones its answer lists.
+#: does not: a reader dropping a mover names the ones its answer lists.  Their
+#: texts for a CallSite are core.closing's and panda.closing's, as above.
 ASSUMPTIONS: dict[str, str] = {
     "outside_returns_outside": (
         "Code outside the corpus returns no object of the corpus it was not "

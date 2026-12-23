@@ -14,6 +14,10 @@ reader takes it as open, not as a deletion (R1559 1).  A DELETE matched by two I
 
 A candidate closes where all of these hold, else it is open with each rule that failed and its line:
 
+A call that may end the transaction below it -- ``get_resource_type_job`` comes to a commit -- is an end wherever these
+speak of one, on the paths that take it: it is laid into the parse as ``if <may>: self._commit()`` (:func:`lay_through`;
+panda.hiddenends, R1867).
+
 - ``transaction`` (M1): where the function owns its transaction, a begin it runs before both runs with no end between,
   and in one turn of each loop holding both no transaction end (commit or rollback) on a path from one run to the
   other -- a path through a zero-row guard (below) deletes nothing, so an end there is not between them (R1559 3);
@@ -113,6 +117,17 @@ class Move:
     @property
     def closed(self) -> bool:
         return not self.open
+
+
+@dataclass(frozen=True)
+class Through:
+    """A call that may end its function's transaction below it, or a read of a def inside or of a method that does
+    (panda.hiddenends): its place in its module (line, col, end line, end col), whether it may *commit*, else only roll
+    back, and whether the end comes where the ``with`` around it is left (*leaves*)."""
+
+    span: tuple[int, int, int, int]
+    commit: bool
+    leaves: bool
 
 
 @dataclass(frozen=True)
@@ -251,12 +266,13 @@ class Context:
     """What the rules read beyond a function's own text: the KeyFrom records (models or their JSON), the calls into a
     definition (module path, qualname, ordinal) -- (path, line, col) each; None where not every one is known --, the
     definitions a call at (path, line, col) may run -- (path, qualname) each; None where not every one is placed --,
-    and each module's text by path."""
+    each module's text by path, and its calls that may end their function's transaction (:class:`Through`)."""
 
     key_froms: Sequence[Any]
     callers: Callable[[str, str, int], Optional[list[tuple[str, int, int]]]]
     callees: Callable[[str, int, int], Optional[list[tuple[str, str]]]]
     text_of: Callable[[str], Optional[str]]
+    through: Callable[[str], Iterable[Through]]
 
 
 def _get(obj: Any, name: str, default: Any = None) -> Any:
@@ -287,6 +303,7 @@ class _Reader:
             tree = ast.parse(text) if text is not None else None
             if tree is not None:
                 pathcond.attach_parents(tree)
+                lay_through(tree, self.ctx.through(path))
             self._trees[path] = tree
         return self._trees[path]
 
@@ -432,6 +449,72 @@ def _mark(arm: list[ast.stmt]) -> ast.stmt:
     return marker
 
 
+#: The test of an end laid in for a call (lay_through): no name of a program's, so nothing decides it.
+_MAY = "a call may end it here"
+
+
+def lay_through(tree: ast.Module, through: Iterable[Through]) -> None:
+    """Put each call of *through* into *tree*, a parse of its own, as what it may do: ``if <may>: self._commit()``, or a
+    rollback, before its statement -- in the body of a ``while`` whose test makes the call and after it, too --; where
+    the end comes as a ``with`` is left, at the end of its body and before each jump in it; and before every statement
+    of the function where no ``with`` is around a call that runs on after it."""
+    calls = {(one.lineno, one.col_offset, one.end_lineno, one.end_col_offset): one
+             for one in walk(tree) if isinstance(one, (ast.Call, ast.Name, ast.Attribute))}  # fmt: skip
+    for one in sorted(through, key=lambda one: one.span):
+        call = calls[one.span]
+        statement = transactions._statement_of(call)
+        if statement is None:
+            raise ValueError(f"line {call.lineno}: a call that may end a transaction, in no statement")
+        if not one.leaves:
+            _lay(statement, one, call.lineno)
+            if isinstance(statement, ast.While):
+                _lay(statement.body[0], one, call.lineno)
+                _lay(statement, one, call.lineno, after=True)
+        elif isinstance(getattr(call, "parent", None), ast.withitem):
+            assert isinstance(statement, (ast.With, ast.AsyncWith))
+            jumps = [x for x in walk(statement) if isinstance(x, (ast.Return, ast.Break, ast.Continue))]
+            for jump in jumps:
+                _lay(jump, one, call.lineno)
+            last = _may_end(one, call.lineno, statement)
+            statement.body.append(last)
+        else:
+            func = pathcond.enclosing_function(call)
+            assert func is not None  # of a method's own calls (panda.hiddenends)
+            for other in [x for x in walk(func) if isinstance(x, ast.stmt) and x is not func]:
+                _lay(other, one, call.lineno)
+
+
+def _lay(statement: ast.stmt, through: Through, line: int, after: bool = False) -> None:
+    """Put the end *through* may make before *statement*, or *after* it."""
+    held = _sequence_of(statement)
+    if held is None:
+        raise ValueError(f"line {statement.lineno}: a statement in no block")
+    sequence, index = held
+    sequence.insert(index + after, _may_end(through, line, getattr(statement, "parent", None)))
+
+
+def _may_end(through: Through, line: int, parent: Optional[ast.AST]) -> ast.If:
+    """``if <may>: self._commit()`` of *line*, before any column of it: found by no reader of a place."""
+    act = ast.Attribute(ast.Name("self", ast.Load()), "_commit" if through.commit else "_rollback", ast.Load())
+    made = ast.If(ast.Name(_MAY, ast.Load()), [ast.Expr(ast.Call(act, [], []))], [])
+    for one in ast.walk(made):
+        if isinstance(one, (ast.stmt, ast.expr)):
+            one.lineno = one.end_lineno = line
+            one.col_offset = one.end_col_offset = -1
+    pathcond.attach_parents(made)
+    made.parent = parent  # type: ignore[attr-defined]
+    return made
+
+
+def _own(ends: Iterable[ast.stmt]) -> list[ast.stmt]:
+    """Those of *ends* the function makes itself, not one laid in for a call."""
+    def laid(one: ast.stmt) -> bool:
+        up = getattr(one, "parent", None)
+        return isinstance(up, ast.If) and isinstance(up.test, ast.Name) and up.test.id == _MAY
+
+    return [one for one in ends if not laid(one)]
+
+
 #: How a path through a handler ends (handler_ends): a rollback first, a raise first, or neither before a commit, a
 #: jump or the handler's end.
 ROLLED_BACK, RAISED, UNSAFE = "rollback", "raise", "unsafe"
@@ -460,13 +543,9 @@ def handler_ends(stmts: Sequence[ast.stmt], arms: Mapping[int, str]) -> set[str]
     where a raise does, UNSAFE where a commit comes first or the path leaves -- a return, continue or break, or the
     end -- with neither.  *arms*: the part (``body`` / ``orelse``) an ``if`` takes, by its id, where a parameter's value
     decides it (:func:`_decided`); both parts elsewhere.  A rollback or a raise inside a loop, a ``with`` or a nested
-    ``try`` may not run: read on past it; a commit anywhere in a statement is a commit first.
-
-    A stated limit (R1585): acts are read by the called name only.  A call before the rollback that commits under
-    another name (``except: self.cleanup(); self._rollback()``) reads as rolled back first.  On the pins (s and j) the
-    rules read 8 handlers for the JobSpec family's candidates -- their own and the callers' up the chain -- and one
-    calls anything before its rollback: killJob's (debug, dump_error_message, is_no_wait_exception), logging and
-    inspection only (step10/handler_calls.out)."""
+    ``try`` may not run: read on past it; a commit anywhere in a statement is a commit first.  A call before the
+    rollback that may commit (``except: self.cleanup(); self._rollback()``) is one too: the end :func:`lay_through` put
+    before it (R1585's limit, closed by R1867)."""
     for index, stmt in enumerate(stmts):
         rest = list(stmts[index + 1 :])
         if isinstance(stmt, ast.Raise):
@@ -675,6 +754,7 @@ class _Candidate:
         if text is not None:
             tree = ast.parse(text)
             pathcond.attach_parents(tree)
+            lay_through(tree, self.reader.ctx.through(self.insert.path))
             func = _function(tree, self.insert)
         i_stmt = _statement_at(func, self.insert.line, self.insert.col) if func is not None else None
         ds = [_statement_at(func, one.line, one.col) for one in self.deletes] if func is not None else []
@@ -702,8 +782,8 @@ class _Candidate:
                 markers.append(_mark(arm))
         begins, commits, rollbacks = transactions._ends_of(func)
         ends = [*commits, *rollbacks]
-        self.ends = tuple(sorted({one.lineno for one in ends}))
-        owned, param = _owner(func, begins, commits)
+        self.ends = tuple(sorted({one.lineno for one in _own(ends)}))
+        owned, param = _owner(func, begins, _own(commits))
         # M1
         if owned:
             shared = [b for b in begins if all(flow.runs_after(b, one, ends) for one in (*ds, i_stmt))]
@@ -799,7 +879,7 @@ class _Candidate:
             if holder is None:
                 return line
             begins, commits, _rollbacks = transactions._ends_of(holder)
-            holder_param = _owner(holder, begins, commits)[1]
+            holder_param = _owner(holder, begins, _own(commits))[1]
             decided = _decided(holder, holder_param)
             values: tuple[Optional[bool], ...] = (True, False) if len(decided) == 2 else (None,)
             up: list[Optional[bool]] = []  # the values under which the raise leaves the caller

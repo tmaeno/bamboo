@@ -17,7 +17,7 @@ from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.classes import SUBCLASSES_IN_CORPUS
 from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, SiteKey, Span
 from bamboo.codemap.core.models import KEYS_SCHEMA, TableRecord
-from bamboo.codemap.panda import archive, life
+from bamboo.codemap.panda import archive, life, view
 from bamboo.codemap.panda import ddlwriters as D
 from bamboo.codemap.panda import histories as H
 from bamboo.codemap.panda import movers as MV
@@ -248,3 +248,11 @@ def test_a_build_refuses_a_spec_column_a_trigger_sets() -> None:
     D.refuse_triggered(None, columns)  # no DDL read: no trigger known, and every window answer says not read
     off = {"triggers": [{**one, "enabled": False} for one in _FACTS["triggers"]]}
     D.refuse_triggered(off, columns)
+
+
+def test_the_history_rows_key_is_published_with_its_text_as_approved() -> None:
+    """The text approved on 2026-12-23, word for word, its words one space apart."""
+    text = D.PREMISE_TEXTS[view.HISTORY_ROWS_WRITTEN_BY_CORPUS]
+    assert view.HISTORY_ROWS_WRITTEN_BY_CORPUS == "history-rows-written-by-corpus"
+    said = hashlib.sha256(text.encode()).hexdigest()
+    assert said == "80521939cf6a19590efae8b01f27f4b050198677c6bcbccaa3bf3f7dfd467e25"

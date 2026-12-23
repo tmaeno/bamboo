@@ -2442,3 +2442,47 @@ def test_a_method_read_off_its_class_is_recorded_via_class(tmp_path):
     written = [call_site_json(one) for one in (read_off, on_self)]
     assert [t.get("via") for one in written for o in one["outcomes"] for t in o["targets"]] == ["class", None]
     assert [view.call_site_from_json(one) for one in written] == [read_off, on_self]
+
+
+@pytest.mark.parametrize(("more", "call", "closed"), [
+    # the daemons' form: a module imported by a name, whose main runs (R1889)
+    ("def main() -> None:\n    pass\n", "importlib.import_module(name).main()", False),
+    ("def main() -> None:\n    pass\n", "held.main()", False), ("", "held.main()", True),
+    # a module an import names, and an object of a declared class, are none
+    ("def getsizeof() -> None:\n    pass\n", "sys.getsizeof(name)", True),
+    ("def main() -> None:\n    pass\n", "name.main()", True), ("def main() -> None:\n    pass\n", "sys.main()", True),
+    ("def main() -> None:\n    pass\n", "importlib.import_module(name).other()", True),
+    ("def main() -> None:\n    pass\n", "sys.modules[name].main()", False),
+    ("def main() -> None:\n    pass\n", "given.main()", False), ("", "given.main()", True),
+    ("class C:\n    pass\n", "given.C()", False), ("from os import path as main\n", "given.main()", False),
+    ("main = print\n", "given.main()", False), ("if True:\n    main = print\n", "given.main()", False),
+    ("def g() -> None:\n    global main\n    main = print\n", "given.main()", False),
+    # kept in an attribute: by a store, in a class body, by setattr
+    ("class C:\n    def f(self) -> None:\n        self.main = print\n", "given.main()", False),
+    ("class C:\n    main = print\n", "given.main()", False), ("setattr(C, 'main', print)\n", "given.main()", False),
+    ("def g() -> None:\n    class C:\n        main = print\n", "given.main()", False),
+    ("object.__setattr__(C, 'main', print)\n", "given.main()", False),
+    # by a constant key into a namespace (R1894)
+    ("globals()['main'] = print\n", "given.main()", False), ("vars(sys)['main'] = print\n", "given.main()", False),
+    ("sys.__dict__['main'] = print\n", "given.main()", False),
+    ("vars(sys).update(main=print)\n", "given.main()", False),
+    ("globals().update({'main': print})\n", "given.main()", False),
+    ("sys.__dict__.setdefault('main', print)\n", "given.main()", False),
+    ("held = {}\nheld['main'] = print\nheld.update(main=print)\n", "given.main()", True),
+    # a name of a def's own, and one of a call's keyword, are nobody's attribute
+    ("def g() -> None:\n    main = print\n", "given.main()", True), ("print(main=1)\n", "given.main()", True),
+    ("", "given.__class__()", False), ("", "given.upper()", True),
+    ("class C:\n    pass\n", "C().__class__()", False), ("class C:\n    pass\n", "C().upper()", True),
+])  # fmt: skip
+def test_a_call_on_an_object_nothing_declares_is_closed_only_where_no_name_of_the_corpus_is_called(
+        tmp_path: Path, more: str, call: str, closed: bool) -> None:  # fmt: skip
+    held = "held = importlib.import_module(name)"
+    source = "import importlib\nimport sys\nfrom typing import Any\ndef run(given: Any, name: str) -> None:\n"
+    source += f"    {held}\n    {call}\n"
+    _builder, found = _built(tmp_path, m=source + more)
+    whole = [one for one in _sites_in(found, "m", 6) if one.site.span.end_col == 4 + len(call)]
+    (outcome,) = whole[0].outcomes
+    if closed:
+        assert outcome.closed is not None and outcome.open is None
+    else:
+        assert outcome.closed is None and outcome.open is not None

@@ -100,6 +100,60 @@ def defined_methods(index: DefIndex) -> frozenset[str]:
     return frozenset(record.name for record in index.records.values() if isinstance(record.parent, ClassBody))
 
 
+def names_bound(index: DefIndex) -> frozenset[str]:
+    """The names the corpus puts a value under, where an attribute of some object is read by the name: what a module
+    binds at its top -- a def, a class, an import, a store, one a function declares ``global`` --, what a class body
+    binds, an attribute stored, a ``setattr`` of a constant name, a constant key stored into a namespace
+    (``globals()``, ``vars(m)``, ``m.__dict__``).  A call of any other name on an object nothing declares runs no code
+    of the corpus; of one of these it may, with no method of the name: the object may be a module (the daemons'
+    ``the_module.main(..)``) or keep a function in an attribute.  A store by a name computed at run time is the
+    boundary's (census ``computed-names``)."""
+    found: set[str] = set()
+    for tree in index.trees.values():
+        todo: list[tuple[ast.AST, bool]] = [(one, True) for one in ast.iter_child_nodes(tree)]
+        while todo:
+            node, read = todo.pop()  # *read*: a module's top or a class body, whose names are attributes
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and read:
+                found.add(node.name)
+            if isinstance(node, ast.Global):
+                found.update(node.names)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)) and read:
+                found.update((one.asname or one.name).split(".")[0] for one in node.names)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and read:
+                found.add(node.id)
+            elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+                found.add(node.attr)
+            elif isinstance(node, ast.Call):
+                held = next((one for one in node.args[:2] if isinstance(one, ast.Constant)), None)
+                given = held.value if held is not None and _called_name(node) in ("setattr", "__setattr__") else None
+                found |= {given} if isinstance(given, str) else set()
+                if isinstance(node.func, ast.Attribute) and _a_namespace(node.func.value):  # .update(m=f)
+                    keys = [*node.args[:1]]
+                    for one in node.args:
+                        keys += [key for key in one.keys if key is not None] if isinstance(one, ast.Dict) else []
+                    named = [one.value for one in keys if isinstance(one, ast.Constant)]
+                    found.update(one for one in named if isinstance(one, str))
+                    found.update(one.arg for one in node.keywords if one.arg is not None)
+            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) and _a_namespace(node.value):
+                found |= {node.slice.value} if isinstance(node.slice, ast.Constant) and isinstance(
+                    node.slice.value, str) else set()  # fmt: skip
+            inside = isinstance(node, ast.ClassDef) or (
+                read and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)))  # fmt: skip
+            todo += [(one, inside) for one in ast.iter_child_nodes(node)]
+    return frozenset(found)
+
+
+def _a_namespace(node: ast.expr) -> bool:
+    """Whether *node* holds the names of a module or an object: ``globals()``, ``vars(m)``, ``m.__dict__``."""
+    return isinstance(node, ast.Attribute) and node.attr == "__dict__" or isinstance(node, ast.Call) and (
+        _called_name(node) in ("globals", "vars", "locals"))  # fmt: skip
+
+
+def _called_name(call: ast.Call) -> str:
+    return call.func.id if isinstance(call.func, ast.Name) else call.func.attr if isinstance(
+        call.func, ast.Attribute) else ""  # fmt: skip
+
+
 def sites(index: DefIndex, module: Module, defined: frozenset[str]) -> list[Site]:
     """Every site of *module*, in the dump's order (spec 2.2: path, line, col, end line, end col, kind).  *defined* is
     :func:`defined_methods`'s answer."""
@@ -511,6 +565,8 @@ class Builder:
                     held.append(key)
                 self.routes.setdefault((span, key), route)
         self.defined = defined_methods(index)
+        self.bound = names_bound(index)
+        self._imports: dict[str, frozenset[str]] = {}
         self.report: Counter[str] = Counter()
         #: The handed values a builtin takes without calling or keeping them (callfacts.builds_nothing:
         #: ``isinstance(x, C)``, ``hasattr(C, name)``): no site is kept for them, and the census of references no site
@@ -717,6 +773,9 @@ class Builder:
         attr = getattr(called, "attr", "")
         outside = closing.OUTSIDE_CALLS_BACK_ONLY_HANDED
         reads_receiver = reason == C.UNPLACED_RECEIVER or (reason == C.UNPLACED_OUTSIDE and attr in reach._PUTS)
+        if reason in (C.UNPLACED_RECEIVER, C.UNPLACED_OUTSIDE) and isinstance(called, ast.Attribute) and (
+                attr in self.bound and self._a_module_unnamed(file, called.value)):  # fmt: skip
+            return replace(outcome, open="receiver-undeclared")
         if reads_receiver and isinstance(called, ast.Attribute):
             kind, detail = self._receiver_kind(file, func, called.value)
             if kind == reach._QUEUE and attr in reach._PUTS:
@@ -728,7 +787,8 @@ class Builder:
                 return replace(outcome, closed=self._closed(outside, rule))
             if kind == reach._OUTSIDE:
                 return replace(outcome, closed=self._closed(closing.OUTSIDE_RETURNS_OUTSIDE, "python:outside-value"))
-            if attr not in self.defined:
+            # the class of the object, called, runs its ``__init__``; no other dunder is told here either
+            if attr not in self.defined and attr not in self.bound and not attr.startswith("__"):
                 return replace(outcome, closed=self._closed(closing.NO_RUNTIME_METHODS, f"name:{attr}"))
             return replace(outcome, open=outcome.placing)
         if reason == C.UNPLACED_OUTSIDE:
@@ -749,6 +809,8 @@ class Builder:
                 return replace(outcome, open="outside-start")
             if asked and all(self._built_outside(one) for one in asked):
                 return replace(outcome, closed=self._closed(outside, "python:outside-base"))
+            if attr == "__class__":
+                return replace(outcome, open=outcome.placing)  # the class of the object, called
             return replace(outcome, closed=self._closed(closing.NO_RUNTIME_METHODS, f"name:{attr}"))
         if not reason:
             self.report["placed-nowhere"] += 1  # a defect: the build report gives its count (tmaeno, T11)
@@ -767,6 +829,23 @@ class Builder:
             for one in answer
             if isinstance(one, (DefKey, OutsideType))
         )
+
+    def _a_module_unnamed(self, file: str, receiver: ast.expr) -> bool:
+        """Whether mypy says *receiver* is a module and no import of the file names it (``import_module(name)``): it may
+        be any module, one of the corpus among them, so it is no outside object."""
+        root = receiver
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if file not in self._imports:
+            tree = self.index.trees[self.index.module_at(file)]  # type: ignore[index]
+            self._imports[file] = frozenset(
+                (two.asname or two.name).split(".")[0] for one in ast.walk(tree)
+                if isinstance(one, (ast.Import, ast.ImportFrom)) for two in one.names)  # fmt: skip
+        if isinstance(root, ast.Name) and root.id in self._imports[file]:
+            return False
+        answer = self.calls.receiver_types(file, receiver)
+        return not isinstance(answer, types_mypy.Unknown) and any(
+            getattr(one, "fqname", "") == "types.ModuleType" for one in answer)  # fmt: skip
 
     def _receiver_kind(self, file: str, func: Optional[ast.AST], receiver: ast.expr) -> tuple[str, str]:
         """What mypy says a receiver no corpus class names is (``reach._Receivers``' kinds, design step 6a 3.1):

@@ -14,7 +14,7 @@ from typing import Any, Optional
 import pytest
 
 from bamboo.codemap.core import bounds, pathcond
-from bamboo.codemap.core.models import TableRecord
+from bamboo.codemap.core.models import FunctionTransactions, TableRecord, ThroughEnd
 from bamboo.codemap.core.reaching import reaching_end
 from bamboo.codemap.panda import archive, life, moves
 from bamboo.codemap.panda.movers import IDENTITY_NAMES_ONE_OBJECT, SCHEMA_IS_STAMPED_DDL
@@ -113,6 +113,22 @@ def _writes(source: str) -> list[dict[str, Any]]:
     return out
 
 
+def _through(source: str) -> list[moves.Through]:
+    """The calls of *source* marked ``# MAY commit``, ``# MAY rollback``, and `` leaves`` where the ``with``'s; the
+    name ``kind_of``, of a def inside, where the mark says `` name``."""
+    out = []
+    for number, text in enumerate(source.splitlines(), 1):
+        if "# MAY " not in text:
+            continue
+        ends = text.split("# MAY ", 1)[1].split()
+        call = next(one for one in ast.walk(ast.parse(source)) if isinstance(one, (ast.Call, ast.Name)) and (
+            one.lineno == number and (isinstance(one, ast.Name) and one.id == "kind_of" if "name" in ends
+                                      else isinstance(one, ast.Call))))  # fmt: skip
+        out.append(moves.Through((number, call.col_offset, call.end_lineno or 0, call.end_col_offset or 0),
+                                 ends[0] == "commit", "leaves" in ends))  # fmt: skip
+    return out
+
+
 def _param(bare: str, name: str = "job") -> dict[str, Any]:
     return {"kind": "parameter", "name": name, "line": 1, "site_owner": f"{PATH}::{bare}", "site_line": 1}
 
@@ -144,7 +160,7 @@ def _build(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None,
     held = {PATH: source, **(texts or {})}
     ctx = moves.Context(_keys(source, keys or {}), callers or (lambda path, qualname, ordinal: []),
                         callees or (lambda path, line, col: []),
-                        held.get)  # fmt: skip
+                        held.get, lambda path: _through(held[path]))  # fmt: skip
     return moves.build(_writes(source), TABLES, ctx)
 
 
@@ -359,6 +375,148 @@ def test_handler_ends_reads_each_value_s_arms():
     assert moves.handler_ends(handler.body, moves._arms(false)) == {moves.RAISED}
     # read with both arms, a path skips the rollback and the raise alike: why the exits split by value
     assert moves.handler_ends(handler.body, {}) == {moves.ROLLED_BACK, moves.RAISED, moves.UNSAFE}
+
+
+_INSERT = '            self.cur.execute("INSERT", job.valuesMap())  # INSERT jobsarchived4\n'
+_BINDS = '            varMap = {":PandaID": job.PandaID}\n'
+
+
+def test_a_call_that_may_end_the_transaction_between_the_runs_opens_the_move():
+    for ends in ("commit", "rollback"):
+        source = _OWNED.replace(_INSERT, f"            job.kind = self.kind_of(job)  # MAY {ends}\n" + _INSERT)
+        assert (moves.TRANSACTION, _line(source, "# MAY")) in _one(source).open
+        # before both runs, and after both
+        for at in (source.replace("            job.kind = self.kind_of(job)", "            job.kind = None"),
+                   _OWNED.replace(_INSERT, _INSERT + f"            self.kind_of(job)  # MAY {ends}\n")):  # fmt: skip
+            assert _one(at.replace("None  # MAY", "None  #")).closed
+    named = _OWNED.replace(_INSERT, "            job.kinds.sort(key=kind_of)  # MAY commit name\n" + _INSERT)
+    assert (moves.TRANSACTION, _line(named, "# MAY")) in _one(named).open
+    # the function's own ends alone are the move's, and say who owns the transaction
+    after = _OWNED.replace(_INSERT, _INSERT + "            self.kind_of(job)  # MAY commit\n")
+    assert _one(after).ends == tuple(sorted(_line(after, one, near) for one, near in (
+        ("self._commit()", ""), ("self._commit()", "# INSERT"), ("self._rollback()", ""))))  # fmt: skip
+
+
+def test_a_call_that_may_commit_before_both_runs_leaves_them_in_one_transaction():
+    source = _OWNED.replace(_BINDS, "            self.kind_of(job)  # MAY commit\n" + _BINDS)
+    move = _one(source)
+    assert move.closed and move.begin == _line(source, "self.conn.begin()")
+
+
+def test_a_call_that_may_commit_does_not_say_which_parameter_decides():
+    source = _CALLER_OWNED.replace(_INSERT, _INSERT + "            self.kind_of(job)  # MAY commit\n")
+    assert _one(source).closed
+    between = _CALLER_OWNED.replace(_INSERT, "            self.kind_of(job)  # MAY commit\n" + _INSERT)
+    assert moves.TRANSACTION in _rules(_one(between))
+
+
+def test_a_handler_that_calls_what_may_commit_before_its_rollback_opens():
+    source = _OWNED.replace("            self._rollback()\n",
+                            "            self.clean()  # MAY commit\n            self._rollback()\n")  # fmt: skip
+    assert (moves.ALL_OR_NOTHING, _line(source, "except Exception")) in _one(source).open
+    assert _one(source.replace("# MAY commit", "# MAY rollback")).closed
+
+
+def test_a_caller_s_handler_that_calls_what_may_commit_opens():
+    caller = '''\
+class Caller:
+    def run(self, proxy, job):
+        try:
+            proxy.move(job, useCommit=False)
+        except Exception:
+            self.clean()  # MAY commit
+            self._rollback()
+'''
+    line = _line(caller, "proxy.move(")
+    col = caller.splitlines()[line - 1].index("proxy.move(")
+    for text, safe in ((caller, False), (caller.replace("# MAY commit", ""), True)):
+        move = _one(_CALLER_OWNED, callers=lambda path, qualname, ordinal: [("pkg/caller.py", line, col)]
+                    if qualname == "Proxy.move" else [], texts={"pkg/caller.py": text})  # fmt: skip
+        assert move.closed is safe, move.open
+
+
+def test_a_call_that_may_commit_in_a_caller_does_not_say_which_parameter_decides_there():
+    caller = '''\
+class Caller:
+    def run(self, proxy, job, useCommit=True):
+        try:
+            if useCommit:
+                self.conn.begin()
+            self.kind_of(job)  # MAY commit
+            proxy.move(job, useCommit=False)
+            if useCommit:
+                self._commit()
+        except Exception:
+            if useCommit:
+                self._rollback()
+            if not useCommit:
+                raise
+'''
+    line = _line(caller, "proxy.move(")
+    col = caller.splitlines()[line - 1].index("proxy.move(")
+    move = _one(_CALLER_OWNED, callers=lambda path, qualname, ordinal: [("pkg/caller.py", line, col)]
+                if qualname == "Proxy.move" else [], texts={"pkg/caller.py": caller})  # fmt: skip
+    assert move.closed, move.open
+
+
+_WITH = '''\
+class Proxy:
+    def move(self, job):
+        with self.transaction() as cur:  # MAY commit leaves
+            varMap = {":PandaID": job.PandaID}
+            self.cur.execute("DELETE", varMap)  # DELETE jobsactive4
+            self.cur.execute("INSERT", job.valuesMap())  # INSERT jobsarchived4
+'''
+
+
+def test_a_with_that_commits_as_it_is_left_ends_the_transaction_there():
+    assert moves.TRANSACTION not in _rules(_one(_WITH)) and moves.ALL_OR_NOTHING not in _rules(_one(_WITH))
+    out = _WITH.replace(_INSERT, "        " + _INSERT.lstrip())
+    assert moves.TRANSACTION in _rules(_one(out))
+    # left before the second run: by a jump, or by a way past it
+    for way in (f"            if job.done:\n                {one}\n" for one in ("return", "break")):
+        source = _WITH.replace(_INSERT, way + _INSERT)
+        if "break" in way:
+            source = source.replace("        with", "        for job in self.jobs:\n         with").replace(
+                "            ", "             ")  # fmt: skip
+        assert moves.ALL_OR_NOTHING in _rules(_one(source)), source
+    past = _WITH.replace(_INSERT, "            if job.done:\n    " + _INSERT)
+    assert moves.ALL_OR_NOTHING in _rules(_one(past))
+
+
+def test_a_context_manager_kept_may_be_left_at_any_statement():
+    source = _WITH.replace("with self.transaction() as cur:", "held = self.transaction()").replace(
+        "            ", "        ")  # fmt: skip
+    assert moves.TRANSACTION in _rules(_one(source))
+
+
+def test_a_while_whose_test_may_commit_ends_it_before_each_turn_and_as_it_is_left():
+    source = _OWNED.replace(_INSERT, "            while self.more(job):  # MAY commit\n    " + _INSERT)
+    assert (moves.TRANSACTION, _line(source, "# MAY")) in _one(source).open
+    delete = '            self.cur.execute("DELETE", varMap)  # DELETE jobsactive4\n'
+    left = _OWNED.replace(delete, "            while self.more(job):  # MAY commit\n    " + delete)
+    assert (moves.TRANSACTION, _line(left, "# MAY")) in _one(left).open
+    # between the runs of one turn and the next, which M1 does not join: the test's end stands in the body's head
+    tree = ast.parse("def f(self):\n    while self.more():\n        self.g()\n")
+    pathcond.attach_parents(tree)
+    moves.lay_through(tree, [moves.Through((2, 10, 2, 21), True, False)])
+    func = tree.body[0]
+    assert isinstance(func, ast.FunctionDef) and isinstance(func.body[1], ast.While)
+    assert [type(one).__name__ for one in func.body] == ["If", "While", "If"]
+    assert [type(one).__name__ for one in func.body[1].body] == ["If", "Expr"]
+
+
+def test_an_end_laid_in_stands_at_no_place_of_the_module():
+    tree = ast.parse("def f(self):\n    held = [self.cursor_of().execute('x')]\n")
+    pathcond.attach_parents(tree)
+    moves.lay_through(tree, [moves.Through((2, 12, 2, 28), True, False)])
+    held = moves._statement_at(tree.body[0], 2, 12)
+    assert held is not None and ast.unparse(held) == "held = [self.cursor_of().execute('x')]"
+
+
+def test_a_call_not_in_the_module_is_refused():
+    with pytest.raises(KeyError):
+        moves.lay_through(ast.parse(_OWNED), [moves.Through((1, 0, 1, 9), True, False)])
 
 
 _CHAIN = '''\
@@ -723,7 +881,7 @@ def test_a_run_on_a_table_named_at_run_time_holds_every_table_one_of_them_per_ru
 # --- life_of --------------------------------------------------------------------------------------------------------
 
 
-def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.25",
+def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.37",
               stamped: Optional[dict[str, Any]] = None, extra: tuple[dict[str, Any], ...] = ()) -> Any:  # fmt: skip
     found, strays = _build(source, keys=keys)
     return SimpleNamespace(
@@ -766,8 +924,29 @@ def test_an_open_move_s_insert_is_no_birth_and_a_stray_is_no_deletion():
 
 
 def test_life_of_refuses_a_fragment_of_another_keys_schema():
-    with pytest.raises(life.LifeRecordsMissing):
-        life.life_of(_fragment(_OWNED, stamp="0.45.24"), "JobSpec")
+    for stamp in ("0.45.24", "0.45.36"):  # 0.45.36: its moves close with no call read as an end
+        with pytest.raises(life.LifeRecordsMissing):
+            life.life_of(_fragment(_OWNED, stamp=stamp), "JobSpec")
+
+
+def test_a_birth_and_a_deletion_say_the_calls_that_may_end_their_transaction():
+    lone = _OWNED + '''
+    def drop(self, job):
+        self.cur.execute("DELETE", {":PandaID": job.PandaID})  # DELETE jobsdefined4
+
+    def make(self, job):
+        self.cur.execute("INSERT", job.valuesMap())  # INSERT jobsdefined4
+'''
+    through = ThroughEnd(line=30, ends="commit", way=("load:9",))
+    fragment = _fragment(lone)
+    fragment.transactions = [FunctionTransactions(owner=f"{PATH}::Proxy.make", commits=[31], through=[through])]
+    answer = life.life_of(fragment, "JobSpec")
+    assert [(one.ends, one.through) for one in answer.births] == [((31,), (through,))]
+    assert [(one.ends, one.through) for one in answer.deletions] == [((), ())]
+    # a build with no call record: nothing is said of any function's calls
+    fragment.transactions = [FunctionTransactions(owner=f"{PATH}::Proxy.make", commits=[31])]
+    answer = life.life_of(fragment, "JobSpec")
+    assert [one.through for one in (*answer.births, *answer.deletions)] == [None, None]
 
 
 def test_the_archive_part_gives_its_delays_and_the_columns_an_update_may_set_after_the_copy():

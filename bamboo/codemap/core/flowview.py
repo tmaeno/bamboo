@@ -1413,7 +1413,10 @@ class FlowView:
                     updated.append(_ChainWrite(statement, "store", value, call.func.value, above=len(steps) > 1))
             for root_site in roots.get(root, ()):
                 own = [
-                    one for one in (*writes, *on_root, *may, *above, *updated) if one.root_site(sites) is root_site
+                    one for one in (*writes, *on_root, *may, *above, *updated)
+                    # not what the binding does itself (``d = copy.copy(d)``, met again in a loop): that is the object
+                    # the name held before
+                    if one.statement is not root_site and any(site is root_site for site in one.root_sites(sites))
                 ]
                 if not any(one.how != "call" and one.selected is None for one in own) and (
                     one_display(root_site, steps) is None
@@ -2062,10 +2065,10 @@ class _ChainWrite:
     #: the key with no value, stop ``alias-unread`` (``deleted`` for a ``del``).
     above: bool = False
 
-    def root_site(self, sites: list[ast.AST]) -> Optional[ast.AST]:
-        """The one binding of the root name reaching this write, None where several or none do."""
-        reached = reaching(self.statement, sites) if sites else []
-        return reached[0] if len(reached) == 1 else None
+    def root_sites(self, sites: list[ast.AST]) -> list[ast.AST]:
+        """Every binding of the root name that reaches this write: it writes the key of the one the run came by, so it
+        counts for each."""
+        return reaching(self.statement, sites) if sites else []
 
 
 def _chain_writes(

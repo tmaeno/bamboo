@@ -373,6 +373,8 @@ class _Judge:
             first = arm.func.body[0]
             stretches.append((arm.file, arm.func, first, [arm.statement]))
         for file, func, start, ends in stretches:
+            if transactions.commits_below(func) is None:
+                found.add(f"{file}:{func.lineno} commit")  # as a with is left: nothing says where
             for statement, what in self._may_change(file, func, column, arm_lines):
                 if statement is start or any(statement is end for end in ends):
                     continue
@@ -388,10 +390,12 @@ class _Judge:
     def _may_change(
         self, file: str, func: ast.FunctionDef | ast.AsyncFunctionDef, column: str, skip: set[int]
     ) -> list[tuple[ast.stmt, str]]:
-        """The statements of *func* that may end the transaction or change *column* (``table.column``): a commit or
-        rollback, a run writing it, a call reaching the database that is no run, fetch or commit of its own."""
+        """The statements of *func* that may end the transaction or change *column* (``table.column``): a commit, its
+        own or below a call (a statement runner's: ``querySQLS``), or a rollback, a run writing it, a call reaching the
+        database that is no run, fetch or commit of its own."""
         table, _sep, field = column.partition(".")
-        _begins, commits, rollbacks = transactions._ends_of(func)
+        _begins, _commits, rollbacks = transactions._ends_of(func)
+        commits = transactions.commit_statements(func)
         found: list[tuple[ast.stmt, str]] = [(one, "commit") for one in commits] + [(one, "rollback") for one in rollbacks]
         ended = {id(one) for one, _what in found}
         for run in sql.executions(func):

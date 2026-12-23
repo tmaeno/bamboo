@@ -20,7 +20,11 @@ DRIVER_TALKS_ONLY_TO_DB = closing.register(
     "driver_talks_only_to_db", closing.ASSUMPTION, "a call on a cursor or a connection goes only to the database"
 ).name
 RUNNER_RUNS_ONLY_SQL = closing.register(
-    "runner_runs_only_sql", closing.ASSUMPTION, "a statement runner runs the statement it is handed and nothing else"
+    "runner_runs_only_sql",
+    closing.ASSUMPTION,
+    "a call that runs an SQL statement runs that statement; besides, it may take a connection, begin, commit or roll "
+    "back a transaction and write to the log, and it writes no other row and changes no object of a class of the "
+    "corpus -- read in the body of each runner of the corpus, assumed of the driver's own execute and executemany",
 ).name
 RUNNER_RUNS_CALLERS_SQL = closing.register(
     "runner_runs_callers_sql",

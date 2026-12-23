@@ -235,6 +235,15 @@ def test_a_part_the_code_fills_in_the_where_leaves_a_false_term_undecided():
     assert _verdict(_TABLE + "jobStatus='sent'", "running").premises == ()  # nothing filled
 
 
+def test_a_true_of_a_text_the_code_fills_rests_on_the_part_staying_in_place():
+    """R1843: as a False does."""
+    filled = _statement("UPDATE {}.jobsActive4 SET jobStatus='holding' WHERE jobStatus='sent'")
+    got = MV.chain_truth(filled, _env(filled, "sent"))
+    assert got.value is True and got.premises == ((MV.FILLED_STAYS, ASSUMED),)
+    plain = _statement("UPDATE ATLAS_PANDA.jobsActive4 SET jobStatus='holding' WHERE jobStatus='sent'")
+    assert MV.chain_truth(plain, _env(plain, "sent")).premises == ()
+
+
 def test_a_part_left_out_never_reads_true():
     """0.45.35: the chain held no trace of it, and a term true alone read as the statement."""
     for where in ("jobStatus='sent' AND {}", "jobStatus='sent' {}", "jobStatus='sent' AND rownum<2"):

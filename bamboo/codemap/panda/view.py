@@ -101,6 +101,9 @@ from bamboo.codemap.panda.bindfills import Fills as Fills
 from bamboo.codemap.panda.changedsets import ChangedSet as ChangedSet
 from bamboo.codemap.panda.changedsets import ChangedSets as ChangedSets
 from bamboo.codemap.panda.changedsets import ChangedSetsMissing as ChangedSetsMissing
+from bamboo.codemap.panda.ddlwriters import (
+    HISTORY_ROWS_WRITTEN_BY_CORPUS as HISTORY_ROWS_WRITTEN_BY_CORPUS,
+)
 from bamboo.codemap.panda.ddlwriters import Window as Window
 from bamboo.codemap.panda.histories import Histories as Histories
 from bamboo.codemap.panda.histories import HistoryOf as HistoryOf
@@ -141,6 +144,7 @@ from bamboo.codemap.panda.speccolumns import SpecColumn as SpecColumn
 from bamboo.codemap.panda.speccolumns import SpecColumns as SpecColumns
 from bamboo.codemap.panda.speccolumns import attribute_named as attribute_named
 from bamboo.codemap.panda.standin import StandIn as StandIn
+from bamboo.codemap.panda.transactions import through_of as through_of
 from bamboo.codemap.panda.transactions import transactions_of as transactions_of
 from bamboo.codemap.panda.writes import Writers as Writers
 from bamboo.codemap.panda.writes import on_tables as on_tables

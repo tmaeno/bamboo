@@ -69,9 +69,9 @@ PREMISE_TEXTS = {
     ),
 }
 
-#: The keys-schema versions whose fragments carry the HistoryOf records in this meaning.
-HISTORY_KEYS = ("0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30", "0.45.31", "0.45.32",
-                "0.45.33", "0.45.34", "0.45.35", "0.45.36")  # fmt: skip
+#: The keys-schema versions whose fragments carry the HistoryOf records in this meaning.  Those of 0.45.26 - 0.45.36
+#: read a recorder's own transaction ends alone, not a call that may end it: refused.
+HISTORY_KEYS = ("0.45.37",)
 
 
 @dataclass(frozen=True)
@@ -174,7 +174,7 @@ class Caller(NamedTuple):
 class Context:
     """What the build hands in: *function* gives a definition's node by (path, qualname, ordinal); *callers* the calls
     of it, None where not every one is known; *types* / *not_null* / *partitions* the DDL's, by table, lowered;
-    *own_ends* whether a definition begins or ends a transaction itself."""
+    *own_ends* whether a definition begins or ends a transaction itself, or makes a call that may end one."""
 
     function: Callable[[str, str, int], Optional[_Function]]
     callers: Callable[[str, str, int], Optional[list[Caller]]]

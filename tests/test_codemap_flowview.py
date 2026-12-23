@@ -2037,3 +2037,52 @@ def test_an_implicit_site_s_operand_is_picked_by_the_target_s_name():
     assert picked == {"__lt__": ("a", ["b"]), "__gt__": ("b", ["a"])}
     runs = callsites.operand_runs(truth)
     assert [(ast.unparse(operand), dunders) for operand, _given, dunders in runs] == [("x", ("__bool__", "__len__"))]
+
+
+def test_values_along_counts_a_store_for_every_binding_that_reaches_it():
+    """A store below two bindings of its root's name writes the key of the object the run came by: it stands under each,
+    and what was stored before the name was bound again does not reach past it (the auditor's R1828, R1854)."""
+    view, text = _view(
+        """\
+        def f(given, a, b, keys):
+            d = {}
+            d[':x'] = a
+            if given:
+                d = {':y': b}
+            use(d)
+            d[':x'] = b
+            use(d)
+            d[given] = a
+            use(d)
+            del d[':x']
+            use(d)
+            e = {}
+            for k in keys:
+                e = copy.copy(e)
+                e[':x'] = k
+                use(e)
+            for k in keys:
+                if given:
+                    e = copy.copy(e)
+                    use(e)
+                    e[':x'] = k
+        """
+    )
+
+    def held(line: int, root: str) -> dict[int, list[tuple[int, str, bool]]]:
+        """By the line that binds *root*: each write of ':x' that reaches, its stop, whether its key is computed."""
+        return {
+            key[0].stmt.line: sorted((one.write.line, one.stop, one.selected_by is not None) for one in found)
+            for key, found in view.values_along([], _at(view, line)).items()
+            if isinstance(key, tuple) and key[0].name == root and key[1] == (":x",)
+        }
+
+    # the second dict has no ':x' yet: no answer for it, which a reader has to look for
+    assert held(6, "d") == {2: [(3, "", False)]}
+    assert held(8, "d") == {2: [(7, "", False)], 5: [(7, "", False)]}
+    assert held(10, "d")[5] == held(10, "d")[2]
+    assert [one for one in held(10, "d")[5] if one[1] != "call-may-change"] == [(7, "", False), (9, "", True)]
+    assert [one for one in held(12, "d")[5] if one[1] != "call-may-change"] == [(11, "deleted", False)]
+    # what the binding does itself is done to the object the name held before
+    assert held(17, "e") == {15: [(16, "", False)]}
+    assert held(21, "e") == {20: [(22, "", False)]}  # of the turn before: the copy may hold it

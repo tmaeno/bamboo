@@ -5,12 +5,17 @@ where Python guarantees it -- and the record's ``closed.rule`` says how the site
 ``class-declared:...``, ``name:...``, ``panda:...``).  Python's rules are registered here; a layer above registers its
 own with :func:`register` (``bamboo.codemap.panda.closing``).
 
+Each rule's text is here, one, or where the layer registers it.  An assumption some output names is a premise key there:
+:data:`PREMISE_KEYS` ties the one to the other, and a rule with no key gives None (:func:`premise_key`): a reader whose
+answer rests on it withholds the answer.
+
 The reasons an outcome is left open are a fixed list too (:data:`OPEN_REASONS`): a record holding any other is refused.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 
 PREMISE, ASSUMPTION = "premise", "assumption"
 
@@ -50,6 +55,16 @@ OUTSIDE_CALLS_BACK_ONLY_HANDED = register(
     "code outside the corpus calls back into it only through what it is handed (with the exceptions that have rules "
     "of their own: start() running run, the implicit kinds, the overrides of outside bases)",
 ).name
+#: The premise key of a closing rule, by the rule's name.  ``outside-calls-back-only-handed`` is the CallSite record's
+#: assumption of that name (keys spec 2.2, named a key in v0.45.19), listed by the output contract since v0.10.5.
+PREMISE_KEYS: dict[str, str] = {OUTSIDE_CALLS_BACK_ONLY_HANDED: "outside-calls-back-only-handed"}
+
+
+def premise_key(name: str) -> Optional[str]:
+    """The premise key of the closing rule *name*; None where it has none.  A name no rule has is refused."""
+    return PREMISE_KEYS.get(rule(name).name)
+
+
 OBJECT_INIT_RUNS_NOTHING = register(
     "object_init_runs_nothing", PREMISE, "object.__init__ runs no corpus code"
 ).name
@@ -60,10 +75,17 @@ BUILTIN_RUNS_NO_CORPUS_CODE = register(
     "arguments that no class mypy gives them binds in the corpus (python:no-corpus-dunder, checked per site)",
 ).name
 OUTSIDE_RETURNS_OUTSIDE = register(
-    "outside_returns_outside", ASSUMPTION, "a value code outside the corpus returns is no corpus object"
+    "outside_returns_outside",
+    ASSUMPTION,
+    "a value of a class outside the corpus by its declared type, or from a library whose types are not known, is no "
+    "object of a class of the corpus, even where the library was handed one, so a call on it runs no corpus code",
 ).name
 NO_RUNTIME_METHODS = register(
-    "no_runtime_methods", ASSUMPTION, "no corpus class defines a method of the name, so the call runs no corpus code"
+    "no_runtime_methods",
+    ASSUMPTION,
+    "no corpus class defines a method of the name, and where nothing declares the object, the corpus puts no value "
+    "under the name either -- at a module's top, in a class body, by an attribute's store --, so the call runs no "
+    "corpus code",
 ).name
 DATACLASS_INIT_RUNS_NO_CORPUS_CODE = register(
     "dataclass_init_runs_no_corpus_code",

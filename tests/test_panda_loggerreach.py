@@ -518,6 +518,8 @@ two.beside(one)
     ("class C:\n    def m(self, k: Any, x: Any) -> None:\n        x.at\nkept = [C]\n"
      "def more(given: Any, rest: Any) -> None:\n    given.m(1, json.loads('1'))\n    given.m(*rest)\n",
      {F.UNSEEN, F.OUTSIDE}),
+    ("import pathlib\nclass C:\n    def m(self, k: Any, x: Any) -> None:\n        x.at\n"
+     "def more(given: Any, p: pathlib.Path) -> None:\n    given.m(1, p)\n", {F.OUTSIDE}),
     # what stands in a rest is handed, by a call the record gives and by one it does not
     ("def rest(*x: Any) -> None:\n    x[0].at\nrest(json.loads('1'))\n", {F.OUTSIDE}),
     ("class C:\n    def m(self, *x: Any) -> None:\n        x[0].at\n"
@@ -529,11 +531,139 @@ def test_where_what_a_parameter_holds_comes_from(tmp_path: Path, more: str, come
     assert by.origins(read.value) == comes_from
 
 
+#: A class whose constructor asks what *x* is, read as a value nowhere; handed by a default to code outside, where the
+#: walk loses it; and calls of a value.
+_MADE = "class C:\n    def __init__(self, k: Any, x: Any) -> None:\n        x.at\n"
+_KEPT = _MADE + "import atexit\ndef keeps(c: Any = C) -> None:\n    atexit.register(c)\n"
+#: Python calls it: what it is handed, nobody sees.
+_CALLS = "class More:\n  def __call__(self, given: Any, rest: Any, name: str) -> None:\n    "
+_LOADED = "(1, json.loads('1'))\n"
+
+
+@pytest.mark.parametrize(("more", "comes_from"), [
+    # a value nothing tells may be the class only where the class goes: here outside, where it is lost
+    (_MADE + _CALLS + "given" + _LOADED, set()), (_KEPT + _CALLS + "given" + _LOADED, {F.OUTSIDE}),
+    (_MADE + _CALLS + "given(*rest)\n", set()), (_KEPT + _CALLS + "given(*rest)\n", {F.UNSEEN}),
+    (_KEPT + _CALLS + "given(**rest)\n", {F.UNSEEN}), (_KEPT + _CALLS + "given(1)\n", set()),
+    # an annotation, a class asked for and an attribute hand it on to nobody; a default does
+    (_MADE + "def q(c: C, d: dict[str, C]) -> C | None:\n    e: list[C] = []\n    isinstance(e, C)\n    C.__name__\n"
+     + _CALLS + "given" + _LOADED, set()),
+    (_KEPT.replace("(c: Any = C)", "(*, c: Any = C)") + _CALLS + "given" + _LOADED, {F.OUTSIDE}),
+    # a class followed whole is called where it comes to, and nowhere else
+    (_MADE + "kept = [C]\n" + _CALLS + "given" + _LOADED, set()),
+    (_MADE + "kept = [C]\n" + _CALLS + "kept[0]" + _LOADED, {F.OUTSIDE}),
+    (_MADE + "kept = {'c': C}\n" + _CALLS + "for k, v in kept.items():\n      v" + _LOADED, {F.OUTSIDE}),
+    (_MADE + "kept = {'c': C}\n" + _CALLS + "kept.get(name)" + _LOADED, {F.OUTSIDE}),
+    (_MADE + "def q(c: Any) -> None:\n    c" + _LOADED + "q(C)\n", {F.OUTSIDE, F.UNSEEN}),  # unseen: q may keep it
+    (_MADE + "def q(c: Any = C) -> None:\n    c" + _LOADED, {F.OUTSIDE}),
+    (_MADE + "kept = {'c': C}\n" + _CALLS + "given" + _LOADED + "    kept['c'](2, 3)\n", set()),
+    (_MADE + "kept: dict[str, Any] = {}\nkept['c'] = C\n" + _CALLS + "kept.get(name)" + _LOADED, {F.OUTSIDE}),
+    (_MADE + "kept: dict[str, Any] = {}\nkept['c'] = C\n" + _CALLS + "got = kept.get\n    got(name)" + _LOADED,
+     {F.OUTSIDE}),
+    (_MADE + "_a.info(C)\n" + _CALLS + "given" + _LOADED, {F.UNSEEN}),  # unseen: what is handed it may call it
+    # one below it goes outside; the class of an object that may be of it does
+    (_KEPT.replace("Any = C", "Any = D").replace("import atexit", "class D(C):\n    pass\nimport atexit") + _CALLS
+     + "given" + _LOADED, {F.OUTSIDE}),
+    (_MADE + "import atexit\n" + _CALLS + "atexit.register(type(name))\n    given" + _LOADED, set()),
+    (_MADE + "import atexit\n" + _CALLS + "atexit.register(type(rest))\n    given" + _LOADED, {F.OUTSIDE}),
+    (_MADE + "import atexit\n" + _CALLS + "atexit.register(rest.__class__)\n    given" + _LOADED, {F.OUTSIDE}),
+    # made a text or compared, it goes nowhere: a print makes one of what it is handed
+    (_MADE + _CALLS + "print(type(rest))\n    f'{type(rest)}'\n    type(rest) in name\n    _a.info(type(rest))\n"
+     "    given" + _LOADED, set()),
+    # where it goes further than its name: a decorator, a metaclass, __subclasses__, an import of every name
+    (_MADE.replace("class C:", "def deco(c: Any) -> Any:\n    return c\n@deco\nclass C:") + _CALLS + "given" + _LOADED,
+     {F.OUTSIDE}),
+    (_MADE.replace("class C:", "class M(type):\n    pass\nclass C(metaclass=M):") + _CALLS + "given" + _LOADED,
+     {F.OUTSIDE}),
+    (_MADE + "Base.__subclasses__()\n" + _CALLS + "given" + _LOADED, {F.OUTSIDE}),
+    (_MADE.replace("class C:", "from dataclasses import dataclass\n@dataclass(frozen=True)\nclass C:") + _CALLS
+     + "given" + _LOADED, set()),
+    # a class inside a class, read off it
+    ("class H:\n    " + _MADE.replace("\n    ", "\n        ") + _CALLS + "json.loads('1')(H.C)\n    given" + _LOADED,
+     {F.OUTSIDE}),
+    ("class H:\n    " + _MADE.replace("\n    ", "\n        ") + _CALLS + "given" + _LOADED, set()),
+    # by mypy, where it names the class; an object is none
+    (_MADE + "def more(given: type[C]) -> None:\n    given" + _LOADED, {F.OUTSIDE}),
+    (_MADE + "class D(C):\n    pass\ndef more(given: type[D]) -> None:\n    given" + _LOADED, {F.OUTSIDE}),
+    (_MADE.replace("class C:", "class B:\n    pass\nclass C(B):") + "def more(given: type[B]) -> None:\n    given"
+     + _LOADED, {F.OUTSIDE}),
+    (_KEPT + "import pathlib\n" + _CALLS.replace("given: Any", "given: pathlib.Path") + "given" + _LOADED, set()),
+    (_KEPT + "from typing import Callable\n" + _CALLS.replace("given: Any", "given: Callable[..., Any]") + "given"
+     + _LOADED, {F.OUTSIDE}),
+    (_KEPT + "def more(given: type[Other]) -> None:\n    given" + _LOADED, set()),
+    (_KEPT + "class D:\n    def __call__(self, *x: Any) -> None:\n        pass\ndef more(given: D) -> None:\n    given"
+     + _LOADED, set()),
+    # by a name computed at run time off what may be a module; by one that is, the class's own name alone
+    (_MADE + _CALLS + "getattr(given, name)" + _LOADED, {F.OUTSIDE}),
+    (_MADE + _CALLS + "getattr(name, name)" + _LOADED, set()),
+    (_MADE + _CALLS + "globals()[name]" + _LOADED, {F.OUTSIDE}),
+    (_MADE + _CALLS + "given.__dict__[name]" + _LOADED, {F.OUTSIDE}),
+    (_MADE + _CALLS + "getattr(given, 'C')" + _LOADED, {F.OUTSIDE}),
+    (_MADE + _CALLS + "getattr(given, 'D')" + _LOADED, set()),
+    (_MADE + _CALLS + "given.C" + _LOADED, {F.OUTSIDE}), (_MADE + _CALLS + "given.D" + _LOADED, set()),
+    (_MADE + _CALLS + "held = given.C\n    held" + _LOADED, {F.OUTSIDE}),
+    # the class of an object
+    (_MADE + _CALLS + "type(given)" + _LOADED, {F.OUTSIDE}),
+    (_MADE + _CALLS + "given.__class__" + _LOADED, {F.OUTSIDE}),
+    (_MADE + "def more(given: Other) -> None:\n    type(given)" + _LOADED, set()),
+    (_MADE + "def q(v: Any) -> None:\n    type(v)" + _LOADED + "q(Other(_a))\n", set()),
+    # raised: the class is no exception's
+    (_KEPT + _CALLS + "raise given" + _LOADED, set()),
+    (_KEPT.replace("class C:", "class C(getattr(json, 'x')):") + _CALLS + "raise given" + _LOADED,
+     {F.OUTSIDE, F.UNSEEN}),  # unseen: an unpickle runs an exception's
+    # what mypy says is of no class of the object followed hands nothing
+    (_KEPT + "import pathlib\n" + _CALLS.replace("rest: Any", "rest: pathlib.Path") + "given(1, rest)\n", set()),
+    (_KEPT + _CALLS + "given(1, name)\n    given(1, 'a')\n    given(1, f'{name}')\n", set()),
+    (_KEPT + _CALLS + "given(1, _a)\n", {F.ITSELF}),
+    (_KEPT + _CALLS + "given(1, logging.getLogger('b'))\n", {F.ITSELF}),
+])  # fmt: skip
+def test_who_may_call_a_constructor_by_a_value(tmp_path: Path, more: str, comes_from: set[str]) -> None:
+    """R1854: what is called is told first; a call that may be the class hands what it shows."""
+    by = _build(tmp_path / PACKAGE, "import json\n" + more).follower
+    (read,) = by.files.attributes["at"]
+    assert by.origins(read.value) == comes_from
+    assert bool(by.spreading) is ("given(*" in more and F.UNSEEN in comes_from)
+
+
+def test_a_class_a_file_imports_with_every_name_may_be_called_anywhere(tmp_path: Path) -> None:
+    more = "import json\n" + _MADE + _CALLS + "given" + _LOADED
+    for past, comes_from in (("from pkg.m import *\n", {F.OUTSIDE}), ("from json import *\n", set())):
+        by = _build(tmp_path / str(len(past)) / PACKAGE, more, past).follower
+        (read,) = by.files.attributes["at"]
+        assert by.origins(read.value) == comes_from
+
+
+def test_an_exception_s_constructor_may_be_what_a_raise_calls(tmp_path: Path) -> None:
+    more = _KEPT.replace("class C:", "class C(Exception):") + _CALLS + "raise given" + _LOADED
+    by = _build(tmp_path / PACKAGE, "import json\n" + more).follower
+    (read,) = by.files.attributes["at"]
+    assert by.origins(read.value) == {F.OUTSIDE, F.UNSEEN}  # unseen: an unpickle runs it too
+
+
+def test_what_is_called_may_be_the_class_by_the_name_a_file_imports_it_under(tmp_path: Path) -> None:
+    more = "import json\n" + _MADE + _CALLS + "given.Made" + _LOADED
+    for held, comes_from in (("from pkg.m import C as Made\n", {F.OUTSIDE}),
+                             ("from pkg.m import Other as Made\n", set())):  # fmt: skip
+        by = _build(tmp_path / str(len(held)) / PACKAGE, more + held).follower
+        (read,) = by.files.attributes["at"]
+        assert by.origins(read.value) == comes_from
+
+
 def test_a_rest_is_a_tuple_of_its_own(tmp_path: Path) -> None:
     past = "import json\ndef rest(*x):\n    x.at\n    x[0].at\nrest(json.loads('1'))\n"
     by = _build(tmp_path / PACKAGE, "", past).follower
     whole, first = sorted(by.files.attributes["at"], key=lambda one: one.lineno)
     assert (by.origins(whole.value), by.origins(first.value)) == (set(), {F.OUTSIDE})
+
+
+def test_a_class_named_in_an_annotation_s_part_is_handed_on_to_nobody(tmp_path: Path) -> None:
+    kept = "\nclass K:\n    pass\nhere = K()\n"
+    typed = "def f(k: dict[str, K], *, j: K | None = None) -> list[K]:\n    n: list[K] = []\n    return n\n"
+    for more, known in ((typed, True),
+                        ("held = {'k': K}\n", False), ("def f(k: Any = K) -> None:\n    pass\n", False),
+                        ("def f(*, k: Any = K) -> None:\n    pass\n", False)):  # fmt: skip
+        by = _build(tmp_path / str(len(more)) / PACKAGE, kept + more).follower
+        assert (by.where_is(_class(by, "K")) is not None) is known, more
 
 
 def test_two_classes_that_rest_on_each_other_are_not_known(tmp_path: Path) -> None:
@@ -806,6 +936,35 @@ def test_a_dump_from_before_has_no_forward_reading_and_one_of_another_version_is
     built.fragment.keys_schema = "0.45.34"
     with pytest.raises(LR.LoggerReachMissing):
         LF.LogFilesReader(built.fragment)
+
+
+def test_the_calls_that_spread_what_they_hand_are_named_and_not_told_by_an_older_dump(tmp_path: Path) -> None:
+    more = """
+        class Kept:
+            def __init__(self, log: Any) -> None:
+                log.info("kept")
+
+        def keeps(c: Any = Kept) -> None:
+            import atexit
+            atexit.register(c)
+
+        class More:
+            def __call__(self, given: Any, rest: Any) -> None:
+                given(*rest)
+    """
+    built = _build(tmp_path / PACKAGE, more)
+    (spread,) = built.reading.spreading
+    assert built.lines[spread.span.line - 1].strip() == "given(*rest)"
+    _with_reach(built)
+    assert LR.of_fragment(built.fragment).reading.spreading == (spread,)
+    built.fragment.keys_schema = "0.45.36"
+    with pytest.raises(LR.KeyFormError):
+        LR.of_fragment(built.fragment)
+    del built.fragment.logger_reach["spreading"]
+    assert LR.of_fragment(built.fragment).reading.spreading is None  # not told, never none
+    built.fragment.keys_schema = KEYS_SCHEMA
+    with pytest.raises(LR.KeyFormError):
+        LR.of_fragment(built.fragment)
 
 
 def test_two_readings_that_disagree_refuse_the_build(tmp_path: Path) -> None:

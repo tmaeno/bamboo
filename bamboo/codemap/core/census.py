@@ -170,8 +170,8 @@ VERDICTS = (HOLDS, BROKEN, ASSUMED)
 #: What a census cannot see, by key (closed): rendered at read time, named with the census's forms and the stamp.
 BOUNDARY_TEXTS: dict[str, str] = {
     "untyped-outside-loggers": "a logger a library outside the files gives with no type, which a caller nobody sees "
-                               "hands in: one outside the files, a call of a value, which may be of any class, or a "
-                               "call that spreads what it hands",
+                               "hands in: one outside the files, or a call that spreads what it hands, each of which "
+                               "the reading names (logger_reach.spreading)",
     "library-own-attributes": "what a module outside the files binds itself, read off it by a name not constant, taken "
                               "for no object of a class of the files: no file stores into that library, which the "
                               "build looks for",

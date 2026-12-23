@@ -208,8 +208,9 @@ def test_the_records_come_back_from_a_dump_by_attribute_and_by_class() -> None:
     assert [one.value.column for one in held.of(AttributeKey(_TASK, "status"))] == ["status"]
     assert held.of(AttributeKey(_JOB, "PandaID")) == ()
     assert {one.attribute.name for one in held.of_class("JobSpec")} == {"jobStatus", "cloud"}
-    with pytest.raises(H.HistoriesMissing):
-        H.Histories.of_fragment(SimpleNamespace(keys_schema="0.45.25", histories=rows))
+    for stamp in ("0.45.25", "0.45.36"):  # 0.45.36: followed with no call of the recorder read as an end
+        with pytest.raises(H.HistoriesMissing):
+            H.Histories.of_fragment(SimpleNamespace(keys_schema=stamp, histories=rows))
     for broken in ({**rows[0], "followed": "other"}, {**rows[0], "extra": 1},
                    {**rows[0], "derivations": [{"kind": "guessed", "open_at": []}]}):  # fmt: skip
         with pytest.raises(KeyFormError):

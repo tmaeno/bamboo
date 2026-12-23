@@ -51,8 +51,7 @@ NO_EXPRESSION = "a write of no one expression"
 CALL = "a call may have changed the dict"
 HELD = "the dict is held otherwise"
 NOT_NEW = "the dict is not made here"
-SEVERAL = "the name may hold one of several dicts"
-WHY = (PUT_ASIDE, NO_DICT, NO_NAME, NO_WRITE, HOLE, NO_EXPRESSION, CALL, HELD, NOT_NEW, SEVERAL)
+WHY = (PUT_ASIDE, NO_DICT, NO_NAME, NO_WRITE, HOLE, NO_EXPRESSION, CALL, HELD, NOT_NEW)
 _NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 _SCOPES = (*_NESTED, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
@@ -165,10 +164,27 @@ class BindFills:
                 plain.append(stmt)
         if not plain:
             why.add(NO_WRITE)
-        elif not self.flow.must_pass(list(dict.fromkeys(plain)), at):
+        elif self._has_hole(given, at, list(dict.fromkeys(plain))):
             why.add(HOLE)
         order = sorted(found, key=lambda one: (one.at.line, one.at.col, one.value.line, one.value.col))
         return Fills(tuple(order), _in_order(why), ((RUNNER_READS_ONLY, ASSUMED),) if ran else ())
+
+    def _has_hole(self, given: ast.Name, at: StmtKey, plain: list[StmtKey]) -> bool:
+        """Whether a way to the run at *at* comes with a dict of *given* that no write of *plain* put the key in: from
+        a binding of the name that does not show the key itself, past no write."""
+        bindings = [one.binding.stmt for one in self._mine(given, at)]
+        return not bindings or any(
+            one not in plain and not self.flow.must_pass(plain, at, start=one) for one in bindings)
+
+    def _mine(self, given: ast.Name, at: StmtKey) -> list[BindingRef]:
+        """The bindings of the name *given*, read at *at*, that reach it."""
+        def_ = self.flow.function_of(at)
+        if def_ is None:
+            return []
+        if def_ not in self._bound:
+            self._bound[def_] = {one.binding: one for one in self.flow.bindings_of(def_)}
+        span = self.flow._span(given)
+        return [ref for ref in self._bound[def_].values() if ref.binding.name == given.id and span in ref.reads]
 
     # --- whether the dict is this name's alone ---
 
@@ -178,15 +194,10 @@ class BindFills:
         def_ = self.flow.function_of(at)
         if def_ is None:
             return {HELD}, False
-        if def_ not in self._bound:
-            self._bound[def_] = {one.binding: one for one in self.flow.bindings_of(def_)}
-        span = self.flow._span(given)
-        mine = [ref for ref in self._bound[def_].values() if ref.binding.name == given.id and span in ref.reads]
+        span, mine = self.flow._span(given), self._mine(given, at)
         why: set[str] = set()
         if not mine or not all(self._made(ref.binding) for ref in mine):
             why.add(NOT_NEW)
-        if len(mine) > 1:
-            why.add(SEVERAL)  # a store that several bindings of its name reach is not in values_along's answer
         node = self.flow.node_of(def_)
         if any(isinstance(one, ast.Name) and one.id == given.id and _said_inside(one, node) for one in ast.walk(node)):
             why.add(HELD)  # a def inside reads the name, whenever it runs

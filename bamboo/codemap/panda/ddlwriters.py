@@ -25,6 +25,9 @@ from bamboo.codemap.panda import archive
 #: The premise the statement list and a window's answer rest on beyond the DDL text (R1668 3, R1669, R1670 3), assumed;
 #: its one text.
 ROWS_WRITTEN_BY_CORPUS = "rows-written-by-corpus"
+#: The same of the status-log tables, for a reader who names the statement that wrote a history row; assumed, its
+#: text as approved on 2026-12-23, carried by no answer of the map's own.
+HISTORY_ROWS_WRITTEN_BY_CORPUS = "history-rows-written-by-corpus"
 PREMISE_TEXTS = {
     ROWS_WRITTEN_BY_CORPUS:
         "the rows of the tables that keep a spec class's columns are written by the corpus's own statements alone, "
@@ -36,6 +39,11 @@ PREMISE_TEXTS = {
         "corpus leaves out, and a DBA's hand SQL included.  It says nothing of a table whose rows no corpus statement"
         " inserts and some corpus statement reads (GLOBAL_SHARES, JEDI_WORK_QUEUE, RESOURCE_TYPES).  JOBSWAITING4, "
         "which keeps JobSpec's columns and which no corpus statement names, holds no row",
+    HISTORY_ROWS_WRITTEN_BY_CORPUS:
+        "No client but the corpus's own statements adds a row to JOBS_STATUSLOG or TASKS_STATUSLOG, the tables "
+        "that keep the history of a job's and a task's status, changes one or removes one: no other database "
+        "client and no script run by hand does, a DBA's hand SQL included. The stamped DDL has no trigger or "
+        "procedure that does, but for the two that drop the tables' old partitions (ddl_writers.json).",
 }  # fmt: skip
 #: The stated input, read by hand from the DDL at schema commit cbc79221f7.
 FACTS_PATH = Path(__file__).with_name("ddl_writers.json")

@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import ast
+import json
+from types import SimpleNamespace
 
+from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
+    KEYS_SCHEMA,
     LOCK_NOWAIT,
     LOCK_SKIP_LOCKED,
     LOCK_WAIT,
+    FunctionTransactions,
+    MapFragment,
     SourceModule,
+    ThroughEnd,
 )
-from bamboo.codemap.panda import transactions
+from bamboo.codemap.panda import runs, transactions
 
 PROXY = '''
 class Proxy:
@@ -77,7 +84,6 @@ def test_a_statement_says_the_locks_it_takes_and_the_transaction_holding_them():
 
 def test_transactions_of_reads_a_fragment_s_record_by_its_owner_and_none_where_the_build_wrote_none():
     """3.15.103 / R1599: panda.view.transactions_of, over a build's or a dump's fragment (MapFragment.transactions)."""
-    from bamboo.codemap.core.models import FunctionTransactions, MapFragment
     from bamboo.codemap.panda import view
 
     owner = "pkg/proxy.py::Proxy.move"
@@ -87,3 +93,86 @@ def test_transactions_of_reads_a_fragment_s_record_by_its_owner_and_none_where_t
     assert view.transactions_of(fragment, "pkg/proxy.py::Proxy.other") is None
     again = MapFragment.model_validate(fragment.model_dump())  # a dump read back
     assert view.transactions_of(again, owner) == held
+
+
+# --- the calls that may end a transaction below them (0.45.37; R1864 - R1867) ---------------------------------------
+
+
+def _proxy(source: str) -> SourceModule:
+    return SourceModule(package="pkg", rel_path="pkg/proxy.py", tree=ast.parse(source), source=source,
+                        blob_sha=blob_sha(source))  # fmt: skip
+
+
+def test_a_function_whose_call_may_end_its_transaction_has_a_record_and_a_build_with_no_calls_says_so():
+    end = ThroughEnd(line=3, ends="commit", way=("load:9", "_commit:12"))
+    found = {one.owner.rpartition(".")[2]: one for one in transactions.read(
+        [_proxy(PROXY)],
+        through_of=lambda func: [end] if getattr(func, "name", "") in ("plain", "lock") else [])}  # fmt: skip
+    # plain has no end and no lock of its own
+    assert (found["plain"].through, found["lock"].through, found["reactivate"].through) == ([end], [end], [])
+    assert found["plain"].commits == [] and [run.ends for run in found["plain"].runs] == [[]]
+    assert {one.through for one in transactions.read([_proxy(PROXY)])} == {None}
+
+
+def test_through_of_tells_none_found_from_not_read():
+    from bamboo.codemap.panda import view
+
+    end = ThroughEnd(line=3, ends="rollback", way=("load:9",), leaves=True)
+    held = [FunctionTransactions(owner="p.py::P.a", through=[end]),
+            FunctionTransactions(owner="p.py::P.b", commits=[4], through=[])]  # fmt: skip
+    fragment = MapFragment(map_id="m", derived_from="v", keys_schema=KEYS_SCHEMA, transactions=held)
+    again = MapFragment.model_validate(json.loads(fragment.model_dump_json()))  # a dump read back
+    for one in (fragment, again):
+        assert [view.through_of(one, f"p.py::P.{name}") for name in "abc"] == [(end,), (), ()]
+    for stamp in ("0.45.36", None):
+        older = SimpleNamespace(keys_schema=stamp, transactions=held)
+        assert [view.through_of(older, f"p.py::P.{name}") for name in "abc"] == [None, None, None]
+    unread = SimpleNamespace(keys_schema=KEYS_SCHEMA,
+                             transactions=[FunctionTransactions(owner="p.py::P.b", commits=[4])])  # fmt: skip
+    assert [view.through_of(unread, f"p.py::P.{name}") for name in "abc"] == [None, None, None]
+
+
+def test_a_recorder_may_end_a_transaction_by_a_call_too():
+    end = ThroughEnd(line=3, ends="commit", way=("load:9",))
+    one = FunctionTransactions
+    assert not transactions.may_end(None) and not transactions.may_end(one(owner="f", rollbacks=[3], through=[]))
+    assert all(transactions.may_end(held) for held in (
+        one(owner="f", through=[end]), one(owner="f", commits=[3], through=[]), one(owner="f", begins=[3], through=[]),
+        one(owner="f")))  # fmt: skip
+
+
+_UNDONE = '''\
+class Proxy:
+    def f(self, job):
+        try:
+            self.cur.execute("UPDATE t SET a=1")
+            self.kind_of(job)
+            if job.done:
+                raise RuntimeError("done")
+        except Exception:
+            self.clean()
+            self._rollback()
+'''
+
+
+def _marked(source: str, **marks: object) -> ast.FunctionDef:
+    tree = ast.parse(source)
+    pathcond.attach_parents(tree)
+    for call in ast.walk(tree):
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in marks:
+            setattr(call, transactions.MAY_COMMIT, marks[call.func.attr])
+    return next(one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef))
+
+
+def test_a_raise_is_undone_only_where_no_call_before_it_or_in_its_handler_may_commit():
+    def undone(**marks: object) -> tuple[bool, bool]:
+        """Whether the raise is one its handler rolls back, and one that leaves the UPDATE undone."""
+        func = _marked(_UNDONE, **marks)
+        assert isinstance(func.body[0], ast.Try)
+        rolled = transactions.rolled_back_raises(func)
+        return bool(rolled), bool(runs._undone_from(func, [func.body[0].body[0]], []))
+
+    assert undone() == (True, True)
+    assert undone(kind_of=True) == (True, False)  # committed before the raise
+    assert undone(clean=True) == (False, False)  # committed by the handler, before its rollback
+    assert undone(kind_of=transactions.WHERE_LEFT) == (False, False)

@@ -27,7 +27,7 @@ from bamboo.codemap.core.models import (
     SourceModule,
     writes_its_value,
 )
-from bamboo.codemap.panda import attribution, heldfrom, readback, sql
+from bamboo.codemap.panda import attribution, heldfrom, readback, sql, transactions
 from bamboo.codemap.panda.plugin import _DatabaseLeaves
 from bamboo.codemap.panda.recognizers import progress, sqlwrite
 from bamboo.codemap.sql import text as sqltext
@@ -241,6 +241,14 @@ def test_a_function_s_own_statements_and_commits_are_no_call_between(tmp_path: P
         func = readback._Judge._function_at(judge, RG_REL, _rg_line(RN_TASKS, "self.cur.execute(sql_read_task + comment, var_map)"))
         assert func is not None
         found = judge._may_change(RG_REL, func, "jedi_tasks.status", set())
+        # a statement runner's call is the record's database, and may commit below it (panda.hiddenends)
+        runner = next(one for one in ast.walk(func) if isinstance(one, ast.Call) and one.lineno in next(
+            row.database for name, row in record.rows.items() if name.endswith("._read_task_with_unprocessed_inputs")))
+        setattr(runner, transactions.MAY_COMMIT, True)
+        below = judge._may_change(RG_REL, func, "jedi_tasks.status", set())
+        delattr(runner, transactions.MAY_COMMIT)
+    more = [(one.lineno, what) for one, what in below if all(one is not two for two, _what in found)]
+    assert more == [(runner.lineno, "commit")]
     owner = next(one for one in record.rows if one.endswith("._read_task_with_unprocessed_inputs"))
     database = set(record.rows[owner].database)
     commits = {

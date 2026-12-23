@@ -7,7 +7,8 @@ The parts, each with the premises it rests on (R1546 1: a reader of one part nev
 
 - ``tables``: the class's family (panda.moves.families), each with its identity, key and identity_unique;
 - ``births``: every family INSERT run no candidate move holds -- its tables, site (the WriterKey), the columns its
-  Writes set, and its function's transaction begins and ends; on schema-is-stamped-ddl;
+  Writes set, and its function's transaction begins and ends, with the calls that may end it below them; on
+  schema-is-stamped-ddl;
 - ``moves``: the closed candidates, each with its own premises (schema-is-stamped-ddl, identity-names-one-object);
 - ``open``: each candidate M1 - M3 left open, with the rules it failed, and each stray DELETE run (on a path to a
   family INSERT whose identity did not match, R1559 1); no premises -- nothing is shown of them;
@@ -32,6 +33,7 @@ from typing import Any, Optional
 
 from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.keys import SiteKey
+from bamboo.codemap.core.models import ThroughEnd
 from bamboo.codemap.panda import archive as archive_mod
 from bamboo.codemap.panda import ddlwriters
 from bamboo.codemap.panda import moves as moves_mod
@@ -40,10 +42,11 @@ from bamboo.codemap.panda.movers import (
     SCHEMA_IS_STAMPED_DDL,
     identity_unique,
 )
+from bamboo.codemap.panda.transactions import through_of, transactions_of
 
-#: The keys-schema versions whose fragments carry the moves and archive records in this meaning.
-LIFE_KEYS = ("0.45.25", "0.45.26", "0.45.27", "0.45.28", "0.45.29", "0.45.30", "0.45.31",
-             "0.45.32", "0.45.33", "0.45.34", "0.45.35", "0.45.36")  # fmt: skip
+#: The keys-schema versions whose fragments carry the moves and archive records in this meaning.  Those of 0.45.25 -
+#: 0.45.36 close a move by its function's own transaction ends alone, not a call that may end it: refused.
+LIFE_KEYS = ("0.45.37",)
 #: What births and deletions rest on: the DDL's tables, the runs read on them.
 RUN_PREMISES = ((SCHEMA_IS_STAMPED_DDL, ASSUMED),)
 #: What the archive part rests on: the copy and drop as the DDL defines them, and a copy being the same object.
@@ -72,7 +75,8 @@ class FamilyTable:
 @dataclass(frozen=True)
 class Birth:
     """A family INSERT run no candidate holds: its function, tables, site, the columns its Writes set, and its
-    function's transaction begins and ends (commits and rollbacks), by line."""
+    function's transaction begins and ends (commits and rollbacks), by line; *through*: the calls that may end it
+    besides (panda.hiddenends), None where the fragment does not say: any call may."""
 
     owner: str
     tables: tuple[str, ...]
@@ -80,17 +84,20 @@ class Birth:
     columns: tuple[str, ...]
     begins: tuple[int, ...]
     ends: tuple[int, ...]
+    through: Optional[tuple[ThroughEnd, ...]]
 
 
 @dataclass(frozen=True)
 class Deletion:
-    """A family DELETE run in no candidate and no stray, with its function's transaction begins and ends."""
+    """A family DELETE run in no candidate and no stray, with its function's transaction begins, ends and *through*, as
+    a :class:`Birth`'s."""
 
     owner: str
     tables: tuple[str, ...]
     delete: SiteKey
     begins: tuple[int, ...]
     ends: tuple[int, ...]
+    through: Optional[tuple[ThroughEnd, ...]]
 
 
 @dataclass(frozen=True)
@@ -244,13 +251,12 @@ def life_of(fragment: Any, cls: str) -> Life:
     held_sites = {_key(site) for one in candidates for site in (*one.deletes, one.insert)}
     stray_sites = {_key(one.delete) for one in strays}
     columns, updated, unattributed = _columns_set(fragment.writes)
-    transactions = {str(one.owner): one for one in fragment.transactions}
 
-    def span(owner: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
-        held = transactions.get(owner)
+    def span(owner: str) -> tuple[tuple[int, ...], tuple[int, ...], Optional[tuple[ThroughEnd, ...]]]:
+        held, through = transactions_of(fragment, owner), through_of(fragment, owner)
         if held is None:
-            return (), ()
-        return tuple(held.begins), tuple(sorted({*held.commits, *held.rollbacks}))
+            return (), (), through
+        return tuple(held.begins), tuple(sorted({*held.commits, *held.rollbacks})), through
 
     births = tuple(
         Birth(one.owner, one.tables, one.site,

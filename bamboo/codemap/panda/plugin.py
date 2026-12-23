@@ -108,6 +108,7 @@ from bamboo.codemap.panda import (
     handlerbuild,
     handlermarks,
     heldfrom,
+    hiddenends,
     histories,
     jobfiles,
     keptrecorders,
@@ -360,6 +361,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._references: dict[str, list[ddl.Reference]] = {}
         self._defaults: Optional[dict[str, dict[str, Optional[str]]]] = None
         self._archive: Optional[dict[str, Any]] = None
+        #: The calls that may end their caller's transaction (panda.hiddenends), once the call record is made.
+        self._hidden: Optional[hiddenends.HiddenEnds] = None
         self._ddl_writers: Optional[dict[str, Any]] = None
         self._schema_stamp = "none"
         self._recorded: Optional[calls_mod.Recorded] = None
@@ -1471,9 +1474,22 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # Where each function begins and ends its transactions, and the row locks each statement it runs takes: how
         # long a row a statement locks stays locked (reactivatePendingTasks_JEDI's UPDATE in a loop over its select's
         # rows, one transaction from 4694 to 4749).
+        # And the calls that may end one below them (panda.hiddenends), marked on the trees for the runs' readings.
+        if self._calls is not None:
+            self._hidden = hiddenends.HiddenEnds(view.of(fragment).sites, lambda cls: [
+                one for some in self._bases.below(cls) for one in some],
+                hiddenends.texts_that_end(fragment.statements, fragment.statement_runs))  # fmt: skip
+            self._hidden.mark()
         fragment.transactions = transactions.read(
-            self._modules, reach._Names(self._calls.types).of if self._calls is not None else None
-        )
+            self._modules, reach._Names(self._calls.types).of if self._calls is not None else None,
+            self._hidden.through if self._hidden is not None else None,
+        )  # fmt: skip
+        through = [one for held in fragment.transactions for one in held.through or ()]
+        logger.info("PandaCodeMapPlugin: calls that may end their caller's transaction: %d by a commit, %d by a "
+                    "rollback alone, %d as a with is left, in %d function(s)",
+                    sum(one.ends == hiddenends.COMMIT for one in through),
+                    sum(one.ends == hiddenends.ROLLBACK for one in through), sum(one.leaves for one in through),
+                    sum(bool(held.through) for held in fragment.transactions))  # fmt: skip
         lap("transactions")
         # What each name an arm's tests read holds, way by way across calls: placed as the key sources' carry
         # places calls, ending at the read sites' rows as theirs do -- and the tests of the ways in too.
@@ -2264,7 +2280,15 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 return None
             return [(target.def_.module.path, target.def_.qualname) for one in site.outcomes for target in one.targets]
 
-        return moves.Context(fragment.key_froms, callers, callees, texts.get)
+        hidden = self._hidden
+        assert hidden is not None  # read with the calls, as the moves are
+
+        def through(path: str) -> list[moves.Through]:
+            return [moves.Through((call.lineno, call.col_offset, call.end_lineno or 0, call.end_col_offset or 0),
+                                  one.ends == hiddenends.COMMIT, one.leaves)
+                    for call, one in hidden.in_module(path)]  # fmt: skip
+
+        return moves.Context(fragment.key_froms, callers, callees, texts.get, through)
 
     def _histories_context(self, fragment: MapFragment) -> histories.Context:
         """What panda.histories reads beyond the records: a definition's node, the calls of it with the function each is
@@ -2307,8 +2331,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             return found
 
         def own_ends(path: str, qualname: str, _ordinal: int) -> bool:
-            held = transactions.transactions_of(fragment, f"{path}::{qualname}")
-            return held is not None and bool(held.begins or held.commits)
+            return transactions.may_end(transactions.transactions_of(fragment, f"{path}::{qualname}"))
 
         return histories.Context(function, callers, self._types, self._not_null, self._partitions, own_ends)
 

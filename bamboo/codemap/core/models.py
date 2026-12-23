@@ -43,7 +43,7 @@ import contextvars
 import hashlib
 import json
 import re
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import (
     BaseModel,
@@ -1074,7 +1074,8 @@ class HistoryPair(BaseModel):
             "after with no commit, rollback or other begin between.  Beside the caller's "
             ":attr:`FunctionTransactions.runs`, the same begins and *ends* as the arm's save say the arm's row and "
             "the history row commit together -- killJob's arms, its save and ``record_job_status_change`` at 1139 "
-            "between ``begin()`` 898 and the commit at 1141.  Commits inside the callee are not read."
+            "between ``begin()`` 898 and the commit at 1141.  A commit below a call of the caller is not among them: "
+            "see :attr:`FunctionTransactions.through`."
         ),
     )
     ends: list[int] = Field(
@@ -5578,7 +5579,15 @@ DUMP_FORMAT_PUTS = 2
 #: panda.loggerreach; design_forward): MapFragment.logger_reach, the stamp's census logger-sources and its premise
 #: loggers-followed; and a part of a ``+`` message that is surely one string, a literal of its PrintSite's template.
 #: Readers: panda.view's logger_names_of, log_files_of, unread_writers_of.
-KEYS_SCHEMA = "0.45.36"
+#: 0.45.37: the calls that may end their caller's transaction below them (panda.hiddenends; R1864 - R1867):
+#: FunctionTransactions.through, beside the function's own ends, and a record for each function with such a call and no
+#: end or lock of its own.  MapFragment.moves close, and MapFragment.histories are followed, with those calls read as
+#: ends: life_of and Histories refuse the older versions' records.  Readers: panda.view's through_of (None on an older
+#: dump: not read), life_of and Histories, and through them the querier's ROWS and its joins of runs by a transaction.
+#: And who may call a constructor by a value is told by what is called (core.forward; design_v37 d2 section 4):
+#: logger_reach.spreading names the calls that spread what they hand, which is not read.  A call of a name some module
+#: binds at its top, on an object nothing declares, is open, no longer closed by no_runtime_methods (core.callsites).
+KEYS_SCHEMA = "0.45.37"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -12260,10 +12269,38 @@ class LockedRun(BaseModel):
     )
 
 
+class ThroughEnd(BaseModel, frozen=True):
+    """A call that may end the transaction of the function making it, below it (bamboo.codemap.panda.hiddenends).
+
+    ``insertNewJob``'s call of ``setScoreSiteToEs`` comes to ``load_resource_types``, whose ``use_commit`` is True by
+    default: what was inserted before the call is committed there.
+    """
+
+    line: int = Field(description="The first line of the statement making the call, as a commit's is given.")
+    ends: Literal["commit", "rollback"] = Field(description="``commit``: it may commit; ``rollback``: only roll back.")
+    way: tuple[str, ...] = Field(
+        description=(
+            "The calls from the one it makes down to the end, each ``def:line``; ``handed to f`` for a call that hands "
+            "the object, its connection or its cursor to what is not read."
+        )
+    )
+    leaves: bool = Field(
+        default=False,
+        description=(
+            "The call makes the context manager of the ``with`` on the line, and the end comes as that ``with`` is "
+            "left, by the end of its body or a jump out of it: after what it holds, before what follows it.  Where the "
+            "line has no ``with``, the call runs on after it (a generator, a context manager kept), and the end may "
+            "come at any statement.  Read by the moves' rule, by what a rollback undoes, and by whoever joins two runs "
+            "of one function."
+        ),
+    )
+
+
 class FunctionTransactions(BaseModel):
     """A function's transactions: where it begins and ends them, and the statements it runs with their locks.
 
-    For every function that begins, commits or rolls back a transaction, or runs a statement taking locks.
+    For every function that begins, commits or rolls back a transaction, itself or through a call, or runs a statement
+    taking locks.
     """
 
     owner: str = Field(description="``file::Class.method``, as :attr:`ReachNode.owner` spells it.")
@@ -12271,6 +12308,15 @@ class FunctionTransactions(BaseModel):
     commits: list[int] = Field(default_factory=list, description="The lines of its commit calls (``_commit()``).")
     rollbacks: list[int] = Field(default_factory=list, description="The lines of its rollback calls (``_rollback()``).")
     runs: list[LockedRun] = Field(default_factory=list, description="Each statement it runs, in line order.")
+    through: Optional[list[ThroughEnd]] = Field(
+        default=None,
+        description=(
+            "The calls that may end its transaction below them, in line order: beside *begins*, *commits* and "
+            "*rollbacks*, its own, and the *begins* and *ends* of *runs*, which are read by its own alone.  Read by "
+            ":func:`bamboo.codemap.panda.transactions.through_of`.  None: not read -- an older dump, or a build "
+            "with no call record."
+        ),
+    )
 
 
 

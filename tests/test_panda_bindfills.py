@@ -76,6 +76,12 @@ NEW = "varMap = {}\n"
     # the last one is the one: an earlier store, an earlier dict of the name
     (NEW + "varMap[':x'] = b\nvarMap[':x'] = a\n" + RUN, ["a"]),
     (NEW + "varMap[':x'] = b\nheld.append(varMap)\nvarMap = {}\nvarMap[':x'] = a\n" + RUN, ["a"]),
+    # two dicts under one name, and a store that both reach
+    (NEW + "varMap[':x'] = a\nif given:\n    varMap = {}\nvarMap[':x'] = b\n" + RUN, ["b"]),
+    (NEW + "if given:\n    varMap = {':y': b}\nvarMap[':x'] = a\n" + RUN, ["a"]),
+    ("if given:\n    varMap = {':x': a}\nelse:\n    varMap = {':x': b}\n" + RUN, ["a", "b"]),
+    (NEW + "varMap[':x'] = a\nif given:\n    varMap = {}\nvarMap[keys] = b\nvarMap[':x'] = a\n" + RUN, ["a"]),
+    (NEW + "for k in keys:\n    varMap[':x'] = a\n    " + RUN + "    varMap = {}\n", ["a"]),
     # several: two arms, and a key computed at run time (record_job_status_change)
     (NEW + "if given:\n    varMap[':x'] = a\nelse:\n    varMap[':x'] = b\n" + RUN, ["a", "b"]),
     (NEW + "varMap[':x'] = a\nfor k in varMap:\n    if varMap[k] == 'NULL':\n        varMap[k] = None\n" + RUN,
@@ -143,13 +149,16 @@ def test_every_expression_that_may_stand_under_the_bind(body: str, fills: list[s
     (NEW + "varMap[':x'] = a\ndef g(varMap=varMap):\n    varMap[':x'] = b\ng()\n" + RUN, (BF.HELD,)),
     ("varMap = given\nvarMap[':x'] = a\nheld[':x'] = b\n" + RUN, (BF.NOT_NEW,)),
     ("varMap = given.copy()\nvarMap[':x'] = a\n" + RUN, (BF.NOT_NEW,)),
-    # two dicts under one name: a store below both is in no list of values_along's
-    (NEW + "varMap[':x'] = a\nif given:\n    varMap = {}\nvarMap[':x'] = b\n" + RUN, (BF.SEVERAL,)),
-    (NEW + "varMap[':x'] = a\nif given:\n    varMap = {}\n" + RUN, (BF.SEVERAL,)),
-    ("if given:\n    varMap = {':x': a}\nelse:\n    varMap = {':x': b}\n" + RUN, (BF.SEVERAL,)),
-    ("if given:\n    varMap = given\nelse:\n    varMap = {':x': a}\n" + RUN, (BF.HOLE, BF.NOT_NEW, BF.SEVERAL)),
+    # two dicts under one name, one with no write of the key (R1854)
+    (NEW + "varMap[':x'] = a\nif given:\n    varMap = {}\n" + RUN, (BF.HOLE,)),
+    (NEW + "varMap[':x'] = a\nif given:\n    varMap = {}\n    varMap[':y'] = b\n" + RUN, (BF.HOLE,)),
+    (NEW + "for k in keys:\n    " + RUN + "    varMap = {}\n    varMap[':x'] = a\n", (BF.HOLE,)),
+    ("if given:\n    varMap = given\nelse:\n    varMap = {':x': a}\n" + RUN, (BF.HOLE, BF.NOT_NEW)),
+    ("if given:\n    varMap = given\nelse:\n    varMap = {}\nvarMap[':x'] = a\n" + RUN, (BF.NOT_NEW,)),
     ("varMap = made()\nvarMap[':x'] = a\n" + RUN, (BF.NOT_NEW,)),
     ("dict = given\nvarMap = dict()\nvarMap[':x'] = a\n" + RUN, (BF.NOT_NEW,)),
+    # a name the function does not bind: nothing says what the dict held before
+    ("lone[':x'] = a\nself.cur.execute(S, lone)\n", (BF.NO_WRITE, BF.NOT_NEW)),
     # a dict not read
     ("self.cur.execute(S, given)\n", (BF.NO_WRITE, BF.NOT_NEW)), ("self.cur.execute(S, given.all())\n", (BF.NO_NAME,)),
     ("self.cur.execute(S)\n", (BF.NO_DICT,)), ("self.cur.execute(S, {**given})\n", (BF.NO_WRITE, BF.NO_EXPRESSION)),

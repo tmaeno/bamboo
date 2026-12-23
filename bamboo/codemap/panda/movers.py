@@ -42,7 +42,7 @@ RUNNER_READS_ONLY = "bind-runner-reads-only"
 SCHEMA_IS_STAMPED_DDL = "schema-is-stamped-ddl"
 IDENTITY_NAMES_ONE_OBJECT = "identity-names-one-object"
 #: The premise what is said of a statement's rows rests on where the code fills a part of its text (R1799, R1806): an
-#: assumed key, carried by a False of :func:`chain_truth`, and by a reader of panda.view.whole_where's True.
+#: assumed key, carried by what :func:`chain_truth` decides, and by a reader of panda.view.whole_where's True.
 FILLED_STAYS = "filled-part-stays-in-place"
 PREMISE_TEXTS = {
     RUNNER_READS_ONLY: "the driver, handed the bind dict, reads it and changes none of its values (assumed).  PanDA's "
@@ -352,11 +352,11 @@ def chain_truth(statement: Any, env: Mapping[Any, object], binds: Optional[Mappi
             falses.append(f"{said} with {value!r}")
     if falses and filled_where(statement):
         return Verdict(None, (*undecided, *(f"{one}: {FILLED}" for one in falses)))
+    stays = [(FILLED_STAYS, ASSUMED)] if filled_at_all(statement) else []
     if falses:
-        stays = [(FILLED_STAYS, ASSUMED)] if filled_at_all(statement) else []
         return Verdict(False, tuple(falses), tuple(dict.fromkeys((*false_premises, *stays))))
     if trues and not undecided and trues == _chain_size(where):
-        return Verdict(True, (), tuple(dict.fromkeys(true_premises)))
+        return Verdict(True, (), tuple(dict.fromkeys((*true_premises, *stays))))
     return Verdict(None, tuple(undecided))
 
 

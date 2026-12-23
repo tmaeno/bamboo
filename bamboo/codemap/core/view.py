@@ -50,6 +50,10 @@ from bamboo.codemap.core.classes import (
 from bamboo.codemap.core.classes import ClassIndex as ClassIndex
 from bamboo.codemap.core.classes import NotAClass as NotAClass
 from bamboo.codemap.core.classes import ReadChange as ReadChange
+from bamboo.codemap.core.closing import (
+    PREMISE_KEYS as CLOSING_PREMISE_KEYS,  # noqa: F401  (published)
+)
+from bamboo.codemap.core.closing import premise_key as premise_key
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, DefRecord, base_name
 from bamboo.codemap.core.flowview import END as END
 from bamboo.codemap.core.flowview import UNSET as UNSET

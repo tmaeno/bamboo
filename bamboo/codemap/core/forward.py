@@ -24,6 +24,7 @@ computed at run time on a receiver whose class is known not to hold it.
 from __future__ import annotations
 
 import ast
+import builtins
 import copy
 import itertools
 from collections import defaultdict, deque
@@ -37,7 +38,7 @@ from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import DefKey, Module, OutsideType, SiteKey, Span
 from bamboo.codemap.core.types_mypy import ClassObject
-from bamboo.codemap.core.view import Sites
+from bamboo.codemap.core.view import INIT_DYNAMIC, INIT_VALUE, Sites
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -67,6 +68,8 @@ _PROPERTIES = frozenset({"property", "cached_property", "functools.cached_proper
 #: What gives a module of the files by a name computed at run time: any of them.
 _LOADERS = frozenset({"importlib.import_module", "sys.modules", "inspect.getmodule", "importlib.reload",
                       "runpy.run_module", "pkgutil.resolve_name"})  # fmt: skip
+#: What gives, by a name computed at run time, whatever a module or an object holds under it.
+_NAMESPACES = frozenset({"globals", "locals", "vars", "eval", "exec"})
 #: The bases every class may have, which say nothing of what else an object of it is.
 _ANY_BASE = frozenset({"builtins.object", "object", "typing.Generic", "typing.Protocol", "abc.ABC"})
 #: The one stop of a list of callers that leaves nobody in the files (R1772).
@@ -104,6 +107,19 @@ class ClassValue:
     """A class of the files, read as a value."""
 
     cls: DefKey
+
+
+@dataclass(frozen=True)
+class _Called:
+    """What the value a call calls is (:meth:`Follower._may_make`): the classes mypy names for it, none where it is an
+    object, None where it does not tell; else, along its way back, the classes of the files, the names it is read by,
+    whether a name computed at run time gives it, and whether the way ends open."""
+
+    typed: Optional[tuple[Any, ...]] = None
+    classes: frozenset[DefKey] = frozenset()
+    names: frozenset[str] = frozenset()
+    by_name: bool = False
+    opened: bool = False
 
 
 #: What a value comes from (:meth:`Follower.origins`): an object of a class of the files, a def or a class of them, or
@@ -394,6 +410,16 @@ class Follower:
                 self._node_at[span_of(module, node)] = node
         self._values: Optional[list[tuple[_Def, bool]]] = None
         self._open: Optional[list[ast.Call]] = None
+        #: the calls of a value that may make an object of some class of the files, by what is called
+        self._called_as: dict[int, _Called] = {}
+        self._class_at: dict[DefKey, Optional[frozenset[int]]] = {}
+        #: the copy that reads what is called (:meth:`_teller`), and whether this is it, or a copy of it
+        self._told_by: Optional[Follower] = None
+        self._telling = False
+        self._own_names: dict[DefKey, frozenset[str]] = {}
+        self._objects_of: Optional[list[tuple[ast.expr, ast.expr]]] = None
+        #: the calls that spread what they hand to a def a way back came to: what they hand is not read
+        self.spreading: set[int] = set()
         self.todo: deque[tuple[_Walk, Node, Places, int]] = deque()
         self._origins: dict[int, frozenset[End]] = {}
         self._puts: dict[tuple[int, str], list[Back]] = {}
@@ -446,8 +472,10 @@ class Follower:
         """Where the object each of *starts* gives goes.  They are told to the way back first, which may have been asked
         before they were known: what it kept is dropped."""
         self.starts |= {id(one) for one in starts}
-        for kept in (self._made, self._raw, self._origins, self._where, self._unseen, self._puts):
+        for kept in (self._made, self._raw, self._origins, self._where, self._unseen, self._puts, self._called_as,
+                     self._class_at):  # fmt: skip
             kept.clear()  # type: ignore[attr-defined]
+        self._told_by = None
         found = [_Walk(self) for _one in starts]
         for start, walk in zip(starts, found, strict=True):
             walk.give(start, ())
@@ -544,15 +572,24 @@ class Follower:
         return False
 
     def open_calls(self) -> list[ast.Call]:
-        """The calls that may land in a definition of the files no record names."""
+        """The calls that may land in a definition of the files no record names; and those of a value mypy types as a
+        class, by no name of one, which may be any class below it."""
         if self._open is None:
             self._open = []
             for call in self.files.calls:
                 site = self.called(call)
-                if site is None or not site.outcomes or any(one.open for one in site.outcomes):
+                if site is None or not site.outcomes or any(one.open for one in site.outcomes) or self._a_class_held(
+                        call.func):  # fmt: skip
                     if self.files.builtin(call.func) is None and not self.outside_class(call.func):
                         self._open.append(call)
         return self._open
+
+    def _a_class_held(self, func: ast.expr) -> bool:
+        got = self.classes(func)
+        if not got or not all(isinstance(one, ClassObject) for one in got):
+            return False
+        named = self._value_named(func) if isinstance(func, (ast.Name, ast.Attribute)) else set()
+        return not any(isinstance(one, ClassValue) for one in named)
 
     def typed_as(self, node: Node, holders: frozenset[DefKey]) -> Optional[bool]:
         """Whether mypy's classes let the value at *node* be an object of one of *holders* or below; None where mypy
@@ -938,10 +975,10 @@ class Follower:
             for one in site.outcomes)  # fmt: skip
 
     def _handed_by_unseen(self, def_: Node, name: str) -> tuple[list[ast.expr], bool]:
-        """What the calls no record gives *def_*, those spelled with its name, may hand its parameter *name*; and
-        whether a caller nobody sees may hand it more: one outside the files, a call of a value, which may be any class,
-        or one that spreads what it hands.  The one takes nothing off the other: what is seen counts beside what is
-        not."""
+        """What the calls no record gives *def_*, those spelled with its name and those of a value that may be its class
+        (:meth:`_may_make`), may hand its parameter *name*; and whether a caller nobody sees may hand it more: one
+        outside the files, or one that spreads what it hands.  The one takes nothing off the other: what is seen counts
+        beside what is not."""
         if id(def_) not in self._unseen:
             self._unseen[id(def_)] = self._unseen_calls(def_) if isinstance(def_, _FUNCTIONS) else ({}, set(), True)
         given, spread, unseen = self._unseen[id(def_)]
@@ -954,12 +991,19 @@ class Follower:
         module = self.files.module_of(def_)
         record = self.flow.index.record_of(def_) if module not in self.files.past else None
         stops = self.callers_of(record.key).stops if record is not None else ("missed:",)
+        cls = self.class_key(self.files.parents.get(id(def_)))
         calls: dict[int, ast.Call] = {}
+        by_value: set[int] = set()
         unseen = False
         for stop in stops:
             if stop.startswith(("missed:", "reference:")):
                 calls.update({id(one): one for one in self.spelled_calls(def_)
                               if not self._spread_elsewhere(def_, one)})  # fmt: skip
+            elif stop.startswith((INIT_DYNAMIC, INIT_VALUE)) and cls is not None and not self._telling:
+                made = {id(one): one for one in self.open_calls() if _can_take(def_, one, True)
+                        and self._may_make(one, cls)}  # fmt: skip
+                by_value |= set(made) - set(calls)
+                calls.update(made)
             elif (stop,) != NO_CALLER:
                 unseen = True
         method = isinstance(self.files.parents.get(id(def_)), ast.ClassDef)
@@ -971,9 +1015,159 @@ class Follower:
                 for name in _taking(def_, call, given, method):
                     if isinstance(given, ast.Starred) or id(given) in stars:
                         spread.add(name)
-                    else:
+                        self.spreading.add(id(call))
+                    elif id(call) not in by_value or not self._of_no_kin(given):
                         found[name].append(given)
         return found, spread, unseen
+
+    # --- who may call a constructor by a value (design_v37 d2 section 4; R1854) ---
+
+    def _may_make(self, call: ast.Call, cls: DefKey) -> bool:
+        """Whether the call of a value *call* may make an object of *cls*, or of a class below it.  What is called is
+        told first:
+
+        - by mypy, where it names classes for it; not where it names objects alone, which are no class;
+        - by a name of the class it is read by, or by a name computed at run time, off what may be a module;
+        - else by where the class itself goes as a value, handed on from each place that names it, or takes it of an
+          object (:meth:`where_named`): it is called there and nowhere else; where that walk loses it, wherever the way
+          back of what is called comes to it or ends open.
+
+        What is raised makes no object of a class that is no exception's."""
+        teller = self._teller()
+        said = teller._told_of(call)
+        family = self.family(cls)
+        if said.typed is not None:
+            return any((one in family or cls in self.family(one)) if isinstance(one, DefKey) else self._under(
+                cls, one.fqname) for one in said.typed)  # fmt: skip
+        if isinstance(self.files.parents.get(id(call)), ast.Raise) and not self._may_be_raised(cls):
+            return False
+        if said.by_name or any(said.names & self._names_of(one) for one in family):
+            return True
+        where = teller.where_named(cls)
+        return bool(said.opened or said.classes & family) if where is None else id(call.func) in where
+
+    def _may_be_raised(self, cls: DefKey) -> bool:
+        """Whether *cls* may be an exception's class: by a builtin exception above it, or a base that is not told."""
+        if cls in self._past:
+            return True
+        above, unread = self.bases.outside_above(cls)
+        known = [getattr(builtins, one.removeprefix("builtins."), None) for one in above - _ANY_BASE]
+        return unread or any(not isinstance(one, type) or issubclass(one, BaseException) for one in known)
+
+    def _teller(self) -> Follower:
+        """The copy that reads what is called: a constructor's callers by a value count as unseen there, so that what is
+        called hangs on no answer of :meth:`_may_make`.  It tells less than this one, never more."""
+        if self._telling:
+            return self
+        if self._told_by is None:
+            by = copy.copy(self)
+            by._made, by._raw, by._origins, by._unseen, by._puts = {}, {}, {}, {}, {}
+            by._where, by._asked, by._called_as, by._class_at, by._typed_as = {}, None, {}, {}, dict(self._typed_as)
+            by.spreading, by._telling = set(), True
+            self._told_by = by
+        return self._told_by
+
+    def _told_of(self, call: ast.Call) -> _Called:
+        if id(call) not in self._called_as:
+            self._called_as[id(call)] = self._read_called(call.func)
+        return self._called_as[id(call)]
+
+    def _read_called(self, func: ast.expr) -> _Called:
+        got = self.classes(func)
+        if got and not any(self.typed.any_class(one) for one in got):
+            if all(isinstance(one, ClassObject) for one in got):
+                return _Called(typed=tuple(one.cls for one in got))
+            if not any(isinstance(one, ClassObject) or getattr(one, "fqname", "") in _CALLABLES for one in got):
+                return _Called(typed=())  # an object: its __call__ runs
+        names: set[str] = set()
+        by_name = False
+        for _ends, at, _inside in self._walk_back(func):
+            if isinstance(at, ast.Name):
+                names.add(at.id)
+            elif isinstance(at, ast.Attribute):
+                names.add(at.attr)
+                by_name |= at.attr in ("__dict__", "__globals__", "f_globals", "f_locals")
+            elif isinstance(at, ast.Call):
+                said, whole = self.files.builtin(at.func), self.files.whole_names(at.func)
+                by_name |= said in _NAMESPACES or bool(whole & {"inspect.getmembers", "inspect.getattr_static"})
+                if said == "getattr" and len(at.args) >= 2:
+                    text = _text(at.args[1])
+                    names |= {text} if text is not None else set()
+                    by_name |= text is None and (
+                        self.module_at(at.args[0]) is not None or self._may_be_module(at.args[0]))  # fmt: skip
+        ends = self.origins(func)
+        return _Called(None, frozenset(one.cls for one in ends if isinstance(one, ClassValue)), frozenset(names),
+                       by_name, bool(ends & _OPEN_ENDS))  # fmt: skip
+
+    def _names_of(self, cls: DefKey) -> frozenset[str]:
+        """The names a module's attribute gives the class *cls* by: its own, and those the files import it under."""
+        if cls not in self._own_names:
+            node = self.node_of(cls)
+            named = getattr(node, "name", "")
+            self._own_names[cls] = frozenset({named, *(local for _scope, local in self._names_of_global(
+                self.files.outer.get(id(node)), named))})  # fmt: skip
+        return self._own_names[cls]
+
+    def where_named(self, cls: DefKey) -> Optional[frozenset[int]]:
+        """The expressions *cls* itself, or a class below it, may be at as a value, by a walk from each read of its name
+        and from each ``type(v)`` that may be it, but a print's argument (:meth:`_made_a_text`); None where the walk
+        loses it, or the class goes further than its name (:meth:`_goes_further`)."""
+        nodes = [node for one in self.family(cls) if isinstance(node := self.node_of(one), ast.ClassDef)]
+        if cls not in self._class_at and any(self._goes_further(node) for node in nodes):
+            self._class_at[cls] = None
+        if cls not in self._class_at:
+            def own(node: ast.Attribute, call: Optional[ast.Call]) -> Optional[str]:
+                if node.attr not in TAKES:
+                    return END  # an attribute of the class, or a method of what holds it that gives nothing of it
+                return SAME if call is not None else f"read by .{node.attr}"
+
+            other = copy.copy(self)
+            other.todo, other.own, other.wraps, other.kin = deque(), own, lambda _call, _node: False, lambda _one: True
+            walk = _Walk(other)
+            for read in [one for node in nodes for one in self._class_reads(node)]:
+                if not self._made_a_text(read):
+                    walk.give(read, ())
+            for given, value in self._classes_handed():
+                if self.may_be(value, frozenset({cls})):
+                    walk.give(given, ())
+            other.run()
+            self._class_at[cls] = frozenset(walk.out.seen) if not walk.out.lost else None
+        return self._class_at[cls]
+
+    def _goes_further(self, node: ast.ClassDef) -> bool:
+        """Whether the class *node* is handed on where no read of its name does it: to a decorator that is no
+        ``dataclass``, to a metaclass, by an import of every name of its module, by ``__subclasses__`` of a class above
+        it."""
+        module = self.files.module_of(node)
+        dotted = [one for one, held in self.files.by_dotted.items() if held is module]
+        if self.files.attributes.get("__subclasses__") or any(self.files.stars.get(one) for one in dotted):
+            return True
+        return any(one.arg == "metaclass" for one in node.keywords) or any(
+            ast.unparse(one.func if isinstance(one, ast.Call) else one).rsplit(".", 1)[-1] != "dataclass"
+            for one in node.decorator_list)  # fmt: skip
+
+    def _made_a_text(self, given: ast.expr) -> bool:
+        """Whether *given* is handed to a use to report, a print's argument: it makes a text of it and keeps nothing."""
+        up = self.files.parents.get(id(given))
+        return isinstance(up, ast.Call) and isinstance(up.func, ast.Attribute) and up.func is not given and (
+            self.own(up.func, up) == REPORT)  # fmt: skip
+
+    def _classes_handed(self) -> list[tuple[ast.expr, ast.expr]]:
+        """The ``type(v)`` and ``v.__class__`` of the files but a print's argument, each with its ``v``."""
+        if self._objects_of is None:
+            takes: list[tuple[ast.expr, ast.expr]] = [
+                (one, one.args[0]) for one in self.files.calls
+                if len(one.args) == 1 and self.files.builtin(one.func) == "type"]  # fmt: skip
+            takes += [(one, one.value) for one in self.files.attributes.get("__class__", ())]
+            self._objects_of = [one for one in takes if not self._made_a_text(one[0])]
+        return self._objects_of
+
+    def _of_no_kin(self, given: ast.expr) -> bool:
+        """Whether mypy names classes for *given*, none of which the object followed may be of."""
+        got = self.classes(given)
+        return bool(got) and all(isinstance(one, ClassObject) or not (
+            self.typed.any_class(one) or self.kin(one) or getattr(one, "fqname", "") == "types.ModuleType")
+            for one in got)  # fmt: skip
 
     def _spread_elsewhere(self, def_: Node, call: ast.Call) -> bool:
         """Whether *call*, which spreads its arguments and so may bind any parameter of the method *def_*, is on an
@@ -1352,10 +1546,12 @@ class Follower:
         """Answer *cls*, and every class its answer rests on, by rounds until one moves nothing (:meth:`where_is`).
         What a round keeps rests on that round's answers, and goes with it."""
         settled = dict(self._where)
+        self._teller()  # one for every round
         asked, found = {cls}, dict[DefKey, Optional[frozenset[int]]]()
         for turn in itertools.count(1):
             by = copy.copy(self)
             by._made, by._raw, by._origins, by._unseen, by._puts = {}, {}, {}, {}, {}
+            by._called_as, by._class_at = {}, {}
             by._where, by._asked = {**settled, **found}, set()
             now = {one: by._followed_class(one) for one in asked}
             for one, was in found.items():
@@ -1412,14 +1608,30 @@ class Follower:
         if isinstance(scope, ast.Module):
             module = self.files.module_of_scope[id(scope)]
             reads += [one for one in self.files.attributes.get(node.name, ()) if self.module_at(one.value) is module]
+        elif isinstance(scope, ast.ClassDef):  # a class inside a class, read off it or off an object of it
+            reads += self.files.attributes.get(node.name, ())
         return reads
 
     def _no_value(self, read: Node, up: Optional[Node]) -> bool:
         """Whether *read*, a class's name, hands the class on to nobody: an annotation, a base, a type asked for."""
+        if isinstance(up, ast.arguments):  # a parameter's annotation, or a default, which is a value
+            return all(read is not one for one in (*up.defaults, *up.kw_defaults))
+        if self._in_annotation(read):
+            return True
         if isinstance(up, (ast.ClassDef, ast.arg, ast.AnnAssign, ast.ExceptHandler, *_FUNCTIONS)):
             return not (isinstance(up, ast.AnnAssign) and up.value is read)
         call = up if isinstance(up, ast.Call) else self.files.parents.get(id(up)) if isinstance(up, ast.Tuple) else None
         return isinstance(call, ast.Call) and self.files.builtin(call.func) in ("isinstance", "issubclass", "super")
+
+    def _in_annotation(self, read: Node) -> bool:
+        """Whether *read* stands in an annotation's type: ``dict[str, Cls]``, ``Cls | None``."""
+        at, up = read, self.files.parents.get(id(read))
+        while isinstance(up, (ast.Subscript, ast.BinOp, ast.Tuple, ast.List)):
+            at, up = up, self.files.parents.get(id(up))
+        return at is not read and (
+            (isinstance(up, ast.arguments) and all(at is not one for one in (*up.defaults, *up.kw_defaults)))
+            or (isinstance(up, (ast.arg, ast.AnnAssign)) and up.annotation is at)
+            or (isinstance(up, _FUNCTIONS) and up.returns is at))  # fmt: skip
 
     def _metaclass_of(self, node: Node) -> list[Node]:
         named = [one.value for one in getattr(node, "keywords", ()) if one.arg == "metaclass"]
