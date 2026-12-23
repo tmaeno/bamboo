@@ -39,13 +39,13 @@ def _stamped(**given) -> MapFragment:  # type: ignore[no-untyped-def]
               "handlers": HB.stamp(()), "sources": LR.stamp(LR.Reading(())),
               **given}  # fmt: skip
     stamps = CB.stamps(**inputs)
-    assert [one.name for one in stamps] == list(C.NAMES)
+    assert [*(one.name for one in stamps), C.UNCALLED_CODE] == list(C.NAMES)  # the plugin's, after the histories
     return MapFragment(map_id="panda", derived_from="source-root:/pin", censuses=[C.census_json(one) for one in stamps])
 
 
 def test_a_build_with_no_hits_writes_every_census_with_none_found():
     held = _stamped()
-    for name in C.NAMES:
+    for name in C.NAMES[:-1]:
         census = C.census_of(held, name)
         assert census is not None and census.count == 0, name
         assert census.boundary == C.BOUNDARIES[name] and census.over == C.OVER[name]
@@ -232,7 +232,7 @@ def test_the_table_facts_hold_on_their_own_files_and_break_on_another(tmp_path: 
     assert nothing is None
     stamped = CB.stamps((), (), True, (), (), (), (), (), nothing, (), nonlocal_stores=(), level_names=(),
                         instances=NO_INSTANCES, write_premises=(), handlers=None, sources=None)
-    left_out = (C.TABLE_FACTS, C.WRITE_PREMISES, C.LOGGER_HANDLERS, C.LOGGER_SOURCES)
+    left_out = (C.TABLE_FACTS, C.WRITE_PREMISES, C.LOGGER_HANDLERS, C.LOGGER_SOURCES, C.UNCALLED_CODE)
     assert [one.name for one in stamped] == [name for name in C.NAMES if name not in left_out]
     held = MapFragment(map_id="panda", derived_from="source-root:/pin",
                        censuses=[C.census_json(one) for one in stamped])  # fmt: skip

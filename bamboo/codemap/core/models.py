@@ -5606,7 +5606,9 @@ DUMP_FORMAT_PUTS = 2
 #: life_of and HistoryOf.recorded, which refuse the older versions).  ``recorded`` reads a run of several texts by those
 #: that set the status.  And write_backs takes every store that may fill the bind from panda.bindfills, and says what
 #: that rests on (write_backs_of refuses the older version, which may have missed one).
-KEYS_SCHEMA = "0.45.42"
+#: 0.45.43: the stamp's census uncalled-code and its premise (core.census, panda.uncalledcode): what the code that runs
+#: where no call is written writes.  No other record moves.
+KEYS_SCHEMA = "0.45.43"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

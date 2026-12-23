@@ -167,9 +167,19 @@ class ClassBases:
         named, _sure = self._named(module, expr, self._scopes_of(module, expr), ())
         return frozenset(one.name for one in named if isinstance(one, _Outside))
 
+    def only_outside(self, module: Module, expr: ast.expr) -> bool:
+        """Whether *expr*, written in *module*, names something outside the pin's files by each of its bindings."""
+        named, _sure = self._named(module, expr, self._scopes_of(module, expr), ())
+        return bool(named) and all(isinstance(one, _Outside) for one in named)
+
     def scopes_of(self, module: Module, node: ast.AST) -> tuple[ast.AST, ...]:
         """The scopes a name at *node* is looked up in before the module's, innermost first."""
         return self._scopes_of(module, node)
+
+    def above(self, cls: DefKey) -> list[DefKey]:
+        """The corpus's classes *cls* is below, or may be."""
+        held = self._node_of.get(cls)
+        return [self._keys[one] for one in (self._line(held, ())[1] if held is not None else ()) if one in self._keys]
 
     def outside_above(self, cls: DefKey) -> tuple[frozenset[str], bool]:
         """The classes outside the pin's files *cls* may be below, by name, and whether a clause on the way may be any

@@ -9,6 +9,9 @@ together, for every probed name together and for every probed name but one.  A v
 
 from __future__ import annotations
 
+import functools
+import importlib
+import inspect
 import io
 import os
 import signal
@@ -149,3 +152,29 @@ def test_a_row_says_every_name_the_builtin_runs_on_the_elements_it_reads(name):
     for names in [set(_POOL) | {"__eq__"}] + [{one} for one in (*_POOL, "__eq__")]:
         ran |= _ran(lambda x: _ELEMENTS_SHORT[name]([x, type(x)()]), names)  # two: equal ones compare
     assert ran <= set(elements)
+
+
+#: What the library names a parameter that a function it keeps is handed as.
+_KEPT = {"func", "function", "handler", "callback", "hook", "predicate", "key", "object", "fget", "fset", "fdel",
+         "before", "after_in_child", "after_in_parent", "default_factory"}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", sorted(S.KEPT_TO_RUN))
+def test_a_call_that_keeps_a_function_is_the_library_s_and_takes_it_there(name: str) -> None:
+    places, keywords = S.KEPT_TO_RUN[name]
+    module, _dot, rest = name.partition(".") if "." in name else ("asyncio", "", f"AbstractEventLoop.{name}")
+    held = functools.reduce(getattr, rest.split("."), importlib.import_module(module))
+    assert callable(held)
+    try:
+        taken = [one for one in inspect.signature(held).parameters.values() if one.name != "self"]
+    except ValueError:
+        return  # a builtin that states no signature
+    named = {one.name: one for one in taken}
+    assert all(taken[at].name in _KEPT for at in places)
+    by_name = {taken[at].name for at in places if taken[at].kind is not inspect.Parameter.POSITIONAL_ONLY}
+    assert set(keywords) == by_name and by_name <= named.keys()
+
+
+def test_a_hook_is_one_python_has() -> None:
+    assert all(callable(functools.reduce(getattr, one.split(".")[1:], importlib.import_module(one.split(".")[0])))
+               for one in S.HOOKS)  # fmt: skip

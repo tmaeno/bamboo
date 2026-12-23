@@ -304,3 +304,29 @@ def test_a_class_the_corpus_does_not_hold_has_no_known_family():
     gone = _key("pkg/base.py", "Gone")
     held = _kid("")
     assert held.order(gone) is None and held.below(gone) == ([gone], [gone])
+
+
+def test_the_classes_above_one_are_those_it_is_below_or_may_be():
+    held = _kid("""
+        import threading
+        from pkg.base import Root, Other
+        if Root:
+            Base = Root
+        else:
+            Base = Other
+        class Mid(Base): pass
+        class Kid(Mid, threading.Thread): pass
+    """)
+    assert set(held.above(KID)) == {_key("pkg/kid.py", "Mid"), ROOT, OTHER} and held.above(ROOT) == []
+    assert held.above(_key("pkg/kid.py", "Gone")) == []
+
+
+@pytest.mark.parametrize(("text", "only"), [
+    ("import signal\nhook = signal.SIG_DFL", True), ("hook = str", True), ("from errors import hook", True),
+    ("import signal\nif signal:\n    hook = signal.SIG_DFL\nelse:\n    hook = str", True),
+    ("import signal\nif signal:\n    hook = signal.SIG_DFL\nelse:\n    hook = made()", False),
+    ("def hook(): pass", False), ("hook = lambda: 1", False), ("for hook in (str,): pass", False), ("", False),
+])  # fmt: skip
+def test_a_name_is_outside_s_by_each_of_its_bindings(text, only):
+    held = _kid(f"{text}\nclass Kid: pass")
+    assert held.only_outside(_module("pkg/kid.py"), ast.Name("hook", ast.Load())) is only

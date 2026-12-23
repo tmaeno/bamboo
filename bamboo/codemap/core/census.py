@@ -59,9 +59,13 @@ WRITE_PREMISES = "write-premises"
 #: (panda.handlerbuild), whose unread hits leave the loggers they may reach answering partly.
 LOGGER_HANDLERS = "logger-handlers"
 LOGGER_SOURCES = "logger-sources"
+#: v0.45.43 (R2070, R2071, R2075): the code that runs where no call is written -- a special method, a property, a
+#: generator's body, a handler, an exception's ``__init__``, a module's body -- that reaches a statement writing a row,
+#: and the open calls below such code by how each is closed (panda.uncalledcode).
+UNCALLED_CODE = "uncalled-code"
 NAMES = (MEMORY_PROFILE_TURNS, SUFFIX_MAKERS, CHOSEN_NAME_LOADS, MODULE_STORES, UNREAD_WRITERS, TABLE_FACTS,
          UNHELD_REFERENCES, NESTED_NONLOCAL_STORES, LEVEL_NAMES, INSTANCE_STORES, WRITE_PREMISES,
-         LOGGER_HANDLERS, LOGGER_SOURCES)  # fmt: skip
+         LOGGER_HANDLERS, LOGGER_SOURCES, UNCALLED_CODE)  # fmt: skip
 
 #: Which files a census reads.
 OVER_CORPUS_AND_PAST = "corpus and walked past"
@@ -72,7 +76,8 @@ OVER = {MEMORY_PROFILE_TURNS: OVER_CORPUS_AND_PAST, SUFFIX_MAKERS: OVER_CORPUS_A
         UNREAD_WRITERS: OVER_CORPUS, TABLE_FACTS: OVER_PAST, UNHELD_REFERENCES: OVER_CORPUS_AND_PAST,
         NESTED_NONLOCAL_STORES: OVER_CORPUS_AND_PAST, LEVEL_NAMES: OVER_CORPUS_AND_PAST,
         INSTANCE_STORES: OVER_CORPUS, WRITE_PREMISES: OVER_CORPUS_AND_PAST,
-        LOGGER_HANDLERS: OVER_CORPUS_AND_PAST, LOGGER_SOURCES: OVER_CORPUS_AND_PAST}  # fmt: skip
+        LOGGER_HANDLERS: OVER_CORPUS_AND_PAST, LOGGER_SOURCES: OVER_CORPUS_AND_PAST,
+        UNCALLED_CODE: OVER_CORPUS}  # fmt: skip
 
 #: The premises, by key (closed), each with its one text: ``module-name`` is also Names' premise, and
 #: panda.loggers takes its key and its text from here (core cannot import panda; R543).
@@ -99,6 +104,8 @@ PLUGIN_INTERFACE = "plugin-interface"
 #: M1b: the logger-handlers census's, in place of the first part of the assumed handlers-read (R1728).
 HANDLER_SETTINGS_READ = "handler-settings-read"
 LOGGERS_FOLLOWED = "loggers-followed"
+#: v0.45.43: the uncalled-code census's.
+UNCALLED_WRITES_NOT = "uncalled-code-writes-no-followed-row"
 WRITE_PREMISE_KEYS = (NO_WALKED_PAST_STORES, NO_WALKED_PAST_SQL, PLUGIN_INTERFACE)
 #: The table makers' facts a name set rests on (the wrapper's lines carry the wrapped logger's name; handed None it
 #: prints nothing), by the maker: checked premises since step 5a (R570 2).
@@ -149,6 +156,12 @@ PREMISE_TEXTS: dict[str, str] = {
                            "and then the loggers it may reach answer partly",
     LOGGERS_FOLLOWED: "every logger is followed from the expression it comes from, over uses of a closed list, and one "
                       "a use outside the list loses is among the loggers of every print not read otherwise",
+    UNCALLED_WRITES_NOT: "no code that runs where no call is written -- a special method but __init__ and __call__, a "
+                         "property's def, a generator's body or a generator expression, a handler (a function that a "
+                         "library call keeps to run later: a signal's, an exit's), the __init__ of an exception "
+                         "class, a module's body -- reaches, by the call records (under "
+                         "outside-calls-back-only-handed), a statement that writes a row of a table whose past values "
+                         "a HistoryOf record keeps, or a row of that record's table",
     **{f"{kind}:wrapped-name": f"panda-common's {kind}: its lines carry the name of the logger it wraps"
        for kind in TABLE_WRAPPERS},
     **{f"{kind}:none-prints-nothing": f"panda-common's {kind}: handed None as its logger, it prints nothing"
@@ -162,6 +175,7 @@ RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFF
             STANDARD_LEVEL_NAMES: LEVEL_NAMES,
             **dict.fromkeys(WRITE_PREMISE_KEYS, WRITE_PREMISES),
             HANDLER_SETTINGS_READ: LOGGER_HANDLERS, LOGGERS_FOLLOWED: LOGGER_SOURCES,
+            UNCALLED_WRITES_NOT: UNCALLED_CODE,
             **{key: TABLE_FACTS for key in PREMISE_TEXTS
                if key in (PANDALOGGER_FILE_RULE, PANDALOGGER_LINE_FORM, PANDALOGGER_LOGGER_NAMES)
                or ":" in key}}  # fmt: skip
@@ -208,6 +222,12 @@ BOUNDARY_TEXTS: dict[str, str] = {
     "bound-log-aliases": "a logger's log method called through another name (log = logger.log; log(n, ...)) -- the "
                          "form 'log at an unnamed level' by another spelling: the census reads `.log(` calls only "
                          "(R1129)",
+    "module-bodies": "a module's body, run where a def imports the module if nothing imported it before: it is read "
+                     "for what its calls land at, and a write found there breaks the premise; a call there that no "
+                     "rule closes is counted and not followed",
+    "unknown-bases": "the __init__ of a class some base of which the corpus does not hold and Python's builtins do "
+                     "not define: were it an exception, pickle and copy would call it; counted, with the base, and "
+                     "not followed",
     "assembled-sql-texts": "a table write's text put together from pieces, none of which holds the write or ends in "
                            "its keyword",
 }  # fmt: skip
@@ -227,6 +247,7 @@ BOUNDARIES: dict[str, tuple[str, ...]] = {
     WRITE_PREMISES: ("exec-eval", *_EVERY, "assembled-sql-texts"),
     LOGGER_HANDLERS: ("computed-names", "exec-eval", *_EVERY),
     LOGGER_SOURCES: ("untyped-outside-loggers", "library-own-attributes", "computed-names", "exec-eval", *_EVERY),
+    UNCALLED_CODE: ("module-bodies", "unknown-bases", "computed-names", "exec-eval", *_EVERY),
 }
 
 

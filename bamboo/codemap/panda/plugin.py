@@ -151,6 +151,7 @@ from bamboo.codemap.panda import (
     timing,
     transactions,
     turncarry,
+    uncalledcode,
     unreadbuild,
     wakers,
     wholewrites,
@@ -1703,6 +1704,18 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 f"{one.table.name}.{one.value.column}": (
                     len(one.recorded.between), len(one.recorded.unrecorded), len(one.recorded.not_read))
                 for one in built_histories if one.recorded is not None})  # fmt: skip
+            # what the code that runs where no call is written writes (v0.45.43, panda.uncalledcode): the last of the
+            # stamp's censuses, over the tables whose past the histories above keep
+            if fragment.censuses is not None:
+                reached = uncalledcode.UncalledCode(view.of(fragment).sites, fragment.statements,
+                                                    fragment.statement_runs)  # fmt: skip
+                followed = uncalledcode.followed_tables(built_histories, fragment.tables)
+                uncalled = uncalledcode.stamp(reached.hits(), followed)
+                if uncalled is not None:
+                    fragment.censuses.append(core_census.census_json(uncalled))
+                    logger.info("PandaCodeMapPlugin: code that runs where no call is written: %s; %s",
+                                dict(Counter(one["form"] for one in uncalled.hits or ())),
+                                [(one.key, one.verdict) for one in uncalled.premises])  # fmt: skip
         lap("histories")
         # Which classes a run-time dispatch could have picked.  A candidate
         # set, never an attribution: P1-11 refused to name the single class a

@@ -179,6 +179,30 @@ HANDED_BY_KEYWORD: dict[tuple[str, str], str] = {
     ("builtins.open", "opener"): INLINE,
 }
 
+#: The library's calls that keep a function they are handed and run it where no call is written: a signal's handler and
+#: a trace between any two statements, an exit's at the process's end, a weak reference's at a collection, a factory at
+#: a subscript, a property's at a load, ``map``'s wherever its iterator is read -> the positions the functions stand
+#: at, and the keywords.  Keyed as an import leads to it (``ClassBases.outside``), not by mypy's name; a name with no
+#: dot is a method's, whatever its object.  ``iter`` keeps one only beside a sentinel.
+#: Not here: what runs its function on a thread or in a process of its own, by a call that starts it.
+KEPT_TO_RUN: dict[str, tuple[tuple[int, ...], tuple[str, ...]]] = {
+    **dict.fromkeys(("atexit.register", "sys.settrace", "sys.setprofile", "gc.callbacks.append",
+                     "collections.defaultdict", "builtins.map", "builtins.filter", "builtins.iter",
+                     "itertools.takewhile", "itertools.dropwhile", "itertools.filterfalse", "itertools.starmap"),
+                    ((0,), ())),
+    **dict.fromkeys(("threading.settrace", "threading.setprofile", "functools.cached_property"), ((0,), ("func",))),
+    **dict.fromkeys(("weakref.ref", "weakref.proxy", "weakref.finalize"), ((1,), ())),
+    **dict.fromkeys(("weakref.WeakMethod", "add_signal_handler"), ((1,), ("callback",))),
+    "signal.signal": ((1,), ("handler",)),
+    "sys.addaudithook": ((0,), ("hook",)),
+    "itertools.accumulate": ((1,), ("func",)),
+    "itertools.groupby": ((1,), ("key",)),
+    "os.register_at_fork": ((), ("before", "after_in_child", "after_in_parent")),
+    "builtins.property": ((0, 1, 2), ("fget", "fset", "fdel")),
+}  # fmt: skip
+#: The names a function is stored to that Python then runs at an exception no code catches.
+HOOKS = frozenset({"sys.excepthook", "sys.unraisablehook", "threading.excepthook"})
+
 
 def handed_mode(callee: str, keyword: str | None) -> str | None:
     """The mode the outside callee *callee* (``module.name``) runs a value handed to it under *keyword* (``None``

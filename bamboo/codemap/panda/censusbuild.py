@@ -245,7 +245,10 @@ def stamps(profile_turns: Sequence[Hit], suffix_hits: Sequence[Hit], suffix_make
     - write-premises (v0.45.32, :func:`write_premises_stamp`): the premises writers_of rests on, *write_premises*,
       required alike; left out where the build checked none (its premises then unknown);
     - logger-handlers (M1b, panda.handlerbuild.stamp): *handlers*, required alike, None where it did not run;
-    - logger-sources (M1c, panda.loggerreach.stamp): *sources*, alike."""
+    - logger-sources (M1c, panda.loggerreach.stamp): *sources*, alike.
+
+    The last of NAMES, uncalled-code (v0.45.43, panda.uncalledcode), is not made here: it is over the tables whose past
+    the build's histories keep, and the plugin appends it once those are built."""
     loads = [*corpus_loads, *past_loads]
     stores = tuple({"module": one.module.path, "line": one.line, "form": one.form, "target": one.target,
                     "name": one.name, "value_read": one.value is not None} for one in module_stores)  # fmt: skip
