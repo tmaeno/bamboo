@@ -76,7 +76,7 @@ from typing import Any, Callable, Collection, Optional, Sequence, Union
 
 from bamboo.querier.intake import Question
 from bamboo.querier.laidrows import HistoryLike, HistoryRow, HistoryRows, RawValue, when
-from bamboo.querier.ran import THIS_ROW, Placement, PremisePair, Span
+from bamboo.querier.ran import THIS_ROW, Placement, PremisePair
 
 NOT_FOLLOWED = "the attribute's history is not followed"
 NO_READ_TIME, READ_BEFORE = "the log's or the row's read time is not laid", "the log was read before the row"
@@ -172,6 +172,8 @@ class Pass:
     places: tuple[Place, ...] = ()
     #: the print of each of its lines, in the file's order
     sites: tuple[Any, ...] = ()
+    #: the time of its first line
+    first: Optional[datetime.datetime] = None
 
     def may_hold(self, inner: Pass) -> bool:
         """Whether *inner*, a pass on the same host of a def its target leads to, may lie within it: it is not seen to
@@ -196,13 +198,14 @@ class Pass:
 
 @dataclass(frozen=True)
 class Match:
-    """The pass that wrote R by number and order, or *why* there is none; *may*: every pass that may have.  *over*: the
-    time of the rows and passes counted, *skew* added at both ends; one missing there makes a wrong match."""
+    """The pass that wrote R by number and order, or *why* there is none; *may*: every pass that may have.  *until*: the
+    last time of the rows and passes counted, *skew* added; one missing up to there makes a wrong match.  Not from the
+    first of them on alone: a pass that is a row's may have begun long before it."""
 
     one: Optional[Pass]
     may: tuple[Pass, ...]
     why: Optional[str] = None
-    over: Optional[Span] = None
+    until: Optional[datetime.datetime] = None
 
 
 def _pass(by_def: Any, held: Sequence[Placement], past: Optional[Placement] = None) -> Pass:
@@ -211,7 +214,7 @@ def _pass(by_def: Any, held: Sequence[Placement], past: Optional[Placement] = No
     return Pass(by_def, last.at, past.at if past is not None else None, tuple(one.evidence for one in every),
                 last.place, past.place if past is not None else None,
                 tuple(one.place for one in every if one.place is not None),
-                tuple(one.site for one in every))  # fmt: skip
+                tuple(one.site for one in every), held[0].at)  # fmt: skip
 
 
 def passes(by_def: Any, lines: Sequence[Placement], before: Collection[Any], past: Collection[Any],
@@ -271,7 +274,7 @@ def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, 
     if one not in may:
         return Match(None, may, NOT_ITS_TIME)
     times = [time for each in near for time in (each.after, each.by) if time is not None] + [row.time for row in own]
-    return Match(one, may, None, (min(times) - skew, max(times) + skew))
+    return Match(one, may, None, max(times) + skew)
 
 
 @dataclass(frozen=True)

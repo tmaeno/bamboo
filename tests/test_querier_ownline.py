@@ -4,6 +4,7 @@ own reading of small defs (panda.view.BindPrints)."""
 from __future__ import annotations
 
 import ast
+import datetime
 import textwrap
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -133,6 +134,18 @@ def test_an_own_line_says_whose_row_the_run_was_to_take_and_what_to_give(
     given = {name: held for name, held in binds.items() if ":" + name in text}
     got = Fixture(own=(text,)).said(line or _line(text, **given), "own")
     assert got is not None and (got.row, got.sets, got.value) == (row, sets, value)
+
+
+def test_an_own_line_gives_the_times_it_sets_by_their_columns() -> None:
+    """As they were handed, for owntime; a text that looks like one is none."""
+    text = "UPDATE s.tasks SET status=:status,at=:at,made=:t,x=:x WHERE id=:id"
+    when = datetime.datetime(2026, 12, 2, 9, 0, 0, 5)
+    for more in ({"status": "done"}, {"status": None}):
+        got = Fixture(own=(text,)).said(_line(text, **more, at=when, t=when, x="2026-12-02", id=7), "own")
+        columns = tuple(K.ColumnKey(K.TableKey("tasks"), name) for name in ("at", "made"))
+        assert got is not None and got.times == tuple((column, when) for column in columns)
+    plain = Fixture(own=(SET,)).said(OURS, "own")
+    assert plain is not None and plain.times == ()
 
 
 def test_a_line_that_may_be_another_runs_is_no_own_line() -> None:

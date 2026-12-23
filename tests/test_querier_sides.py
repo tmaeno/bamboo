@@ -153,6 +153,16 @@ def test_what_an_exception_past_the_write_leaves_standing_has_no_line(
 
 
 LOCK = "self.cur.execute(LOCK, x)\n"
+FAILS = """\
+skip = False
+try:
+    self.cur.execute(LOCK, x)
+except Exception:
+    skip = {}
+if not skip:
+    log.info("p")
+    self.cur.execute(S, x)
+"""
 
 
 @pytest.mark.parametrize(("body", "held"), [
@@ -169,6 +179,8 @@ LOCK = "self.cur.execute(LOCK, x)\n"
     (LOCK + P + "if x:\n    self.ends(x)\n" + S, False),
     # one lock for every turn is of one row
     (LOCK + "for one in xs:\n    " + P + "    " + S, False),
+    # getTasksToExecCommand_JEDI: a lock that failed is told by a flag of the def's own
+    (FAILS.format("True"), True), (FAILS.format("x"), False), (FAILS.format("False"), False),
     # another turn's end is past this turn's lock no longer
     ("for one in xs:\n    " + LOCK + "    " + P + "    " + S + "    self.commit()\n", True),
 ])  # fmt: skip

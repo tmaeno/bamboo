@@ -39,6 +39,7 @@ from bamboo.codemap.core.models import (
     TableRecord,
     ThroughEnd,
 )
+from bamboo.codemap.core.texts import HoleKey
 from bamboo.codemap.panda import archive
 from bamboo.codemap.panda import histories as HM
 from bamboo.codemap.panda import premises as MP
@@ -54,6 +55,7 @@ from bamboo.querier import ownwrite, pinviews, positive, stayed, stays
 from bamboo.querier.aims import LINES_KEPT
 from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.ownline import Said
+from bamboo.querier.owntime import OwnTime
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
 from tests.codemap_roots import FIXTURE, fixture_roots
 
@@ -643,7 +645,7 @@ class _Lines:
 
     @staticmethod
     def _site(pin: Pin, word: str) -> SiteKey:
-        line = pin.line(f'"{word}"')
+        line = next(number for number, text in enumerate(pin.lines, 1) if f'"{word}"' in text or f'"{word} ' in text)
         found: SiteKey = next(one.site for one in pin.built if one.site.span.line == line)
         return found
 
@@ -743,15 +745,16 @@ def test_the_maker_rests_on_every_line_of_the_two_defs_being_held(pin: Pin, monk
     lines = _Lines(pin, monkeypatch, ("S1", -9, THIS_ROW), *OWN, S[1])
     whole = _of_row(got, lines)
     assert whole.recorded.one is not None and whole.recorded.gaps == () and kept in whole.premises
-    # of the prints of both, from the first line or row counted to the last, the clocks' second allowed at the match's
-    ((prints, span),) = lines.gaps
+    # of the prints of both, to the last line or row counted, the clocks' second allowed at the match's
+    ((prints, until),) = lines.gaps
     assert {site.span.line for site in prints} == {pin.line(f'"{word}"') for word in ("S1", "S2", "R1", "R2")}
-    assert span == (AT - datetime.timedelta(seconds=9), AT + datetime.timedelta(seconds=2))
+    assert until == AT + datetime.timedelta(seconds=2)
     answer = _of_row(got, lines, gaps=["a file not asked"])
     assert answer.recorded.one is None and answer.recorded.gaps == ("a file not asked",)
-    near = _Lines(pin, monkeypatch, S[0], *OWN, ("S2", 1.5, THIS_ROW))
-    _of_row(got, near)
-    assert near.gaps[0][1] == (AT - datetime.timedelta(seconds=1), AT + datetime.timedelta(seconds=2))
+    for second, last in ((9, 9), (1.5, 2)):
+        near = _Lines(pin, monkeypatch, S[0], *OWN, ("S2", second, THIS_ROW))
+        _of_row(got, near)
+        assert near.gaps[0][1] == AT + datetime.timedelta(seconds=last)
     # with no maker shown nothing is asked, and nothing rests on it
     none = _Lines(pin, monkeypatch, *S)
     assert kept not in _of_row(got, none).premises and none.gaps == []
@@ -1120,3 +1123,172 @@ def test_a_row_made_by_a_statement_matched_by_its_identity_alone_begins_no_stret
     made = got.of_row(stays.Beginning(rows[0], 0, rows, ()), lines, skew, (), ruled_out={}, missing=lambda *_asked: ())
     assert made.recorded.one is not None
     assert got.newest_shown(begins, lines, skew, (), lambda *_asked: ()) is None
+
+
+# --- a pass shown to have run its call by the time it took for itself (design 3.15.142, draft 6) ------------------------
+
+FLAGGED = """\
+        def flagged(self, task, old):
+            log.info("F1")
+            told = False
+            if old:
+                told = True
+            log.info("F2")
+            self.cur.execute("COUNTED", {":id": task})
+            n = self.cur.rowcount
+            if n > 0:
+                if told:
+                    self.record(task)
+            self.conn.commit()
+            log.info(f"F3 {n}")
+            log.info(f"F4 {old}")
+"""
+CHANGED, BESIDE = SK.ColumnKey(TASKS, "changed"), SK.ColumnKey(TASKS, "at")
+MARK_RESTS = (("the stores", "assumed"),)
+#: a pass of flagged() around the recorder's own: its own line is the second
+MARKED = [("F1", -3, THIS_ROW), ("F2", -1, THIS_ROW), *OWN, ("F3", 2, THIS_ROW)]
+
+
+BESIDE_IT = """
+        def none(self, task):
+            log.info("N1")
+
+        def beside(self, task):
+            log.info("B1")
+            self.cur.execute("STRAIGHT", {":id": task})
+            self.record(task)
+            log.info("B2")
+"""
+
+
+class Flagged:
+    """The small pin with flagged(), whose write has the mark on the line *mark*."""
+
+    def __init__(self, at: Path, monkeypatch: pytest.MonkeyPatch, source: str = FLAGGED, mark: str = "told = True") -> None:
+        self.monkeypatch, self.pin = monkeypatch, Pin(at, callers=source)
+        commits = [number for number, text in enumerate(self.pin.lines, 1) if "commit()" in text]
+        ends = FunctionTransactions(owner="pkg/m.py::Proxy.flagged", commits=commits, through=[])
+        self.got = _only(self.pin, "flagged", "beside", through=[ends])
+        flow = self.got.pin.flow
+        def_ = next(one.target.def_ for one in self.got.recordings if _name(one) == "flagged")
+        at_line = next(one.key for one in flow.stmts_of(def_) if one.key.line == self.pin.line(mark))
+        times = SimpleNamespace(of=lambda run: (OwnTime(at_line, CHANGED, BESIDE, MARK_RESTS),))
+        self.got.pin.own_times = times  # type: ignore[assignment]
+
+    def of(self, lines: Sequence[tuple[str, float, str]] = MARKED, taken: float = -2, own: int = 1, count: str = "1",
+           files: Sequence[str] = (), beside: float = 0, print_: str = "F3", sole: bool = True) -> stayed.Stayed:  # fmt: skip
+        """*taken*: the time the line numbered *own* shows the pass to have taken, and *beside* it another column's, so
+        many seconds off; *count*: what the hole of the print *print_* holds."""
+        held: Any = _Lines(self.pin, self.monkeypatch, *lines, files=files)
+        for number, (word, _second, _row) in enumerate(lines):
+            if word == print_:
+                held._held[number].placed = (self._placed(word, count, sole),)
+        time = AT + datetime.timedelta(seconds=taken, microseconds=7)
+        said = replace(_shown(GUARDED), times=((CHANGED, time), (BESIDE, time + datetime.timedelta(seconds=beside))))
+        return _of_row(self.got, held, said={own: said})
+
+    def _placed(self, word: str, text: str, sole: bool) -> Any:
+        """The line of ``log.info(f"F3 {n}")`` as PLACE gives it, its one hole at ``n``."""
+        line = self.pin.line(f'f"{word} ')
+        source = self.pin.lines[line - 1]
+        start = source.index("{") + 1
+        span = Span(M, line, start, line, source.index("}"))
+        hole = HoleKey(None, False, 0)
+        return SimpleNamespace(template=E.Template("fstring", (E.Literal(word + " "), E.Hole(self.got.pin.flow.expr_of(span)))),
+                               captures={hole: text}, sole=frozenset({hole} if sole else ()))  # fmt: skip
+
+
+def test_the_time_a_pass_took_for_itself_shows_that_it_ran_the_call_under_its_flag(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """updateTask_JEDI: the recorder's call stands under a flag set beside the store of its time."""
+    pin = Flagged(tmp_path / "a", monkeypatch)
+    answer = pin.of()
+    made: Any = answer.recorded.made
+    assert answer.recorded.one is not None and made.matched == ownwrite.COUNTED and set(MARK_RESTS) <= set(answer.premises)
+    # with no such time in its line, or an hour between the two (setOldModTime), its lines alone do not show it
+    assert pin.of(own=0).recorded.made == stays.NOT_RUN == pin.of(beside=-3600).recorded.made
+    # nor by a mark that does not lead to the call: the flag's other value
+    assert Flagged(tmp_path / "b", monkeypatch, mark="told = False").of().recorded.made == stays.NOT_RUN
+    # one that is bound again between says nothing, and neither does a def that commits nothing
+    again = FLAGGED.replace('log.info("F2")\n', 'log.info("F2")\n            told = old\n')
+    none = FLAGGED.replace("            self.conn.commit()\n", "")
+    # nor in a loop, whose last turn's count the line past it gives
+    head, _, turn = FLAGGED.partition('            log.info("F1")\n')
+    turn, _, tail = ('            log.info("F1")\n' + turn).partition("            self.conn.commit()\n")
+    loop = head + "            while True:\n" + textwrap.indent(turn, "    ") + "                if old:\n" + " " * 20 + "break\n"
+    for number, source in enumerate((again, none, loop + "            self.conn.commit()\n" + tail)):
+        assert Flagged(tmp_path / f"c{number}", monkeypatch, source).of().recorded.made == stays.NOT_RUN
+    # a commit that comes before is none of those it leads to
+    early = FLAGGED.replace('            log.info("F1")\n', '            self.conn.commit()\n            log.info("F1")\n')
+    assert Flagged(tmp_path / "d", monkeypatch, early).of().recorded.one is not None
+
+
+@pytest.mark.parametrize(("count", "print_", "sole", "shown"), [
+    ("1", "F3", True, True), ("0", "F3", True, False), ("", "F3", True, False), ("1", "F3", False, False)])
+def test_the_line_past_the_commit_gives_the_count_of_the_rows_the_write_changed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: str, print_: str, sole: bool, shown: bool) -> None:
+    """A pass whose write changed no row did not come to the call, and the recorder's pass within it is another's."""
+    got = Flagged(tmp_path, monkeypatch).of(count=count, print_=print_, sole=sole)
+    assert (got.recorded.made != stays.NOT_RUN) == shown
+
+
+def test_a_line_that_gives_another_number_than_the_count_shows_none(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    other = FLAGGED.replace('            log.info(f"F3 {n}")\n', "")
+    lines = [*MARKED[:-1], ("F4", 2, THIS_ROW)]
+    assert Flagged(tmp_path, monkeypatch, other).of(lines, print_="F4").recorded.made == stays.NOT_RUN
+    before = FLAGGED.replace("            self.conn.commit()\n", "").replace(
+        '            log.info(f"F4 {old}")\n', "            self.conn.commit()\n")  # fmt: skip
+    assert Flagged(tmp_path / "b", monkeypatch, before).of().recorded.made == stays.NOT_RUN  # the count before the commit
+
+
+@pytest.mark.parametrize(("taken", "shown"), [(-3, True), (-1, True), (-3.1, False), (-0.99, False), (-3600, False)])
+def test_the_time_stands_between_the_passs_first_line_and_its_own_line(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: float, shown: bool) -> None:  # fmt: skip
+    """An older one came with the object: a copy's, or an earlier pass's of the same object (R2050, R2052)."""
+    got = Flagged(tmp_path, monkeypatch).of(taken=taken)
+    assert (got.recorded.made != stays.NOT_RUN) == shown
+
+
+def test_another_pass_of_the_def_on_the_row_near_it_or_open_leaves_the_time_its_own_or_not(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """R2052: another thread that stores into the object prints the def's first line before it takes the time.  Its lines
+    may stand in another file of the host: two proxies of one process may write to two."""
+    pin = Flagged(tmp_path, monkeypatch)
+    first = ("F1", -9, THIS_ROW)
+
+    def made(*others: tuple[str, float, str], file: str = "g", last: Sequence[tuple[str, float, str]] = ()) -> Any:
+        lines = [*others, *MARKED, *last]
+        files = [file] * len(others) + ["f"] * len(MARKED) + [file] * len(last)
+        return pin.of(lines, own=len(others) + 1, files=files).recorded.made
+
+    assert not isinstance(made(), str)
+    # (a) begun more than a second before and ended past it, in the same file: neither pass is told from the other
+    assert made(first, file="f", last=[("F3", 5, THIS_ROW)]) == stays.HELD_BY_NONE
+    # (b) the same in another file of the host; and one that printed its first line and nothing more
+    assert made(first, last=[("F3", 5, THIS_ROW)]) == stays.NOT_RUN == made(first)
+    assert made(("F1", -9, MAY_BE_THIS_ROW)) == stays.NOT_RUN
+    # one that ended before is none, but where a line of it stands within a second before the pass's first
+    assert not isinstance(made(first, ("F3", -8, THIS_ROW)), str)
+    assert made(first, ("F3", -3.9, THIS_ROW)) == stays.NOT_RUN and not isinstance(made(first, ("F3", -4.1, THIS_ROW)), str)
+    # one begun while it ran, up to its own line; past that the time is taken
+    assert made(last=[("F1", -2, THIS_ROW)]) == stays.NOT_RUN
+    assert not isinstance(made(last=[("F1", -0.5, THIS_ROW)]), str)
+    # another def's line on the row is none of it
+    beside = Flagged(tmp_path / "b", monkeypatch, FLAGGED + BESIDE_IT)
+    lines = [("B1", -9, THIS_ROW), ("B1", -2, THIS_ROW), *MARKED]
+    assert not isinstance(beside.of(lines, own=3, files=["g"] * 2 + ["f"] * 5).recorded.made, str)
+    # one of two at once in its file has ended, and nothing says which: the other may be open still
+    assert made(("F1", -99, THIS_ROW), first, ("F3", -8, THIS_ROW)) == stays.NOT_RUN
+    # a line that names the id and may be no pass of the row's: it may be one's, whatever its time before it
+    assert made(("F1", -99, ASIDE)) == stays.NOT_RUN and not isinstance(made(last=[("F1", 99, ASIDE)]), str)
+
+
+def test_a_line_that_may_come_from_another_print_leaves_the_marked_pass_open(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    pin = Flagged(tmp_path, monkeypatch, FLAGGED + BESIDE_IT)
+    for word in ("F1+N1", "F1+B1"):  # a def that calls no recorder, and one that calls this
+        assert pin.of([(word, -3, THIS_ROW), *MARKED[1:]]).recorded.made == stays.NOT_RUN
+    # its lines need not surely be the row's: the text of its own line says whose it is
+    maybe = [(word, second, MAY_BE_THIS_ROW if word[0] == "F" else row) for word, second, row in MARKED]
+    assert not isinstance(pin.of(maybe).recorded.made, str)
