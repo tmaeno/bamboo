@@ -298,9 +298,9 @@ def test_the_statements_that_may_end_a_transaction_below_them_are_known_or_not(p
         found = views.may_end_of(def_)
         return None if found is None else [key.line for key in found]
 
-    end = {"line": line, "ends": "commit", "way": ["f:1"]}
+    end = {"line": line, "ends": [{"kind": "commit", "way": ["f:1"]}]}
     assert got() == [] == got(owner=OWNER + "silent")  # the record says so, or there is none for the def
-    assert got(end, {**end, "ends": "rollback"}) == [line]
+    assert got(end, {**end, "ends": [{"kind": "rollback", "way": ["f:1"]}]}) == [line]
     assert got({**end, "leaves": True}) is None  # where a with is left: at no statement of its own
     assert got(through=None) is None is got(owner=OWNER + "silent", through=None)  # a build with no call read
     with pytest.raises(KeyError):

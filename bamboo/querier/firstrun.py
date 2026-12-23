@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Optional, Union
 
 from bamboo.codemap.core.keys import SiteKey
-from bamboo.codemap.core.view import CENSUS_ASSUMED
+from bamboo.codemap.core.view import CENSUS_ASSUMED, CENSUS_BROKEN
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier import driver as D
@@ -271,7 +271,7 @@ class FirstRun:
         unsaid = sum(len(one) == 1 for one in holds) if got.kind != D.SETTLED else 0
         untold = sum(not {_name(why) for why in one.reasons[len(one.statement.reasons):]} <= set(said)
                      for one, said in zip(got.left, holds, strict=True))  # fmt: skip
-        stand = positive.stand(got.premises, PV.premise_facts_of(pin.fragment), self._status())
+        stand = positive.stand([*question.premises, *got.premises], PV.premise_facts_of(pin.fragment), self._status())
         ended = got.kind if got.kind != D.SETTLED or stand.stands else WITHHELD
         back += [NO_LOWER_END] if any(spans[one.statement.site][0] == NO_ROW_BEFORE for one in got.left) else []
         back += [f"{LIST_OPEN}: {why}" for why in got.opened] + [f"{PREMISE}: {key}" for key, _ in stand.withheld]
@@ -337,13 +337,15 @@ class FirstRun:
     def _stay(self, question: I.Question, history: Any, laid: R.RawValue, read: R.HistoryRows, lines: HeldLines,
               keys: Sequence[PremisePair]) -> tuple[str, ...]:  # fmt: skip
         """T-1 to T-3 (module docstring)."""
-        begins = stays.beginning(question, history, laid, read, born=None, stands_from=self.stands_from)
+        begins = stays.beginning(question, history, laid, read, holds=self.pin.record_holds(history), born=None,
+                                 stands_from=self.stands_from)  # fmt: skip
         if isinstance(begins, str):
             return (_name(begins),)
         if question.attribute not in self._recorders:
             self._recorders[question.attribute] = Recorders(self.pin, question.attribute, history)
         got: Stayed = self._recorders[question.attribute].of_row(begins, lines, self.skew, keys)
-        return (BEGINS, *lacks(got.recorded))
+        broken = [f"{PREMISE}: {key}" for key, verdict in begins.premises if verdict == CENSUS_BROKEN]
+        return (BEGINS, *broken, *lacks(got.recorded))
 
 
 def counts(found: Sequence[Found]) -> dict[str, int]:
