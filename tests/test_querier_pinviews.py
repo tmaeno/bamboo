@@ -4,6 +4,7 @@ one is: the map's own loader, tree reader, flow view and call sites."""
 from __future__ import annotations
 
 import textwrap
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import store, view
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core.callsites import Builder, def_json, defs_in_order, site_json
-from bamboo.codemap.core.keys import SiteKey, Span
+from bamboo.codemap.core.keys import ArmKey, SiteKey, Span
 from bamboo.codemap.core.models import (
     KEYS_SCHEMA,
     Anchor,
@@ -32,6 +33,8 @@ from bamboo.codemap.sql import keys as SK
 from bamboo.codemap.sql.statement import Deferred, read_statement, statement_json
 from bamboo.querier import aims, driver, laidrows, positive
 from bamboo.querier import pinviews as V
+from bamboo.querier import ran as R
+from bamboo.querier.path import premises_of
 from tests.codemap_roots import fixture_roots
 
 HERE = frozenset({KEYS_SCHEMA})
@@ -44,6 +47,9 @@ _SOURCE = textwrap.dedent('''\
         cur: Cursor
 
         def _commit(self) -> bool:
+            return True
+
+        def _rollback(self) -> bool:
             return True
 
         def straight(self, log, v):
@@ -60,6 +66,18 @@ _SOURCE = textwrap.dedent('''\
         def later(self, log, v):
             log.info("queued")
             self.cur.execute("UPDATE later", v)
+
+        def locked(self, log, v, x):
+            try:
+                self.cur.execute("SELECT locked", v)
+                log.info("held")
+                self.cur.execute("UPDATE locked", v)
+                if x:
+                    log.info("one")
+                else:
+                    log.info("other")
+            except Exception:
+                self._rollback()
     ''')
 OWNER = "pkg/m.py::Proxy."
 
@@ -68,8 +86,9 @@ def _lines(marker: str) -> list[int]:
     return [number for number, text in enumerate(_SOURCE.splitlines(), 1) if marker in text]
 
 
-def _ends(name: str, commits: list[int]) -> dict[str, Any]:
-    return {"owner": OWNER + name, "begins": [], "commits": commits, "rollbacks": [], "runs": [], "through": []}
+def _ends(name: str, commits: list[int], rollbacks: Sequence[int] = ()) -> dict[str, Any]:
+    return {"owner": OWNER + name, "begins": [], "commits": commits, "rollbacks": [*rollbacks], "runs": [],
+            "through": []}  # fmt: skip
 
 
 class Pin:
@@ -89,6 +108,8 @@ class Pin:
         self.runs = {word: next(one.site for one in built if one.site.span.line == _lines(f"UPDATE {word}")[0]
                                 and (one.callee or {}).get("attr") == "execute")
                      for word in ("straight", "silent", "later")}  # fmt: skip
+        self.locked = [one.site for one in built if (one.callee or {}).get("attr") == "execute"
+                       and one.site.span.line in (_lines("SELECT locked")[0], _lines("UPDATE locked")[0])]  # fmt: skip
         self.texts = {word: read_statement(SK.StatementKey(site, SK.digest(word)), f"UPDATE {word} SET a=:a", (),
                                            lambda column: None) for word, site in self.runs.items()}  # fmt: skip
         self.texts["later"] = replace(self.texts["later"], deferred=Deferred("sqls", "job"))
@@ -97,7 +118,8 @@ class Pin:
                                      statements=[PrintStatement(line=line, level="info") for line in at],
                                      anchor=Anchor(package="pkg", file="pkg/m.py",
                                                    line_start=_lines(f"def {name}(")[0]))
-                  for name, at in (("straight", _lines("log.info(")[:3]), ("later", _lines('"queued"')))]  # fmt: skip
+                  for name, at in (("straight", _lines("log.info(")[:3]), ("later", _lines('"queued"')),
+                                   ("locked", _lines("log.info(")[4:]))]  # fmt: skip
         self.fields: dict[str, Any] = {
             "map_id": "panda", "derived_from": f"source-root:{self.root}", "keys_schema": KEYS_SCHEMA,
             "distributions": [DistributionStamp(system="test", distribution="fixture", packages=["pkg"])],
@@ -105,7 +127,8 @@ class Pin:
             "defs": [def_json(one) for one in defs_in_order(calls.index)], "censuses": [C.census_json(census)],
             "hand_ins": view.hand_ins_json(view.Sites(built, calls.index, unheld={}), {}), "function_prints": prints,
             "statements": [statement_json(one) for one in self.texts.values()],
-            "transactions": [_ends("straight", _lines("_commit()"))]}  # fmt: skip
+            "transactions": [_ends("straight", _lines("not self._commit()")),
+                             _ends("locked", [], _lines("self._rollback()"))]}  # fmt: skip
 
     def dump(self, name: str = "map.json", **parts: Any) -> Path:
         path = self.at / name
@@ -331,8 +354,8 @@ def _name(views: Any, site: SiteKey) -> tuple[Any, Any]:
 
 def test_a_print_tells_where_its_line_surely_lands_and_names_the_row_taken(pin: Pin) -> None:
     (one,) = _telling(pin)
-    assert _at((one.site,)) == _lines('"start"') and one.holds.sure
-    assert one.files == {"x": (FILES.files[0],), "y": FILES.files}
+    assert _at(tuple(one.sites)) == _lines('"start"') and one.holds.sure and one.side == R.BEFORE
+    assert list(one.files.values()) == [{"x": (FILES.files[0],), "y": FILES.files}]
     assert one.rests == (("a fill", "holds"), ("handler-settings-read", "holds"), ("rows-written-by-corpus", "assumed"),
                          ("mcp-dated", None), ("log-lines-not-lost", "assumed"), ("log-machines-listed", "assumed"))
     # an INSERT that gives the row its identity takes it by that
@@ -351,6 +374,146 @@ def test_a_print_does_not_tell_where_a_run_could_pass_and_leave_no_line_of_the_r
     for files in (None, LogFiles((), (), ("unknown record",)), replace(FILES, unfiled=("z",)),
                   replace(FILES, files=(FILES.files[0], replace(FILES.files[1], names=("z",), landing=None)))):
         assert _telling(pin, files=files) == ()
+
+
+HOLDS = "SELECT a FROM things WHERE id=:id FOR UPDATE NOWAIT"
+
+
+def _sides(pin: Pin, *named: str, lock: Any = HOLDS, other: bool = False, known: Any = (), own: str = "",
+           aside: bool = False, beside: bool = False,
+           files: Any = None) -> dict[str, list[list[int]]]:  # fmt: skip
+    """On which sides which prints of ``locked`` tell of its UPDATE: *named*, those that name the row.  *lock*: the text
+    or texts of the SELECT before; *other*: another name stands under its bind; *known*: what stands in the statements
+    with a call that may end the transaction, None where they are not known; *own*: a print of the UPDATE's own binds;
+    *files*: by a print's word, else each has its files; *aside*: the SELECT is put aside to run later; *beside*: on
+    some way a constant stands under its bind."""
+    at, target = pin.locked
+    text = "UPDATE things SET a=:a WHERE id=:id"
+    read = [read_statement(SK.StatementKey(site, SK.digest(one)), one, (), lambda column: None)
+            for site, one in [*((at, one) for one in ([lock] if isinstance(lock, str) else lock)), (target, text)]]
+    if aside:
+        read[0] = replace(read[0], deferred=Deferred("sqls", "job"))
+    views: Any = V.opened([pin.dump("sides.json", statements=[statement_json(one) for one in read])], pin.root,
+                          keys=HERE)  # fmt: skip
+    views.whole_where = lambda one: ()
+
+    def fills(statement: Any, bind: str) -> Any:
+        place = _name(views, statement.key.site)[0]
+        if other and statement.op != "update":
+            (line,) = _lines("if x:")
+            col = _SOURCE.splitlines()[line - 1].index("x:")
+            place = Span(target.span.module, line, col, line, col + 1)
+        constant = [_place(statement.key.site, '"SELECT locked"')] if beside and statement.op != "update" else []
+        held = [SimpleNamespace(value=one) for one in (place, *constant)]
+        return SimpleNamespace(whole=True, premises=(), fills=held)
+
+    views.fills_of = fills
+    where = {word: next(one for one in views.path.stand_in.prints_of(views.flow.function_of(
+        views.flow.statement_of(target.span))) if one.span.line == _lines(f'"{word}"')[0])
+             for word in ("held", "one", "other")}  # fmt: skip
+    v = _name(views, target)[1]
+    views.files_of = lambda site: (files or {}).get(next(word for word, one in where.items() if one == site), FILES)
+    views.logs = SimpleNamespace(records={where[word]: [SimpleNamespace(
+        key=SimpleNamespace(site=where[word], logger=None), template=E.Template("fstring", (E.Hole(v),)))]
+        for word in named})  # fmt: skip
+    shown = [SimpleNamespace(print=where[own.strip("?")], text=None if "?" in own else "its text")] if own else []
+    views.bind_prints = SimpleNamespace(of=lambda run: shown)
+    lines = _SOURCE.splitlines()
+    views.may_end_of = lambda def_: None if known is None else [
+        one.key for one in views.flow.stmts_of(def_) if any(word in lines[one.key.line - 1] for word in known)]
+    made = MW.Write(target, MW.ModuleBody(target.span.module), None, None, "update",
+                    MW.WriteValue("runtime", bind=":a"), statement=read[-1].key)  # fmt: skip
+    views.writes = SimpleNamespace(statements={one.key: one for one in read}, writes=[made])
+    got = aims.aim(views, driver.Statement(target, (made,), driver.OPEN), frozenset({ROW}))
+    assert isinstance(got, aims.Aim) and all(one.sites <= got.prints for one in got.telling)
+    found: dict[str, list[list[int]]] = {}
+    for one in got.telling:
+        found.setdefault(one.side, []).append(_at(tuple(sorted(one.sites, key=lambda site: site.span.line))))
+    return found
+
+
+HELD, ONE, OTHER = (_lines(f'"{word}"') for word in ("held", "one", "other"))
+
+
+def test_a_print_tells_past_the_rows_lock_and_after_the_write(pin: Pin) -> None:
+    """3.15.142: before the write, past a SELECT .. FOR UPDATE of the row, and on every way after it."""
+    assert _sides(pin, "held", "one", "other") == {
+        R.BEFORE: [HELD], R.LOCKED: [HELD], R.AFTER: [[*ONE, *OTHER]]}  # fmt: skip
+    assert _sides(pin, "held") == {R.BEFORE: [HELD], R.LOCKED: [HELD]} and _sides(pin) == {}
+    assert _sides(pin, "one") == {} == _sides(pin, "other", files={"other": None})
+    # where it is not known which calls may end the transaction, a line before the write alone tells
+    assert _sides(pin, "held", "one", "other", known=None) == {R.BEFORE: [HELD]}
+    # nor past one of them, between the lock and the write or between the write and the line
+    assert _sides(pin, "held", "one", "other", known=('"held"',)) == {R.BEFORE: [HELD], R.AFTER: [[*ONE, *OTHER]]}
+    assert _sides(pin, "held", "one", "other", known=("if x:",)) == {R.BEFORE: [HELD], R.LOCKED: [HELD]}
+
+
+@pytest.mark.parametrize("said", [None, ("outside_calls_back_only_handed",)])
+def test_no_other_sql_runs_past_a_line_that_tells_past_the_lock(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch, said: Any) -> None:  # fmt: skip
+    """PATH.past_lock is asked with every statement of the def that runs SQL and every def with one, and what the calls
+    it read rest on goes with the absence."""
+    asked: list[Any] = []
+
+    def past_lock(path: Any, target: Any, stmt: Any, locks: Any, ends: Any, runs: Any, runners: Any) -> Any:
+        asked.append((sorted(one.line for one in runs), sorted(one.qualname for one in runners)))
+        return said
+
+    made: list[aims.Telling] = []
+    real = aims.Telling
+
+    def telling(*args: Any) -> aims.Telling:
+        made.append(real(*args))
+        return made[-1]
+
+    monkeypatch.setattr(aims.Path, "past_lock", past_lock)
+    monkeypatch.setattr(aims, "Telling", telling)
+    assert _sides(pin, "held").get(R.LOCKED) == (None if said is None else [HELD])
+    before, *locked = made
+    assert [set(one.rests) - set(before.rests) for one in locked] == ([] if said is None else [set(premises_of(said))])
+    assert asked == [(_lines('"SELECT locked"') + _lines('"UPDATE locked"'), ["Proxy.locked"])]
+
+
+def test_the_ways_of_a_run_that_changed_the_row_are_the_maps(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the arm that a count test leaves such a run, one of the two prints is enough, and no other is asked for."""
+    asked: list[Any] = []
+
+    def arms(flow: Any, run: Any, one_row: bool = False) -> Any:
+        asked.append((run, one_row))
+        (test,) = [one.key for one in flow.stmts_of(flow.function_of(run)) if one.key.line == _lines("if x:")[0]]
+        return (ArmKey(test, "body", 0),)
+
+    monkeypatch.setattr(aims, "arms_where_changed", arms)
+    assert _sides(pin, "held", "one", "other")[R.AFTER] == [ONE] and _sides(pin, "one") == {R.AFTER: [ONE]}
+    assert _sides(pin, "other") == {} and {one_row for _run, one_row in asked} == {True}
+    monkeypatch.setattr(aims, "arms_where_changed", lambda *args, **more: None)  # a count that is of many runs
+    assert _sides(pin, "one", "other") == {}
+
+
+def test_an_aim_looks_for_every_print_that_tells() -> None:
+    tells: Any = aims.Telling({"after": {}}, None, ())  # type: ignore[dict-item, arg-type]
+    made: Any = aims.Aim("site", "statement", "def", (), (), (), (), (tells,))  # type: ignore[arg-type]
+    assert made.prints == {"after"}
+
+
+@pytest.mark.parametrize("lock", [
+    "SELECT a FROM things WHERE id=:id", "SELECT a FROM things WHERE a=:id FOR UPDATE",
+    "SELECT a FROM things WHERE id=:id OR a=:a FOR UPDATE", "SELECT a FROM things WHERE id=:id FOR UPDATE SKIP LOCKED",
+    "UPDATE things SET a=:a WHERE id=:id", (HOLDS, "SELECT a FROM things WHERE id=:id")])  # fmt: skip
+def test_a_statement_that_may_leave_the_row_to_another_run_is_no_lock_of_it(pin: Pin, lock: Any) -> None:
+    assert _sides(pin, "held", lock=lock) == {R.BEFORE: [HELD]}
+
+
+def test_a_lock_of_another_row_is_none(pin: Pin) -> None:
+    """By the value: the very name, with the same bindings, that the write takes its row by."""
+    assert _sides(pin, "held", other=True) == {R.BEFORE: [HELD]}
+    assert _sides(pin, "held", beside=True) == {R.BEFORE: [HELD]} == _sides(pin, "held", aside=True)
+    assert _sides(pin, "held", lock=(HOLDS, HOLDS.replace(" NOWAIT", ""))) == {R.BEFORE: [HELD], R.LOCKED: [HELD]}
+
+
+def test_a_print_of_the_writes_own_binds_names_the_row_by_the_text_it_shows(pin: Pin) -> None:
+    assert _sides(pin, own="held") == {R.BEFORE: [HELD], R.LOCKED: [HELD]}
+    assert _sides(pin, own="held?") == {}  # the message holds no text of the run's
 
 
 def test_the_two_keys_an_absence_rests_on_are_listed_by_no_contract_yet() -> None:

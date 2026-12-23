@@ -77,11 +77,11 @@ def filled_by(view: FlowView, binds: Iterable[tuple[Sequence[PremisePair], Any]]
         if got is None or not got.whole:
             return None
         read = [view.expr_of(one.value) for one in got.fills]
-        named = [value for one in read if (value := value_of(one)) is not None]
-        if len(named) != 1 or any(value_of(one) is None and not isinstance(one, E.Constant) for one in read):
+        named = {value for one in read if (value := value_of(one)) is not None}
+        if not named or any(value_of(one) is None and not isinstance(one, E.Constant) for one in read):
             return None
-        values.add(named[0])
-        only = only and len(read) == 1
+        values |= named
+        only = only and all(value_of(one) is not None for one in read)
         rests += [*taken, *got.premises]
     return Filled(next(iter(values)), only, tuple(dict.fromkeys(rests))) if len(values) == 1 else None
 

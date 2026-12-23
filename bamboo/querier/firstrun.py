@@ -328,9 +328,9 @@ class FirstRun:
         # no absence is read (module docstring): with no ask told as searched none can be, and RAN says "not asked" of a
         # print whose missing line would tell.  So the lines not placed are left out, and whether the def may create the
         # row is not asked of the map
-        expected = {one.site: Expected.of(one, {}, "no ask") for one in target.telling}
+        expected = [Expected.of(one, {}, "no ask") for one in target.telling]
         got = ran(span, since=Since(NO_ROW_BEFORE, NO_ROW_BEFORE), may_create=False, before=target.before,
-                  reached_by=target.reached_by, placed=placed, unplaced=(), expected=expected)  # fmt: skip
+                  reached_by=target.reached_by, placed=placed, unplaced=(), expected=expected, free=())  # fmt: skip
         files = [self.pin.files_of(site) for site in target.before]
         found = ((not target.before, NO_BEFORE),
                  (any(answer is None or not answer.files for answer in files), FILES_UNKNOWN), (not held, NO_LINE),

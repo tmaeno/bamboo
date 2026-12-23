@@ -126,7 +126,8 @@ def test_a_candidate_whose_missing_line_would_tell_is_told_as_not_asked_for(
         if not isinstance(got, Aim) or candidate.site != pin.runs["STRAIGHT"][0].site:
             return got
         file, holds = SimpleNamespace(file="a.log", landing=()), SimpleNamespace()
-        return replace(got, telling=(Telling(got.before[0], {"a": (file,)}, holds, ()),))  # type: ignore[arg-type]
+        tells: Any = Telling({got.before[0]: {"a": (file,)}}, holds, ())  # type: ignore[arg-type]
+        return replace(got, telling=(tells,))
 
     real = F.aim
     monkeypatch.setattr(F, "aim", aim)

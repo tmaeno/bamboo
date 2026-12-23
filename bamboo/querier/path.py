@@ -43,9 +43,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Collection, Literal, Mapping, Optional, Sequence, Union
 
-from bamboo.codemap.core.keys import DefKey, SiteKey, Span, StmtKey, display
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.keys import ArmKey, DefKey, SiteKey, Span, StmtKey, display
 from bamboo.codemap.core.view import (
     CENSUS_ASSUMED,
+    ArmsInconsistent,
     CallSite,
     FlowView,
     Sites,
@@ -68,6 +70,9 @@ _TRIES = frozenset({"Try", "TryStar"})
 _WITHS = frozenset({"With", "AsyncWith"})
 _EXITS = frozenset({"Return", "Raise", "Continue", "Break"})
 _LOOP_BODIES = frozenset({"for-body", "while-body"})
+#: what leaves a def, or the turn of a loop, by itself; and what raises nothing
+_LEAVES = frozenset({"Return", "Continue", "Break"})
+_QUIET = frozenset({"Pass", "Continue", "Break", "Global", "Nonlocal", *_TRIES})
 
 #: core.closing's word for a rule Python itself guarantees; a call any other rule closed rests on an assumption
 _PREMISE = "premise"
@@ -310,6 +315,94 @@ class Path:
                 except ViewError:
                     continue
         return tuple(found), tuple(sorted(names))
+
+    def may_follow(self, target: StmtKey, stmt: StmtKey) -> bool:
+        """Whether a run may come from *target* to *stmt* within one turn of the innermost loop that holds *target*."""
+        around = self._def(self._def_of(target)).loops.get(target) or []
+        return leads(self.view, target, stmt, around[-1] if around else None)
+
+    def after(self, target: StmtKey, statements: Collection[StmtKey], *, commits: Collection[StmtKey],
+              rollbacks: Collection[StmtKey], taken: Sequence[ArmKey]) -> bool:  # fmt: skip
+        """Whether every run that leaves *target* along the arms *taken* comes to one of *statements* before its write
+        can
+        stand (design 3.15.142): before each of *commits* -- the def's own, and its statements with a call that may end
+        the transaction -- and before the def hands the transaction to its caller, by a return, by its end or by an
+        exception that may leave it.  A way that rolled back first left no write.  Within one turn of the innermost loop
+        that holds *target*, whose next turn is another row's: before the turn ends as well, and what an exception leads
+        to past the loop is the def's as before."""
+        def_ = self._def_of(target)
+        held = self._def(def_)
+        around = held.loops.get(target) or []
+        turn = around[-1] if around else None
+
+        def reached(to: StmtKey, past: Collection[StmtKey] = ()) -> bool:
+            """Whether a way along the arms leads from *target* to *to* that passes none of *past*."""
+            try:
+                return not self.view.cannot_pass([to], to, start=target, to_ran=True, taken=taken) and not (
+                    past and self.view.must_pass([*past], to=to, start=target, taken=taken))  # fmt: skip
+            except ArmsInconsistent:  # no way takes the arms and comes to it
+                return False
+
+        inside = [one for one in statements if self.may_follow(target, one)]
+        if not any(reached(one) for one in inside):  # nor where no way takes the arms at all
+            return False
+        region = [one.key for one in held.refs if one.key != target and (turn is None or _inside(one.key, turn))]
+        # an ``if`` with no ``else`` is a way off the end by itself, but not where its body is the arm taken
+        bodies = {one.stmt for one in taken if one.part == "body" and held.kind.get(one.stmt) == "If"}
+        falls = [way.at for body in dict.fromkeys((def_, def_ if turn is None else turn)) for way in self.ways_out(body)
+                 if way.at not in bodies]  # fmt: skip
+        leaves = [*commits, *(one for one in region if held.kind[one] in _LEAVES), *falls, *(
+            one.key for one in held.refs if one.stmt_type == "Return" and one.key not in region)]  # fmt: skip
+        gone = {*inside, *rollbacks}
+        if any(reached(one, gone) for one in leaves if one not in gone):
+            return False
+        return not any(reached(one, gone) for one in region if one not in gone and self._may_leave(held, one))
+
+    def _may_leave(self, held: _Def, stmt: StmtKey) -> bool:
+        """Whether an exception *stmt* raises may leave its def: no ``try`` whose body holds it catches every one."""
+        if held.kind[stmt] in _QUIET:
+            return False
+        for arm in self.view.arms_of(stmt):
+            if arm.kind != "try-body":
+                continue
+            for one in held.refs:
+                for other in self.view.arms_of(one.key):
+                    if other.kind == "except" and other.key.stmt == arm.key.stmt and (
+                            other.test is None or self._is_every(other.test)):  # fmt: skip
+                        return False
+        return True
+
+    def _is_every(self, test: Span) -> bool:
+        caught = self.view.expr_of(test)
+        return isinstance(caught, E.Name) and caught.id in ("Exception", "BaseException") and not caught.bindings
+
+    def past_lock(self, target: StmtKey, stmt: StmtKey, locks: Collection[StmtKey], ends: Collection[StmtKey],
+                  runs: Collection[StmtKey], runners: Collection[DefKey]) -> Optional[tuple[str, ...]]:  # fmt: skip
+        """Whether *stmt* runs while the transaction holds the row, and *target* is the next thing it does to any
+        (design 3.15.142): every way to *target* passes *stmt*, and every way to that one of *locks*, with none of
+        *ends*, the def's commits and rollbacks and its statements with a call that may end the transaction, from the
+        lock to *target*; and from *stmt* to *target* runs no other SQL, by one of *runs*, the def's own statements that
+        do, or by a call that may reach a def of *runners* or whose target is not known.  Without the last the run may
+        have put a row into a history, or another value into this one, past *stmt* and before *target*.  None where not;
+        else the assumptions the calls read rest on, as :meth:`quiet` gives them."""
+        def_ = self._def_of(target)
+        held = self._def(def_)
+        around = held.loops.get(target) or []
+        turn = around[-1] if around else None
+        region: Body = def_ if turn is None else turn
+        if not self.view.must_pass([stmt], to=target, region=region):
+            return None
+
+        def between(start: StmtKey, one: StmtKey) -> bool:
+            return leads(self.view, start, one, turn) and leads(self.view, one, target, turn)
+
+        if not any(self.view.must_pass([lock], to=stmt, region=region) and not any(
+                one in (lock, target) or between(lock, one) for one in ends) for lock in locks):  # fmt: skip
+            return None
+        if any(one not in (stmt, target) and between(stmt, one) for one in runs):
+            return None
+        return self._writes_nothing([one for one in self.sites.calls_from(def_) if (
+            at := self._statement(one.site)) not in (stmt, target) and between(stmt, at)], runners)  # fmt: skip
 
     def last_before(self, target: StmtKey, statements: Sequence[StmtKey], ends: Sequence[StmtKey], *,
                     sure: Collection[StmtKey]) -> tuple[StmtKey, ...]:

@@ -233,7 +233,7 @@ def test_a_line_without_the_id_lets_no_absence_be_read(pin: PinViews) -> None:
     span = (datetime.datetime(2026, 12, 19, 17), datetime.datetime(2026, 12, 19, 18))
     lost = [R.Unplaced(datetime.datetime(2026, 12, 19, 17, 13, second)) for second in unplaced]
     said = R.ran(span, since=R.Since(span[0], span[0]), may_create=False, before=["before"], reached_by=[], placed=[],
-                 unplaced=lost, expected={})  # fmt: skip
+                 unplaced=lost, expected=(), free=())  # fmt: skip
     assert (said.answer, said.reasons) == (R.UNKNOWN, (R.UNPLACED_IN_SPAN,))
 
 

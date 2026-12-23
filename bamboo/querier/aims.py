@@ -14,31 +14,46 @@ A candidate gives none where the statement does not run where it stands:
 
 One with no print before it has an Aim all the same: that nothing can be looked for is RAN's to say.
 
-A before-print **tells** (``Telling``, design 3.15.139) where a line of it that is not there says that no run of the
-target passed for the row: its line is surely in a file, whichever of its names the logger had (the map's
-LogFiles.surely_in), and surely names the row the target takes (targetholds.names_the_row).  For that the target takes
-its rows by one value alone: every row an UPDATE or a DELETE changes has the identity equal to one bind, whatever else
-the WHERE asks (ownwrite.takes_by), or an INSERT gives it one, and one name stands under that bind at every run
-(targetholds.filled_by).  What such an absence rests on besides goes with it: that no process outside the services the
-landing speaks of runs the target, by hand (rows-written-by-corpus) or as MCP (mcp-dated); that a line written is still
-there, and that the machines asked are every one (two keys no contract lists yet, so that a claim on them is
-withheld)."""
+A print **tells** (``Telling``, design 3.15.139) where a line of it that is not there says that no run of the target
+passed for the row: its line is surely in a file, whichever of its names the logger had (the map's
+LogFiles.surely_in), and surely names the row the target takes (targetholds.names_the_row).  It stands on one *side* of
+the target (design 3.15.142):
+
+- ``BEFORE``: every way to the target passes it.  A run may have printed it long before it wrote.
+- ``LOCKED``: the same, and past a statement by which the run holds the row to its end (a SELECT .. FOR UPDATE that
+  takes it by the very value the target does, and skips no locked row; PATH.past_lock), with no other SQL from there to
+  the target.
+- ``AFTER``: every way a run takes from the target where it changed the row passes it, or one of several, before its
+  write can stand (PATH.after, along the map's arms_where_changed).
+
+A line of the last two comes after the run holds the row, so after the commit of every run that held it before; and
+where the run itself changed the row more than once, after all it did to it before the target.  For that the target takes its rows by one value alone: every row an UPDATE or a DELETE changes has the identity equal to one
+bind, whatever else the WHERE asks (ownwrite.takes_by), or an INSERT gives it one, and one name stands under that bind
+at every run (targetholds.filled_by).  What such an absence rests on besides goes with it: that no process outside the
+services the landing speaks of runs the target, by hand (rows-written-by-corpus) or as MCP (mcp-dated); that a line
+written is still there, and that the machines asked are every one (two keys no contract lists yet, so that a claim on
+them is withheld)."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Any, Collection, Mapping, Optional, Protocol, Union
+from typing import Any, Collection, Mapping, Optional, Protocol, Sequence, Union
 
 from bamboo.codemap.core.keys import DefKey, SiteKey, StmtKey
-from bamboo.codemap.core.view import CENSUS_ASSUMED, FlowView
+from bamboo.codemap.core.view import CENSUS_ASSUMED, FlowView, ViewError
+from bamboo.codemap.panda.view import arms_where_changed
 from bamboo.codemap.sql.keys import ColumnKey
 from bamboo.querier.driver import Statement
 from bamboo.querier.ownwrite import takes_by
 from bamboo.querier.path import Path, premises_of
 from bamboo.querier.place import PremisePair
+from bamboo.querier.ran import AFTER, BEFORE, LOCKED
 from bamboo.querier.targetholds import Filled, TargetHolds, filled_by, names_the_row
 
 ELSEWHERE, NO_DEF = "it runs elsewhere", "it stands in no def"
+#: a lock that passes over a row another run holds is none
+_SKIPS = re.compile(r"\bskip\s+locked\b", re.IGNORECASE)
 
 
 #: a line written is still in its file, or in the one a rotation made of it; the machines asked are every one that runs
@@ -67,18 +82,25 @@ class PinLike(Protocol):
     def files_of(self) -> Any: ...
     @property
     def logs(self) -> Any: ...
+    @property
+    def bind_prints(self) -> Any: ...
 
 
 @dataclass(frozen=True)
 class Telling:
-    """A before-print at *site* that tells (module docstring): its *files* by the logger's name, one entry for each name
-    it may have, whose *holds* says of a line that it names the target's row; and what an absence of such a line
-    *rests* on beside each file's landing and what the asks searched."""
+    """What tells on one *side* of the target (module docstring): one print, or several of which each run passes one,
+    each with its files by the logger's name, one entry for each name it may have (*files*); whose *holds* says of a
+    line that it names the target's row; and what an absence of all their lines *rests* on beside each file's landing
+    and what the asks searched."""
 
-    site: SiteKey
-    files: Mapping[str, tuple[Any, ...]]
+    files: Mapping[SiteKey, Mapping[str, tuple[Any, ...]]]
     holds: TargetHolds
     rests: tuple[PremisePair, ...]
+    side: str = BEFORE
+
+    @property
+    def sites(self) -> frozenset[SiteKey]:
+        return frozenset(self.files)
 
 
 @dataclass(frozen=True)
@@ -93,13 +115,14 @@ class Aim:
     committed: tuple[SiteKey, ...]
     #: what a line at one of *committed* rests on, to show that the statement's write stood (PATH.committed_by)
     committed_rests: tuple[PremisePair, ...] = ()
-    #: those of *before* whose missing line says that no run of the statement passed for the row
+    #: the prints whose missing lines say that no run of the statement passed for the row, or none that changed it
     telling: tuple[Telling, ...] = ()
 
     @property
     def prints(self) -> frozenset[SiteKey]:
         """Every print to look for."""
-        return frozenset((*self.before, *self.reached_by, *self.committed))
+        return frozenset((*self.before, *self.reached_by, *self.committed, *(
+            site for one in self.telling for site in one.sites)))  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -127,26 +150,116 @@ def aim(pin: PinLike, candidate: Statement, identity: Collection[ColumnKey] = ()
     committed, rests = path.committed_by(statement, commits or (),
                                          None if may_end is None else (*rollbacks, *may_end))  # fmt: skip
     before = tuple(path.must_show(statement).before)
+    ends = _Ends(tuple(commits or ()), tuple(rollbacks), None if may_end is None else tuple(may_end))
     return Aim(candidate.site, statement, def_, before, path.reached_by(statement), committed, premises_of(rests),
-               tuple(_telling(pin, candidate, statement, before, identity)))  # fmt: skip
+               tuple(_telling(pin, candidate, statement, def_, before, identity, ends)))  # fmt: skip
 
 
-def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, before: Collection[SiteKey],
-             identity: Collection[ColumnKey]) -> list[Telling]:  # fmt: skip
-    """Those of *before* that tell (module docstring)."""
-    taken = _taken(pin, candidate, identity) if before and identity else None
+@dataclass(frozen=True)
+class _Ends:
+    """A def's own commits and rollbacks, and its statements with a call that may end the transaction below it, None
+    where they are not known."""
+
+    commits: tuple[StmtKey, ...]
+    rollbacks: tuple[StmtKey, ...]
+    may_end: Optional[tuple[StmtKey, ...]]
+
+
+def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKey, before: Collection[SiteKey],
+             identity: Collection[ColumnKey], ends: _Ends) -> list[Telling]:  # fmt: skip
+    """What tells of *statement* on each side (module docstring)."""
+    taken = _taken(pin, candidate, identity) if identity else None
     if taken is None:
         return []
     holds = TargetHolds(pin.flow, statement, taken.value, only=taken.only)
-    found = []
-    for site in before:
+    named: dict[SiteKey, tuple[Mapping[str, tuple[Any, ...]], tuple[PremisePair, ...]]] = {}
+    # a print of the target's own binds shows the row it takes, whatever fills them: each of its texts takes it by one
+    own = {one.print for one in pin.bind_prints.of(candidate.site) if one.text is not None}
+    for site in dict.fromkeys((*before, *pin.path.stand_in.prints_of(def_))):
         answer = pin.files_of(site)
         files = answer.surely_in if answer is not None else None
-        if files and names_the_row(pin.logs.records.get(site, ()), holds, None):
+        if files and (site in own or names_the_row(pin.logs.records.get(site, ()), holds, None)):
             by_file = {one.file: one for one in answer.files}
             of_name = {name: tuple(by_file[one] for one in each) for name, each in files.items()}
-            rests = (*taken.rests, *answer.premises, *NO_OTHER_PROCESS, *EVERY_LINE)
-            found.append(Telling(site, of_name, holds, rests))
+            named[site] = of_name, tuple(answer.premises)
+
+    def telling(side: str, *sites: SiteKey, rests: Sequence[PremisePair] = ()) -> Telling:
+        landing = (pair for site in sites for pair in named[site][1])
+        every = dict.fromkeys((*taken.rests, *rests, *landing, *NO_OTHER_PROCESS, *EVERY_LINE))
+        return Telling({site: named[site][0] for site in sites}, holds, tuple(every), side)
+
+    found = [telling(BEFORE, site) for site in before if site in named]
+    if ends.may_end is None:
+        return found
+    at = {site: pin.flow.statement_of(site.span) for site in named}
+    if locks := _locks(pin, def_, holds, identity):
+        every_end = (*ends.commits, *ends.rollbacks, *ends.may_end)
+        runs, runners = _runs(pin, def_)
+        for site in (one for one in before if one in named):
+            quiet = pin.path.past_lock(statement, at[site], locks, every_end, runs, runners)
+            found += [telling(LOCKED, site, rests=premises_of(quiet))] if quiet is not None else []
+    past = _past(pin, statement, at, ends)
+    return [*found, *([telling(AFTER, *past)] if past else [])]
+
+
+def _past(pin: PinLike, statement: StmtKey, at: Mapping[SiteKey, StmtKey], ends: _Ends) -> tuple[SiteKey, ...]:
+    """The prints that tell together after *statement*, none of them more than it takes; () where not even all do.  The
+    target takes its rows by an identity, so it changes one row at most."""
+    assert ends.may_end is not None
+    commits = (*ends.commits, *ends.may_end)
+
+    def shown(sites: Collection[SiteKey]) -> bool:
+        try:
+            taken = arms_where_changed(pin.flow, statement, one_row=True)
+            return taken is not None and pin.path.after(
+                statement, [at[site] for site in sites], commits=commits, rollbacks=ends.rollbacks, taken=taken)
+        except ViewError:  # arms no way takes together, or a statement that runs no SQL by itself
+            return False
+
+    left = sorted(at, key=lambda site: (site.span.line, site.span.col))
+    if not shown(left):
+        return ()
+    for site in reversed(tuple(left)):  # the first stays where one of several is enough
+        rest = [one for one in left if one != site]
+        left = rest if shown(rest) else left
+    return tuple(left)
+
+
+def _runs(pin: PinLike, def_: DefKey) -> tuple[list[StmtKey], set[DefKey]]:
+    """The statements of *def_* that run SQL, and every def with one that does."""
+    own: list[StmtKey] = []
+    runners: set[DefKey] = set()
+    for at in dict.fromkeys(pin.flow.statement_of(key.site.span) for key in pin.writes.statements):
+        scope = pin.flow.function_of(at)
+        if scope is not None:
+            runners.add(scope)
+        if scope == def_:
+            own.append(at)
+    return own, runners
+
+
+def _locks(pin: PinLike, def_: DefKey, holds: TargetHolds, identity: Collection[ColumnKey]) -> list[StmtKey]:
+    """The statements of *def_* by which a run holds the very row the target of *holds* takes: every text each may run
+    is
+    a SELECT .. FOR UPDATE by the identity, under whose bind stands the target's own value, and skips no locked row."""
+    texts: dict[StmtKey, list[Any]] = {}
+    for key, text in pin.writes.statements.items():
+        at = pin.flow.statement_of(key.site.span)
+        if pin.flow.function_of(at) == def_:
+            texts.setdefault(at, []).append(text)
+    found = []
+    for at, held in texts.items():
+        binds: list[tuple[Sequence[PremisePair], Any]] = []
+        for text in held:
+            picked = takes_by(text, identity, pin.whole_where) if text.for_update else None
+            if picked is None or _SKIPS.search(text.text) or text.deferred is not None or text.queued is not None:
+                break
+            binds.append((picked.rests, pin.fills_of(text, picked.bind)))
+        else:
+            got = filled_by(pin.flow, binds)
+            if got is not None and got.only and got.value == holds.value and all(
+                    holds.same_at(pin.flow.statement_of(one.value)) for _rests, fills in binds for one in fills.fills):
+                found.append(at)
     return found
 
 
