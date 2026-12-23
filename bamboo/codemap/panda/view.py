@@ -107,6 +107,8 @@ from bamboo.codemap.panda.bindprints import Shown as Shown
 from bamboo.codemap.panda.changedsets import ChangedSet as ChangedSet
 from bamboo.codemap.panda.changedsets import ChangedSets as ChangedSets
 from bamboo.codemap.panda.changedsets import ChangedSetsMissing as ChangedSetsMissing
+from bamboo.codemap.panda.commitarms import arms_where_committed as arms_where_committed
+from bamboo.codemap.panda.commitarms import prints_where_raised as prints_where_raised
 from bamboo.codemap.panda.ddlwriters import (
     HISTORY_ROWS_WRITTEN_BY_CORPUS as HISTORY_ROWS_WRITTEN_BY_CORPUS,
 )
