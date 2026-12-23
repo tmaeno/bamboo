@@ -236,7 +236,8 @@ def test_the_stay_is_told_by_its_reason_without_what_it_was_said_of(pin: Pin) ->
     assert _run(pin).of(_asked(rows=rows)).stay == ("two rows of one second have no order",)
 
 
-def _call(passes: int = 1, statements: tuple[str, ...] = ("s",), alone: Optional[tuple[str, ...]] = (),
+def _call(passes: int = 1, statements: tuple[str, ...] = ("s",),
+          alone: Optional[tuple[tuple[str, Optional[str]], ...]] = (),
           matched: Optional[str] = "by a rule") -> Any:  # fmt: skip
     return stays.Call("site", statements, (stays.Pass("def", AT, None),) * passes, alone, matched)
 

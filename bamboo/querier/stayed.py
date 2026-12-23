@@ -12,18 +12,17 @@ may have written the history row that begins V's stay, and which statement each 
   only may be the row's, and matches no pass of the recorder;
 - the **calls** of every recorder (callers_of).  Each has the statements of its def whose write it may record
   (PATH.last_before), whether only these can be the last (PATH.alone, and PATH.quiet for each INSERT of the recorder),
-  and how its one statement is shown to have matched a row (ownwrite.matched).  An INSERT put aside to run later writes
-  its row elsewhere, so nothing is said of what stands before the call: not alone.
+  and how its one statement is shown to have matched a row (ownwrite.matched).  A call that may end the transaction
+  below it (PinViews.may_end_of) takes no statement away, but a recorder's call past it is not alone.  An INSERT put
+  aside to run later writes its row elsewhere, so nothing is said of what stands before the call: not alone.
 
 The calls are every one (``whole``) where the map says so of the statements that write the attribute and of the callers
 of each recorder, no statement outside a def writes the history, and none is ``unread``: an INSERT may write it whose
 table no Write of the map names, in the text or by what fills it.
 
-That no other client of the database wrote the row is a premise, HISTORY_ROWS, assumed.  It need only speak of rows put
-into the history's table.  Of changes of the attribute rows-written-by-corpus speaks, and the row asked about begins a
-stay: with status-log-records-commits (``Beginning.premises``) its transaction changed the attribute, so it is the
-corpus's, and so is each INSERT in it.  What that leaves is a row another client puts in with the same value while the
-transaction is open, and commits after it: it would stand first by its time.
+That no other client of the database wrote the row is a premise, HISTORY_ROWS, assumed.  No other premise gives a part of
+it: that the row's transaction changed the attribute (status-log-records-commits) does not hold for a run that ends its
+transaction between the write and the recorder's call.
 
 ``Recorders.of_row`` sets these against the held lines of the host that wrote the row, and gives the calls that may have
 made it, as stays.recorded does.  Where a recorder prints around its INSERT, its own passes are matched with the rows
@@ -44,7 +43,8 @@ from typing import Any, Optional
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import AttributeKey, DefKey, SiteKey, StmtKey
-from bamboo.codemap.core.view import CENSUS_ASSUMED
+from bamboo.codemap.core.view import CENSUS_ASSUMED, premise_key
+from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey, StatementKey
 from bamboo.querier import ownwrite, stays
 from bamboo.querier.heldlines import Held, HeldLines
@@ -55,7 +55,7 @@ from bamboo.querier.targetholds import TargetHolds, Value, row_said, value_of
 
 #: no client but the corpus puts a row into a history's table (R1853 1); what the database itself does there is to drop
 #: old partitions (the map's ddl_writers)
-HISTORY_ROWS = "history-rows-written-by-corpus"
+HISTORY_ROWS = PV.HISTORY_ROWS_WRITTEN_BY_CORPUS
 #: the ops that make a row
 _ADDS = ("insert", "merge")
 
@@ -93,7 +93,7 @@ class Recording:
     site: SiteKey
     target: Target
     statements: tuple[StmtKey, ...]
-    alone: Optional[tuple[str, ...]]
+    alone: Optional[tuple[PremisePair, ...]]
     matched: Optional[ownwrite.Matched]
 
 
@@ -233,18 +233,26 @@ class Recorders:
         matched = ownwrite.matched(pin.flow, last[0], statement, self._texts.get(last[0], ()), copied_by=by,
                                    whole=pin.whole_where) if len(last) == 1 else None  # fmt: skip
         return Recording(site, self._target(def_, statement, handed, True), last,
-                         self._alone(site, own, ends, inserts, handed=by is None), matched)  # fmt: skip
+                         self._alone(site, own, ends, pin.may_end_of(def_), inserts, handed=by is None),
+                         matched)  # fmt: skip
 
-    def _alone(self, site: SiteKey, own: Sequence[StmtKey], ends: Sequence[StmtKey], inserts: Sequence[Insert], *,
-               handed: bool) -> Optional[tuple[str, ...]]:
+    def _alone(self, site: SiteKey, own: Sequence[StmtKey], ends: Sequence[StmtKey],
+               may_end: Optional[Sequence[StmtKey]], inserts: Sequence[Insert], *,
+               handed: bool) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
         """PATH.alone of the call, and PATH.quiet of each INSERT it leads to; None where one is put aside: its row is
-        written when the runner comes to it, whatever stands before the call."""
+        written when the runner comes to it, whatever stands before the call.  The assumptions are the names of the
+        rules that closed the calls read: each is told by its premise key, assumed, and one that has none by its own
+        name with no verdict, so that a claim on it is withheld."""
         if any(insert.aside for insert in inserts):
             return None
-        parts = [self.pin.path.alone(site, own, ends, set(self._own), sure=self._sure, handed=handed),
+        parts = [self.pin.path.alone(site, own, ends, set(self._own), may_end=may_end, sure=self._sure, handed=handed),
                  *(self.pin.path.quiet(insert.at, set(self._own)) for insert in inserts)]  # fmt: skip
         held = [part for part in parts if part is not None]
-        return tuple(sorted({name for part in held for name in part})) if len(held) == len(parts) else None
+        if len(held) != len(parts):
+            return None
+        names = sorted({name for part in held for name in part})
+        return tuple((key, CENSUS_ASSUMED) if (key := premise_key(name)) is not None else (name, None)
+                     for name in names)  # fmt: skip
 
     # --- the lines ---
 

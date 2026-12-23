@@ -293,20 +293,25 @@ class Path:
         return tuple(found)
 
     def alone(self, call: SiteKey, statements: Sequence[StmtKey], ends: Sequence[StmtKey],
-              writers: Collection[DefKey], *, sure: Collection[StmtKey], handed: bool) -> Optional[tuple[str, ...]]:
+              writers: Collection[DefKey], *, may_end: Optional[Collection[StmtKey]], sure: Collection[StmtKey],
+              handed: bool) -> Optional[tuple[str, ...]]:  # fmt: skip
         """Whether, of all the writes of an attribute, only those of *call*'s own def may be the last before *call* in
         its transaction (design 3.15.128; the auditor's R1781): None where another's may, else the assumptions the
         answer rests on, by the names of the rules that closed the calls read (core.closing), () for none.
-        *statements*, *ends* and *sure* are what :meth:`last_before` is asked with; *writers*: every def with a
+        *statements*, *ends* and *sure* are what :meth:`last_before` is asked with; *may_end*: the def's statements
+        with a call that may end the transaction below it, None where they are not known; *writers*: every def with a
         statement that writes the attribute; *handed*: *call* hands the value over, and does not leave it to be read
         off the row.
 
         - Every way from the def's start to *call* passes one of last_before's answer that is *sure*.  So what a
           caller wrote, or a run that left its transaction open on this connection, comes before it.
-        - No call that may run between the last of those sure ones, or of *ends*, and *call* reaches a def of *writers*
-          or, there or deeper, a call whose target is not known.  The other calls of their own statements and of
-          *call*'s count too: which runs first within a statement is not read.  What *call* itself runs is
-          :meth:`quiet`'s.
+        - No call that may run between the last of those sure ones and *call* reaches a def of *writers* or, there or
+          deeper, a call whose target is not known.  The other calls of their own statements and of *call*'s count
+          too: which runs first within a statement is not read.  What *call* itself runs is :meth:`quiet`'s.
+        - Nothing there ends the transaction, or may: none of *ends* and *may_end*, *call*'s own statement included.
+          Past an end another run may write the row before *call* records it.  That the last history row is the row's
+          status after every commit is a premise, and this is where the code itself breaks it.  A statement before an
+          end that only may come stays in last_before's answer: if it ended nothing, that statement is the last.
         - Where the value is *handed*, no statement of the def follows *call* in the transaction: it might write only
           then what *call* recorded.
 
@@ -315,19 +320,20 @@ class Path:
         target = self._statement(call)
         def_ = self._def_of(target)
         last = [one for one in self.last_before(target, statements, ends, sure=sure) if one in sure]
-        if not self.view.must_pass(last, target, region=def_):
+        if may_end is None or not self.view.must_pass(last, target, region=def_):
             return None
         around = self._def(def_).loops.get(target) or []
         if handed and any(_way(self.view, target, one, ends, around[-1] if around else None) for one in statements):
             return None
-        stops = [*last, *ends]
-        between = []
-        for found in self.sites.calls_from(def_):
-            stmt = self._statement(found.site)
-            if found.site != call and (stmt in last or any(_way(self.view, one, stmt, stops) for one in stops)) and (
-                stmt == target or _way(self.view, stmt, target, stops)):  # fmt: skip
-                between.append(found)
-        return self._writes_nothing(between, writers)
+
+        def between(stmt: StmtKey) -> bool:
+            return (stmt in last or any(leads(self.view, one, stmt, None) for one in last)) and (
+                stmt == target or _way(self.view, stmt, target, last))  # fmt: skip
+
+        if any(between(one) for one in (*ends, *may_end)):
+            return None
+        return self._writes_nothing([one for one in self.sites.calls_from(def_)
+                                     if one.site != call and between(self._statement(one.site))], writers)  # fmt: skip
 
     def quiet(self, target: StmtKey, writers: Collection[DefKey]) -> Optional[tuple[str, ...]]:
         """The same of what *target*'s def runs before *target*, with no statement of its own to look for: None where a

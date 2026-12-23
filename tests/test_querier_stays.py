@@ -306,9 +306,13 @@ def test_a_pass_with_no_line_past_its_call_may_hold_any_later_one():
     assert not _in("f", ("start", -1, 90), ("done", 0, 99))[0].may_hold(own)
 
 
-def _call(site: str, statements: Sequence[str], *found: S.Pass, alone: Optional[tuple[str, ...]] = (),
-          matched: Optional[str] = "the row count", **shown: Any) -> S.Call:  # fmt: skip
+def _call(site: str, statements: Sequence[str], *found: S.Pass,
+          alone: Optional[tuple[tuple[str, Optional[str]], ...]] = (), matched: Optional[str] = "the row count",
+          **shown: Any) -> S.Call:  # fmt: skip
     return S.Call(site, tuple(statements), found, alone, matched, **shown)
+
+
+RULE = (("a rule with no key", None), ("a-key", "assumed"))
 
 
 def _recorded(*calls: S.Call, own: Optional[S.Pass] = OWN, whole: bool = True) -> S.Recorded:
@@ -349,14 +353,14 @@ def test_no_statement_is_named_where_another_defs_write_may_be_the_last():
     """R1781: a caller, or a def called on the way, may have written what the call recorded (PATH.alone)."""
     around = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
     mine, other = _call("h1", ["s1"], around), _call("h2", ["s1"], around, alone=None)
-    assert _recorded(mine).one == "s1" == _recorded(_call("h1", ["s1"], around, alone=("an_assumption",))).one
+    assert _recorded(mine).one == "s1" == _recorded(_call("h1", ["s1"], around, alone=RULE)).one
     for calls in ((other,), (mine, other), (other, mine)):
         got = _recorded(*calls)
         assert (got.seen, got.one) == (("s1",), None)
     # shown absent, it no longer matters
     assert _recorded(mine, _call("h2", ["s2"], alone=None, absent=True)).one == "s1"
-    kept = _recorded(_call("h1", ["s1"], around, alone=("an_assumption",))).calls
-    assert [call.alone for call in kept] == [("an_assumption",)]
+    got = _recorded(_call("h1", ["s1"], around, alone=RULE))
+    assert [call.alone for call in got.calls] == [RULE] and got.rests == RULE
 
 
 def test_no_statement_is_named_that_may_have_matched_no_row():

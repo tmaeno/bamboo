@@ -44,16 +44,17 @@ calls of the recorder, those a pass of whose def may have made it write R, and t
 nothing of the row is not absent.  A call carries the statements of its def whose write it may record
 (PATH.last_before).
 
-R begins a stay, so in its transaction something changed the attribute before it was written.  That need not be a
-statement of the def that calls the recorder: a def it calls may have written the row, or a caller, or a run that left
-its transaction open on the connection.  A call is *alone* where only its own statements may be the last
-(PATH.alone), and those that count set the attribute whenever they run (ownwrite.surely_set, 3.15.130).  A statement
-that matched no row wrote nothing either, so each call also says how its statement is shown to have matched one
-(ownwrite.matched, 3.15.129).  So one statement over the calls kept is the one, if it took the asked row, where every
-call kept is alone, matched and was seen, and there is no other: no caller of the recorder and no statement that
-writes the attribute is missing.  That holds under rows-written-by-corpus, and as long as one run at a time uses a
-connection.  A call that carries none records a value its def did not write, and leaves the statement open.  A def's
-pass with no line past its call is kept however long ago it began.
+R begins a stay, so in its transaction something changed the attribute before it was written, by the history's premise.
+That need not be a statement of the def that calls the recorder: a def it calls may have written the row, or a caller,
+or a run that left its transaction open on the connection.  Nor does the premise hold for a run that ends its
+transaction between the write and the call (3.15.135).  A call is *alone* where none of these is, and only its own
+statements may be the last (PATH.alone); those that count set the attribute whenever they run (ownwrite.surely_set,
+3.15.130).  A statement that matched no row wrote nothing either, so each call also says how its statement is shown to
+have matched one (ownwrite.matched, 3.15.129).  So one statement over the calls kept is the one, if it took the asked
+row, where every call kept is alone, matched and was seen, and there is no other: no caller of the recorder and no
+statement that writes the attribute is missing.  That holds under rows-written-by-corpus, and as long as one run at a
+time uses a connection.  A call that carries none records a value its def did not write, and leaves the statement open.
+A def's pass with no line past its call is kept however long ago it began.
 
 - With the recorder's own pass matched, a def's pass is set against that pass: it must hold it.  Both are log lines of
   one host, so there is no skew.  In one file the file's order decides; in two, equal times set nothing aside.
@@ -252,18 +253,17 @@ class Call:
     (PATH.last_before) and the *passes* of its def on R's host, cut at it.
 
     *alone*: the assumptions under which no other def's statement may be the last before it (PATH.alone, and PATH.quiet
-    of the recorder's INSERT), () for none; None where one may be, or where it was not asked.  *matched*: how its one
-    statement is shown to have matched a row (ownwrite.matched); None where it is not, where it was not asked, and
-    where the call carries more than one, of which nothing says which was the last; *rests*: what that rests on.
-    *absent*: it is shown
-    that no pass of its def made it write R (RAN's not-seen over the recorder's file, 3.15.125); a call merely not
-    seen is not absent.  The line not seen must be one that surely names the row (TargetHolds.sure): a pass on it may
-    have printed another value of ``x.a``."""
+    of the recorder's INSERT), as premises, () for none; None where one may be, or where it was not asked.  *matched*:
+    how its one statement is shown to have matched a row (ownwrite.matched); None where it is not, where it was not
+    asked, and where the call carries more than one, of which nothing says which was the last; *rests*: what that rests
+    on.  *absent*: it is shown that no pass of its def made it write R (RAN's not-seen over the recorder's file,
+    3.15.125); a call merely not seen is not absent.  The line not seen must be one that surely names the row
+    (TargetHolds.sure): a pass on it may have printed another value of ``x.a``."""
 
     site: Any
     statements: tuple[Any, ...]
     passes: tuple[Pass, ...]
-    alone: Optional[tuple[str, ...]]
+    alone: Optional[tuple[tuple[str, Optional[str]], ...]]
     matched: Optional[str]
     absent: bool = False
     rests: tuple[tuple[str, str], ...] = ()
@@ -280,11 +280,9 @@ class Recorded:
 
     @property
     def rests(self) -> tuple[tuple[str, Optional[str]], ...]:
-        """What the calls kept rest on beside what makes them every one: that each is alone, by the names of the rules
-        that closed the calls read (no premise's key, so with no verdict: a claim on them is withheld), and that its
-        statement matched a row."""
-        return tuple(dict.fromkeys(pair for call in self.calls for pair in (
-            *((name, None) for name in call.alone or ()), *call.rests)))  # fmt: skip
+        """What the calls kept rest on beside what makes them every one: that each is alone, and that its statement
+        matched a row."""
+        return tuple(dict.fromkeys(pair for call in self.calls for pair in (*(call.alone or ()), *call.rests)))
 
     @property
     def seen(self) -> tuple[Any, ...]:
