@@ -147,6 +147,19 @@ LISTED: Mapping[str, Listed] = {
                       {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
                        **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
                        "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20)}),
+    # v0.10.15 (tmaeno's answers 2026-12-23 08:48:46Z, to 36fc5d0d's 3 to 5): three more assumed keys, closing rules of
+    # the map's, with no start: they speak of the pin's code, of the libraries and of the database's driver
+    "0.10.15": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                 "schema-is-stamped-ddl", "identity-names-one-object",
+                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
+                                 "bind-runner-reads-only", "rows-written-by-corpus", "store-object-as-typed",
+                                 "host-clocks-in-step", "status-log-records-commits", "filled-part-stays-in-place",
+                                 "history-rows-written-by-corpus", "outside-returns-outside",
+                                 "runner-runs-only-sql", "driver-talks-only-to-db"}),
+                      frozenset({"mcp-dated", *_ARCHIVE_FACTS, *_LOG_FACTS}),
+                      {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
+                       **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
+                       "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20)}),
 }
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.
