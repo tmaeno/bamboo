@@ -262,6 +262,15 @@ def test_a_time_with_no_fraction_is_any_of_its_second():
     assert _match(_begun(at=whole + datetime.timedelta(microseconds=1)), late).why == S.NONE_NEAR
 
 
+def test_a_match_says_over_which_time_its_rows_and_passes_were_counted():
+    """A line missing there makes a wrong one: from the first pass or row to the last, the skew at both ends."""
+    before, after = _cut(("start", -4), ("done", -3)), _cut(("start", 3), ("done", 4))
+    assert _match(_begun(), before).over == (_at(-9), _at(5)) and _match(_begun(), after).over == (_at(-5), _at(9))
+    two = _match(_begun((-2, "m3")), [*_cut(("start", -4), ("done", -3)), *_cut(("start", 0), ("done", 1))])
+    assert two.over == (_at(-9), _at(6))
+    assert _match(_begun(), ()).over is None
+
+
 def test_the_candidates_own_passes_are_every_one_that_may_hold_the_time():
     found = (S.Pass("a", _at(-1), _at(1)), S.Pass("b", _at(-9), _at(-6)), S.Pass("c", _at(4), None))
     assert S.holding(_begun(), found, SKEW) == (found[0], found[2])
@@ -308,93 +317,94 @@ def test_a_pass_with_no_line_past_its_call_may_hold_any_later_one():
     assert not _in("f", ("start", -1, 90), ("done", 0, 99))[0].may_hold(own)
 
 
-def _call(site: str, statements: Sequence[str], *found: S.Pass,
-          alone: Optional[tuple[tuple[str, Optional[str]], ...]] = (), matched: Optional[str] = "the row count",
-          wrote: bool = True, **shown: Any) -> S.Call:  # fmt: skip
-    return S.Call(site, tuple(statements), found, alone, matched, wrote=wrote, **shown)
+def test_a_pass_surely_holds_one_it_is_seen_around():
+    around = _in("f", ("start", 0, 90), ("done", 0, 110))[0]
+    assert around.holds(OWN) and around.may_hold(OWN)
+    # it may hold one where an end is not seen, or where the times of two files are equal, and does not surely
+    for one, inner in ((_in("f", ("start", 0, 90))[0], OWN), (around, _in("f", ("start", 0, 100), by_def="recorder")[0]),
+                       (_in("g", ("start", 0, 1), ("done", 1, 2))[0], OWN),
+                       (_in("g", ("start", -1, 1), ("done", 0, 2))[0], OWN)):  # fmt: skip
+        assert one.may_hold(inner) and not one.holds(inner)
+    assert _in("g", ("start", -1, 1), ("done", 1, 2))[0].holds(OWN)
+    assert not _in("f", ("start", 0, 105), ("done", 0, 110))[0].holds(OWN)
+    assert not _in("f", ("start", 0, 90), ("done", 0, 95))[0].holds(OWN)
+
+
+def _call(site: str, statements: Sequence[str], *found: S.Pass) -> S.Call:
+    return S.Call(site, tuple(statements), found)
+
+
+def test_a_call_keeps_its_passes_that_may_hold_the_recorders_and_stays_where_it_has_none():
+    """R1775 2: a def that prints nothing of the row, or whose passes seen are other ones, may have made the call."""
+    around = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
+    over = _in("f", ("start", -2, 1), ("done", -1, 2))[0]  # within the skew of R's time, and past before the recorder
+    kept = S.recorded(_begun(), [_call("h1", ["s1"], over, around), _call("h2", ["s2"], over)], SKEW, OWN)
+    assert [(call.site, call.passes) for call in kept] == [("h1", (around,)), ("h2", ())]
+    assert S.Recorded(kept, True, S.NOT_RUN, ()).seen == ("s1",)
+    # without a pass of the recorder's the calls are tried against the row's time
+    near, far = S.Pass("a", _at(4), None), S.Pass("b", _at(6), None)
+    kept = S.recorded(_begun(), [_call("h1", ["s1"], near), _call("h2", ["s2"], far)], SKEW, None)
+    assert [call.passes for call in kept] == [(near,), ()]
+
+
+AROUND = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
+
+
+def _who(*calls: S.Call, own: Optional[S.Pass] = OWN, others: Sequence[S.Pass] = (), ran: Sequence[str] = ("h1",)) -> Any:
+    return S.made(calls, own, others, lambda call, one: call.site in ran)
+
+
+def test_the_pass_that_made_the_row_is_the_one_that_ran_its_call_around_the_recorders_alone():
+    """3.15.142: no other call is asked about, seen or not."""
+    mine, other = _call("h1", ["s1"], AROUND), _call("h2", ["s2"], AROUND)
+    for calls in ((mine,), (mine, other), (other, mine), (mine, _call("h2", ["s2"]))):
+        assert _who(*calls) == (mine, AROUND)
+    assert _who(mine, own=None) == S.NO_MATCH and _who(mine, ran=()) == S.NOT_RUN
+    for calls in ((), (_call("h1", ["s1"]),), (_call("h1", ["s1"], _in("f", ("start", -1, 90))[0]),)):
+        assert _who(*calls) == S.HELD_BY_NONE  # not seen, or not seen to go on past the recorder's last line
+    assert _who(mine, other, ran=("h1", "h2")) == S.TWO_RAN  # each made one, and there is only one
+
+
+def test_a_pass_that_may_hold_another_of_the_recorders_is_not_the_one():
+    """The one it made may be the other, whose row was undone or is not of the asked time."""
+    mine = _call("h1", ["s1"], AROUND)
+    inside = _in("f", ("start", 0, 102), ("done", 0, 103), by_def="recorder")[0]
+    open_ = _in("f", ("start", 0, 102), by_def="recorder")[0]
+    line = S.Pass(None, _at(0.5), _at(0.5))  # one that names the id and is not surely the row's
+    for other in (inside, open_, line):
+        assert _who(mine, others=[other]) == S.HELD_BY_NONE
+    far = _in("f", ("start", 2, 120), ("done", 2, 121), by_def="recorder")[0]
+    assert _who(mine, others=[far]) == (mine, AROUND)
 
 
 RULE = (("a rule with no key", None), ("a-key", "assumed"))
 
 
-def _recorded(*calls: S.Call, own: Optional[S.Pass] = OWN, whole: bool = True) -> S.Recorded:
-    return S.recorded(_begun(), calls, SKEW, own, whole=whole)
+def _made(**parts: Any) -> S.Made:
+    return S.Made(**{"site": "h1", "by": AROUND, "statements": ("s1",), "alone": (), "matched": "the row count", "row": (),
+                     **parts})  # fmt: skip
 
 
-def test_one_statement_is_left_where_every_other_call_is_shown_absent():
-    around = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
-    over = _in("f", ("start", -2, 1), ("done", -1, 2))[0]  # within the skew of R's time, and past before the recorder
-    got = _recorded(_call("h1", ["s1"], over, around), _call("h2", ["s2"], over, absent=True))
-    assert [(call.site, call.passes) for call in got.calls] == [("h1", (around,))]
-    assert (got.seen, got.one) == (("s1",), "s1")
-    # two calls that may record one statement's write name it; two statements name none
-    assert _recorded(_call("h1", ["s1"], around), _call("h2", ["s1"], around)).one == "s1"
-    two = _recorded(_call("h1", ["s1", "s2"], around), _call("h2", ["s2"], around))
-    assert (two.seen, two.one) == (("s1", "s2"), None)
-    # a call that records what its def did not write leaves the statement open
-    bare = _recorded(_call("h1", ["s1"], around), _call("kick", [], around))
-    assert (bare.seen, bare.one) == (("s1",), None)
-    assert _recorded(_call("h1", ["s1"], absent=True)) == S.Recorded((), True)
-    assert S.Recorded((), True).one is None
-
-
-def test_a_call_not_seen_is_not_absent():
-    """R1775 2: a def that prints nothing of the row, or whose passes seen are other ones, may have made the call."""
-    around, over = _in("f", ("start", -1, 90), ("done", 1, 110))[0], _in("f", ("start", -9, 1), ("done", -8, 2))[0]
-    for other in (_call("h2", ["s2"]), _call("h2", ["s2"], over)):
-        got = _recorded(_call("h1", ["s1"], around), other)
-        assert [(call.site, call.passes) for call in got.calls] == [("h1", (around,)), ("h2", ())]
-        assert (got.seen, got.one) == (("s1",), None)
-    # seen after all: what was said of its absence does not set it aside
-    assert _recorded(_call("h1", ["s1"], around, absent=True)).one == "s1"
-    # and a caller of the recorder that is not known may have made it too
-    assert _recorded(_call("h1", ["s1"], around), whole=False).one is None
-
-
-def test_no_statement_is_named_where_another_defs_write_may_be_the_last():
-    """R1781: a caller, or a def called on the way, may have written what the call recorded (PATH.alone)."""
-    around = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
-    mine, other = _call("h1", ["s1"], around), _call("h2", ["s1"], around, alone=None)
-    assert _recorded(mine).one == "s1" == _recorded(_call("h1", ["s1"], around, alone=RULE)).one
-    for calls in ((other,), (mine, other), (other, mine)):
-        got = _recorded(*calls)
-        assert (got.seen, got.one) == (("s1",), None)
-    # shown absent, it no longer matters
-    assert _recorded(mine, _call("h2", ["s2"], alone=None, absent=True)).one == "s1"
-    got = _recorded(_call("h1", ["s1"], around, alone=RULE))
-    assert [call.alone for call in got.calls] == [RULE] and got.rests == RULE
-
-
-def test_no_statement_is_named_that_may_have_matched_no_row():
-    """R1783: a statement that matched none wrote nothing, and what the call recorded was written before it."""
-    around = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
-    mine, other = _call("h1", ["s1"], around), _call("h2", ["s1"], around, matched=None)
-    for calls in ((other,), (mine, other), (other, mine)):
-        got = _recorded(*calls)
-        assert (got.seen, got.one) == (("s1",), None)
-    assert _recorded(mine, _call("h2", ["s2"], matched=None, absent=True)).one == "s1"
-    assert [call.matched for call in _recorded(mine, other).calls] == ["the row count", None]
-
-
-def test_no_statement_is_named_that_is_not_shown_to_have_given_the_row_its_value():
-    """3.15.141: it may have written another row than the one the call recorded, or another column of this one."""
-    around = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
-    mine, other = _call("h1", ["s1"], around), _call("h2", ["s1"], around, wrote=False)
-    for calls in ((other,), (mine, other), (other, mine)):
-        got = _recorded(*calls)
-        assert (got.seen, got.one) == (("s1",), None)
-    assert _recorded(mine, _call("h2", ["s2"], wrote=False, absent=True)).one == "s1"
+def test_one_statement_is_named_where_the_call_that_made_the_row_is_shown_whole():
+    """R1781: another def's write may be the last (alone); R1783: a statement that matched no row wrote nothing; 3.15.141:
+    it may have taken another row; and a call that records what its def did not write leaves it open."""
+    assert S.Recorded((), True, _made(), ()).one == "s1"
+    for parts in ({"alone": None}, {"matched": None}, {"row": None}, {"statements": ()}, {"statements": ("s1", "s2")}):
+        assert S.Recorded((), True, _made(**parts), ()).one is None
+    assert S.Recorded((), False, _made(), ()).one is None  # a statement or a recorder may be missing
+    assert S.Recorded((), True, _made(), ("a file not asked",)).one is None  # or a line of the two defs
+    assert S.Recorded((_call("h1", ["s1"], AROUND),), True, S.NOT_RUN, ()).one is None
+    on = {"alone": RULE, "row": (("same", "assumed"),), "rests": (("whole", "holds"), RULE[1])}
+    rests = S.Recorded((), True, _made(**on), ()).rests
+    assert rests == (*RULE, ("whole", "holds"), ("same", "assumed"))
+    assert S.Recorded((), True, _made(alone=None, row=None), ()).rests == ()
+    assert S.Recorded((), True, S.NO_MATCH, ()).rests == ()
 
 
 def test_a_pass_keeps_where_each_of_its_lines_stands():
     (one,) = _in("f", ("start", 0, 100), ("binds", 0, 104), ("done", 1, 110))
     assert one.places == (("f", 100), ("f", 104), ("f", 110)) and (one.after_place, one.by_place) == one.places[1:]
+    assert one.sites == ("start", "binds", "done")
     (open_,) = _in("f", ("start", 0, 100))
     assert open_.places == (("f", 100),)
     assert S.passes("mover", [Placement("start", _at(0), THIS_ROW)], ["start"], ["done"])[0].places == ()
-
-
-def test_without_a_recorders_pass_the_calls_are_tried_against_the_rows_time():
-    near, far = S.Pass("a", _at(4), None), S.Pass("b", _at(6), None)
-    got = _recorded(_call("h1", ["s1"], near), _call("h2", ["s2"], far, absent=True), own=None)
-    assert got.one == "s1" and [call.passes for call in got.calls] == [(near,)]

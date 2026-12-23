@@ -79,14 +79,15 @@ NO_LOWER_END, NO_RECORDS = "a window with no lower end", "no records are held"
 RECORDS_UNREAD, LIST_OPEN, PREMISE = "its records are not read", "the statements' list is open", "a premise withholds"
 #: of the row that begins the stay: found, and why its one statement is not named
 BEGINS, NAMED = "its row is found", "one statement is named"
-NONE_SEEN, SEVERAL = "no call of a recorder is seen", "calls of several statements are seen"
-A_CALL_UNSEEN, NO_STATEMENT = "a call is not seen", "a call records no statement of its def"
+NONE_SEEN = "no call of a recorder is seen"
+NO_STATEMENT, SEVERAL = "the call records no statement of its def", "the call may record one of several statements"
 NOT_ALONE, NOT_MATCHED = "another may have written after it", "it may have matched no row"
-NOT_WROTE = "its statement is not shown to have written the row's value"
-CALLS_OPEN = "the calls are not every one"
+NOT_THE_ROW = "its statement is not shown to have taken the row"
+NOT_LISTED = "the statements or the recorders are not every one"
+NO_ASK = "no ask shows every line of the time to be held"
 #: what the code and a pass's own line say of the calls (design 3.15.141).  What a line sets aside rests on a key that
 #: no contract lists, so nothing settles by it yet
-WROTE = "a call's statement is shown to have written the row's value"
+MADE = "a pass is shown to have made the row"
 BY_VALUE = "calls set aside, since no value of theirs is the row's"
 BY_LINE = "passes set aside by their own line, held by a key not listed (log-lines-not-lost)"
 #: a line a print was dropped for (R1832), with what that rests on: the map's premise, and the boundary it names
@@ -185,14 +186,14 @@ def runs_of(target: Aim, lines: Iterable[Held], whose: Whose) -> tuple[D.Run, ..
 
 def lacks(recorded: stays.Recorded) -> tuple[str, ...]:
     """Why T-3 names no one statement: every condition of ``Recorded.one`` that is not met; NAMED where none is."""
-    calls, seen = recorded.calls, recorded.seen
-    held = [one for one in calls if one.passes]
-    found = ((not held, NONE_SEEN), (len(seen) > 1, SEVERAL), (len(held) < len(calls), A_CALL_UNSEEN),
-             (any(not one.statements for one in held), NO_STATEMENT),
-             (any(one.alone is None for one in held), NOT_ALONE),
-             (any(one.matched is None for one in held), NOT_MATCHED),
-             (any(not one.wrote for one in held), NOT_WROTE), (not recorded.whole, CALLS_OPEN))  # fmt: skip
-    return tuple(why for missing, why in found if missing) or (NAMED,)
+    made = recorded.made
+    if isinstance(made, str):
+        found = [(not recorded.seen, NONE_SEEN), (True, made)]
+    else:
+        found = [(not made.statements, NO_STATEMENT), (len(made.statements) > 1, SEVERAL), (made.alone is None, NOT_ALONE),
+                 (made.matched is None, NOT_MATCHED), (made.row is None, NOT_THE_ROW)]  # fmt: skip
+    found.append((not recorded.listed, NOT_LISTED))
+    return (*(why for missing, why in found if missing), *recorded.gaps) or (NAMED,)
 
 
 def _name(reason: str) -> str:
@@ -356,9 +357,10 @@ class FirstRun:
             return (_name(begins),)
         if question.attribute not in self._recorders:
             self._recorders[question.attribute] = Recorders(self.pin, question.attribute, history)
-        got: Stayed = self._recorders[question.attribute].of_row(begins, lines, self.skew, keys, ruled_out=never)
+        got: Stayed = self._recorders[question.attribute].of_row(
+            begins, lines, self.skew, keys, ruled_out=never, missing=lambda _prints, _span: (NO_ASK,))  # fmt: skip
         broken = [f"{PREMISE}: {key}" for key, verdict in begins.premises if verdict == CENSUS_BROKEN]
-        told = [WROTE] * any(one.wrote for one in got.recorded.calls)
+        told = [] if isinstance(got.recorded.made, str) else [MADE]
         return (BEGINS, *broken, *lacks(got.recorded), *told, *[BY_VALUE] * len(got.by_value), *[BY_LINE] * got.by_line)
 
 
