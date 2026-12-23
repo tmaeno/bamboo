@@ -1284,6 +1284,52 @@ def test_another_pass_of_the_def_on_the_row_near_it_or_open_leaves_the_time_its_
     assert made(("F1", -99, ASIDE)) == stays.NOT_RUN and not isinstance(made(last=[("F1", 99, ASIDE)]), str)
 
 
+def test_every_run_of_a_write_is_read_by_its_own_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """3.15.142, C: whether it called the recorder, how many rows it changed, and whether anything comes after it."""
+    pin = Flagged(tmp_path, monkeypatch)
+    (one,), flagged = pin.got.recordings, pin.got
+    prints = next(site for site in one.target.before if site.span.line == pin.pin.line('"F2"'))
+    flagged.pin.bind_prints = SimpleNamespace(of=lambda run: [SimpleNamespace(print=prints)])  # type: ignore[assignment]
+
+    def runs(*lines: tuple[str, float, str], counts: Sequence[str] = ("1",), files: Sequence[str] = (),
+             taken: Optional[float] = None) -> list[tuple[Any, ...]]:  # fmt: skip
+        held: Any = _Lines(pin.pin, monkeypatch, *lines, files=files)
+        ends = [number for number, (word, *_rest) in enumerate(lines) if word.startswith("F3")]
+        for number, count in zip(ends, counts, strict=False):
+            held._held[number].placed = tuple(pin._placed("F3", one, True) for one in count.split("|"))
+        times = () if taken is None else tuple((column, AT + datetime.timedelta(seconds=taken, microseconds=7))
+                                               for column in (CHANGED, BESIDE))  # fmt: skip
+        own = [held._held[number].record for number, (word, *_rest) in enumerate(lines) if word == "F2"]
+        flagged.pin.own_lines = SimpleNamespace(  # type: ignore[assignment]
+            said=lambda record, *_asked: replace(_shown(GUARDED), times=times) if record in own else None)
+        found = [((each.at - AT).total_seconds(), each.by and (each.by - AT).total_seconds(), each.called is not None,
+                  each.rows, each.stopped) for each in flagged.own_runs(one, held)]  # fmt: skip
+        assert held.wanted == {prints} | one.target.before | one.target.past
+        return found
+
+    assert runs(*MARKED, taken=-2) == [(-1, 2, True, 1, False)]
+    assert runs(*MARKED) == [(-1, 2, False, 1, False)] == runs(*MARKED, taken=-3600)
+    assert runs(*MARKED, counts=["0"], taken=-2) == [(-1, 2, False, 0, False)]
+    assert runs(*MARKED, counts=["many"], taken=-2) == [(-1, 2, False, None, False)]
+    # one with no line past the call, and two at once, of which a line past it may be either's
+    assert runs(*MARKED[:2]) == [(-1, None, False, None, True)]
+    two = [("F1", -5, THIS_ROW), ("F2", -4, THIS_ROW), *MARKED[:2], ("F3", 2, THIS_ROW)]
+    assert runs(*two) == [(-4, None, False, None, False), (-1, None, False, None, False)]
+    # the same in two files, where each is told apart
+    assert runs(*two, files=["g", "g", "f", "f", "f"]) == [(-4, None, False, None, True), (-1, 2, False, 1, False)]
+    # where a line may give two counts, or be another print's, it gives none
+    assert runs(*MARKED, counts=["1|2"], taken=-2) == [(-1, 2, False, None, False)]
+    assert runs(*MARKED[:-1], ("F3+F4", 2, THIS_ROW)) == [(-1, 2, False, None, False)]
+    # a pass open when it begins, or a line that may be one's: then the time may be another's
+    for early in (("F1", -99, THIS_ROW), ("F1", -99, ASIDE)):
+        assert runs(early, *MARKED, files=["g", *"fffff"], taken=-2) == [(-1, 2, False, 1, False)]
+    # only a line past the call, and after it, says that it went on
+    past, own = ("F3", -9, THIS_ROW), ("F2", -1, THIS_ROW)
+    assert runs(past, own) == [(-1, None, False, None, True)] == runs(own, ("F1", 5, THIS_ROW))
+    # an own line alone is a run as well
+    assert runs(("F2", -1, THIS_ROW)) == [(-1, None, False, None, True)]
+
+
 def test_a_line_that_may_come_from_another_print_leaves_the_marked_pass_open(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     pin = Flagged(tmp_path, monkeypatch, FLAGGED + BESIDE_IT)
@@ -1292,3 +1338,42 @@ def test_a_line_that_may_come_from_another_print_leaves_the_marked_pass_open(
     # its lines need not surely be the row's: the text of its own line says whose it is
     maybe = [(word, second, MAY_BE_THIS_ROW if word[0] == "F" else row) for word, second, row in MARKED]
     assert not isinstance(pin.of(maybe).recorded.made, str)
+
+
+# --- every pass of the recorder (design 3.15.142, C) ------------------------------------------------------------------
+
+
+def test_every_pass_of_the_recorder_is_cut_host_by_host_and_none_may_be_unsure(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    got = _recorders(pin.views())
+    keys = (("key", "assumed"),)
+
+    def _lines(among: Sequence[tuple[str, float, str]], files: Sequence[str]) -> Any:
+        return _Lines(pin, monkeypatch, *among, files=files)
+
+    lines: Any = _Lines(pin, monkeypatch, *OWN, ("R1", 5, THIS_ROW), ("R1", 7, THIS_ROW), ("R2", 8, THIS_ROW))
+    lines._held[2].record.machine = "other"
+    said = got.own_passes(lines, keys)
+    assert said is not None and {host: [(one.first, one.by) for one in found] for host, found in said[0].items()} == {
+        "host": [(AT, AT + datetime.timedelta(seconds=1)), (AT + datetime.timedelta(seconds=7), AT + datetime.timedelta(
+            seconds=8))], "other": [(AT + datetime.timedelta(seconds=5), None)]}  # fmt: skip
+    assert said[1] == (("tied", None), ("by", "assumed")) and all(asked[-1]["key_premises"] == keys for asked in lines.asked)
+    assert {site.span.line for site in lines.wanted} == {pin.line('"R1"'), pin.line('"R2"')}
+    for row in (MAY_BE_THIS_ROW, ASIDE):
+        lines = _Lines(pin, monkeypatch, *OWN, ("R1", 5, row))
+        assert got.own_passes(lines, keys) is None
+    # a line past the INSERT whose first line is not there: the pass is missing, and the count one short
+    done = ("R2", 3, THIS_ROW)
+    for among, files in (([*OWN, done], ()), ([done, *OWN], ()), ([*OWN, done], ("f", "f", "g"))):
+        assert got.own_passes(_lines(among, files), keys) is None
+    assert got.own_passes(_lines([*OWN, *OWN], ("g", "g", "f", "f")), keys) is not None
+
+
+def test_the_one_recorder_puts_every_row_of_the_history_there(tmp_path: Path, pin: Pin) -> None:
+    """Else a row may be there without a pass of its own, and stand in for one that a run did not leave."""
+    assert _recorders(pin.views()).one_recorder
+    assert not _recorders(pin.views(aside="COPY")).one_recorder
+    assert not _recorders(pin.views(scope=ModuleBody(M))).one_recorder
+    assert not _recorders(pin.views(born=UPDATE)).one_recorder
+    note = "\n        def note(self, key):\n            self.cur.execute(\"COPY2\", {\":id\": key})\n"
+    assert not _recorders(Pin(tmp_path, RECORD + note).views()).one_recorder

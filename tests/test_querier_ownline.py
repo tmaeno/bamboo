@@ -119,7 +119,9 @@ def test_a_line_that_does_not_read_as_a_statement_with_its_binds_says_nothing(li
 @pytest.mark.parametrize(("text", "line", "row", "sets", "value"), [
     (SET, OURS, True, True, "done"),
     (SET, _line(SET, status="done", id="7"), True, True, "done"),  # by what a line shows, not by its type
-    (SET, _line(SET, status="done", id=8), False, True, "done"),
+    (SET, _line(SET, status="done", id=8), False, True, "done"), (SET, _line(SET, status="done", id=17), False, True, "done"),
+    (SET, _line(SET, status="done", id="8"), False, True, "done"),
+    (SET, _line(SET, status="done", id="07"), None, True, "done"), (SET, _line(SET, status="done", id=7.0), None, True, "done"),
     (SET, _line(SET, status=None, id=7), True, True, None),
     ("UPDATE s.tasks SET lockedby=:l WHERE id=:id", None, True, False, None),
     ("UPDATE s.tasks SET status=oldstatus WHERE id=:id", None, True, True, None),

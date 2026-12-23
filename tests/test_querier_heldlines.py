@@ -157,6 +157,11 @@ def test_the_lines_of_a_few_prints_are_those_of_every_print_and_no_other_is_plac
     placed, (first,) = list(got.held()), every[1] - every[4]
     monkeypatch.setattr(got, "_among", None)  # nor is it set against any print again
     assert got.at([first]) == [one for one in placed if first in one.sites] and got.at([]) == []
+    # and those of the same prints are found once
+    again = _held(pin, asks)
+    found = again.at([first])
+    monkeypatch.setattr(again, "_among", None)
+    assert again.at({first}) == found == got.at([first]) and again.at([first]) is not found
 
 
 def test_a_print_no_logger_of_the_lines_name_comes_to_is_dropped(pin: PinViews) -> None:

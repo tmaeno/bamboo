@@ -272,6 +272,11 @@ class PinViews:
         return OwnTimes(self)
 
     @cached_property
+    def asked_rows(self) -> PV.AskedRows:
+        """By which columns every text of a run asks for the rows it changes."""
+        return PV.AskedRows.of_fragment(self.fragment, self.sites)
+
+    @cached_property
     def origin(self) -> Origin:
         return Origin(Entry(self.flow, self.sites))
 

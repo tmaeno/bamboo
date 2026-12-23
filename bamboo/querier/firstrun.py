@@ -387,7 +387,7 @@ class FirstRun:
                 candidates[site], identity) if site in candidates else NoAim(site, NOT_LISTED))  # fmt: skip
         since = begins.rows[max(begins.n - 1, 0)].time
         got = self._asides[attribute].of(Stretch(since, fetched, None, begins.rows[0].time), ForRow(
-            lines, lines.by_class(keys), {}, begins.rows, self.skew), never)  # fmt: skip
+            lines, keys, {}, begins, self.skew), never)  # fmt: skip
         why = Counter(_name(one) for reasons in got.open.values() for one in dict.fromkeys(map(_name, reasons)))
         return {**({AWAY: len(got.away)} if got.away else {}), **why}
 
