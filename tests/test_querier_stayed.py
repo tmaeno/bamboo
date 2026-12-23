@@ -525,8 +525,8 @@ def test_a_history_is_taken_at_its_word_only_where_no_write_is_excepted(pin: Pin
     """3.15.136: one write whose row may be missing or false is enough, whichever row is asked about."""
     views = pin.views()
     assert views.record_holds(_record(views)) == "assumed" == views.record_holds(_record(views, HANDED))
-    for more in ({"unrecorded": ("a write",)}, {"not_read": ("a write",)}, {"row_not_shown": ("a write",)},
-                 {"between": [("commit",)]},
+    one = (SimpleNamespace(write="a write"),)
+    for more in ({"unrecorded": one}, {"not_read": one}, {"row_not_shown": one}, {"between": [("commit",)]},
                  {"between": [("commit", "rollback")]}, {"between": [("rollback",), ("commit",)]}):
         assert views.record_holds(_record(views, **more)) == "broken"
     # undone and then copied from the row, the history says what the row holds; handed over, it says what was undone
@@ -534,6 +534,19 @@ def test_a_history_is_taken_at_its_word_only_where_no_write_is_excepted(pin: Pin
     assert views.record_holds(_record(views, **undone)) == "assumed"
     assert views.record_holds(_record(views, HANDED, **undone)) == "broken"
     assert views.record_holds(_record(views, COPIED + HANDED, **undone)) == "broken"
+
+
+def test_a_history_is_taken_at_its_word_for_one_question_where_every_excepted_write_is_aside(pin: Pin) -> None:
+    """3.15.142, C."""
+    views = pin.views()
+    history = _record(views, unrecorded=(SimpleNamespace(write="one"),), row_not_shown=(
+        SimpleNamespace(write="one"), SimpleNamespace(write="two")))  # fmt: skip
+    assert views.excepted(history) == {"one", "two"}
+    for aside, holds in (((), "broken"), (("one",), "broken"), (("one", "two", "three"), "assumed")):
+        assert views.record_holds(history, aside) == holds  # type: ignore[arg-type]
+    # a list that is not whole names no write to set aside
+    short = _record(views, writes=())
+    assert views.excepted(short) is None and views.record_holds(short, ("one",)) == "broken"  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("why", RD.WHYS)
@@ -1059,3 +1072,51 @@ def test_the_row_a_statement_took_is_the_one_its_call_records_only_by_the_same_n
     never: dict[Any, Any] = {one.site: [] for one in made.runs["SECOND"]}
     assert _of_row(answer, _Lines(made, monkeypatch), ruled_out=never).by_value == ()
     assert [one.same_row for one in _only(made, "later", copy=VALUES).recordings] == [None]  # it copies no row
+
+
+# --- the newest row whose maker is shown (design 3.15.142, C) ---------------------------------------------------------
+
+
+def test_the_newest_row_before_whose_maker_changed_the_row_is_where_the_stretch_begins(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    made = Pin(tmp_path, callers=ARMED)
+    minutes = [("queued", -30, "host"), ("sent", -20, "host"), ("running", -10, "host"), ("done", 0, "host")]
+
+    def begins(rows: Sequence[tuple[str, float, Optional[str]]]) -> stays.Beginning:
+        laid = tuple(HistoryRow(value, AT + datetime.timedelta(minutes=at), RowsToken(1, "rows.json", f"/{at}"), host)
+                     for value, at, host in rows)  # fmt: skip
+        return stays.Beginning(laid[-1], len(laid) - 1, laid, (("the history's", "broken"),))
+
+    def around(*at: float) -> list[tuple[str, float, str]]:
+        return [(word, minute * 60 + second, THIS_ROW) for minute in at
+                for word, second in (("A0", 0), ("A1", 0), ("R1", 0), ("R2", 1), ("A2", 2))]  # fmt: skip
+
+    def shown(rows: Any, lines: Any, gaps: Sequence[str] = ()) -> Any:
+        got = _only(made, "armed")
+        held: Any = _Lines(made, monkeypatch, *lines)
+        got.pin.own_lines = SimpleNamespace(said=lambda *_asked: None)  # type: ignore[assignment]
+        return got.newest_shown(begins(rows), held, datetime.timedelta(seconds=1), (), lambda *_asked: gaps)
+
+    row, rests = shown(minutes, around(-20, -10))
+    assert row.value == "running" and (LINES_KEPT, "assumed") in rests
+    assert ("the history's", "broken") not in rests  # it is what the history's premise is to rest on
+    assert shown(minutes, around(-30, -20))[0].value == "sent"  # further back where the newest has no maker
+    # never the row the stay begins with, nor one whose host is not said, nor one that says again what the last did
+    assert shown(minutes, around(0)) is None and shown(minutes, []) is None
+    assert shown([*minutes[:2], ("running", -10, None), minutes[3]], around(-10)) is None
+    assert shown([*minutes[:2], ("sent", -10, "host"), minutes[3]], around(-10)) is None
+    assert shown(minutes, around(-10), gaps=["a file not asked"]) is None
+
+
+def test_a_row_made_by_a_statement_matched_by_its_identity_alone_begins_no_stretch(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """That one matched a row rests on the history's premise itself."""
+    got = _only(pin, "straight")
+    rows = (HistoryRow("sent", AT, RowsToken(1, "rows.json", "/a"), "host"),
+            HistoryRow("done", AT + datetime.timedelta(minutes=9), RowsToken(1, "rows.json", "/b"), "host"))  # fmt: skip
+    lines: Any = _Lines(pin, monkeypatch, *WITHIN)
+    got.pin.own_lines = SimpleNamespace(said=lambda *_asked: None)  # type: ignore[assignment]
+    begins, skew = stays.Beginning(rows[1], 1, rows, ()), datetime.timedelta(seconds=1)
+    made = got.of_row(stays.Beginning(rows[0], 0, rows, ()), lines, skew, (), ruled_out={}, missing=lambda *_asked: ())
+    assert made.recorded.one is not None
+    assert got.newest_shown(begins, lines, skew, (), lambda *_asked: ()) is None

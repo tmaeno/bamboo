@@ -28,18 +28,19 @@ on is not said of a write whose history row may be missing, or say what the row 
 write is **excepted** where the map's record names it so (HistoryOf.recorded: between, unrecorded, not_read, and
 row_not_shown, whose recorder may have been handed another row).  One whose only entries are ends that can only roll
 back is not, where the history copies the row: after them too it records what the row holds.  Which excepted write
-matters to which row is not told apart, so one is enough to withhold them all."""
+matters to which row is not told apart here, so one is enough to withhold them all; for one question some are set aside
+by what shows that none of their runs wrote its value there (querier.aside)."""
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import cached_property, lru_cache
 from pathlib import Path as FilePath
 from typing import Any, Optional, TypeVar
 
 from bamboo.codemap.core.dump import load_dump
-from bamboo.codemap.core.keys import AttributeKey, DefKey
+from bamboo.codemap.core.keys import AttributeKey, DefKey, SiteKey
 from bamboo.codemap.core.view import (
     CENSUS_ASSUMED,
     CENSUS_BROKEN,
@@ -136,17 +137,22 @@ class PinViews:
     def histories_of(self, spec_class: str) -> Sequence[Any]:
         return self.histories.of_class(spec_class)
 
-    def record_holds(self, history: Any) -> str:
+    def record_holds(self, history: Any, aside: Collection[SiteKey] = ()) -> str:
         """The verdict of the premise *history* is followed on, for a claim read off its rows (module docstring):
-        assumed where every statement that writes its attribute was read and none is excepted; else broken."""
+        assumed where every statement that writes its attribute was read and each excepted one is *aside*; else
+        broken."""
+        excepted = self.excepted(history)
+        return CENSUS_BROKEN if excepted is None or not excepted <= set(aside) else CENSUS_ASSUMED
+
+    def excepted(self, history: Any) -> Optional[frozenset[SiteKey]]:
+        """The excepted writes of *history*; None where not every statement that writes its attribute was read."""
         said, writers = history.recorded, self.writes.writers_of(history.attribute)
         sites = {one.site for one in writers.writes if one.statement is not None}
         if said is None or not writers.statements_complete or not sites <= set(said.writes):
-            return CENSUS_BROKEN
+            return None
         copied = {one.kind for one in history.derivations} == {PV.COPIED}
         undone = [one for one in said.between if not (copied and set(one.kinds) == {PV.ROLLBACK})]
-        excepted = (*undone, *said.unrecorded, *said.not_read, *said.row_not_shown)
-        return CENSUS_BROKEN if excepted else CENSUS_ASSUMED
+        return frozenset(one.write for one in (*undone, *said.unrecorded, *said.not_read, *said.row_not_shown))
 
     def family_of(self, spec_class: str) -> Sequence[str]:
         return [table.name for table in self.life_of(spec_class).tables]
