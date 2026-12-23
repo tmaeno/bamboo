@@ -107,9 +107,9 @@ HISTORY_ROWS = PV.HISTORY_ROWS_WRITTEN_BY_CORPUS
 #: was there, since a pass that began long ago may be open, and one of the recorder's not held may be a row's, to the
 #: this time
 Missing = Callable[[frozenset[SiteKey], datetime.datetime], Sequence[str]]
-#: no code that runs where no call is written (a special method, a property, a generator's body) writes a row of a
-#: followed history or of the table it follows: the map's census uncalled-code to say, which no build makes yet (R2070).
-#: Till then it has no verdict, and a claim on it is withheld
+#: none of the code that the map's census uncalled-code reads, which runs where no call is written, writes a row of a
+#: followed history or of the table it follows (R2070; from keys 0.45.43 on).  Handed on with no verdict: the stamp's is
+#: PinViews.judged's to read
 UNCALLED = "uncalled-code-writes-no-followed-row"
 #: what a pass that is said to have written, by the statement its call records, rests on beside what the code closed
 _MADE_BY: tuple[PremisePair, ...] = ((LINES_KEPT, CENSUS_ASSUMED), (ONE_RUN, CENSUS_ASSUMED), (UNCALLED, None))
