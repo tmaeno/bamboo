@@ -16,42 +16,49 @@ may have written the history row that begins V's stay, and which statement each 
   below it (PinViews.may_end_of) takes no statement away, but a recorder's call past it is not alone.  An INSERT put
   aside to run later writes its row elsewhere, so nothing is said of what stands before the call: not alone.
 
-The calls are every one (``whole``) where the map says so of the statements that write the attribute and of the callers
-of each recorder, no statement outside a def writes the history, and none is ``unread``: an INSERT may write it whose
-table no Write of the map names, in the text or by what fills it.
+The statements that write the attribute and those that write the history are every one (``listed``) where the map says so
+of the first, no statement outside a def writes the history, and none is ``unread``: an INSERT may write it whose table no
+Write of the map names, in the text or by what fills it.  Whether the callers of a recorder are every one is not asked:
+the pass that made the row is shown, not left over.
 
 That no other client of the database wrote the row is a premise, HISTORY_ROWS, assumed.  No other premise gives a part of
 it: that the row's transaction changed the attribute (status-log-records-commits) does not hold for a run that ends its
 transaction between the write and the recorder's call.
 
 ``Recorders.of_row`` sets these against the held lines of the host that wrote the row, and gives the calls that may have
-made it, as stays.recorded does.  Where a recorder prints around its INSERT, its own passes are matched with the rows
-first (stays.matched), and a call's pass must hold the one matched; its lines that name the row and are not surely of it
-leave no match.  With no match the row's time decides, and not the recorder's passes that may have written it: the one
-that did may be missing from the files.  A line that may stand at a print before the target or at one past it cuts no
-pass, and counts as one that is not surely of the row.
+made it, as stays.recorded does, and the one that did (stays.made).  Where a recorder prints around its INSERT, its own
+passes are matched with the rows first (stays.matched), and a call's pass must hold the one matched; its lines that name
+the row and are not surely of it leave no match.  With no match the row's time decides, and not the recorder's passes
+that may have written it: the one that did may be missing from the files.  A line that may stand at a print before the
+target or at one past it cuts no pass, and counts as one that is not surely of the row.
+
+**A pass ran its call** (design 3.15.142, B) where every way from its last line before the call to its first line past it
+passes the call (PATH.only_through), and all its lines are surely the row's.  Which pass made the row rests on every
+line of the recorder and of that def being held, over the time counted: that they were written and are still there is
+LINES_KEPT, and that the asks brought them is *missing*'s to say.
 
 **What a pass's own line says** (design 3.15.141).  Where the recorder copies the row, R holds what the last write
 before the call left there.  For a call with one statement S:
 
 - a pass seen past the call that holds one own line of S (ownline), on the asked row, says what S was to write.  The
   line shows the text S ran, so whether only S can be the last, and how it matched a row, are read again with that text
-  alone, and S set the attribute.  Where both hold and the value is R's, S wrote it (``Call.wrote``).  Where it is
-  another, R would hold that one: the pass did not make R and is left out (``by_line``).  Were a line lost, two runs
-  could read as one pass, so that rests on LINES_KEPT, which no contract lists yet: a claim on it is withheld;
+  alone, and S set the attribute.  Of the pass that made R these are what is said of the call (stays.Made).  Where both
+  hold and the value is another than R's, R would hold that one: the pass did not make R and is left out (``by_line``).
+  Were a line lost, two runs could read as one pass, so that rests on LINES_KEPT, which no contract lists yet: a claim
+  on it is withheld;
 - where S can write no such value, whatever run it is, the call made no R at all (``by_value``): only S can be the last,
   it matched a row, and that row is the one the call hands over, by the same name with the same bindings.
 
 A way on which S raised and the call still ran has S not written; such a call is not alone (PATH.alone wants every way
 to the call past S once it has run).
 
-What the answer rests on is in one list, ``Stayed.premises``: for the row that begins the stay, for the calls being
-every one, for each call kept that it is alone and matched (Recorded.rests), and for what the lines rest on."""
+What the answer rests on is in one list, ``Stayed.premises``: for the row that begins the stay, for the statements being
+every one, for the call that made it (Recorded.rests), and for what the lines rest on."""
 
 from __future__ import annotations
 
 import datetime
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
@@ -67,12 +74,14 @@ from bamboo.querier.ownline import Said
 from bamboo.querier.path import premises_of
 from bamboo.querier.pinviews import PinViews
 from bamboo.querier.place import PremisePair, printed_text
-from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW, Placement
+from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW, Placement, Span
 from bamboo.querier.targetholds import TargetHolds, Value, filled_by, row_said, value_of
 
 #: no client but the corpus puts a row into a history's table (R1853 1); what the database itself does there is to drop
 #: old partitions (the map's ddl_writers)
 HISTORY_ROWS = PV.HISTORY_ROWS_WRITTEN_BY_CORPUS
+#: why a line of these prints on the row's host in this time may not be among those held, () where every one is
+Missing = Callable[[frozenset[SiteKey], Span], Sequence[str]]
 #: the ops that make a row
 _ADDS = ("insert", "merge")
 
@@ -165,11 +174,10 @@ class Recorders:
         #: the INSERTs whose table is not read: each may be one more recorder's
         self.unread = tuple(key for key, text in pin.writes.statements.items()
                             if text.op in _ADDS and key not in tabled)  # fmt: skip
-        whole = bool(writers.statements_complete) and not outside and not self.unread
+        #: whether the statements that write the attribute, and those that write the history, are every one
+        self.listed = bool(writers.statements_complete) and not outside and not self.unread
         for def_, inserts in found.items():
             callers = pin.sites.callers_of(def_)
-            whole = whole and callers.complete
-            premises += [*((key, None) for key in callers.premises), *premises_of(callers.closed_by)]
             value, only, rests = self._row_value(inserts)
             premises += rests
             places = dict.fromkeys(one.at for one in inserts if not one.aside)
@@ -178,8 +186,6 @@ class Recorders:
         #: the prints a line is looked for at: a target whose row is not named reads none
         self._prints = {site for target in (*self.own_targets, *(one.target for one in self.recordings))
                         if target.holds is not None for site in target.before | target.past}  # fmt: skip
-        #: whether the calls and the statements that write the attribute are every one
-        self.whole = whole
         self.premises = tuple(dict.fromkeys(premises))
 
     def _statement(self, site: Any) -> StmtKey:
@@ -302,9 +308,11 @@ class Recorders:
     # --- the lines ---
 
     def of_row(self, begins: stays.Beginning, held: HeldLines, skew: datetime.timedelta,
-               key_premises: Sequence[PremisePair], *, ruled_out: Mapping[SiteKey, Sequence[PremisePair]]) -> Stayed:
+               key_premises: Sequence[PremisePair], *, ruled_out: Mapping[SiteKey, Sequence[PremisePair]],
+               missing: Missing) -> Stayed:  # fmt: skip
         """The calls that may have written the row *begins* names, by the *held* lines of its host.  *ruled_out*: the
-        runs that can write no value of the row's, each with what that rests on."""
+        runs that can write no value of the row's, each with what that rests on; *missing*: why a line of the prints it
+        is asked of, on the row's host and in the time, may not be among those held."""
         lines = [one for one in held.at(self._prints) if one.record.machine == begins.row.host]
         rests: list[PremisePair] = []
         sure: list[stays.Pass] = []
@@ -318,22 +326,36 @@ class Recorders:
         match = stays.matched(begins, sorted(sure, key=lambda one: one.after), skew, may_be=may,
                               loose=loose) if sure or may or loose else None  # fmt: skip
         calls, by_value = [], []
+        surely_its: dict[SiteKey, tuple[stays.Pass, ...]] = {}
         for one in self.recordings:
             never = self._never(one, ruled_out)
             if never is not None:
                 by_value.append(one.site)
                 rests += never
                 continue
-            _surely, both, _neither = self._passes(one.target, lines, held, key_premises, rests)
-            how, on = (one.matched.how, one.matched.rests) if one.matched is not None else (None, ())
-            calls.append(stays.Call(one.site, one.statements, both, one.alone, how, rests=on))
-        found = stays.recorded(begins, calls, skew, match.one if match is not None else None, whole=self.whole)
+            surely_its[one.site], both, _neither = self._passes(one.target, lines, held, key_premises, rests)
+            calls.append(stays.Call(one.site, one.statements, both))
+        own = match.one if match is not None else None
         by_place = {(one.record.file, one.record.offset): one for one in lines}
         places = {one.site: one for one in self.recordings}
-        told = [self._told(call, places[call.site], by_place, held, begins.row.value, rests) for call in found.calls]
-        found = replace(found, calls=tuple(call for call, _dropped in told))
-        return Stayed(found, match, tuple(dict.fromkeys([*begins.premises, *self.premises, *found.rests, *rests])),
-                      tuple(by_value), sum(dropped for _call, dropped in told))  # fmt: skip
+        told = [self._told(call, places[call.site], by_place, held, begins.row.value, rests)
+                for call in stays.recorded(begins, calls, skew, own)]  # fmt: skip
+        kept = tuple(call for call, _dropped in told)
+        found = stays.made(kept, own, [one for one in (*sure, *may, *(stays.Pass(None, at, at) for at in loose))
+                                       if one != own], lambda call, one: one in surely_its[call.site]
+                           and self._ran(places[call.site].target, one))  # fmt: skip
+        if isinstance(found, str):
+            recorded = stays.Recorded(kept, self.listed, found, ())
+        else:
+            assert match is not None and match.over is not None and found[1].by is not None  # one holds the matched
+            by, target = self._made(places[found[0].site], found[1], by_place, held), places[found[0].site].target
+            prints = target.before.union(target.past, *(one.before | one.past for one in self.own_targets))
+            span = min(match.over[0], found[1].after), max(match.over[1], found[1].by)
+            recorded = stays.Recorded(kept, self.listed, by, tuple(missing(prints, span)))
+            rests.append((LINES_KEPT, CENSUS_ASSUMED))
+        return Stayed(recorded, match, tuple(dict.fromkeys(
+            [*begins.premises, *self.premises, *recorded.rests, *rests])), tuple(by_value),
+                      sum(dropped for _call, dropped in told))  # fmt: skip
 
     def _never(self, one: Recording, ruled_out: Mapping[SiteKey, Sequence[PremisePair]]
                ) -> Optional[list[PremisePair]]:  # fmt: skip
@@ -345,42 +367,54 @@ class Recorders:
             return None
         return [*one.alone, *one.matched.rests, *one.same_row, *(pair for run in runs for pair in ruled_out[run])]
 
+    def _ran(self, target: Target, one: stays.Pass) -> bool:
+        """Whether the pass *one*, seen past *target*, is shown to have run it (module docstring)."""
+        *_before, last, to = map(self._statement, one.sites)
+        return self.pin.path.only_through(target.statement, last, to)
+
+    def _by_line(self, one: Recording, said: Said) -> tuple[Optional[tuple[PremisePair, ...]],
+                                                             Optional[ownwrite.Matched]]:  # fmt: skip
+        """Whether only *one*'s statement can be the last before the call, and how it matched a row, in a pass whose own
+        line says *said*: it ran that one text, and set the attribute."""
+        (statement,) = one.statements
+        return (self._alone(one.site, one.target.def_, one.inserts, sure=self._sure | {statement}, handed=False),
+                self._matched(statement, one.target.statement, (said.statement,), one.copied_by))  # fmt: skip
+
     def _told(self, call: stays.Call, one: Recording, by_place: Mapping[stays.Place, Held], held: HeldLines, value: Any,
               rests: list[PremisePair]) -> tuple[stays.Call, int]:  # fmt: skip
-        """*call* by what its passes' own lines say of *value*, the row's, and how many of the passes they set aside;
+        """*call* without the passes whose own line gives another value than *value*, the row's, and how many those are;
         what that rests on goes into *rests*."""
-        if len(one.statements) != 1 or one.copied_by is None:
-            return call, 0
-        (statement,), kept, shown = one.statements, [], []
+        kept = []
         for each in call.passes:
-            said = self._said(each, statement, by_place, held) if each.by is not None else None
-            if said is None or not said.row or said.value is None:
-                kept.append(each)
-                continue
-            def_ = one.target.def_
-            alone = self._alone(one.site, def_, one.inserts, sure=self._sure | {statement}, handed=False)
-            matched = self._matched(statement, one.target.statement, (said.statement,), one.copied_by)
-            if alone is None or matched is None:
-                kept.append(each)
-            elif said.value == printed_text(value):
-                kept.append(each)
-                shown.append((alone, matched))
-            else:
-                rests += [*alone, *matched.rests, (LINES_KEPT, CENSUS_ASSUMED)]
-        dropped = len(call.passes) - len(kept)
-        if not kept or len(shown) != len(kept):
-            return replace(call, passes=tuple(kept)), dropped
-        by_these = tuple(dict.fromkeys(pair for alone, _how in shown for pair in alone))
-        on = tuple(dict.fromkeys(pair for _alone, how in shown for pair in how.rests))
-        return replace(call, passes=tuple(kept), alone=by_these, matched=shown[0][1].how, wrote=True, rests=on), dropped
+            said = self._said(each, one, by_place, held)
+            if said is not None and said.value is not None and said.value != printed_text(value):
+                alone, matched = self._by_line(one, said)
+                if alone is not None and matched is not None:
+                    rests += [*alone, *matched.rests, (LINES_KEPT, CENSUS_ASSUMED)]
+                    continue
+            kept.append(each)
+        return replace(call, passes=tuple(kept)), len(call.passes) - len(kept)
 
-    def _said(self, one: stays.Pass, statement: StmtKey, by_place: Mapping[stays.Place, Held], held: HeldLines
+    def _made(self, one: Recording, by: stays.Pass, by_place: Mapping[stays.Place, Held], held: HeldLines) -> stays.Made:
+        """What is shown of the call *one* that its pass *by* made the row with: by the pass's own line where it holds one
+        on the asked row that sets the attribute, else by the code."""
+        said = self._said(by, one, by_place, held)
+        alone, matched, row = one.alone, one.matched, one.same_row
+        if said is not None and said.value is not None:
+            (alone, matched), row = self._by_line(one, said), ()
+        return stays.Made(one.site, by, one.statements, alone, matched.how if matched is not None else None, row,
+                          matched.rests if matched is not None else ())  # fmt: skip
+
+    def _said(self, by: stays.Pass, one: Recording, by_place: Mapping[stays.Place, Held], held: HeldLines
               ) -> Optional[Said]:  # fmt: skip
-        """What the one own line of *statement* among the lines of the pass *one* says; None for none and for more."""
-        found = [said for place in one.places if place in by_place and (said := self.pin.own_lines.said(
-            by_place[place].record, by_place[place].placed, self._runs[statement], held.identity, held.laid,
+        """What the one own line of *one*'s one statement among the lines of the pass *by* says of the asked row; None
+        for none and for more, where the pass is not seen past the call, and where the recorder copies no row."""
+        if len(one.statements) != 1 or one.copied_by is None or by.by is None:
+            return None
+        found = [said for place in by.places if place in by_place and (said := self.pin.own_lines.said(
+            by_place[place].record, by_place[place].placed, self._runs[one.statements[0]], held.identity, held.laid,
             self._columns)) is not None]
-        return found[0] if len(found) == 1 else None
+        return found[0] if len(found) == 1 and found[0].row else None
 
     def _passes(self, target: Target, lines: Iterable[Held], held: HeldLines, key_premises: Sequence[PremisePair],
                 rests: list[PremisePair]) -> tuple[tuple[stays.Pass, ...], tuple[stays.Pass, ...],
