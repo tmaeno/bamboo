@@ -50,11 +50,18 @@ or a run that left its transaction open on the connection.  Nor does the premise
 transaction between the write and the call (3.15.135).  A call is *alone* where none of these is, and only its own
 statements may be the last (PATH.alone); those that count set the attribute whenever they run (ownwrite.surely_set,
 3.15.130).  A statement that matched no row wrote nothing either, so each call also says how its statement is shown to
-have matched one (ownwrite.matched, 3.15.129).  So one statement over the calls kept is the one where every call kept is
-alone, matched, was seen and wrote R's value on the asked row (3.15.141), and there is no other: no caller of the
-recorder and no statement that writes the attribute is missing.  That holds under rows-written-by-corpus, and as long as
-one run at a time uses a connection.  A call that carries none records a value its def did not write, and leaves the
-statement open.  A def's pass with no line past its call is kept however long ago it began.
+have matched one (ownwrite.matched, 3.15.129).  A call that carries none records a value its def did not write, and
+leaves the statement open.  A def's pass with no line past its call is kept however long ago it began.
+
+**The run that made R is shown, not left over** (``made``; 3.15.142).  With Q, the recorder's own pass matched with R, a
+pass P of a def that calls the recorder made R where Q is the one pass of the recorder within P, and P is shown to have
+run its call (the caller's to say, by P's lines and the ways between them).  That call led to a pass of the recorder
+within P, and there is only Q.  So whether the other calls are every one, and seen or not, does not matter.  The one
+statement is then the one P's call carries, where only it can be the last, it matched a row and that row is the asked
+one.  Every statement that writes the attribute has to be known, and every recorder (*listed*): alone and the match rest
+on it.  And every line of the two defs has to be held for that time (*gaps*): a pass of the recorder not held may be the
+one P led to, or make a wrong match.  It holds under rows-written-by-corpus, and as long as one run at a time uses a
+connection.
 
 - With the recorder's own pass matched, a def's pass is set against that pass: it must hold it.  Both are log lines of
   one host, so there is no skew.  In one file the file's order decides; in two, equal times set nothing aside.
@@ -65,11 +72,11 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass, replace
-from typing import Any, Collection, Optional, Sequence, Union
+from typing import Any, Callable, Collection, Optional, Sequence, Union
 
 from bamboo.querier.intake import Question
 from bamboo.querier.laidrows import HistoryLike, HistoryRow, HistoryRows, RawValue, when
-from bamboo.querier.ran import THIS_ROW, Placement
+from bamboo.querier.ran import THIS_ROW, Placement, PremisePair, Span
 
 NOT_FOLLOWED = "the attribute's history is not followed"
 NO_READ_TIME, READ_BEFORE = "the log's or the row's read time is not laid", "the log was read before the row"
@@ -84,6 +91,9 @@ NO_HOST = "the row that begins the stay names no host"
 NONE_NEAR, FEWER, MORE = "no pass near the row", "fewer passes than rows", "more passes than rows"
 OVERLAP, NOT_ITS_TIME = "two passes at once", "the pass in the row's place cannot have written it"
 MAY_BE_ONE = "a line near the row that may be a pass of this row"
+#: why no pass is shown to have made R
+NO_MATCH, HELD_BY_NONE = "no pass of the recorder is matched with the row", "no pass holds the recorder's alone"
+NOT_RUN, TWO_RAN = "the pass that holds it is not shown to have called it", "two passes are shown to have called it"
 
 
 @dataclass(frozen=True)
@@ -160,6 +170,8 @@ class Pass:
     by_place: Optional[Place] = None
     #: the file and offset of each of its lines: *evidence* names the ask's record, which holds many
     places: tuple[Place, ...] = ()
+    #: the print of each of its lines, in the file's order
+    sites: tuple[Any, ...] = ()
 
     def may_hold(self, inner: Pass) -> bool:
         """Whether *inner*, a pass on the same host of a def its target leads to, may lie within it: it is not seen to
@@ -169,6 +181,13 @@ class Pass:
         last = (inner.after, inner.after_place) if inner.by is None else (inner.by, inner.by_place)
         return self.by is None or not _surely_before((self.by, self.by_place), last)
 
+    def holds(self, inner: Pass) -> bool:
+        """Whether *inner* surely lies within it: it begins past this one's last line before its target, and is seen to
+        end before this one's first line past it."""
+        return self.by is not None and inner.by is not None and _surely_before(
+            (self.after, self.after_place), (inner.after, inner.after_place)) and _surely_before(
+            (inner.by, inner.by_place), (self.by, self.by_place))  # fmt: skip
+
     def may_have_written(self, row: HistoryRow, skew: datetime.timedelta) -> bool:
         """Whether its target may have run at *row*'s time, a time with no fraction being any of its second."""
         until = row.time if row.time.microsecond else row.time + datetime.timedelta(seconds=1)
@@ -177,11 +196,13 @@ class Pass:
 
 @dataclass(frozen=True)
 class Match:
-    """The pass that wrote R by number and order, or *why* there is none; *may*: every pass that may have."""
+    """The pass that wrote R by number and order, or *why* there is none; *may*: every pass that may have.  *over*: the
+    time of the rows and passes counted, *skew* added at both ends; one missing there makes a wrong match."""
 
     one: Optional[Pass]
     may: tuple[Pass, ...]
     why: Optional[str] = None
+    over: Optional[Span] = None
 
 
 def _pass(by_def: Any, held: Sequence[Placement], past: Optional[Placement] = None) -> Pass:
@@ -189,7 +210,8 @@ def _pass(by_def: Any, held: Sequence[Placement], past: Optional[Placement] = No
     last, every = held[-1], (*held, *([past] if past is not None else []))
     return Pass(by_def, last.at, past.at if past is not None else None, tuple(one.evidence for one in every),
                 last.place, past.place if past is not None else None,
-                tuple(one.place for one in every if one.place is not None))  # fmt: skip
+                tuple(one.place for one in every if one.place is not None),
+                tuple(one.site for one in every))  # fmt: skip
 
 
 def passes(by_def: Any, lines: Sequence[Placement], before: Collection[Any], past: Collection[Any],
@@ -246,48 +268,58 @@ def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, 
     if any(a.by is None or a.by > b.after for a, b in zip(ordered, ordered[1:], strict=False)):
         return Match(None, may, OVERLAP)
     one = ordered[[row for row in rows if row in own].index(begins.row)]
-    return Match(one, may) if one in may else Match(None, may, NOT_ITS_TIME)
+    if one not in may:
+        return Match(None, may, NOT_ITS_TIME)
+    times = [time for each in near for time in (each.after, each.by) if time is not None] + [row.time for row in own]
+    return Match(one, may, None, (min(times) - skew, max(times) + skew))
 
 
 @dataclass(frozen=True)
 class Call:
     """A direct call of the attribute's recorder: its *site*, the *statements* whose write it may record
-    (PATH.last_before) and the *passes* of its def on R's host, cut at it.
-
-    *alone*: the assumptions under which no other def's statement may be the last before it (PATH.alone, and PATH.quiet
-    of the recorder's INSERT), as premises, () for none; None where one may be, or where it was not asked.  *matched*:
-    how its one statement is shown to have matched a row (ownwrite.matched); None where it is not, where it was not
-    asked, and where the call carries more than one, of which nothing says which was the last; *rests*: what that rests
-    on.  *absent*: it is shown that no pass of its def made it write R (RAN's not-seen over the recorder's file,
-    3.15.125); a call merely not seen is not absent.  The line not seen must be one that surely names the row
-    (TargetHolds.sure): a pass on it may have printed another value of ``x.a``.  *wrote*: in each of its passes the one
-    statement is shown to have given the asked row R's value (design 3.15.141): *alone* and *matched* are then those
-    passes'."""
+    (PATH.last_before) and the *passes* of its def on R's host, cut at it."""
 
     site: Any
     statements: tuple[Any, ...]
     passes: tuple[Pass, ...]
-    alone: Optional[tuple[tuple[str, Optional[str]], ...]]
+
+
+@dataclass(frozen=True)
+class Made:
+    """The call at *site* made R, in the pass *by*.  *statements*: those whose write it may record.  *alone*: the
+    assumptions under which no other def's statement may be the last before it (PATH.alone, and PATH.quiet of the
+    recorder's INSERT), as premises, () for none; None where one may be.  *matched*: how its one statement is shown to
+    have matched a row (ownwrite.matched).  *row*: what it rests on that this row is the one the call hands over.  The
+    last two are None where that is not shown, or the call carries not one statement.  *rests*: what *matched* rests
+    on."""
+
+    site: Any
+    by: Pass
+    statements: tuple[Any, ...]
+    alone: Optional[tuple[PremisePair, ...]]
     matched: Optional[str]
-    absent: bool = False
-    rests: tuple[tuple[str, Optional[str]], ...] = ()
-    wrote: bool = False
+    row: Optional[tuple[PremisePair, ...]]
+    rests: tuple[PremisePair, ...] = ()
 
 
 @dataclass(frozen=True)
 class Recorded:
     """The *calls* that may have recorded R: each with the passes that may have made it, or with none where it was not
-    seen and is not shown absent.  *whole*: the recorder has no other caller, and the attribute no other statement that
-    writes it (Writers.statements_complete)."""
+    seen.  *made*: the one shown to have, or why there is none.  *listed*: every statement that writes the attribute is
+    known (Writers.statements_complete), and every statement that writes the history.  *gaps*: why a line of the two
+    defs may be missing from those held, for the time that *made* and the match rest on."""
 
     calls: tuple[Call, ...]
-    whole: bool
+    listed: bool
+    made: Union[Made, str]
+    gaps: tuple[str, ...]
 
     @property
-    def rests(self) -> tuple[tuple[str, Optional[str]], ...]:
-        """What the calls kept rest on beside what makes them every one: that each is alone, and that its statement
-        matched a row."""
-        return tuple(dict.fromkeys(pair for call in self.calls for pair in (*(call.alone or ()), *call.rests)))
+    def rests(self) -> tuple[PremisePair, ...]:
+        """What the call that made R rests on: that it is alone, and that its statement matched the row."""
+        if isinstance(self.made, str):
+            return ()
+        return tuple(dict.fromkeys((*(self.made.alone or ()), *self.made.rests, *(self.made.row or ()))))
 
     @property
     def seen(self) -> tuple[Any, ...]:
@@ -296,25 +328,34 @@ class Recorded:
 
     @property
     def one(self) -> Optional[Any]:
-        """The one statement left; None where there are more, a call that carries none, a call whose row another def may
-        have written last, one whose statement may have matched no row, or is not shown to have given the asked row R's
-        value, a call not seen and not shown absent, or a caller or a statement not known."""
-        found = self.seen
-        left = self.whole and len(found) == 1 and all(
-            call.passes and call.statements and call.alone is not None and call.matched is not None and call.wrote
-            for call in self.calls)  # fmt: skip
-        return found[0] if left else None
+        """The one statement that wrote V; None where no pass is shown to have made R, where its call carries none or
+        more, another def may have written last, the statement may have matched no row or another one, and where a
+        statement, a recorder or a line may be missing."""
+        made = self.made
+        if isinstance(made, str) or not self.listed or self.gaps or len(made.statements) != 1 or None in (
+                made.alone, made.matched, made.row):  # fmt: skip
+            return None
+        return made.statements[0]
 
 
-def recorded(begins: Beginning, calls: Sequence[Call], skew: datetime.timedelta, own: Optional[Pass], *,
-             whole: bool) -> Recorded:
-    """The calls that may have recorded R (module docstring); *own* is the recorder's pass matched with R, None where it
-    prints nothing around its INSERT or none is matched; *whole* whether *calls* are every one (callers_of) and their
-    statements too (Writers.statements_complete)."""
-    kept = []
-    for call in calls:
-        may = holding(begins, call.passes, skew) if own is None else tuple(
-            one for one in call.passes if one.may_hold(own))  # fmt: skip
-        if may or not call.absent:
-            kept.append(replace(call, passes=may))
-    return Recorded(tuple(kept), whole)
+def recorded(begins: Beginning, calls: Sequence[Call], skew: datetime.timedelta, own: Optional[Pass]
+             ) -> tuple[Call, ...]:  # fmt: skip
+    """*calls*, each with its passes that may have made it record R (module docstring), () where it is not seen; *own* is
+    the recorder's pass matched with R, None where it prints nothing around its INSERT or none is matched."""
+    return tuple(replace(call, passes=holding(begins, call.passes, skew) if own is None else tuple(
+        one for one in call.passes if one.may_hold(own))) for call in calls)  # fmt: skip
+
+
+def made(calls: Sequence[Call], own: Optional[Pass], others: Collection[Pass],
+         ran: Callable[[Call, Pass], bool]) -> Union[tuple[Call, Pass], str]:  # fmt: skip
+    """The call that made R and the pass that ran it (module docstring), or why there is none.  *own*: the recorder's
+    pass matched with R; *others*: every other pass on the row that may be the recorder's; *ran*: whether a pass is
+    shown to have run its call."""
+    if own is None:
+        return NO_MATCH
+    within = [(call, one) for call in calls for one in call.passes
+              if one.holds(own) and not any(one.may_hold(other) for other in others)]  # fmt: skip
+    found = [(call, one) for call, one in within if ran(call, one)]
+    if len(found) == 1:
+        return found[0]
+    return TWO_RAN if found else NOT_RUN if within else HELD_BY_NONE

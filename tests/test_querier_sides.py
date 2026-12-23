@@ -192,3 +192,38 @@ def test_arms_that_no_way_takes_together_show_nothing(tmp_path: FsPath) -> None:
     for sides, shown in ((("body",), True), (("orelse",), False), (("body", "orelse"), False)):
         arms = tuple(ArmKey(test, side, 0) for side in sides)
         assert made.path.after(target, made.at('"p"'), taken=arms, **ends) == shown
+
+
+Q = 'log.info("q")\n'
+
+
+@pytest.mark.parametrize(("body", "ran"), [
+    # the place, a line past it, and one before: S, P, Q
+    (Q + S + P, True), (Q + S + "g(x)\n" + P, True), (P + S + Q, False),
+    (Q + "if x:\n    " + S + P, False), ("if x:\n    " + Q + "    " + S + P, True),
+    ("if x:\n    " + Q + "    " + S + "    " + P, True),
+    # what S raised may be let go by, with the line all the same
+    (Q + "try:\n    " + S + "except Exception:\n    pass\n" + P, False),
+    (Q + "try:\n    " + S + "except Exception:\n    return False\n" + P, True),
+    (Q + "try:\n    g(x)\n    " + S + "except Exception:\n    pass\n" + P, False),
+    # within one turn: the line of a turn that left the place out is no line past it
+    ("for one in xs:\n    " + Q + "    " + S + "    " + P, True),
+    ("for one in xs:\n    " + Q + "    if x:\n        continue\n    " + S + "    " + P, True),
+    ("for one in xs:\n    " + Q + "    if x:\n        " + S + "    " + P, False),
+    ("for one in xs:\n    " + Q + "    " + S + P, False),
+    ("for one in xs:\n    " + Q + "    if x:\n        continue\n    " + S + P, False),
+    # the line of one turn and the later one of the next, in neither of which the place ran
+    ("for one in xs:\n    if x:\n        " + Q + "        if g(x):\n            continue\n        " + S + "    " + P,
+     False),
+    ("if x:\n    " + Q + "    " + S + "    return False\n" + P, False),  # no way leads past the place to it
+    ("for one in xs:\n    " + S + "    if x:\n        " + P + "        break\nelse:\n    " + Q, False),
+    (Q + "for one in xs:\n    " + S + "    " + P, False),
+    ("for one in xs:\n    " + P + "    " + Q + "    " + S, False),  # the next turn's
+])  # fmt: skip
+def test_a_later_line_that_every_way_from_an_earlier_one_reaches_through_the_place(
+        tmp_path: FsPath, body: str, ran: bool) -> None:  # fmt: skip
+    """3.15.142 B: a pass whose lines are Q and P ran S."""
+    made = Def(tmp_path, body)
+    (place,), (to,), (line,) = made.at("execute(S"), made.at('"p"'), made.at('"q"')
+    assert made.path.only_through(place, line, to) == ran
+    assert not made.path.only_through(place, line, place) and not made.path.only_through(place, place, to)

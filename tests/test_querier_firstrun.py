@@ -112,7 +112,7 @@ def test_each_candidate_left_says_what_is_known_of_it_and_what_holds_it_back(pin
                              F.NO_LINE: 10, F.FILES_UNKNOWN: 4, R.NOT_TELLING: 4}  # fmt: skip
     assert got.question == (F.NO_RECORDS, F.NO_LOWER_END)
     # this history's record of its writes was not made, so nothing read off its rows stands
-    assert got.stay == (F.BEGINS, f"{F.PREMISE}: status-log-records-commits", F.NONE_SEEN, F.A_CALL_UNSEEN)
+    assert got.stay == (F.BEGINS, f"{F.PREMISE}: status-log-records-commits", F.NONE_SEEN, stays.NO_MATCH)
     # what the statement's own values say is its value's, and no reason D1 adds
     assert (got.asks, got.unsaid, got.untold, got.lines, got.unnamed) == (0, 0, 0, 0, 0)
 
@@ -294,20 +294,19 @@ def test_the_stay_is_told_by_its_reason_without_what_it_was_said_of(pin: Pin) ->
 
 def test_what_the_code_and_a_line_say_of_the_calls_is_counted(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
     """3.15.141: T-3 is told the runs whose value is ruled out, each with what that rests on; and the report counts the
-    calls gone by it, the passes gone by their own line, and once a question that a statement is shown to have
-    written."""
+    calls gone by it, the passes gone by their own line, and a question whose row's maker is shown."""
     told: list[Any] = []
 
-    def of_row(self: Any, *asked: Any, ruled_out: Any) -> Any:
+    def of_row(self: Any, *asked: Any, ruled_out: Any, missing: Any) -> Any:
         told.append(ruled_out)
-        kept = stays.Recorded((_call(), _call(), _call(0, wrote=False)), True)
+        kept = stays.Recorded((CALL,), True, _made(), missing((), None))
         return SimpleNamespace(recorded=kept, by_value=("a", "b"), by_line=3)
 
     monkeypatch.setattr(F.Recorders, "of_row", of_row)
     others = {word: _literal("running") for word in WORDS if word != "MAYBE"}
     found = _run(pin, values={**others, "MAYBE": _literal("done")}).of(_asked())
     assert Counter(why for why in found.stay if not why.startswith(F.PREMISE)) == {
-        F.BEGINS: 1, F.A_CALL_UNSEEN: 1, F.WROTE: 1, F.BY_VALUE: 2, F.BY_LINE: 3}  # fmt: skip
+        F.BEGINS: 1, F.NO_ASK: 1, F.MADE: 1, F.BY_VALUE: 2, F.BY_LINE: 3}  # fmt: skip
     kept = {one.site for one in pin.runs["MAYBE"]}
     assert set(told[0]) == {one.site for word in WORDS for one in pin.runs[word]} - kept
     real, on = F.D.statements, (("a key", "assumed"),)
@@ -316,28 +315,28 @@ def test_what_the_code_and_a_line_say_of_the_calls_is_counted(pin: Pin, monkeypa
     assert set(told[1].values()) == {on}
 
 
-def _call(passes: int = 1, statements: tuple[str, ...] = ("s",),
-          alone: Optional[tuple[tuple[str, Optional[str]], ...]] = (),
-          matched: Optional[str] = "by a rule", wrote: bool = True) -> Any:  # fmt: skip
-    return stays.Call("site", statements, (stays.Pass("def", AT, None),) * passes, alone, matched, wrote=wrote)
+CALL = stays.Call("site", ("s",), (stays.Pass("def", AT, None),))
 
 
-@pytest.mark.parametrize(("calls", "whole", "why"), [
-    ((_call(),), True, (F.NAMED,)),
-    ((_call(),), False, (F.CALLS_OPEN,)),
-    ((_call(0),), True, (F.NONE_SEEN, F.A_CALL_UNSEEN)),
-    ((_call(), _call(0)), True, (F.A_CALL_UNSEEN,)),
-    ((_call(), _call(statements=("t",))), True, (F.SEVERAL,)),
-    ((_call(), _call(statements=())), True, (F.NO_STATEMENT,)),
-    ((_call(alone=None),), True, (F.NOT_ALONE,)),
-    ((_call(matched=None),), True, (F.NOT_MATCHED,)),
-    ((_call(), _call(wrote=False)), True, (F.NOT_WROTE,)),
-    # a call not seen says nothing of its own beside that
-    ((_call(), _call(0, statements=(), alone=None, matched=None, wrote=False)), True, (F.A_CALL_UNSEEN,)),
+def _made(**parts: Any) -> stays.Made:
+    return stays.Made(**{"site": "site", "by": CALL.passes[0], "statements": ("s",), "alone": (), "matched": "by a rule",
+                         "row": (), **parts})  # fmt: skip
+
+
+@pytest.mark.parametrize(("made", "listed", "why"), [
+    (_made(), True, (F.NAMED,)), (_made(), False, (F.NOT_LISTED,)),
+    (_made(statements=()), True, (F.NO_STATEMENT,)), (_made(statements=("s", "t")), True, (F.SEVERAL,)),
+    (_made(alone=None), True, (F.NOT_ALONE,)), (_made(matched=None), True, (F.NOT_MATCHED,)),
+    (_made(row=None, matched=None), True, (F.NOT_MATCHED, F.NOT_THE_ROW)),
+    (stays.NOT_RUN, True, (stays.NOT_RUN,)), (stays.NO_MATCH, False, (stays.NO_MATCH, F.NOT_LISTED)),
 ])  # fmt: skip
-def test_what_the_one_statement_lacks_is_every_condition_not_met(calls: Any, whole: bool, why: Any) -> None:
-    recorded = stays.Recorded(calls, whole)
+def test_what_the_one_statement_lacks_is_every_condition_not_met(made: Any, listed: bool, why: Any) -> None:
+    recorded = stays.Recorded((CALL,), listed, made, ())
     assert F.lacks(recorded) == why and (recorded.one is not None) == (why == (F.NAMED,))
+    if isinstance(made, str):
+        assert F.lacks(replace(recorded, calls=(replace(CALL, passes=()),))) == (F.NONE_SEEN, *why)
+    # and why a line may be missing, with the rest
+    assert F.lacks(replace(recorded, gaps=("a", "b"))) == (*(one for one in why if one != F.NAMED), "a", "b")
 
 
 # --- a run of a candidate ---------------------------------------------------------------------------------------------

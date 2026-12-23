@@ -404,6 +404,17 @@ class Path:
         return self._writes_nothing([one for one in self.sites.calls_from(def_) if (
             at := self._statement(one.site)) not in (stmt, target) and between(stmt, at)], runners)  # fmt: skip
 
+    def only_through(self, target: StmtKey, start: StmtKey, to: StmtKey) -> bool:
+        """Whether a run that came to *to* past *start* ran *target* between them (design 3.15.142): *to* may follow
+        *target* in the turn of the innermost loop that holds *target*, and every way from *start* to it passes
+        *target*.  Past the loop another turn may have ended before *to*."""
+        def_ = self._def_of(target)
+        around = self._def(def_).loops.get(target) or []
+        turn = around[-1] if around else None
+        if turn is not None and not _inside(to, turn) or not leads(self.view, target, to, turn):
+            return False
+        return leads(self.view, start, target, turn) and self.view.must_pass([target], to=to, start=start)
+
     def last_before(self, target: StmtKey, statements: Sequence[StmtKey], ends: Sequence[StmtKey], *,
                     sure: Collection[StmtKey]) -> tuple[StmtKey, ...]:
         """Those of *statements* that may be the last of them to write before *target* in its transaction (designs
