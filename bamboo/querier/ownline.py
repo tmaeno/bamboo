@@ -31,7 +31,7 @@ from bamboo.codemap.core.keys import DefKey, SiteKey
 from bamboo.codemap.sql.keys import ColumnKey
 from bamboo.querier import ownwrite
 from bamboo.querier.logrecords import Record
-from bamboo.querier.place import Placed, printed_text
+from bamboo.querier.place import Placed, PremisePair, printed_text
 
 if TYPE_CHECKING:
     from bamboo.querier.pinviews import PinViews
@@ -41,13 +41,14 @@ if TYPE_CHECKING:
 class Said:
     """What an own line says (module docstring): the printed *statement*; whether the *row* is the asked one, None where
     it is not known; whether it *sets* the attribute, None where that is not known; the *value*'s text, None where it
-    sets none or the line does not show it; and the *times* it sets, by the column."""
+    sets none or the line does not show it; the *times* it sets, by the column; and what whose row it is *rests* on."""
 
     statement: Any
     row: Optional[bool]
     sets: Optional[bool]
     value: Optional[str]
     times: tuple[tuple[ColumnKey, datetime.datetime], ...] = ()
+    rests: tuple[PremisePair, ...] = ()
 
 
 class OwnLines:
@@ -120,8 +121,9 @@ class OwnLines:
                 row = True if mine == told else None if isinstance(bound, str) and mine in told else False
         values = {printed_text(value) for column, value in shown.written.items() if column in columns}
         times = tuple((column, value) for column, value in shown.written.items() if isinstance(value, datetime.datetime))
+        rests = picked.rests if picked is not None else ()
         if any(column in columns for column in shown.computed) or len(values) > 1:
-            return Said(shown.statement, row, True, None, times)
+            return Said(shown.statement, row, True, None, times, rests)
         if values:
-            return Said(shown.statement, row, True, next(iter(values)), times)
-        return Said(shown.statement, row, None if shown.unread else False, None, times)
+            return Said(shown.statement, row, True, next(iter(values)), times, rests)
+        return Said(shown.statement, row, None if shown.unread else False, None, times, rests)

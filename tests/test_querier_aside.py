@@ -245,7 +245,7 @@ def _born(at: Optional[float], *writes: Any, since: float = 0, whole: bool = Tru
     got._aim_of = lambda site: plain(site) if site == WRITE else aims.Aim(  # type: ignore[arg-type]
         site, None, None, (), (), (), (), tuple(told))  # type: ignore[arg-type]
     got._own_print = lambda site, asked: None if own is None or site != FLUSH else ("the call", LINE, {"a": (FILE,)}, CALLED)
-    got.recorders.own_runs = lambda call, lines: list(own)
+    got.recorders.own_runs = lambda call, lines, keys: (list(own), (*keys, ("the ties", "assumed")))
     asked = replace(_asked(*lines, **more), laid=lambda column: None if at is None or column != BIRTH else _at(at))
     answer: aside.Answer = got.of(replace(OVER, lo=_at(since)), asked, NEVER)
     return answer
@@ -281,7 +281,7 @@ def test_a_column_that_another_statement_may_have_given_an_older_time_says_nothi
     older = replace(_run(20), said=Said(SAYS, True, True, "x", ((STATE, T0), (BIRTH, T0))))
     other = replace(older, said=replace(older.said, row=False))  # type: ignore[type-var]
     away = _born(-1, made, flush, own=[plain, other])
-    assert away.open == {} and set(away.rests) >= {("typed", "assumed"), *CALLED, ("landed", "holds")}
+    assert away.open == {} and set(away.rests) >= {("typed", "assumed"), *CALLED, ("landed", "holds"), ("the ties", "assumed")}
     for run in (older, replace(older, said=replace(older.said, row=None)), replace(older, said=None)):  # type: ignore[type-var]
         assert _why(_born(-1, made, flush, own=[plain, run])) == (aside.NO_LINE_TELLS,)
     tells = [_telling(R.AFTER, TELLS)]
@@ -304,14 +304,14 @@ def _run(at: float, value: Optional[str] = "done", by: Optional[float] = None, *
     """A run whose own line stands at *at* seconds; seen past its call half a second on, or at *by*."""
     past = _at(at + 0.5 if by is None else by)
     return OwnRun(**{"said": Said(SAYS, row, sets, value), "at": _at(at), "place": ("a.log", int(at)), "by": past,
-                     "called": CALLED if called else None, "rows": rows, **more})  # type: ignore[arg-type]  # fmt: skip
+                     "called": called, "rows": rows, **more})  # type: ignore[arg-type]  # fmt: skip
 
 
 def _by_lines(*runs: OwnRun, maker: Any = MAKER, rows: Any = ROWS, others: Any = None, lines: Any = (),
               never: Mapping[SiteKey, Any] = NEVER, **more: Any) -> aside.Answer:  # fmt: skip
     got: Any = _asides()
     got._own_print = lambda site, asked: ("the call", LINE, {"a": (FILE,)}, (("the id", "holds"),)) if site == WRITE else None
-    got.recorders.own_runs = lambda call, lines: list(runs)
+    got.recorders.own_runs = lambda call, lines, keys: (list(runs), (*keys, ("the ties", "assumed")))
     if others is not None:  # a second excepted write, and what its line says over each stretch it is asked about
         got.excepted = frozenset({WRITE, BEFORE})
         plain = got._no_line
@@ -326,8 +326,8 @@ MADE_IT = _run(49, called=True)
 def test_a_write_whose_every_run_prints_its_value_is_away_where_none_can_have_begun_the_stay() -> None:
     """updateTask_JEDI: its line stands before it holds the row, so every one since a day before the row counts."""
     away = _by_lines(MADE_IT)
-    assert away.open == {} and set(away.rests) == {
-        ("the id", "holds"), ("landed", "holds"), ("host-clocks-in-step", "assumed")}  # fmt: skip
+    assert away.open == {} and set(away.rests) == {("the id", "holds"), ("landed", "holds"), ("host-clocks-in-step", "assumed"),
+                                                   ("one row", "holds"), ("the ties", "assumed")}  # fmt: skip
     assert _by_lines().open == {}
     # another row's, no status, and one that is seen past its write before the row before the stay's
     harmless = [_run(20, row=False), _run(20, value=None, sets=False), _run(-9, by=-6)]
@@ -373,7 +373,7 @@ def test_a_run_before_the_first_row_of_the_history_counts_where_the_row_was_ther
 def test_a_value_written_over_itself_asks_for_every_other_value_from_the_stays_row_on() -> None:
     """V may have gone and come back by it; the other excepted writes are asked about again, of any value."""
     again = _run(70)
-    assert _by_lines(MADE_IT, again).open == {}
+    assert _by_lines(MADE_IT, again).open == {} and ("the ties", "assumed") in _by_lines(MADE_IT, again).rests
     assert _by_lines(MADE_IT, again, _run(60, value=None, sets=False)).open == {}
     # its own runs of another value: away where one changed no row, or did not come past its commit
     for other, there in ((_run(60, "other"), True), (_run(60, "other", rows=0), False), (_run(46, "other"), True),
