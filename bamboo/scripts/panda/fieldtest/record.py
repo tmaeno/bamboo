@@ -67,14 +67,14 @@ from the earliest start to the latest end, each widened by
 (panda-server 90f7c208; read by its tail, a live DBProxy past about 2 GB timed
 out at 240 s on a cold disk, and it grows to 14-15 GB before it rotates,
 2026-11-02).  It covers from where the read began (its first stamp; its
-rotation when the read began at its first byte and that line predates the
-list) to the record the read stopped before, or to when the grep was asked
-where it read to the file's end, on this machine's clock, which ran 13-203 ms
-behind the database's.  A window over 1 GiB is cut, and read on from where it
-stopped.  A machine whose processor predates the window greps the whole file
-and says no window: it covers from its rotation.  One read from its first byte
-with no stamped line holds no record and covers from its rotation or its
-mtime, whichever is earlier: server machines list an empty
+rotation when the read began at its first byte) to the record the read stopped
+before, or to when the grep was asked where it read to the file's end, on this
+machine's clock, which ran 13-203 ms behind the database's.  A window over
+1 GiB is cut, and read on from where it stopped.  A machine whose processor
+predates the window greps the whole file and says no window: it covers from
+its rotation.  One read from its first byte with no stamped line holds no
+record and covers from its rotation or its mtime, whichever is earlier: server
+machines list an empty
 ``panda-JediDBProxy.log`` (2026-10-14), and from its mtime a log made a
 second after its rotation left that second unsettled (2026-11-15).
 
@@ -1361,23 +1361,23 @@ class Grepper:
             job.fragments.setdefault(r["offset"], r)
 
 
-def window_covers(
-    job: Job, listed_at: datetime.datetime
-) -> tuple[list[str | None] | None, str, str | None]:
+def window_covers(job: Job) -> tuple[list[str | None] | None, str, str | None]:
     """What the current file's reads covered, from what and to what: each chain's -- a read and those that went on
     from it where it was cut at 1 GiB -- narrowed to what all of them read.
 
-    A read that began at the file's first byte with a line older than the list is the file listed, whole: it covers
-    from the rotation before it, as does a read with no window, which the machine's processor made of the whole
-    file.  Reads that all began at the first byte and found no stamped line read a file that holds no record: it
-    covers from the earlier of the rotation before it, when it was made, and its mtime, after which nothing was
-    written to it (an empty file a machine's processes never log to, such as JediDBProxy's on a server machine,
-    whose rotation may be unknown or later than its mtime; from its mtime, one made a second after its rotation
-    left the rotation's second to the margin of the file before it, which the querier does not settle,
-    2026-11-15).  Otherwise it covers from its first stamp; one with no stamp covers nothing.  A chain covers to the
-    record its last read stopped before (``end_stamp``: the file goes on past it), or to when that read was asked
-    where it read to the file's end (``asked``: nothing more is there yet); at a tie the first, which the querier's
-    door widens past (its EDGE: a run near the end may go on, 2026-11-02)."""
+    A read that began at the file's first byte is of the whole file, and covers from the rotation before it, as does
+    a read with no window, which the machine's processor made of the whole file.  That the file read is the one
+    listed is told by the list after the greps (:func:`moved`), not by the first stamp, which may be in local time:
+    every server's panda-DBProxy.log began with a line an hour ahead after its restart (2026-12-24).  Reads that all
+    began at the first byte and found no stamped line read a file that holds no record: it covers from the earlier
+    of the rotation before it, when it was made, and its mtime, after which nothing was written to it (an empty
+    file a machine's processes never log to, such as JediDBProxy's on a server machine, whose rotation may be
+    unknown or later than its mtime; from its mtime, one made a second after its rotation left the rotation's
+    second to the margin of the file before it, which the querier does not settle, 2026-11-15).  Otherwise it
+    covers from its first stamp; one with no stamp covers nothing.  A chain covers to the record its last read
+    stopped before (``end_stamp``: the file goes on past it), or to when that read was asked where it read to the
+    file's end (``asked``: nothing more is there yet); at a tie the first, which the querier's door widens past
+    (its EDGE: a run near the end may go on, 2026-11-02)."""
     reads = job.reads
     if reads and all(r.offset == 0 and not r.first and not r.whole for r in reads):
         made, mtime = job.file.start, job.file.mtime
@@ -1400,7 +1400,7 @@ def window_covers(
         if not r.first:
             return None, "first_stamp", None
         t = stamp(r.first)
-        whole = r.offset == 0 and t < listed_at
+        whole = r.offset == 0
         whole_all = whole_all and whole
         starts.append(
             (job.file.start if job.file.start is not None else t) if whole else t
@@ -1551,7 +1551,7 @@ def file_entry(
     if f.kind != "current":
         covers = [text(f.start), text(f.end)]
     elif job and job.status == "answered":
-        covers, covers_from, covers_to = window_covers(job, listed_at)
+        covers, covers_from, covers_to = window_covers(job)
     else:
         covers, covers_from, covers_to = (
             [text(f.start), text(listed_at)],
