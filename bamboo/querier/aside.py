@@ -31,7 +31,8 @@ stands before it holds the row.  With R the row that begins V's stay and r1 the 
   open; after R it wrote V over V.  Then V may have gone and come back by it, and every excepted write of any other value
   is asked about too, from R on (*again*);
 - a run that was to write another value is of no matter before R.  After R, with V written again, it is such a write: away
-  where its line past the commit says that it changed no row, or it has none."""
+  where its line past the commit says that it changed no row.  One with no such line may have committed all the same:
+  its process may have been stopped between the two, as JEDI's is several times a day."""
 
 from __future__ import annotations
 
@@ -300,7 +301,7 @@ class Asides:
                 if run.at <= row + skew:
                     return Open((MAY_HAVE_BEGUN,))
                 again = True
-        if again and not all(run.rows == 0 or run.stopped for run in others):
+        if again and not all(run.rows == 0 for run in others):
             return Open((ANOTHER_VALUE,))
         return Again((*on, *more)) if again else (*on, *more)
 
