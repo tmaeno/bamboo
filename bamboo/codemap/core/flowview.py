@@ -798,6 +798,51 @@ class FlowView:
                 return False
         return True
 
+    def bound_between(self, scope: Scope, name: str, start: StmtKey, to: StmtKey, *,
+                      region: Optional[StmtKey] = None) -> tuple[Binding, ...]:  # fmt: skip
+        """The bindings of *scope*'s *name* that a run may make between *start*, once it has run, and *to*, as it is
+        come to or while it runs, in :meth:`bindings_of`'s order: none, and *name* holds at *to* what it held after
+        *start*.
+
+        For a reader that asks whether a name kept its value.  :meth:`cannot_pass` does not answer it: a ``:=`` and an
+        ``except``'s name are bound by no statement, and one evaluated before its statement raised was bound though no
+        way got past the statement.  A binding of *start* or of *to* itself is given where another turn makes it, and
+        one inside *to*, whose order against a read there is not asked, always.
+
+        *region*: a loop whose body holds both, one turn of it alone, as :meth:`must_pass` takes it: no way goes round
+        it, or leaves it and comes back.
+
+        A name that the scope takes from elsewhere (``global``, ``nonlocal``), or that a scope nested in it rebinds by
+        ``nonlocal``, is refused (:class:`ViewError`): its bindings are not all here."""
+        node, first, last = self._scope_node(scope), self._stmt(start), self._stmt(to)
+        if self._enclosing_scope(first) is not node or self._enclosing_scope(last) is not node:
+            raise ViewError("a start and an end of the scope")
+        turn = [self._stmt(region)] if region is not None else []
+        for loop in turn:
+            body = getattr(loop, "body", [])
+            if not isinstance(loop, _LOOPS) or not all(any(one is held or _below(one, held) for held in body)
+                                                       for one in (first, last)):  # fmt: skip
+                raise ViewError("a region that is no loop whose body holds the start and the end")
+        sites = [site for site, bound in self._binders_of(node) if bound == name]
+        if not sites or isinstance(node, _FUNCTIONS) and name in self._nonlocal_names(node):
+            raise ViewError(f"{name!r} is not the scope's own name, or a scope inside rebinds it")
+        found: list[Binding] = []
+        for site in sites:
+            if isinstance(site, ast.arguments):
+                continue  # bound before every statement
+            held = site if isinstance(site, ast.ExceptHandler) else _statement_holding(site)
+            assert isinstance(held, (ast.stmt, ast.ExceptHandler))
+            if any(held is loop for loop in turn):
+                continue  # bound before the turn's first statement
+            # A loop writes at its head, come to again from its body: where its first statement is.
+            heads = [held, held.body[0]] if isinstance(held, _LOOPS) else [held]
+            if not any(reaching(one, [first], turn) for one in heads):
+                continue
+            within = isinstance(site, ast.NamedExpr) if held is last else _below(held, last)
+            if within or reaching(last, [site], turn):
+                found.append(Binding(self._span(site), name))
+        return tuple(sorted(found, key=lambda one: (one.stmt.line, one.stmt.col)))
+
     def _along_arms(self, arms: Sequence[ArmKey], scope: ast.AST, target: Optional[ast.stmt]) -> _Taken:
         """*arms* as core.reaching takes them, held consistent (:meth:`_consistent`)."""
         taken = [(self._stmt(arm.stmt), arm.part, arm.index) for arm in arms]

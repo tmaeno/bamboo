@@ -3,14 +3,15 @@ statement's parts, and beside the earlier value where it may go unevaluated.  Ea
 were held against real runs of random defs (2026-12-24)."""
 
 import ast
+import itertools
 
 import pytest
 
 from bamboo.codemap.core.corpus import read_modules, span_of
-from bamboo.codemap.core.flowview import FlowView
+from bamboo.codemap.core.flowview import FlowView, ViewError
 from bamboo.codemap.core.keys import DefKey, Module, Span
 from bamboo.codemap.core.pathcond import attach_parents
-from bamboo.codemap.core.reaching import reaching, reaching_exit
+from bamboo.codemap.core.reaching import in_evaluation_order, reaching, reaching_exit
 from tests.codemap_roots import FIXTURE
 
 M = Module(FIXTURE, "pkg/m.py")
@@ -295,6 +296,86 @@ def test_a_walrus_of_a_return_is_live_where_the_def_returns():
     assert [type(one) for one in reaching_exit(always.body[0], sites)] == [ast.NamedExpr]
 
 
+#: Statements whose := are named in the order Python evaluates them, a then b then c.
+ORDERS = [
+    "v = (b := 1) if (a := 1) else (c := 1)",
+    "d[(b := 1)] = d[(c := 1)] = (a := 1)",
+    "d[(b := 1)]: int = (a := 1)",
+    "d[(a := 1)] += (b := 1)",
+    "v = [(c := 1) for _ in q if (a := 1) if (b := 1)]",
+    "v = {(b := 1): (c := 1) for _ in q if (a := 1)}",
+    "v = {(a := 1): (b := 1)}",
+    "v = d[(b := 1) if (a := 1) else 0] if (c := 1) else 0",
+    "v = g((a := 1), *[(b := 1)], k=(c := 1))",
+    "v = (a := 1) < (b := 1) < (c := 1)",
+    "v = (b := (a := 1))",
+    "v = f'{(a := 1)}{(b := 1)}'",
+    "d[(b := 1) if (a := 1) else 0] = d[0]",
+]
+
+
+@pytest.mark.parametrize("line", ORDERS)
+def test_walruses_are_ordered_as_python_evaluates_them_however_they_are_handed_in(line):
+    tree = ast.parse(line)
+    attach_parents(tree)
+    nodes = [one for one in ast.walk(tree) if isinstance(one, ast.NamedExpr)]
+    wanted = sorted(one.target.id for one in nodes)
+    if line.startswith("v = d["):  # the outer test runs first
+        wanted = ["c", "a", "b"]
+    for handed in itertools.permutations(nodes):
+        assert [one.target.id for one in in_evaluation_order(handed)] == wanted
+
+
+#: After the first statement (line 2) and up to the last, which bindings of x a run may make: (the body, their lines).
+BETWEEN = {
+    "nothing": ("go()\n    y = 2", []),
+    "an assignment": ("go()\n    x = 2", [3]),
+    "an assignment on no way to the end": ("go()\n    if y:\n        x = 2\n        return", []),
+    "an assignment before the start": ("x = 1\n    go()", []),
+    "an assignment before the start, in a loop": ("for i in y:\n        x = 1\n        go()\n        end()", [3]),
+    "a :=": ("go()\n    p((x := 2))", [3]),
+    "a := bound before its statement raised": (
+        "go()\n    try:\n        p((x := 2), q())\n        return\n    except ValueError:\n        pass", [4]),
+    "a := in the last statement": ("go()\n    LAST", [3]),
+    "an except's name": (
+        "go()\n    try:\n        p()\n    except ValueError as x:\n        end()\n        return", [5]),
+    "a := of what a handler catches, from the try's body to the handler's": (
+        "try:\n        go()\n        p()\n    except (x := p()):\n        end()\n        return", [5]),
+    "a for's target": ("go()\n    for x in y:\n        pass", [3]),
+    "a match's capture": ("go()\n    match y:\n        case [x]:\n            pass", [3]),
+}
+
+
+@pytest.mark.parametrize("kind", BETWEEN)
+def test_bound_between_gives_each_binding_a_run_may_make_on_the_way(kind):
+    body, wanted = BETWEEN[kind]
+    last = "end((x := 3))" if "LAST" in body else "end()"
+    body = body.replace("LAST", last)
+    source = f"def f(p, q, y, go, end, x):\n    {body}\n" + ("" if "end(" in body else "    end()\n")
+    view = FlowView(read_modules([(M, source.encode())]))
+    calls = {one.value.func.id: span_of(M, one) for one in ast.walk(view.index.trees[M]) if isinstance(
+        one, ast.Expr) and isinstance(one.value, ast.Call) and isinstance(one.value.func, ast.Name)}  # fmt: skip
+    found = view.bound_between(DefKey(M, "f"), "x", calls["go"], calls["end"])
+    assert [one.stmt.line for one in found] == wanted
+
+
+def test_bound_between_refuses_a_name_whose_bindings_are_not_all_the_scope_s():
+    view = FlowView(read_modules([(M, b"""def f(go, end):
+    global g
+    x = 1
+    def inner():
+        nonlocal x
+        x = 2
+    go()
+    end()
+""")]))
+    go, end = (span_of(M, one) for one in view.index.trees[M].body[0].body[-2:])
+    for name in ("g", "x", "nowhere"):
+        with pytest.raises(ViewError):
+            view.bound_between(DefKey(M, "f"), name, go, end)
+    assert view.bound_between(DefKey(M, "f"), "go", go, end) == ()
+
+
 #: A statement that may raise with x stored, in ``try: .. / except: use(x)`` after ``x = 0``: is its x read there?
 STORED_THEN_RAISED = {
     "x = p()": False,
@@ -344,3 +425,78 @@ def test_a_statement_that_raised_had_stored_what_it_stores_before_its_last_store
     tree, _none = _parted(f"def f(x, y):\n    a = 1\n    try:\n        {line}\n    except KeyError:\n        pass\n")
     first, tried = tree.body[0].body
     assert reaching(tried.handlers[0], [first, tried.body[0]], (), [first]) == [first, *tried.body[:part_way]]
+
+
+def test_bound_between_in_one_turn_of_a_loop():
+    """The querier's need: a print may stand before or after what it tells of, in the same turn."""
+    view = FlowView(read_modules([(M, b"""def f(rows, log, record):
+    for tid in rows:
+        log(tid)
+        if tid:
+            tid = tid + 1
+            continue
+        record(tid)
+    log(0)
+""")]))
+    loop = view.index.trees[M].body[0].body[0]
+    log, test, record = (span_of(M, loop.body[at]) for at in (0, 1, 2))
+    after, region, f = span_of(M, view.index.trees[M].body[0].body[1]), span_of(M, loop), DefKey(M, "f")
+
+    def lines(start, to, **how):
+        return [one.stmt.line for one in view.bound_between(f, "tid", start, to, **how)]
+
+    assert lines(log, record) == [2, 5]  # the next turn binds it, at the loop's head or at its end
+    assert lines(log, record, region=region) == []
+    assert lines(record, log) == [2, 5] and lines(record, log, region=region) == []  # 5: past one log, to the next
+    assert lines(test, log, region=region) == []
+    for start, to in ((log, after), (after, log)):
+        with pytest.raises(ViewError):
+            view.bound_between(f, "tid", start, to, region=region)
+    with pytest.raises(ViewError):
+        view.bound_between(f, "tid", log, record, region=test)
+
+
+def test_bound_between_gives_what_a_compound_statement_binds_while_it_runs():
+    """A name read in its test, or in what its handler catches, may be bound in it by then."""
+    view = FlowView(read_modules([(M, b"""def f(go, p):
+    x = go()
+    try:
+        x = 1
+        p((x := 2))
+    except p(x):
+        x = 3
+    except ValueError as x:
+        pass
+""")]))
+    first, tried = view.index.trees[M].body[0].body
+    found = view.bound_between(DefKey(M, "f"), "x", span_of(M, first), span_of(M, tried))
+    assert [one.stmt.line for one in found] == [4, 5, 7, 8]
+
+
+def test_bound_between_a_statement_that_binds_and_the_places_it_refuses():
+    view = FlowView(read_modules([(M, b"""def f(go, end, y):
+    for i in y:
+        x = 1
+        go()
+        x = end(x)
+    if y:
+        go()
+        end()
+
+def g(go):
+    go()
+""")]))
+    f, tree = DefKey(M, "f"), view.index.trees[M]
+    loop, branch = tree.body[0].body
+    first, go, end = (span_of(M, one) for one in loop.body)
+
+    def lines(start, to, **how):
+        return [one.stmt.line for one in view.bound_between(f, "x", start, to, **how)]
+
+    assert lines(first, end) == [3, 5]  # the turn after: made by the end itself, and again at the top
+    assert lines(go, end, region=span_of(M, loop)) == []  # neither the one before the start nor the end's own
+    inside, last = (span_of(M, one) for one in branch.body)
+    for start, to, region in ((span_of(M, tree.body[1].body[0]), last, None), (inside, span_of(M, tree.body[1]), None),
+                              (inside, last, span_of(M, branch))):  # fmt: skip
+        with pytest.raises(ViewError):  # another def's statement; a region that is no loop
+            view.bound_between(f, "x", start, to, region=region)
