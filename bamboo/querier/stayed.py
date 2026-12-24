@@ -243,6 +243,10 @@ class Recorders:
                         if target.holds is not None for site in target.before | target.past}  # fmt: skip
         self.premises = tuple(dict.fromkeys(premises))
 
+    def texts_at(self, site: Any) -> Sequence[Any]:
+        """The texts that the statement at *site*, one that writes the attribute, may run."""
+        return self._texts.get(self._statement(site), ())
+
     def _statement(self, site: Any) -> StmtKey:
         return self.pin.flow.statement_of(getattr(site, "span", site))
 
@@ -445,15 +449,16 @@ class Recorders:
                       sum(dropped for _call, dropped in told))  # fmt: skip
 
     def newest_shown(self, begins: stays.Beginning, held: HeldLines, skew: datetime.timedelta,
-                     key_premises: Sequence[PremisePair], missing: Missing
+                     key_premises: Sequence[PremisePair], missing: Missing, but: Any = None
                      ) -> Optional[tuple[HistoryRow, tuple[PremisePair, ...]]]:  # fmt: skip
         """The newest row before the one *begins* names whose maker is shown, by a statement whose row count says that it
         changed the row, and what that rests on (design 3.15.142, C): its run held the row then.  Not one that is shown
-        to have matched by its identity alone: that rests on the history's premise, which this is to give."""
+        to have matched by its identity alone: that rests on the history's premise, which this is to give.  *but*: a
+        value whose rows are passed over."""
         for n in range(begins.n - 1, -1, -1):
             row = begins.rows[n]
-            if n and begins.rows[n - 1].value == row.value:
-                continue  # it does not show that its run changed the value
+            if row.value == but or n and begins.rows[n - 1].value == row.value:
+                continue  # the second does not show that its run changed the value
             got = self.of_row(stays.Beginning(row, n, begins.rows, ()), held, skew, key_premises, ruled_out={},
                               missing=missing)  # fmt: skip
             made = got.recorded.made
@@ -611,6 +616,10 @@ class Recorders:
         to = self._statement(site)
         if not commits or to in commits or not self.pin.flow.must_pass(commits, to=to, start=statement):
             return None
+        return self.count_said(statement, line)
+
+    def count_said(self, statement: StmtKey, line: Held) -> Optional[int]:
+        """How many rows *statement* changed, as *line* says it; None where it gives no count."""
         counts = {next((int(text) for hole, text in one.captures.items() if hole in one.sole and text.isdigit()
                         and self._shows_count(statement, hole_expr(one, hole))), None) for one in line.placed}  # fmt: skip
         return next(iter(counts)) if len(counts) == 1 else None

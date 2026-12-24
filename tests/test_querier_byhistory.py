@@ -14,6 +14,7 @@ from bamboo.codemap.core.keys import Module, SiteKey, Span
 from bamboo.codemap.sql import keys as K
 from bamboo.querier import aside, stays
 from bamboo.querier import byhistory as B
+from bamboo.querier.bringer import Brought
 from bamboo.querier.laidrows import HistoryRow, HistoryRows, Laid, RawValue, RowsToken
 from bamboo.querier.stays import Pass
 from tests.codemap_roots import FIXTURE
@@ -26,6 +27,8 @@ STATUS, ID, BORN, CHANGED = (K.ColumnKey(T, one) for one in ("status", "id", "bo
 HISTORY: Any = SimpleNamespace(attribute="the status", followed="the history's word")
 KEYS = (("one row", "assumed"),)
 TOKEN = RowsToken(1, "rows.json", "/r")
+#: per value, no write is known to write none of it
+NONE: Any = lambda value: {}  # noqa: E731
 
 
 def _site(line: int) -> SiteKey:
@@ -53,11 +56,12 @@ def _row(times: Any = None, rows: Sequence[tuple[str, datetime.datetime]] = (("r
 
 class Fixture:
     """The parts, each telling what it was handed; *one*: whether T-3 names a statement (*shown*: a pass is shown to have
-    made the row all the same), *known*: the row before whose
-    maker is shown, *away*: the writes aside, which leave the history's word *holds*."""
+    made the row all the same), *known*: the row before whose maker is shown, *away*: the writes aside, which leave the
+    history's word *holds*; *brought*: what is said of every statement, where T-3 names none."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, one: Any = "the statement", known: Any = None, holds: str = "assumed",
-                 writes: Any = None, stands_from: datetime.datetime = AT - 9 * DAY, shown: bool = False) -> None:  # fmt: skip
+                 writes: Any = None, stands_from: datetime.datetime = AT - 9 * DAY, shown: bool = False,
+                 brought: Any = "no such row", other: Any = None) -> None:  # fmt: skip
         self.asked: list[Any] = []
         self.handed: dict[str, Any] = {}
         made = SimpleNamespace(by=Pass("def", AT, AT)) if one is not None or shown else stays.NOT_RUN
@@ -68,9 +72,13 @@ class Fixture:
             self.gaps = missing({START}, AT)
             return SimpleNamespace(recorded=recorded, premises=((HISTORY.followed, "assumed"), ("the pass", "assumed")))
 
-        def newest_shown(begins: Any, lines: Any, skew: Any, keys: Any, missing: Any) -> Any:
-            self.handed["newest_shown"] = begins, lines, skew, keys, missing
-            return known
+        def newest_shown(begins: Any, lines: Any, skew: Any, keys: Any, missing: Any, but: Any = None) -> Any:
+            self.handed["newest_shown" if but is None else "but"] = begins, lines, skew, keys, missing, but
+            return known if but is None else other
+
+        def brought_by(*handed: Any) -> Any:
+            self.handed["bringers"] = handed
+            return brought
 
         def aside_of(stretch: Any, row: Any, never: Any) -> aside.Answer:
             self.handed["aside"] = stretch, row, never
@@ -83,8 +91,8 @@ class Fixture:
         asks: Any = SimpleNamespace(covered=lambda read: {START: {"a.log": f"of {read}"}}, answered=lambda read: f"its own of {read}")
         monkeypatch.setattr(B, "stay_asks", lambda pin, wanted, row, start, end: (
             self.handed.update(asks=(wanted, row, start, end)), asks)[1])  # fmt: skip
-        monkeypatch.setattr(B, "HeldLines", lambda pin, read, identity, values: SimpleNamespace(
-            read=read, identity=identity, lines=("a line", "another")))  # fmt: skip
+        monkeypatch.setattr(B, "HeldLines", lambda pin, read, identity, values, until: SimpleNamespace(
+            read=read, identity=identity, until=until, lines=("a line", "another")))  # fmt: skip
         self.landing: Any = ({"a": ("a.log",)}, (("landed", "holds"),))
         monkeypatch.setattr(B, "landing_of", lambda pin, site: self.landing)
         monkeypatch.setattr(B, "Expected", SimpleNamespace(of_print=lambda site, files, covered, rests: SimpleNamespace(
@@ -98,20 +106,27 @@ class Fixture:
         pin: Any = SimpleNamespace(
             columns_of=lambda attribute: (STATUS,), writes=SimpleNamespace(writes=[_write(BORN)] if writes is None else writes),
             record_holds=record_holds)  # fmt: skip
-        self.way = B.ByHistory(pin, HISTORY, SimpleNamespace(of_row=of_row, newest_shown=newest_shown, looked_for=lambda: [
-            "the recorder's", "a def's"]), SimpleNamespace(of=aside_of, looked_for=looked_for), SKEW, stands_from)  # type: ignore
+        recorders: Any = SimpleNamespace(of_row=of_row, newest_shown=newest_shown,
+                                         looked_for=lambda: ["the recorder's", "a def's"])  # fmt: skip
+        asides: Any = SimpleNamespace(of=aside_of, looked_for=looked_for)
+        bringers: Any = SimpleNamespace(
+            of=brought_by, looked_for=lambda never, identity: ("every statement's but", set(never)))  # fmt: skip
+        self.way = B.ByHistory(pin, HISTORY, recorders, asides, bringers, SKEW, stands_from)
 
 
 def test_a_row_is_asked_about_from_a_day_before_it_was_made_to_its_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
     fixture = Fixture(monkeypatch)
-    fixture.way.asks(_row({BORN: AT - 5 * HOUR}))
-    assert fixture.handed["asks"] == (("the asides' prints", "the recorder's", "a def's"), "7", AT - 5 * HOUR - DAY,
-                                      AT + HOUR + SKEW)  # fmt: skip
+    fixture.way.asks(_row({BORN: AT - 5 * HOUR}), NONE)
+    wanted: Any = ("the asides' prints", "the recorder's", "a def's", ("every statement's but", set()))
+    assert fixture.handed["asks"] == (wanted, "7", AT - 5 * HOUR - DAY, AT + HOUR + SKEW)
     # the history's first row where that is earlier, or no time is laid; the prints are looked for once
     for times in ({BORN: AT}, {}, None):
-        fixture.way.asks(_row(times))
+        fixture.way.asks(_row(times), NONE)
         assert fixture.handed["asks"][2] == AT - HOUR - DAY
     assert fixture.asked == [frozenset({ID})]
+    # but anew where other writes can write none of the value
+    fixture.way.asks(_row(), lambda value: {OTHER: ()} if value == "done" else {})
+    assert fixture.handed["asks"][0][-1] == ("every statement's but", {OTHER}) and len(fixture.asked) == 2
 
 
 def test_the_time_a_row_was_made_is_one_that_an_insert_of_it_took_from_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,7 +134,7 @@ def test_the_time_a_row_was_made_is_one_that_an_insert_of_it_took_from_the_datab
 
     def since(*writes: Any) -> Any:
         fixture = Fixture(monkeypatch, writes=list(writes))
-        fixture.way.asks(_row(early))
+        fixture.way.asks(_row(early), NONE)
         return fixture.handed["asks"][2] + DAY
 
     assert since(_write(BORN), _write(CHANGED)) == AT - 6 * HOUR
@@ -130,18 +145,18 @@ def test_the_time_a_row_was_made_is_one_that_an_insert_of_it_took_from_the_datab
 
 def test_nothing_is_asked_where_the_stay_the_code_or_the_id_is_not_had(monkeypatch: pytest.MonkeyPatch) -> None:
     fixture = Fixture(monkeypatch, stands_from=AT - HOUR - DAY)
-    assert not isinstance(fixture.way.asks(_row()), str)
+    assert not isinstance(fixture.way.asks(_row(), NONE), str)
     # an older code may have printed something else, or nothing
     for row, why in ((_row({BORN: AT - HOUR - SKEW}), B.BEFORE_THE_CODE), (_row(rows=()), "no log"),
                      (_row(value="lost"), stays.DISAGREES), (_row(ids=None), B.NO_ID), (_row(ids=7.0), B.NO_ID),
                      (_row(identity=(ID, STATUS)), B.NO_ID)):  # fmt: skip
         fixture.handed.clear()
-        assert fixture.way.asks(row) == why == fixture.way.of(row, {}, {}) and fixture.handed == {}
+        assert fixture.way.asks(row, NONE) == why == fixture.way.of(row, {}, NONE) and fixture.handed == {}
 
 
 def test_a_stay_from_the_first_row_begins_where_the_row_was_made(monkeypatch: pytest.MonkeyPatch) -> None:
     fixture = Fixture(monkeypatch)
-    got = fixture.way.of(_row(rows=[("done", AT)]), {}, {})
+    got = fixture.way.of(_row(rows=[("done", AT)]), {}, NONE)
     assert isinstance(got, B.Named) and fixture.handed["of_row"][0].n == 0
 
 
@@ -149,13 +164,14 @@ def test_the_statement_is_named_where_every_excepted_write_is_aside_and_with_all
         monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     fixture = Fixture(monkeypatch)
     never: Any = {OTHER: (("its value", "holds"),)}
-    got = fixture.way.of(_row({BORN: AT - 5 * HOUR}), "the records", never)  # type: ignore[arg-type]
+    nevers: Any = lambda value: never if value == "done" else {}  # noqa: E731
+    got = fixture.way.of(_row({BORN: AT - 5 * HOUR}), "the records", nevers)  # type: ignore[arg-type]
     assert isinstance(got, B.Named) and got.statement == "the statement" and got.lines == 2
     since = AT - 5 * HOUR - DAY
     assert got.since == since and fixture.gaps == ()
     begins, lines, skew, keys, ruled_out = fixture.handed["of_row"]
     assert (begins.row.value, begins.n, skew, keys, ruled_out) == ("done", 1, SKEW, KEYS, never)
-    assert lines.read == "its own of the records" and lines.identity == (ID,)
+    assert lines.read == "its own of the records" and lines.identity == (ID,) and lines.until == AT + HOUR + SKEW
     # the history's word is asked for the question, with the writes aside; and what was searched, for how long, is named
     assert fixture.judged == [(HISTORY, {WRITE})]
     assert got.rests == ((HISTORY.followed, "assumed"), ("the pass", "assumed"), ("landed", "holds"),
@@ -169,27 +185,59 @@ def test_the_statement_is_named_where_every_excepted_write_is_aside_and_with_all
     # it begins with the newest one that is
     known = (HistoryRow("ready", AT - 2 * HOUR, TOKEN, "host"), (("its maker", "assumed"),))
     fixture = Fixture(monkeypatch, known=known)
-    fixture.way.of(_row(), {}, {})
+    fixture.way.of(_row(), {}, NONE)
     assert fixture.handed["aside"][0] == aside.Stretch(AT - 2 * HOUR, AT + HOUR, known[1], AT - HOUR)
     assert fixture.handed["newest_shown"][:4] == fixture.handed["of_row"][:4]
 
 
 def test_no_statement_is_named_where_a_write_is_open_or_the_maker_is_not_shown(monkeypatch: pytest.MonkeyPatch) -> None:
-    opened = Fixture(monkeypatch, holds="broken").way.of(_row(), {}, {})
+    opened = Fixture(monkeypatch, holds="broken").way.of(_row(), {}, NONE)
     assert isinstance(opened, B.Named) and opened.statement is None
     assert [pair for pair in opened.rests if pair[0] == HISTORY.followed] == [(HISTORY.followed, "broken")]
     for shown in (False, True):  # a pass with a line of the time missing beside it is no maker
         fixture = Fixture(monkeypatch, one=None, shown=shown)
-        got = fixture.way.of(_row(), {}, {})
+        got = fixture.way.of(_row(), {}, NONE)
         assert isinstance(got, B.Named) and got.statement is None and got.rests[0] == (HISTORY.followed, "assumed")
         assert fixture.handed["aside"][1].maker is None
+
+
+def test_where_no_call_names_a_statement_every_statement_is_asked_about(monkeypatch: pytest.MonkeyPatch) -> None:
+    """3.15.146: from the newest row whose maker is shown and that says another value."""
+    named = Brought("the one left", None, {WRITE: ("why",)}, 3, (("the others", "assumed"),))
+    known = (HistoryRow("ready", AT - 2 * HOUR, TOKEN, "host"), (("its maker", "assumed"),))
+    fixture = Fixture(monkeypatch, one=None, known=known, brought=named)
+    got = fixture.way.of(_row({BORN: AT - 5 * HOUR}), {}, NONE)
+    assert isinstance(got, B.Named) and (got.statement, got.brought) == ("the one left", named)
+    # with what was searched for the lines by which the row that it goes from has a maker
+    assert got.rests == (*named.rests, ("landed", "holds"), (f"of {{}}, {AT - 5 * HOUR - DAY}", "assumed"))
+    assert got.since == AT - 5 * HOUR - DAY and "but" not in fixture.handed
+    row, born, fetched, asked, never = fixture.handed["bringers"]
+    assert (row, born, fetched, never) == (known, AT - 5 * HOUR, AT + HOUR, NONE)
+    assert asked is fixture.handed["aside"][1]
+    # one that says the stay's own value is passed over for an older one
+    same = (HistoryRow("done", AT - 2 * HOUR, TOKEN, "host"), ())
+    fixture = Fixture(monkeypatch, one=None, known=same, other=known, brought=named)
+    fixture.way.of(_row(), {}, NONE)
+    assert fixture.handed["but"][-1] == "done" and fixture.handed["bringers"][0] == known
+    assert fixture.handed["aside"][0].lo == AT - 2 * HOUR  # what is excepted is asked about from the newest, as before
+    # where more are left, or none, or nothing is read, no statement is named, and why is handed on
+    two = Brought(None, None, {WRITE: ("why",), OTHER: ("why",)}, 2, ())
+    for brought in (two, Brought(None, None, {}, 4, ()), "no such row"):
+        got = Fixture(monkeypatch, one=None, brought=brought).way.of(_row(), {}, NONE)
+        assert isinstance(got, B.Named) and got.statement is None and got.brought is brought
+        assert got.rests[0] == (HISTORY.followed, "assumed")
+    # and where a call names one, the others are not asked about
+    fixture = Fixture(monkeypatch, brought=named)
+    got = fixture.way.of(_row(), {}, NONE)
+    assert isinstance(got, B.Named) and got.statement == "the statement" and got.brought is None
+    assert "bringers" not in fixture.handed
 
 
 def test_a_print_whose_files_are_not_known_or_not_searched_leaves_a_gap(monkeypatch: pytest.MonkeyPatch) -> None:
     fixture = Fixture(monkeypatch)
     fixture.landing = None
-    fixture.way.of(_row(), {}, {})
+    fixture.way.of(_row(), {}, NONE)
     assert fixture.gaps == ("files: none",)
     fixture = Fixture(monkeypatch)
-    fixture.way.of(_row(), {}, {})
+    fixture.way.of(_row(), {}, NONE)
     assert fixture.handed["newest_shown"][4]({START}, AT + SKEW) == ("a gap",)

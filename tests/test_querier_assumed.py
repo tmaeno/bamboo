@@ -83,8 +83,10 @@ def test_every_key_named_as_assumed_is_listed_or_has_its_words_here() -> None:
     # what bounds a search goes through ran as it was handed: the clocks, and what an ask's text rests on
     named |= {stayask.LOG_CLOCK, assumed.ID_DIGITS}
     assert named - known == set() and set(assumed.TEXTS) <= named
-    # the names that are not the module's own: a closing rule's key (the map's), what bounds a search
-    assert {module: other for module, (_keys, other) in said.items() if other} == {"path": {"key"}, "ran": {"key"}}
+    # the names that are not the module's own: a closing rule's key (the map's), what bounds a search, and the premise that
+    # the map follows a history on, status-log-records-commits
+    assert {module: other for module, (_keys, other) in said.items() if other} == {
+        "path": {"key"}, "ran": {"key"}, "bringer": {"str(history.followed)"}}
 
 
 def test_a_key_is_spelled_in_one_place_and_is_none_of_the_map_s() -> None:

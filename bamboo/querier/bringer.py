@@ -1,0 +1,252 @@
+"""THE ONE LEFT (design 3.15.146): which statement wrote the value V that a followed column holds, where no call of the
+history's recorder is shown to have made the row that begins V's stay.
+
+K is the newest row of the history before that one whose maker is shown by its call and which says another value than V.
+Its run changed the row, and held it from before K's time to its commit.  W is the last write of the column before the
+row was fetched, so it wrote V.  W ran after K's run had let the row go, or is a later write of that same run: either
+way what its run prints past its write, or past its lock, stands after K's time.
+
+So every statement that writes the column is asked: may a run of it have written V from K to the fetch?  It is **away**
+
+- by its value: it can write no V;
+- where it puts back what its row held (the map's write_backs);
+- as an INSERT: a row of this id was there at K, and another goes in only past a DELETE of it.  Every DELETE of the
+  column's tables, by the map's records, is away too, by a line of its runs that is not there;
+- by a line that every run of it prints, and that is not there (Asides.no_line);
+- by its own lines: no run of it that may have written since K was to write V;
+- **by what the row held**: it takes the row only while the column says one of some constants C, and the row never said
+  one from K to W.  Asked only of a statement whose runs leave a history row themselves: what such a run found on the
+  row was written before its own row, so where that write left one too, it is any of those from K on but the newest, and
+  none of these says C.  And every write excepted from the history's word is away, in the ways above, for each value of
+  C.  (V's stay may hold rows after R that say V again: then V itself is a value that a run may have found.)
+
+The rest are **left**, each with why; one nobody asked for the lines of is left.  Where one is left it wrote V.  Where
+none is, one of the premises is false: that is said, and is no "not known".
+
+**Which run** brought V to the row at R is a line's to say, of the one left: one that stands past its write (reached_by,
+or what tells after it), is surely of the row, on the machine that wrote R, between the row before R and R by the
+clocks, and does not say that no row was changed.  Two leave it open."""
+
+from __future__ import annotations
+
+import datetime
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Optional, Union
+
+from bamboo.codemap.core import expr as E
+from bamboo.codemap.core.keys import SiteKey
+from bamboo.codemap.core.view import CENSUS_ASSUMED
+from bamboo.codemap.sql.keys import ColumnKey
+from bamboo.querier.aims import NoAim
+from bamboo.querier.aside import UNREAD_LINE, Asides, ForRow, Open, Stretch
+from bamboo.querier.laidrows import HistoryRow
+from bamboo.querier.ownwrite import takes_by
+from bamboo.querier.pinviews import PinViews
+from bamboo.querier.place import PremisePair, printed_text
+from bamboo.querier.ran import AFTER, THIS_ROW
+from bamboo.querier.stayed import Recorders
+from bamboo.querier.targetholds import Wanted
+
+#: why nothing is read
+NO_ROW_BEFORE = "no row before the stay's whose maker is shown says another value"
+NOT_LISTED = "the statements that write the column are not every one"
+#: why a statement is left, beside the reasons of the ways that it was asked by
+MAY_BE_NEW = "the row may have been deleted and made anew"
+A_RUN_WROTE = "a run of it was to write the value"
+
+#: per value, the statements that can write none of it, each with what that rests on
+Never = Callable[[Any], Mapping[SiteKey, Sequence[PremisePair]]]
+
+
+@dataclass(frozen=True)
+class Brought:
+    """*statement*: the one left, None where more are or none is; *run*: the time and the evidence of its line that
+    stands beside the stay's row, None where there is no one such line; *left*: each statement that may have written the
+    value, with why; *away*: how many are not; *rests*: what the answer rests on."""
+
+    statement: Optional[Any]
+    run: Optional[tuple[datetime.datetime, Any]]
+    left: Mapping[SiteKey, tuple[str, ...]]
+    away: int
+    rests: tuple[PremisePair, ...]
+
+    @property
+    def none_can(self) -> bool:
+        """Whether every statement is away, which no true premises allow."""
+        return not self.left
+
+
+class Bringers:
+    """See the module docstring; one per attribute and pin.  *recorders* and *asides*: the attribute's."""
+
+    def __init__(self, pin: PinViews, recorders: Recorders, asides: Asides) -> None:
+        self.pin = pin
+        self.recorders = recorders
+        self.asides = asides
+        self.columns = frozenset(pin.columns_of(recorders.history.attribute))
+        writers = pin.writes.writers_of(recorders.history.attribute)
+        self.listed: tuple[PremisePair, ...] = tuple(writers.statements_assumed)
+        self.whole = bool(writers.statements_complete) and recorders.listed
+        kinds: dict[SiteKey, set[str]] = {}
+        for write in writers.writes:
+            if write.statement is not None and isinstance(write.site, SiteKey):  # a statement's is
+                kinds.setdefault(write.site, set()).add(write.kind)
+        self.sites = tuple(sorted(kinds, key=lambda one: (one.span.module.path, one.span.line, one.span.col)))
+        self._inserts = frozenset(site for site, held in kinds.items() if held == {"insert"})
+        self._deletes = deletes_of(pin, self.columns)
+
+    def looked_for(self, never: Collection[SiteKey], identity: Collection[ColumnKey]) -> Wanted:
+        """The prints whose lines this reads of the row whose *identity* columns are these: of every statement but those
+        that can write no value asked about (*never*), and of the DELETEs that an INSERT is asked by."""
+        sites = [one for one in self.sites if one not in never and one not in self._inserts]
+        return self.asides.prints_of([*sites, *(self._deletes or ())], identity)
+
+    def of(self, known: Optional[tuple[HistoryRow, tuple[PremisePair, ...]]], born: datetime.datetime,
+           fetched: datetime.datetime, asked: ForRow, never: Never) -> Union[Brought, str]:  # fmt: skip
+        """Which statement wrote the value that *asked*'s stay is of.  *known*: K, and what that its maker is shown
+        rests on (Recorders.newest_shown); *born*: when the row was made, or before."""
+        if known is None:
+            return NO_ROW_BEFORE
+        if not self.whole:
+            return NOT_LISTED
+        stretch = Stretch(known[0].time, fetched, known[1], born)
+        value = asked.begins.row.value
+        plain = replace(asked, maker=None)
+        rests: list[PremisePair] = [*known[1], *self.listed]
+        left: dict[SiteKey, tuple[str, ...]] = {}
+        for site in self.sites:
+            said = self._of(site, value, stretch, plain, never(value))
+            if isinstance(said, Open) and site not in (self.asides.excepted or frozenset()):
+                said = self._by_what_was_held(site, known[0], stretch, plain, never) or said
+            if isinstance(said, Open):
+                left[site] = said.why
+            else:
+                rests += said
+        statement, run = None, None
+        if len(left) == 1:
+            (site,) = left
+            statement = self.pin.flow.statement_of(site.span)
+            run = self._run(site, statement, plain)
+        return Brought(statement, run, left, len(self.sites) - len(left), tuple(dict.fromkeys(rests)))
+
+    # --- one statement, one value ---
+
+    def _of(self, site: SiteKey, value: Any, stretch: Stretch, asked: ForRow,
+            never: Mapping[SiteKey, Sequence[PremisePair]]) -> Union[Sequence[PremisePair], Open]:  # fmt: skip
+        """What it rests on that no run of the statement wrote *value* in *stretch*, or why one may have."""
+        if site in never:
+            return never[site]
+        if site in self.asides.backs:
+            return self.asides.backs[site].premises
+        if site in self._inserts:
+            return self._not_new(stretch, asked)
+        absent = self.asides.no_line(site, stretch, asked)
+        if not isinstance(absent, Open):
+            return absent
+        own = self._by_its_lines(site, value, stretch, asked)
+        return absent if own is None else own
+
+    def _not_new(self, stretch: Stretch, asked: ForRow) -> Union[Sequence[PremisePair], Open]:
+        """What it rests on that no INSERT made the row in *stretch*, which begins with a row of its history."""
+        if self._deletes is None:
+            return Open((MAY_BE_NEW,))
+        rests: list[PremisePair] = []
+        for site in self._deletes:
+            absent = self.asides.no_line(site, stretch, asked)
+            if isinstance(absent, Open):
+                return Open((MAY_BE_NEW, *absent.why))
+            rests += absent
+        return tuple(rests)
+
+    def _by_its_lines(self, site: SiteKey, value: Any, stretch: Stretch, asked: ForRow
+                      ) -> Union[Sequence[PremisePair], Open, None]:  # fmt: skip
+        """The statement by its own lines; None where not every run of it prints one that names the row."""
+        got = self.asides.own_runs(site, stretch, asked)
+        if got is None or isinstance(got, Open):
+            return got
+        runs, rests = got
+        for run in runs:
+            said = run.said
+            if said is None or said.row is None or said.row and (said.sets is None or said.sets and said.value is None):
+                return Open((UNREAD_LINE,))
+            if said.row and said.sets and said.value == printed_text(value) and (
+                    run.by is None or run.by >= stretch.lo - asked.skew):  # fmt: skip
+                return Open((A_RUN_WROTE,))
+        return rests
+
+    # --- by what the row held ---
+
+    def _by_what_was_held(self, site: SiteKey, since: HistoryRow, stretch: Stretch, asked: ForRow, never: Never
+                          ) -> Optional[Sequence[PremisePair]]:  # fmt: skip
+        """What it rests on that the row never held a value on which the statement runs, from K (*since*) to a run of it
+        that wrote V; None where that is not shown."""
+        got = self._runs_on(site)
+        if got is None:
+            return None
+        values, rests = got
+        rows = [one for one in asked.begins.rows if since.time <= one.time <= stretch.hi]
+        if values & {printed_text(one.value) for one in rows[:-1]}:  # all but the one it left, the newest at the latest
+            return None
+        history = self.recorders.history
+        for value in sorted(values):
+            away: dict[SiteKey, Sequence[PremisePair]] = {}
+            cannot = never(value)
+            for other in self.asides.excepted or ():
+                said = self._of(other, value, stretch, asked, cannot)
+                if not isinstance(said, Open):
+                    away[other] = said
+            if self.pin.record_holds(history, away) != CENSUS_ASSUMED:
+                return None
+            rests += [(str(history.followed), CENSUS_ASSUMED), *(pair for one in away.values() for pair in one)]
+        return tuple(dict.fromkeys(rests))
+
+    def _runs_on(self, site: SiteKey) -> Optional[tuple[set[str], list[PremisePair]]]:
+        """The values of the column on which alone a run of the statement changes the row, and what that rests on: every
+        text's WHERE asks the column to equal one bind, whatever else, under which constants alone are stored.  None
+        where not so."""
+        found: set[str] = set()
+        rests: list[PremisePair] = []
+        for text in self.recorders.texts_at(site):
+            took = takes_by(text, self.columns, self.pin.whole_where) if text.op == "update" else None
+            fills = self.pin.fills_of(text, took.bind) if took is not None else None
+            if took is None or fills is None or not fills.whole:
+                return None
+            for one in fills.fills:
+                filled = self.pin.flow.expr_of(one.value)
+                if not isinstance(filled, E.Constant) or not isinstance(filled.value, str):
+                    return None
+                found.add(filled.value)
+            rests += [*took.rests, *fills.premises]
+        return (found, rests) if found else None
+
+    # --- the run ---
+
+    def _run(self, site: SiteKey, statement: Any, asked: ForRow) -> Optional[tuple[datetime.datetime, Any]]:
+        """The one line of the statement past its write that stands on the row beside the stay's, on its machine."""
+        aim = self.asides.aim_of(site)
+        if isinstance(aim, NoAim):
+            return None
+        past = {*aim.reached_by, *(one for told in aim.telling if told.side == AFTER for one in told.sites)}
+        begins, skew = asked.begins, asked.skew
+        lo, hi = begins.rows[begins.n - 1].time - skew, begins.row.time + skew
+        found = [(one.record.time, one.record.token) for one in asked.lines.at(past)
+                 if one.sites <= past and one.record.machine == begins.row.host and one.record.time is not None
+                 and lo <= one.record.time <= hi and asked.whose(one)[0] == THIS_ROW
+                 and self.recorders.count_said(statement, one) != 0]  # fmt: skip
+        return found[0] if len(found) == 1 else None
+
+
+def deletes_of(pin: PinViews, columns: Collection[ColumnKey]) -> Optional[dict[SiteKey, tuple[Any, ...]]]:
+    """The statements that delete a row of a table that keeps one of *columns*, each with its Writes, by the map's
+    records; None where one deletes from a table that is not known."""
+    tables = {column.table for column in columns}
+    found: dict[SiteKey, tuple[Any, ...]] = {}
+    for one in pin.writes.writes:
+        if one.statement is None or one.kind != "delete" or not isinstance(one.site, SiteKey):  # a statement's is
+            continue
+        if one.table is None:
+            return None
+        if one.table in tables:
+            found[one.site] = (*found.get(one.site, ()), one)
+    return found

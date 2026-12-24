@@ -153,19 +153,23 @@ class Asides:
         self.pin = pin
         self.recorders = recorders
         self.excepted = pin.excepted(recorders.history)
-        self._aim_of = aim_of
+        self.aim_of = aim_of
         columns = set(pin.columns_of(attribute))
-        self._backs = {site: one for (site, column), one in PV.write_backs_of(pin.fragment).items() if column in columns}
+        self.backs = {site: one for (site, column), one in PV.write_backs_of(pin.fragment).items() if column in columns}
 
     def looked_for(self, identity: Collection[ColumnKey]) -> Wanted:
-        """The prints whose lines tell of an excepted write and name the row whose *identity* columns are these.  Of one of
-        which none does so by a value, those that show its binds: many defs print the id under one bind's name, so that
-        is asked for only where nothing else tells.  Not of a write that puts back what it read; but of one that can
-        write no value asked about too: where the value was written over itself, every other is asked about."""
+        """The prints that tell of an excepted write (:meth:`prints_of`); of one that can write no value asked about
+        too: where the value was written over itself, every other is asked about."""
+        return self.prints_of(self.excepted or (), identity)
+
+    def prints_of(self, sites: Collection[SiteKey], identity: Collection[ColumnKey]) -> Wanted:
+        """The prints whose lines tell of a write at one of *sites* and name the row whose *identity* columns are these.
+        Of one of which none does so by a value, those that show its binds: many defs print the id under one bind's
+        name, so that is asked for only where nothing else tells.  Not of a write that puts back what it read."""
         holds: dict[SiteKey, tuple[TargetHolds, ...]] = {}
         binds: dict[SiteKey, tuple[str, ...]] = {}
-        for site in sorted((self.excepted or frozenset()) - set(self._backs), key=str):
-            rows, aim = self.pin.asked_rows.of(site), self._aim_of(site)
+        for site in sorted(set(sites) - set(self.backs), key=str):
+            rows, aim = self.pin.asked_rows.of(site), self.aim_of(site)
             named = [(print_, one.holds) for one in (() if isinstance(aim, NoAim) else aim.telling) for print_ in one.sites
                      if names_the_row(self.pin.logs.records.get(print_, ()), one.holds, None)]  # fmt: skip
             for print_, held in named:
@@ -205,9 +209,9 @@ class Asides:
             ) -> Union[Sequence[PremisePair], Open, Again]:  # fmt: skip
         if site in never:
             return never[site]
-        if site in self._backs:
-            return self._backs[site].premises
-        absent = self._no_line(site, stretch, asked)
+        if site in self.backs:
+            return self.backs[site].premises
+        absent = self.no_line(site, stretch, asked)
         if not isinstance(absent, Open):
             return absent
         for reading in (self._by_birth, self._by_its_lines, self._recorded):
@@ -257,7 +261,7 @@ class Asides:
             return None
         for site in dict.fromkeys(one.site for one in writers.writes if one.statement is not None and one.kind != "insert"):
             assert isinstance(site, SiteKey)  # a statement's
-            absent = self._no_line(site, stretch, asked)
+            absent = self.no_line(site, stretch, asked)
             more = self._never_sets(site, columns, stretch, asked) if isinstance(absent, Open) else tuple(absent)
             if more is None:
                 return None
@@ -268,33 +272,40 @@ class Asides:
                     ) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
         """What it rests on that no run of the write on the row, from a day before the row was there to the fetch, was to
         set one of *columns*, by its own lines; None where one was, or that is not shown."""
-        told = self._own_print(site, asked)
-        if told is None:
+        got = self.own_runs(site, stretch, asked)
+        if got is None or isinstance(got, Open) or any(run.said is None or run.said.row is not False and not (
+                columns.isdisjoint(column for column, _time in run.said.times)) for run in got[0]):  # fmt: skip
             return None
-        gaps, on = self._whole(told, stretch, asked)
-        runs, more = self.recorders.own_runs(told[0], asked.lines, asked.keys, asked.skew)
-        if gaps or any(run.said is None or run.said.row is not False and not columns.isdisjoint(
-                column for column, _time in run.said.times) for run in runs):  # fmt: skip
-            return None
-        return (*on, *more)
+        return got[1]
 
     # --- its own lines ---
 
-    def _by_its_lines(self, site: SiteKey, stretch: Stretch, asked: ForRow
-                      ) -> Union[tuple[PremisePair, ...], Open, Again, None]:  # fmt: skip
-        """What its own lines say of the write (module docstring); None where not every run of it prints one that names
-        the row."""
+    def own_runs(self, site: SiteKey, stretch: Stretch, asked: ForRow
+                 ) -> Union[tuple[list[OwnRun], tuple[PremisePair, ...]], Open, None]:  # fmt: skip
+        """Every run of the write that its own line shows, on whatever row, from a day before the row was there to the
+        fetch, with what that these are every one of the row's rests on; why they may not be; None where not every run
+        of it prints one that names the row."""
         told = self._own_print(site, asked)
         if told is None:
             return None
         gaps, on = self._whole(told, stretch, asked)
         if gaps:
             return Open(gaps)
+        runs, more = self.recorders.own_runs(told[0], asked.lines, asked.keys, asked.skew)
+        return runs, (*on, *more)
+
+    def _by_its_lines(self, site: SiteKey, stretch: Stretch, asked: ForRow
+                      ) -> Union[tuple[PremisePair, ...], Open, Again, None]:  # fmt: skip
+        """What its own lines say of the write (module docstring); None where not every run of it prints one that names
+        the row."""
+        got = self.own_runs(site, stretch, asked)
+        if got is None or isinstance(got, Open):
+            return got
+        runs, rests = got
         begins, skew = asked.begins, asked.skew
         value, row = printed_text(begins.row.value), begins.row.time
         before = (begins.rows[begins.n - 1].time if begins.n else stretch.born) - skew
         again, others = False, []
-        runs, more = self.recorders.own_runs(told[0], asked.lines, asked.keys, asked.skew)
         for run in runs:
             said = run.said
             if said is None or said.row is None or said.row and (said.sets is None or said.sets and said.value is None):
@@ -313,7 +324,7 @@ class Asides:
                 again = True
         if again and not all(run.rows == 0 for run in others):
             return Open((ANOTHER_VALUE,))
-        return Again((*on, *more)) if again else (*on, *more)
+        return Again(rests) if again else rests
 
     @staticmethod
     def _past_the_maker(run: OwnRun, asked: ForRow) -> bool:
@@ -358,8 +369,8 @@ class Asides:
 
     # --- a line of its runs is not there ---
 
-    def _no_line(self, site: SiteKey, stretch: Stretch, asked: ForRow) -> Union[Sequence[PremisePair], Open]:
-        aim = self._aim_of(site)
+    def no_line(self, site: SiteKey, stretch: Stretch, asked: ForRow) -> Union[Sequence[PremisePair], Open]:
+        aim = self.aim_of(site)
         if isinstance(aim, NoAim):
             return Open((aim.why,))
         if not aim.telling:

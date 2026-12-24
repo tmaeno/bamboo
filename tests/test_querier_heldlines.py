@@ -104,6 +104,16 @@ def test_a_record_brought_back_twice_is_read_once_whole_where_it_can_be(pin: Pin
     assert len(_held(pin, _ask((1, whole), (90, whole))).lines) == 2
 
 
+def test_a_line_printed_after_the_row_was_fetched_is_as_if_no_ask_had_brought_it(pin: PinViews) -> None:
+    """A round reads each log ten minutes past the end of its windows."""
+    asks = {"0": _ask((1, [_head(1, "7 a")]), (2, [_head(3, "7 b")]), (3, [_head(4, "7 c")]), (4, [_head(5, "8 d")]), (5, ["7 e"]))}
+    until = datetime.datetime(2026, 12, 19, 17, 13, 3, 183_000)
+    got = HeldLines(pin, asks, [ID], _laid(7), until)
+    assert _heads(got.lines) == ["7 a", "7 b"] and got.without_id == () and got.no_time == 1
+    every = HeldLines(pin, asks, [ID], _laid(7))
+    assert _heads(every.lines) == ["7 a", "7 b", "7 c"] and _heads(every.without_id) == ["8 d"]
+
+
 def test_a_record_with_no_time_is_counted_and_not_read(pin: PinViews) -> None:
     got = _held(pin, _ask((1, ["7 with no stamp"]), (2, [_head(2, "7 b")])))
     assert (_heads(got.lines), got.without_id, got.no_time) == (["7 b"], (), 1)

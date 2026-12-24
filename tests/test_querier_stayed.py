@@ -1157,16 +1157,18 @@ def test_the_newest_row_before_whose_maker_changed_the_row_is_where_the_stretch_
         return [(word, minute * 60 + second, THIS_ROW) for minute in at
                 for word, second in (("A0", 0), ("A1", 0), ("R1", 0), ("R2", 1), ("A2", 2))]  # fmt: skip
 
-    def shown(rows: Any, lines: Any, gaps: Sequence[str] = ()) -> Any:
+    def shown(rows: Any, lines: Any, gaps: Sequence[str] = (), but: Any = None) -> Any:
         got = _only(made, "armed")
         held: Any = _Lines(made, monkeypatch, *lines)
         got.pin.own_lines = SimpleNamespace(said=lambda *_asked: None)  # type: ignore[assignment]
-        return got.newest_shown(begins(rows), held, datetime.timedelta(seconds=1), (), lambda *_asked: gaps)
+        return got.newest_shown(begins(rows), held, datetime.timedelta(seconds=1), (), lambda *_asked: gaps, but)
 
     row, rests = shown(minutes, around(-20, -10))
     assert row.value == "running" and (LINES_KEPT, "assumed") in rests
     assert ("the history's", "broken") not in rests  # it is what the history's premise is to rest on
     assert shown(minutes, around(-30, -20))[0].value == "sent"  # further back where the newest has no maker
+    # past one that says a value the caller does not want
+    assert shown(minutes, around(-20, -10), but="running")[0].value == "sent"
     # never the row the stay begins with, nor one whose host is not said, nor one that says again what the last did
     assert shown(minutes, around(0)) is None and shown(minutes, []) is None
     assert shown([*minutes[:2], ("running", -10, None), minutes[3]], around(-10)) is None

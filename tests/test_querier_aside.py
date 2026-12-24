@@ -98,9 +98,9 @@ def _telling(side: str, *sites: SiteKey) -> aims.Telling:
 def _asides(telling: Sequence[aims.Telling] = (), aim: Any = None, backs: Any = None, recorded: Any = None) -> aside.Asides:
     """One excepted write; what its aim, its write-back and the recorder's call after it say."""
     got: Any = object.__new__(aside.Asides)
-    got.excepted, got._backs = frozenset({WRITE}), {} if backs is None else {WRITE: SimpleNamespace(premises=backs)}
+    got.excepted, got.backs = frozenset({WRITE}), {} if backs is None else {WRITE: SimpleNamespace(premises=backs)}
     found = aim or aims.Aim(WRITE, None, None, (BEFORE,), (REACHED,), (), (), tuple(telling))  # type: ignore[arg-type]
-    got._aim_of = lambda site: found
+    got.aim_of = lambda site: found
     got.pin = SimpleNamespace(flow=SimpleNamespace(statement_of=lambda span: "S"), writes=SimpleNamespace(writes=[]))
     call = SimpleNamespace(statements=("S",), same_row=())
     got.recorders = SimpleNamespace(recordings=[] if recorded is None else [call])
@@ -257,8 +257,8 @@ def _born(at: Optional[float], *writes: Any, since: float = 0, whole: bool = Tru
     got.pin.writes = SimpleNamespace(writes=every, writers_of=lambda attribute: SimpleNamespace(
         writes=[one for one in every if (one.attribute or in_(one.columns[0])) == attribute], statements_complete=whole,
         statements_assumed=(("typed", "assumed"),)))  # fmt: skip
-    plain = got._aim_of
-    got._aim_of = lambda site: plain(site) if site == WRITE else aims.Aim(  # type: ignore[arg-type]
+    plain = got.aim_of
+    got.aim_of = lambda site: plain(site) if site == WRITE else aims.Aim(  # type: ignore[arg-type]
         site, None, None, (), (), (), (), tuple(told))  # type: ignore[arg-type]
     got._own_print = lambda site, asked: None if own is None or site != FLUSH else ("the call", LINE, {"a": (FILE,)}, CALLED)
     got.recorders.own_runs = lambda call, lines, keys, _skew: (list(own), (*keys, ("the ties", "assumed")))
@@ -348,8 +348,8 @@ def _by_lines(*runs: OwnRun, maker: Any = MAKER, rows: Any = ROWS, others: Any =
     got.recorders.own_runs = lambda call, lines, keys, _skew: (list(runs), (*keys, ("the ties", "assumed")))
     if others is not None:  # a second excepted write, and what its line says over each stretch it is asked about
         got.excepted = frozenset({WRITE, BEFORE})
-        plain = got._no_line
-        got._no_line = lambda site, stretch, row: others(stretch) if site == BEFORE else plain(site, stretch, row)
+        plain = got.no_line
+        got.no_line = lambda site, stretch, row: others(stretch) if site == BEFORE else plain(site, stretch, row)
     answer: aside.Answer = got.of(OVER, _asked(*lines, rows=rows, maker=maker, **more), never)
     return answer
 
@@ -646,7 +646,7 @@ def test_the_attributes_write_backs_are_those_of_its_columns(tmp_path: Path, mon
     monkeypatch.setattr(PV, "write_backs_of", lambda fragment: backs)
     monkeypatch.setattr(type(views), "excepted", lambda self, history: frozenset({WRITE}))
     got = aside.Asides(views, STATUS, stayed.Recorders(views, STATUS, HISTORY), lambda site: aims.NoAim(site, "x"))
-    assert set(got._backs) == {WRITE} and got.excepted == {WRITE}
+    assert set(got.backs) == {WRITE} and got.excepted == {WRITE}
 
 
 # --- the prints looked for (3.15.143) ---------------------------------------------------------------------------------
@@ -661,7 +661,7 @@ def _looked(monkeypatch: pytest.MonkeyPatch, tells: Mapping[SiteKey, Sequence[Si
     got = _asides(backs=backs)
     pin: Any = got.pin
     got.excepted = frozenset(tells)
-    got._aim_of = lambda site: aims.NoAim(site, aims.ELSEWHERE) if not tells[site] else aims.Aim(  # type: ignore[arg-type]
+    got.aim_of = lambda site: aims.NoAim(site, aims.ELSEWHERE) if not tells[site] else aims.Aim(  # type: ignore[arg-type]
         site, None, None, (), (), (), (), (_telling(R.BEFORE, *tells[site]),))  # type: ignore[arg-type]
     whole = PV.RowsAsked(K.TableKey("t"), ((ROW_ID, ":id"),), True, True)
     pin.asked_rows = SimpleNamespace(of=lambda site: (rows or {}).get(site, whole))
@@ -684,8 +684,9 @@ def test_the_prints_that_tell_of_an_excepted_write_are_looked_for_and_its_binds_
     back = _looked(monkeypatch, {WRITE: [REACHED], FLUSH: [TELLS]}, {WRITE: LINE}, backs=()).looked_for({ROW_ID})
     assert back == targetholds.Wanted({TELLS: (None,)}, {})  # type: ignore[dict-item]
     of_two = _looked(monkeypatch, {WRITE: [TELLS], FLUSH: [TELLS]}, {})
-    plain = of_two._aim_of
-    of_two._aim_of = lambda site: replace(plain(site), telling=(replace(plain(site).telling[0], holds=f"of {site.span.line}"),))
+    plain = of_two.aim_of
+    of_two.aim_of = lambda site: replace(plain(site), telling=(
+        replace(plain(site).telling[0], holds=f"of {site.span.line}"),))  # fmt: skip
     assert of_two.looked_for({ROW_ID}).holds == {TELLS: ("of 1", "of 20")}
     named = PV.RowsAsked(K.TableKey("t"), ((ROW_ID, ":key"),), True, True)
     two = _looked(monkeypatch, {WRITE: [], FLUSH: []}, {WRITE: LINE, FLUSH: LINE}, {FLUSH: named}).looked_for({ROW_ID})

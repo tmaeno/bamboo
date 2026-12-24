@@ -17,6 +17,10 @@ all.  So ``for_ran`` hands every such line that lies in time beside the others a
 read past it.  The same for a line kept that no print matches, or that stands at one of the prints looked for and at
 another print besides.
 
+**Until when.**  A round reads each log some minutes past the end of its asks' windows, so a line may be held that was
+printed after the row was fetched, and would be of a run that the row does not know.  Where the reader says until when
+its lines are to stand (*until*), those stamped later are left out as if no ask had brought them.
+
 One record may be brought back by several asks.  It is read once, by its machine, file and offset; the copy that is not
 cut short is taken where there is one.
 
@@ -33,9 +37,10 @@ Not here: the passes (stays.passes), which want a line's every site."""
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Optional
 
 from bamboo.codemap.core.keys import SiteKey
 from bamboo.codemap.core.view import cuts
@@ -75,9 +80,10 @@ class Held:
 
 class HeldLines:
     """See the module docstring.  *read*: a case's records by ask; *identity* and *laid*: the asked row's identity
-    columns and their values (laidrows.key_values)."""
+    columns and their values (laidrows.key_values); *until*: the last time of a line read, None for every one."""
 
-    def __init__(self, pin: PinViews, read: Mapping[str, RecordLine], identity: Sequence[Any], laid: Any) -> None:
+    def __init__(self, pin: PinViews, read: Mapping[str, RecordLine], identity: Sequence[Any], laid: Any,
+                 until: Optional[datetime.datetime] = None) -> None:  # fmt: skip
         self.pin = pin
         self.identity = tuple(identity)
         self.laid = laid
@@ -86,6 +92,8 @@ class HeldLines:
         found: dict[tuple[str, str, int], Record] = {}
         for line in read.values():
             for one in records(line, pin.line_form, cuts):
+                if until is not None and one.time is not None and one.time > until:
+                    continue
                 at = (one.machine, one.file, one.offset)
                 if at not in found or (found[at].cut and not one.cut):
                     found[at] = one

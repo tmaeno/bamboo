@@ -6,6 +6,9 @@ V stands on the row since the history's row R (stays.beginning).  The pass that 
 premise the history is followed on; the map excepts writes from it, and each of them is asked about for this question
 (aside.Asides).  Where all are aside the premise holds here, and V's last write is the one that made R.
 
+Where no pass is shown to have made R, or not by one statement, every statement that writes the attribute is asked
+about, and the one left is V's (bringer.Bringers).
+
 **From when.**  All this reads lines from a day before the row was made: a run of a def may begin before it, and may be
 open long after.  The row was made at the history's first row, or at the earliest of the times by the database's clock
 that an INSERT gives its table's columns, where one of these is laid and earlier.  And the lines are read as the pin's
@@ -28,6 +31,7 @@ from bamboo.codemap.sql.keys import ColumnKey
 from bamboo.querier import stays
 from bamboo.querier.aims import landing_of
 from bamboo.querier.aside import DAY, Answer, Asides, ForRow, Stretch
+from bamboo.querier.bringer import Bringers, Brought, Never
 from bamboo.querier.heldlines import HeldLines
 from bamboo.querier.intake import Question
 from bamboo.querier.laidrows import HistoryRows, RawValue
@@ -63,7 +67,8 @@ class Row:
 class Named:
     """What the lines say: T-3's answer (*stayed*), the excepted writes away and open (*aside*), the *asks* it was read
     by and how many *lines* they brought.  *statement*: the one that wrote V, None where it is not named; *rests*: all
-    that this rests on; *since*: the earliest time a line was looked for."""
+    that this rests on; *since*: the earliest time a line was looked for.  *brought*: where no call names one, what
+    every statement that writes the attribute is said to have done (bringer), or why nothing is."""
 
     stayed: Stayed
     aside: Answer
@@ -72,33 +77,36 @@ class Named:
     statement: Optional[Any]
     rests: tuple[PremisePair, ...]
     since: datetime.datetime
+    brought: Union[Brought, str, None] = None
 
 
 class ByHistory:
     """See the module docstring; one per followed *history* and pin.  *skew*: how far a host's clock may be from the
     database's; *stands_from*: since when every machine that may write the attribute runs the pin's code."""
 
-    def __init__(self, pin: PinViews, history: Any, recorders: Recorders, asides: Asides, skew: datetime.timedelta,
-                 stands_from: datetime.datetime) -> None:  # fmt: skip
+    def __init__(self, pin: PinViews, history: Any, recorders: Recorders, asides: Asides, bringers: Bringers,
+                 skew: datetime.timedelta, stands_from: datetime.datetime) -> None:  # fmt: skip
         self.pin = pin
         self.history = history
         self.recorders = recorders
         self.asides = asides
+        self.bringers = bringers
         self.skew = skew
         self.stands_from = stands_from
-        self._looked_for: dict[frozenset[ColumnKey], tuple[Wanted, ...]] = {}
+        self._looked_for: dict[tuple[frozenset[ColumnKey], frozenset[SiteKey]], tuple[Wanted, ...]] = {}
         tables = {column.table for column in pin.columns_of(history.attribute)}
         self._clocked = tuple(dict.fromkeys(
             column for one in pin.writes.writes if one.statement is not None and one.kind == "insert" and one.table in tables
             and one.value.clock == "db" and one.value.offset is None for column in one.columns))  # fmt: skip
 
-    def _wanted(self, identity: frozenset[ColumnKey]) -> tuple[Wanted, ...]:
-        if identity not in self._looked_for:
-            self._looked_for[identity] = (self.asides.looked_for(identity), *self.recorders.looked_for())
-        return self._looked_for[identity]
+    def _wanted(self, identity: frozenset[ColumnKey], never: frozenset[SiteKey]) -> tuple[Wanted, ...]:
+        if (identity, never) not in self._looked_for:
+            self._looked_for[identity, never] = (self.asides.looked_for(identity), *self.recorders.looked_for(),
+                                                 self.bringers.looked_for(never, identity))  # fmt: skip
+        return self._looked_for[identity, never]
 
-    def asks(self, row: Row) -> Union[StayAsks, str]:
-        """The asks for *row*, or why there are none."""
+    def asks(self, row: Row, never: Never) -> Union[StayAsks, str]:
+        """The asks for *row*, or why there are none; *never*: per value, the writes that can write none of it."""
         begins = self._begins(row)
         if isinstance(begins, str):
             return begins
@@ -107,18 +115,18 @@ class ByHistory:
             return BEFORE_THE_CODE
         laid = [row.values.value(column) for column in row.identity]
         text = printed_text(laid[0].value) if len(laid) == 1 and laid[0] is not None else None
-        return NO_ID if text is None else stay_asks(self.pin, self._wanted(frozenset(row.identity)), text, since,
-                                                    row.fetched + self.skew)  # fmt: skip
+        return NO_ID if text is None else stay_asks(
+            self.pin, self._wanted(frozenset(row.identity), frozenset(never(row.question.value))), text, since,
+            row.fetched + self.skew)  # fmt: skip
 
-    def of(self, row: Row, read: Mapping[str, RecordLine], never: Mapping[SiteKey, Sequence[PremisePair]]
-           ) -> Union[Named, str]:  # fmt: skip
-        """What *read*, a case's records, say of *row*; *never*: the writes that can write no value of its, each with what
-        that rests on."""
-        asks, begins = self.asks(row), self._begins(row)
+    def of(self, row: Row, read: Mapping[str, RecordLine], never: Never) -> Union[Named, str]:
+        """What *read*, a case's records, say of *row*; *never*: per value, the writes that can write none of it, each
+        with what that rests on."""
+        asks, begins = self.asks(row, never), self._begins(row)
         if isinstance(asks, str) or isinstance(begins, str):
             return str(asks)
         made, covered = self._made(row), asks.covered(read)
-        lines = HeldLines(self.pin, asks.answered(read), row.identity, row.values)
+        lines = HeldLines(self.pin, asks.answered(read), row.identity, row.values, until=row.fetched + self.skew)
         searched: list[PremisePair] = []
 
         def missing(prints: frozenset[SiteKey], until: datetime.datetime) -> Sequence[str]:
@@ -126,19 +134,30 @@ class ByHistory:
             searched.extend(on)
             return gaps
 
-        got = self.recorders.of_row(begins, lines, self.skew, row.keys, ruled_out=never, missing=missing)
+        cannot = never(row.question.value)
+        got = self.recorders.of_row(begins, lines, self.skew, row.keys, ruled_out=cannot, missing=missing)
         by = got.recorded.made
         maker = None if got.recorded.one is None or isinstance(by, str) else (by.by, got.premises)
         known = self.recorders.newest_shown(begins, lines, self.skew, row.keys, missing)
-        aside = self.asides.of(
-            Stretch(made, row.fetched, None, made) if known is None else Stretch(known[0].time, row.fetched, known[1], made),
-            ForRow(lines, row.keys, covered, begins, self.skew, maker, row.time), never)  # fmt: skip
+        asked = ForRow(lines, row.keys, covered, begins, self.skew, maker, row.time)
+        aside = self.asides.of(Stretch(made, row.fetched, None, made) if known is None else Stretch(
+            known[0].time, row.fetched, known[1], made), asked, cannot)  # fmt: skip
+        if got.recorded.one is None:
+            other = known if known is None or known[0].value != begins.row.value else self.recorders.newest_shown(
+                begins, lines, self.skew, row.keys, missing, but=begins.row.value)  # fmt: skip
+            brought = self.bringers.of(other, made, row.fetched, asked, never)
+            if isinstance(brought, Brought) and brought.statement is not None:
+                # the row it goes from has a maker by its lines, and that these are every one was searched as well
+                return Named(got, aside, asks, len(lines.lines), brought.statement, tuple(dict.fromkeys(
+                    (*brought.rests, *searched))), made - DAY, brought)  # fmt: skip
+        else:
+            brought = None
         holds = self.pin.record_holds(self.history, aside.away)
         # the premise the history is followed on, as it stands for this question
         rests = [(self.history.followed, holds), *(pair for pair in got.premises if pair[0] != self.history.followed),
                  *searched, *aside.rests]  # fmt: skip
         return Named(got, aside, asks, len(lines.lines), got.recorded.one if holds == CENSUS_ASSUMED else None,
-                     tuple(dict.fromkeys(rests)), made - DAY)  # fmt: skip
+                     tuple(dict.fromkeys(rests)), made - DAY, brought)  # fmt: skip
 
     def _begins(self, row: Row) -> Union[stays.Beginning, str]:
         """The history's row that begins the stay, or why it is not had; its premise is asked for the question."""

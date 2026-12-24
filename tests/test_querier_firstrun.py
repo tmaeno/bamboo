@@ -28,6 +28,7 @@ from bamboo.querier import driver as D
 from bamboo.querier import firstrun as F
 from bamboo.querier import ran as R
 from bamboo.querier.aims import ELSEWHERE, Aim, NoAim, Telling
+from bamboo.querier.bringer import Brought
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
 from tests.test_querier_stayed import DECLARED, LOG, STATUS, M, Pin
 
@@ -595,11 +596,11 @@ class _Way:
     def __init__(self, *parts: Any) -> None:
         self.made.append(parts)
 
-    def asks(self, row: Any) -> Any:
+    def asks(self, row: Any, never: Any) -> Any:
         return "asks", row
 
     def of(self, row: Any, read: Any, never: Any) -> Any:
-        self.handed = row, read, never
+        self.handed = row, read, never(row.question.value)
         return self.answer
 
 
@@ -624,7 +625,8 @@ def test_a_question_is_asked_by_the_history_alone_where_the_run_is_told_so(
     run = _by_history(pin, monkeypatch)
     run._into = None  # type: ignore[assignment, method-assign]
     assert run.of(_asked()) == F.Found("a case", "default", F.NOT_NAMED, question=(F.NO_RECORDS,), stay=("a reason",))
-    ((views, history, recorders, asides, skew, stands_from),) = F.ByHistory.made  # type: ignore[attr-defined]
+    ((views, history, recorders, asides, bringers, skew, stands_from),) = F.ByHistory.made  # type: ignore[attr-defined]
+    assert (bringers.recorders, bringers.asides) == (recorders, asides)
     assert views is run.pin and history.followed and (skew, stands_from) == (run.skew, run.stands_from)
     assert recorders.history == history and asides.recorders is recorders and asides.excepted is None
     way: Any = run._ways[STATUS]
@@ -634,6 +636,10 @@ def test_a_question_is_asked_by_the_history_alone_where_the_run_is_told_so(
                                                                                     {}, {})
     assert [one.value for one in row.history.rows] == ["running", "done"] and row.fetched == AT + datetime.timedelta(hours=1)
     assert row.keys and row.values.value(row.identity[0]).value == 7
+    # per value, what can write none of it
+    opened: Any = run._opened(_asked(), _rows(), "default")
+    assert opened.nevers("done") == opened.never and opened.nevers("done") is opened.nevers("done")
+    assert opened.nevers("no such") is not opened.nevers("done")
     # the row's own times, by the column; one way for all the questions on it
     timed = _rows()
     timed["rows"]["one"]["born"] = {"value": "2026-12-01T10:00:00"}
@@ -676,6 +682,41 @@ def test_what_is_named_stands_by_the_listed_premises(
     assert got.stay == (F.BEGINS, "a gap") and got.statement == ("pkg/m.py:12" if statement else None)
     named = {row: n for row, n in F.counts([got]).items() if row.startswith("named: ")}
     assert named == ({"named: pkg/m.py:12": 1} if statement else {})
+
+
+LEFT: Any = {"b": ("not asked: x.log", "not asked: y.log"), "c": ("a line: w",)}
+ONE_LEFT: Any = {"b": ("a line: w",)}
+
+
+def test_the_statements_that_delete_a_row_are_looked_for_as_those_that_write_it(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """An INSERT is asked about by them (bringer)."""
+    gone = SiteKey(Span(M, 40, 0, 40, 9), "call")
+    monkeypatch.setattr(F, "deletes_of", lambda pin, columns: {gone: ("a delete",)})
+    run = _by_history(pin, monkeypatch)
+    monkeypatch.setattr(run, "_aim", lambda statement, identity: (statement.site, statement.writes))
+    run.of(_asked())
+    ((_views, _history, _recorders, asides, *_rest),) = F.ByHistory.made  # type: ignore[attr-defined]
+    assert asides.aim_of(gone) == (gone, ("a delete",))
+    assert asides.aim_of(SiteKey(Span(M, 41, 0, 41, 9), "call")).why == F.NOT_LISTED
+
+
+@pytest.mark.parametrize(("brought", "rests", "ended"), [
+    (Brought(STATEMENT, None, ONE_LEFT, 3, ()), "host-clocks-in-step", F.NAMED_LEFT),
+    (Brought(STATEMENT, None, ONE_LEFT, 3, ()), "log-lines-not-lost", F.LEFT_WITHHELD),
+    (Brought(None, None, LEFT, 2, ()), "host-clocks-in-step", F.NOT_NAMED),
+    (Brought(None, None, {}, 4, ()), "host-clocks-in-step", F.NONE_CAN),
+    ("no such row", "host-clocks-in-step", F.NOT_NAMED)])  # fmt: skip
+def test_the_one_statement_left_is_told_and_so_is_what_leaves_each_other_one(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch, brought: Any, rests: str, ended: str) -> None:  # fmt: skip
+    named = replace(_named(getattr(brought, "statement", None), ((rests, "assumed"),)), brought=brought)
+    got = _by_history(pin, monkeypatch, named).of(_asked())
+    assert got.ended == ended and ended in F.ENDS and got.statement == ("pkg/m.py:12" if "one left" in ended else None)
+    if isinstance(brought, str):
+        assert (got.left, got.aside, got.candidate) == (0, 0, {}) and brought in got.question
+    else:
+        assert (got.left, got.aside) == (len(brought.left), brought.away)
+        assert got.candidate == {0: {}, 1: {"a line": 1}, 2: {"not asked": 1, "a line": 1}}[len(brought.left)]
 
 
 def test_a_premise_that_holds_from_a_day_on_is_read_from_the_first_line_looked_for(

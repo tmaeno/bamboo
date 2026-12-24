@@ -21,7 +21,8 @@ and the calls that may have written it (T-1 to T-3).  It decides nothing of its 
 who wrote V is read off the history's row that begins its stay (byhistory), by the lines of one round of asks that the
 run writes from the rows alone (``FirstRun.asks``) and reads by the same bodies when the records are there.  D1 is not
 tried then, and the records of its asks are not read.  What holds a question back is told the same way: of the stay, of
-each excepted write, and by premise.  The statement named is told as its place in the code.
+each excepted write, and by premise.  The statement named is told as its place in the code.  Where no call of a recorder
+names one, each statement that may have written V is told as a candidate left is, with why it is not set aside.
 
 A question has *seconds* of wall clock.  One that takes more ends as ``DEADLINE``: an alarm raises in the process,
 wherever it stands.  No reader here starts a thread, and none holds a lock past an exception, so all a reader stopped
@@ -52,6 +53,7 @@ from bamboo.querier.aims import Aim, NoAim, aim
 from bamboo.querier.aside import Asides, ForRow, Stretch
 from bamboo.querier.ask import log_asks
 from bamboo.querier.assumed import LINES_KEPT
+from bamboo.querier.bringer import Bringers, Brought, Never, deletes_of
 from bamboo.querier.byhistory import ByHistory, Row
 from bamboo.querier.heldlines import Held, HeldLines, Whose, placements
 from bamboo.querier.logrecords import RecordsError, read_records
@@ -84,9 +86,14 @@ UNSAID, UNTOLD = "candidates left with no reason", "candidates left with a reaso
 #: how a question asked by the history ends, beside the stops before it
 NAMED_BY, NOT_NAMED = "named by the history", "not named by the history"
 NAMED_WITHHELD = "named by the history, and a premise withholds"
+#: and where no call of the recorder names one: by what every statement is said to have done (bringer).  Of this report
+#: alone: no result.json says them
+NAMED_LEFT, LEFT_WITHHELD = "named as the only one left", "named as the only one left, and a premise withholds"
+NONE_CAN = "no statement can have written it, so a premise is false"
 #: every way a question ends, by its words before a colon; a control counts the ends that are none
-ENDS = frozenset({NAMED_BY, NOT_NAMED, NAMED_WITHHELD, D.SETTLED, D.POSSIBILITIES, D.WRITERS_OPEN, D.NONE_LEFT, D.CARRIER, ANOTHER_KIND, DEADLINE, NO_ROWS,
-                  NO_READ_TIME, NO_IDENTITY, WITHHELD, INTAKE_STOPS})  # fmt: skip
+ENDS = frozenset({NAMED_BY, NOT_NAMED, NAMED_WITHHELD, NAMED_LEFT, LEFT_WITHHELD, NONE_CAN, D.SETTLED, D.POSSIBILITIES,
+                  D.WRITERS_OPEN, D.NONE_LEFT, D.CARRIER, ANOTHER_KIND, DEADLINE, NO_ROWS, NO_READ_TIME, NO_IDENTITY,
+                  WITHHELD, INTAKE_STOPS})  # fmt: skip
 NO_END = "questions with no named end"
 #: what holds the question
 NO_LOWER_END, NO_RECORDS = "a window with no lower end", "no records are held"
@@ -174,7 +181,8 @@ class Found:
 class _Opened:
     """A question on a laid row: INTAKE's *question*, its class and *laid* value, with the row's *values*, its *identity*
     columns and what that names one row rests on (*keys*); the columns that alone name it (*alone*); the *candidates*
-    of WRITES' *answer*, and the *history* its attribute is followed by, None for none."""
+    of WRITES' *answer*, and the *history* its attribute is followed by, None for none; *nevers*: per value, the runs
+    whose value it cannot be."""
 
     question: I.Question
     spec: str
@@ -187,6 +195,7 @@ class _Opened:
     answer: Any
     candidates: Sequence[D.Statement]
     history: Optional[Any]
+    nevers: Never
 
     @property
     def never(self) -> dict[SiteKey, Sequence[PremisePair]]:
@@ -264,6 +273,7 @@ class FirstRun:
         self._recorders: dict[Any, Recorders] = {}
         self._asides: dict[Any, Asides] = {}
         self._ways: dict[Any, ByHistory] = {}
+        self._nevers: dict[Any, dict[Any, Mapping[SiteKey, Sequence[PremisePair]]]] = {}
 
     def of(self, asked: Asked) -> Found:
         """How *asked* ends (module docstring)."""
@@ -304,14 +314,22 @@ class FirstRun:
             return Found(asked.name, kind, NO_IDENTITY)
         writers = pin.writes.writers_of(attribute)
         values_of: Callable[[Any], Any] = pin.writes.values_of
-        answer = writes.into(writers, question.value, values_of=values_of,
-                             match=lambda template, text: PV.match(template, text, None))  # fmt: skip
+        fits: Callable[[Any, str], Any] = lambda template, text: PV.match(template, text, None)  # noqa: E731
+        answer = writes.into(writers, question.value, values_of=values_of, match=fits)
         flushed = {entry.statement for write in writers.writes for entry in write.persisted_by}
+
+        def never(value: Any) -> Mapping[SiteKey, Sequence[PremisePair]]:
+            held = self._nevers.setdefault(attribute, {})
+            if value not in held:
+                said = writes.into(writers, value, values_of=values_of, match=fits)
+                held[value] = {one.site: one.premises for one in D.statements(said, flushed) if one.fit == D.RULED_OUT}
+            return held[value]
+
         history = next((one for one in pin.histories_of(spec) if one.followed and one.attribute == attribute), None)
         # one column that alone names the row, of each table that keeps it
         alone = frozenset(one[0] for one in columns if len(one) == 1)
         return _Opened(question, spec, laid, fetched, values, identity, keys, alone, answer,
-                       D.statements(answer, flushed), history)  # fmt: skip
+                       D.statements(answer, flushed), history, never)  # fmt: skip
 
     def _into(self, asked: Asked, rows: Mapping[str, Any], kind: str, opened: _Opened) -> Found:
         pin, question, answer, candidates = self.pin, opened.question, opened.answer, opened.candidates
@@ -362,21 +380,29 @@ class FirstRun:
         if isinstance(opened, Found):
             return opened.ended
         way = self._way(opened)
-        return way if isinstance(way, str) else way.asks(self._row(asked, asked.rows, opened))
+        return way if isinstance(way, str) else way.asks(self._row(asked, asked.rows, opened), opened.nevers)
 
     def _named(self, asked: Asked, rows: Mapping[str, Any], kind: str, opened: _Opened) -> Found:
         way, back = self._way(opened), list[str]()
         got = way if isinstance(way, str) else way.of(
-            self._row(asked, rows, opened), self._read(asked, back), opened.never)  # fmt: skip
+            self._row(asked, rows, opened), self._read(asked, back), opened.nevers)  # fmt: skip
         if isinstance(got, str):
             return Found(asked.name, kind, NOT_NAMED, question=tuple(back), stay=(_name(got),))
         stand = positive.stand(self.pin.judged([*opened.question.premises, *got.rests]), PV.premise_facts_of(
             self.pin.fragment), self._status(), read_from=dict.fromkeys((key for key, _verdict in got.rests), got.since))  # fmt: skip
         why = Counter(_name(one) for reasons in got.aside.open.values() for one in dict.fromkeys(map(_name, reasons)))
         ended = NOT_NAMED if got.statement is None else NAMED_BY if stand.stands else NAMED_WITHHELD
+        brought, left, away, held = got.brought, 0, 0, Counter[str]()
+        if isinstance(brought, Brought):
+            left, away = len(brought.left), brought.away
+            held = Counter(one for why in brought.left.values() for one in dict.fromkeys(map(_name, why)))
+            ended = NONE_CAN if brought.none_can else ended if got.statement is None else (
+                NAMED_LEFT if stand.stands else LEFT_WITHHELD)  # fmt: skip
+        elif brought is not None:
+            back.append(brought)
         back += [f"{PREMISE}: {key}" for key, _ in stand.withheld]
-        return Found(asked.name, kind, ended, question=tuple(back), asks=len(got.asks.asks), lines=got.lines,
-                     stay=(BEGINS, *dict.fromkeys(map(_name, lacks(got.stayed.recorded)))),
+        return Found(asked.name, kind, ended, left, away, dict(held), tuple(back), asks=len(got.asks.asks),
+                     lines=got.lines, stay=(BEGINS, *dict.fromkeys(map(_name, lacks(got.stayed.recorded)))),
                      excepted={SET_ASIDE: len(got.aside.away), **why},
                      statement=None if got.statement is None else f"{got.statement.module.path}:{got.statement.line}")  # fmt: skip
 
@@ -387,8 +413,11 @@ class FirstRun:
         if self.stands_from is None:
             return stays.NO_CODE_TIME
         if attribute not in self._ways:
-            recorders, asides = self._sides(attribute, history, {one.site: one for one in opened.candidates}, opened.alone)
-            self._ways[attribute] = ByHistory(self.pin, history, recorders, asides, self.skew, self.stands_from)
+            gone = deletes_of(self.pin, self.pin.columns_of(attribute)) or {}
+            asked = [*opened.candidates, *(D.Statement(site, held, D.FITS) for site, held in gone.items())]
+            recorders, asides = self._sides(attribute, history, {one.site: one for one in asked}, opened.alone)
+            self._ways[attribute] = ByHistory(self.pin, history, recorders, asides, Bringers(
+                self.pin, recorders, asides), self.skew, self.stands_from)  # fmt: skip
         return self._ways[attribute]
 
     def _row(self, asked: Asked, rows: Mapping[str, Any], opened: _Opened) -> Row:
