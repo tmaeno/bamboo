@@ -505,10 +505,7 @@ class _Reader:
             ways: list = [*whole.values(), *rest]
             way = ways[0] if len(ways) == 1 else self.choose((*key, depth, id(params), "whole"), ways)
             if not isinstance(way, Binding):
-                items = self.known_items(way)
-                if items is not None:
-                    return self.unrolled(name, way, items, depth, params)
-                return self.repeated(name, way, depth, params)
+                return self.after_whole(name, way, depth, params)
             writes = [way]
         options: list[tuple[Any, bool, bool]] = []  # (write, from the pass before, the loop at zero passes)
         for one in writes:
@@ -546,6 +543,22 @@ class _Reader:
             return self.bound(write, depth, params)
         finally:
             self.passes[id(loop)] -= 1
+
+    def after_whole(self, name: str, loop: ast.AST, depth: int, params: dict) -> T.SqlTemplate:
+        """*name* after *loop*, read whole.  A loop met again while it is read, by this reader or by the reader of a
+        pass, is a hole, as a binding is (:meth:`bound`): two loops in a third that both add to *name* each start from
+        what the other left, round and round."""
+        under_way = self.shared.setdefault(_UNDER_WAY, set())
+        key = (id(loop), name, depth, self.paths.get(id(params), ()), tuple(sorted(self.passes.items())))
+        if key in under_way:
+            return self.hole(None, "a loop met again on its own chain")
+        under_way.add(key)
+        try:
+            items = self.known_items(loop)
+            return (self.repeated(name, loop, depth, params) if items is None else
+                    self.unrolled(name, loop, items, depth, params))  # fmt: skip
+        finally:
+            under_way.discard(key)
 
     def may_append_nothing(self, loop: ast.AST, appends: list) -> bool:
         """Whether a pass of *loop* may append nothing: no append among *appends* (nodes) sits in the body itself, or
@@ -2065,6 +2078,8 @@ def _cut_start(template: T.SqlTemplate, k: int) -> Optional[T.SqlTemplate]:
 #: bindings a chain skips, (c) the call's own reach conditions (early exits above it).  A measure narrows it to see
 #: each rule's effect; the reader's default is all three.
 PRUNE: frozenset = frozenset({"a", "b", "c"})
+#: The key under which renderings' shared store holds the loops being read whole (:meth:`_Reader.after_whole`).
+_UNDER_WAY = "loops under way"
 #: The key under which renderings' shared store holds the call's _Pruner (a pass's ways are cut with it, R2).
 _PRUNER = "pruner"
 #: Which Name atoms keep one key across two tests (R294 / R295): "full" -- an identity test against None / True /
