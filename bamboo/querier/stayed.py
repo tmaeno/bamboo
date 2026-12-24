@@ -71,7 +71,7 @@ from __future__ import annotations
 import datetime
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import AttributeKey, DefKey, SiteKey, StmtKey
@@ -425,10 +425,10 @@ class Recorders:
             surely, both, loose = cuts[call.site]
             if one in surely and self._ran(places[call.site].target, one):
                 return ()
-            return self._marked(places[call.site], one, by_place, held, both, loose)
+            return self._marked(places[call.site], one, by_place, held, both, loose, skew)
 
         found = stays.made(kept, own, [one for one in (*sure, *may, *(stays.Pass(None, at, at) for at in loose))
-                                       if one != own], lambda call, one: called(call, one) is not None)  # fmt: skip
+                                       if one != own], skew, lambda call, one: called(call, one) is not None)  # fmt: skip
         if isinstance(found, str):
             recorded = stays.Recorded(kept, self.listed, found, ())
         else:
@@ -460,7 +460,7 @@ class Recorders:
                 return row, got.premises
         return None
 
-    def own_runs(self, one: Recording, held: HeldLines, key_premises: Sequence[PremisePair]
+    def own_runs(self, one: Recording, held: HeldLines, key_premises: Sequence[PremisePair], skew: datetime.timedelta
                  ) -> tuple[list[OwnRun], tuple[PremisePair, ...]]:  # fmt: skip
         """Every run of *one*'s one statement that a held line of it shows, on any host, whatever row it is of; and what
         all that is said of them rests on: whose the lines are, whose row the run took, and that it called the recorder."""
@@ -483,7 +483,7 @@ class Recorders:
                     found.append(OwnRun(said, line.record.time, place))
                     continue
                 past = by_place[own[0].places[-1]]
-                called = self._marked(one, own[0], by_place, held, passes, loose)
+                called = self._marked(one, own[0], by_place, held, passes, loose, skew)
                 rests += called or ()
                 found.append(OwnRun(said, line.record.time, place, own[0].by, called is not None,
                                     self._count_past_a_commit(statement, past)))  # fmt: skip
@@ -521,40 +521,56 @@ class Recorders:
         return self.pin.path.only_through(target.statement, last, to)
 
     def _marked(self, one: Recording, by: stays.Pass, by_place: Mapping[stays.Place, Held], held: HeldLines,
-                every: Sequence[stays.Pass], loose: Sequence[datetime.datetime]) -> Optional[tuple[PremisePair, ...]]:
+                every: Sequence[stays.Pass], loose: Sequence[datetime.datetime], skew: datetime.timedelta
+                ) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
         """What it rests on that the pass *by* ran the call *one*, by the time its own line shows (module docstring);
         None where that is not shown.  *every*: the passes of its def on the row and the host, and *loose* the times of
         its lines there that no tie gives to a row."""
         own = self._own_line(by, one, by_place, held)
         if own is None or not all(len(by_place[place].sites) == 1 for place in by.places):
             return None
-        said, at = own
+        said, at, place = own
         (statement,), times = one.statements, dict(said.times)
         for run in self._runs[statement]:
             for mark in self.pin.own_times.of(run):
                 taken = shown_at(mark, times)
                 if taken is not None and by.first is not None and by.first <= taken < at + LOGGED \
-                        and self._told_apart(one.target, by, at, by_place, every, loose) \
+                        and self._told_apart(one.target, by, (at, place), by_place, every, loose, skew) \
                         and self._leads_to_the_call(mark.mark, statement, one.target.statement) \
                         and self._count_past_a_commit(statement, by_place[by.places[-1]]):  # fmt: skip
                     return mark.rests
         return None
 
     @staticmethod
-    def _told_apart(target: Target, by: stays.Pass, until: datetime.datetime, by_place: Mapping[stays.Place, Held],
-                    every: Sequence[stays.Pass], loose: Sequence[datetime.datetime]) -> bool:  # fmt: skip
-        """Whether no other pass of *target*'s def on the row has a line on the host from a second before *by* begins to
-        *until*, or is open when it begins: one of *every* that began before it and is not seen past the target before
-        it, or a line of *loose*, which may be one's.  By the lines held: where they were asked for by the row's id
+    def _told_apart(target: Target, by: stays.Pass, own: tuple[datetime.datetime, stays.Place],
+                    by_place: Mapping[stays.Place, Held], every: Sequence[stays.Pass], loose: Sequence[datetime.datetime],
+                    skew: datetime.timedelta) -> bool:  # fmt: skip
+        """Whether no other pass of *target*'s def on the row stands on the host between *by*'s first line and its *own*
+        one, or is open when it begins.  Each line of another is surely before the first of these or surely after the
+        second (stays.surely_before), and by its stamp not in the second before *by* either; and one of *every* that is
+        not surely after is seen past the target before *by* begins.  A line of *loose* may be one's, and its place is
+        not known.  By the lines held: where they were asked for by the row's id
         (3.15.143), these are the passes on this row.  A pass on another row, whose object's state would have to come into
         this one's, is not seen then; that no code of the corpus does that in a pass stands in design 3.15.142 ("Another
         row", R2053), read in the source of both pins."""
         assert by.first is not None
-        near = [one.record.time for place, one in by_place.items()
-                if place not in by.places and one.sites & (target.before | target.past)]  # fmt: skip
-        return not any(time is not None and by.first - SECOND <= time <= until for time in near) and not any(
-            one.first is not None and one.first < by.first and (one.by is None or one.by >= by.first)
-            for one in every) and not any(time < by.first for time in loose)  # fmt: skip
+        begins = (by.first, by.places[0])
+
+        def after(time: datetime.datetime, place: Optional[stays.Place]) -> bool:
+            return stays.surely_before(own, (time, place), skew)
+
+        for place, one in by_place.items():
+            if place not in by.places and one.sites & (target.before | target.past):
+                time = one.record.time
+                assert time is not None  # HeldLines holds no other
+                if by.first - SECOND <= time <= own[0] or not (
+                        after(time, place) or stays.surely_before((time, place), begins, skew)):  # fmt: skip
+                    return False
+        for each in every:
+            if each.places[0] != by.places[0] and not after(cast(datetime.datetime, each.first), each.places[0]) and (
+                    each.by is None or not stays.surely_before((each.by, each.by_place), begins, skew)):  # fmt: skip
+                return False
+        return all(after(time, None) for time in loose)
 
     def _leads_to_the_call(self, mark: StmtKey, statement: StmtKey, call: StmtKey) -> bool:
         """Whether a run that passed *mark* and changed a row by *statement* comes to *call* on every way to each commit of
@@ -646,21 +662,21 @@ class Recorders:
         return own[0] if own is not None else None
 
     def _own_line(self, by: stays.Pass, one: Recording, by_place: Mapping[stays.Place, Held], held: HeldLines
-                  ) -> Optional[tuple[Said, datetime.datetime]]:  # fmt: skip
-        """What the one own line of *one*'s one statement among the lines of the pass *by* says of the asked row, and its
-        time; None for none and for more, where the pass is not seen past the call, and where the recorder copies no
+                  ) -> Optional[tuple[Said, datetime.datetime, stays.Place]]:  # fmt: skip
+        """What the one own line of *one*'s one statement among the lines of the pass *by* says of the asked row, its time
+        and its place; None for none and for more, where the pass is not seen past the call, and where the recorder copies no
         row."""
         if len(one.statements) != 1 or one.copied_by is None or by.by is None:
             return None
-        found = [(said, by_place[place].record.time) for place in by.places if place in by_place
+        found = [(said, by_place[place].record.time, place) for place in by.places if place in by_place
                  and (said := self.pin.own_lines.said(
                      by_place[place].record, by_place[place].placed, self._runs[one.statements[0]], held.identity,
                      held.laid, self._columns)) is not None]  # fmt: skip
         if len(found) != 1 or not found[0][0].row:
             return None
-        said, at = found[0]
+        said, at, place = found[0]
         assert at is not None  # HeldLines holds no other
-        return said, at
+        return said, at, place
 
     def _passes(self, target: Target, lines: Iterable[Held], held: HeldLines, key_premises: Sequence[PremisePair],
                 rests: list[PremisePair]) -> tuple[tuple[stays.Pass, ...], tuple[stays.Pass, ...],

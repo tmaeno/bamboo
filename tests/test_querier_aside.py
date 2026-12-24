@@ -248,7 +248,7 @@ def _born(at: Optional[float], *writes: Any, since: float = 0, whole: bool = Tru
     got._aim_of = lambda site: plain(site) if site == WRITE else aims.Aim(  # type: ignore[arg-type]
         site, None, None, (), (), (), (), tuple(told))  # type: ignore[arg-type]
     got._own_print = lambda site, asked: None if own is None or site != FLUSH else ("the call", LINE, {"a": (FILE,)}, CALLED)
-    got.recorders.own_runs = lambda call, lines, keys: (list(own), (*keys, ("the ties", "assumed")))
+    got.recorders.own_runs = lambda call, lines, keys, _skew: (list(own), (*keys, ("the ties", "assumed")))
     asked = replace(_asked(*lines, **more), laid=lambda column: None if at is None or column != BIRTH else _at(at))
     answer: aside.Answer = got.of(replace(OVER, lo=_at(since)), asked, NEVER)
     return answer
@@ -314,7 +314,7 @@ def _by_lines(*runs: OwnRun, maker: Any = MAKER, rows: Any = ROWS, others: Any =
               never: Mapping[SiteKey, Any] = NEVER, **more: Any) -> aside.Answer:  # fmt: skip
     got: Any = _asides()
     got._own_print = lambda site, asked: ("the call", LINE, {"a": (FILE,)}, (("the id", "holds"),)) if site == WRITE else None
-    got.recorders.own_runs = lambda call, lines, keys: (list(runs), (*keys, ("the ties", "assumed")))
+    got.recorders.own_runs = lambda call, lines, keys, _skew: (list(runs), (*keys, ("the ties", "assumed")))
     if others is not None:  # a second excepted write, and what its line says over each stretch it is asked about
         got.excepted = frozenset({WRITE, BEFORE})
         plain = got._no_line

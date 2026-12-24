@@ -1330,18 +1330,22 @@ def test_another_pass_of_the_def_on_the_row_near_it_or_open_leaves_the_time_its_
     # (b) the same in another file of the host; and one that printed its first line and nothing more
     assert made(first, last=[("F3", 5, THIS_ROW)]) == stays.NOT_RUN == made(first)
     assert made(("F1", -9, MAY_BE_THIS_ROW)) == stays.NOT_RUN
-    # one that ended before is none, but where a line of it stands within a second before the pass's first
-    assert not isinstance(made(first, ("F3", -8, THIS_ROW)), str)
-    assert made(first, ("F3", -3.9, THIS_ROW)) == stays.NOT_RUN and not isinstance(made(first, ("F3", -4.1, THIS_ROW)), str)
-    # one begun while it ran, up to its own line; past that the time is taken
-    assert made(last=[("F1", -2, THIS_ROW)]) == stays.NOT_RUN
-    assert not isinstance(made(last=[("F1", -0.5, THIS_ROW)]), str)
+    # one that ended before is none: in the same file by its place, but where a line of it is stamped within a second
+    # before the pass's first; in another where the stamps lie more than twice the skew apart
+    assert not isinstance(made(first, ("F3", -4.1, THIS_ROW), file="f"), str)
+    assert made(first, ("F3", -3.9, THIS_ROW), file="f") == stays.NOT_RUN
+    long_ago = ("F1", -19, THIS_ROW)
+    assert not isinstance(made(long_ago, ("F3", -5.1, THIS_ROW)), str)
+    assert made(long_ago, ("F3", -4.9, THIS_ROW)) == stays.NOT_RUN
+    # one begun past its own line, by the same
+    assert made(last=[("F1", 0.9, THIS_ROW)]) == stays.NOT_RUN and not isinstance(made(last=[("F1", 1.1, THIS_ROW)]), str)
+    assert not isinstance(made(last=[("F1", 3, THIS_ROW)], file="f"), str)
     # another def's line on the row is none of it
     beside = Flagged(tmp_path / "b", monkeypatch, FLAGGED + BESIDE_IT)
     lines = [("B1", -9, THIS_ROW), ("B1", -2, THIS_ROW), *MARKED]
     assert not isinstance(beside.of(lines, own=3, files=["g"] * 2 + ["f"] * 5).recorded.made, str)
     # one of two at once in its file has ended, and nothing says which: the other may be open still
-    assert made(("F1", -99, THIS_ROW), first, ("F3", -8, THIS_ROW)) == stays.NOT_RUN
+    assert made(("F1", -99, THIS_ROW), long_ago, ("F3", -18, THIS_ROW)) == stays.NOT_RUN
     # a line that names the id and may be no pass of the row's: it may be one's, whatever its time before it
     assert made(("F1", -99, ASIDE)) == stays.NOT_RUN and not isinstance(made(last=[("F1", 99, ASIDE)]), str)
 
@@ -1367,7 +1371,7 @@ def test_every_run_of_a_write_is_read_by_its_own_line(tmp_path: Path, monkeypatc
         flagged.pin.own_lines = SimpleNamespace(  # type: ignore[assignment]
             said=lambda record, *_asked: replace(_shown(GUARDED), times=times, rests=(("the text", "assumed"),))
             if record in own else None)  # fmt: skip
-        shown, rests[:] = flagged.own_runs(one, held, (("key", "assumed"),))
+        shown, rests[:] = flagged.own_runs(one, held, (("key", "assumed"),), datetime.timedelta(seconds=5))
         assert all(asked[-1]["key_premises"] == (("key", "assumed"),) for asked in held.asked)
         found = [((each.at - AT).total_seconds(), each.by and (each.by - AT).total_seconds(), each.called, each.rows)
                  for each in shown]  # fmt: skip

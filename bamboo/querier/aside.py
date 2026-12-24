@@ -262,7 +262,7 @@ class Asides:
         if told is None:
             return None
         gaps, on = self._whole(told, stretch, asked)
-        runs, more = self.recorders.own_runs(told[0], asked.lines, asked.keys)
+        runs, more = self.recorders.own_runs(told[0], asked.lines, asked.keys, asked.skew)
         if gaps or any(run.said is None or run.said.row is not False and not columns.isdisjoint(
                 column for column, _time in run.said.times) for run in runs):  # fmt: skip
             return None
@@ -284,7 +284,7 @@ class Asides:
         value, row = printed_text(begins.row.value), begins.row.time
         before = (begins.rows[begins.n - 1].time if begins.n else stretch.born) - skew
         again, others = False, []
-        runs, more = self.recorders.own_runs(told[0], asked.lines, asked.keys)
+        runs, more = self.recorders.own_runs(told[0], asked.lines, asked.keys, asked.skew)
         for run in runs:
             said = run.said
             if said is None or said.row is None or said.row and (said.sets is None or said.sets and said.value is None):

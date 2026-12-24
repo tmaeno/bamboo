@@ -32,8 +32,8 @@ Which pass wrote R (3.15.120):
 - ``matched``, where the recorder itself prints around the INSERT, so that each of its passes writes one row.  The rows
   of R's host and the recorder's passes there are joined where the pass may have written the row by its time, *skew*
   allowed at both ends.  R's component of that graph holds every pass its rows may be of, so with as many passes as
-  rows, one after the other, the k-th pass wrote the k-th row.  The clocks need only be within *skew* and keep their
-  order.  A pass that never committed makes one more than the rows and one missing from the files one less; the two
+  rows, one surely after the other, the k-th pass wrote the k-th row.  The clocks need only be within *skew*.
+  A pass that never committed makes one more than the rows and one missing from the files one less; the two
   together make a wrong match.  So a match rests on every pass there being held, an absence claim (RAN's not-seen), and
   until that can be shown the pass is one that may be it.
 - ``holding``, where only the candidates' own lines stand around the INSERT.  A pass of theirs may write no row, so
@@ -64,7 +64,7 @@ one P led to, or make a wrong match.  It holds under rows-written-by-corpus, and
 connection (assumed.ONE_RUN).
 
 - With the recorder's own pass matched, a def's pass is set against that pass: it must hold it.  Both are log lines of
-  one host, so there is no skew.  In one file the file's order decides; in two, equal times set nothing aside.
+  one host.  In one file their places decide; in two, their stamps where these lie far enough apart (surely_before).
 - Without one, against R's time, *skew* allowed.
 """
 
@@ -148,13 +148,15 @@ def beginning(question: Question, history: HistoryLike, laid: RawValue, read: Hi
 Place = tuple[str, int]
 
 
-def _surely_before(one: tuple[datetime.datetime, Optional[Place]],
-                   other: tuple[datetime.datetime, Optional[Place]]) -> bool:
-    """Whether the line *one* was printed before *other*, both by one host's clock: by their offsets in one file, else
-    by their times, where equal ones say nothing."""
+def surely_before(one: tuple[datetime.datetime, Optional[Place]], other: tuple[datetime.datetime, Optional[Place]],
+                  skew: datetime.timedelta) -> bool:  # fmt: skip
+    """Whether the line *one* was written before *other*, both by processes of one host.  In one file by their places: a
+    stamp is taken before the line is written, so two processes' lines may stand there against their stamps.  In two
+    files, or where a place is not handed, by their stamps, and only where these lie further apart than the host's clock
+    may have moved against the database's between them, *skew* each way."""
     if one[1] is not None and other[1] is not None and one[1][0] == other[1][0]:
         return one[1][1] < other[1][1]
-    return one[0] < other[0]
+    return other[0] - one[0] > 2 * skew
 
 
 @dataclass(frozen=True)
@@ -175,20 +177,20 @@ class Pass:
     #: the time of its first line
     first: Optional[datetime.datetime] = None
 
-    def may_hold(self, inner: Pass) -> bool:
+    def may_hold(self, inner: Pass, skew: datetime.timedelta) -> bool:
         """Whether *inner*, a pass on the same host of a def its target leads to, may lie within it: it is not seen to
         begin before this one's target could run, nor to go on after this one is past it."""
-        if _surely_before((inner.after, inner.after_place), (self.after, self.after_place)):
+        if surely_before((inner.after, inner.after_place), (self.after, self.after_place), skew):
             return False
         last = (inner.after, inner.after_place) if inner.by is None else (inner.by, inner.by_place)
-        return self.by is None or not _surely_before((self.by, self.by_place), last)
+        return self.by is None or not surely_before((self.by, self.by_place), last, skew)
 
-    def holds(self, inner: Pass) -> bool:
+    def holds(self, inner: Pass, skew: datetime.timedelta) -> bool:
         """Whether *inner* surely lies within it: it begins past this one's last line before its target, and is seen to
         end before this one's first line past it."""
-        return self.by is not None and inner.by is not None and _surely_before(
-            (self.after, self.after_place), (inner.after, inner.after_place)) and _surely_before(
-            (inner.by, inner.by_place), (self.by, self.by_place))  # fmt: skip
+        return self.by is not None and inner.by is not None and surely_before(
+            (self.after, self.after_place), (inner.after, inner.after_place), skew) and surely_before(
+            (inner.by, inner.by_place), (self.by, self.by_place), skew)  # fmt: skip
 
     def may_have_written(self, row: HistoryRow, skew: datetime.timedelta) -> bool:
         """Whether its target may have run at *row*'s time, a time with no fraction being any of its second."""
@@ -261,8 +263,10 @@ def matched(begins: Beginning, found: Sequence[Pass], skew: datetime.timedelta, 
         return Match(None, may, NONE_NEAR)
     if len(near) != len(own):
         return Match(None, may, FEWER if len(near) < len(own) else MORE)
-    ordered = [one for one in found if one in near]
-    if any(a.by is None or a.by > b.after for a, b in zip(ordered, ordered[1:], strict=False)):
+    in_one = len({one.after_place[0] if one.after_place is not None else None for one in near}) == 1
+    ordered = sorted(near, key=lambda one: (one.after_place if in_one and one.after_place is not None else ("", 0), one.after))
+    if any(a.by is None or not surely_before((a.by, a.by_place), (b.after, b.after_place), skew)
+           for a, b in zip(ordered, ordered[1:], strict=False)):  # fmt: skip
         return Match(None, may, OVERLAP)
     one = ordered[[row for row in rows if row in own].index(begins.row)]
     if one not in may:
@@ -365,19 +369,20 @@ def recorded(begins: Beginning, calls: Sequence[Call], skew: datetime.timedelta,
     """*calls*, each with its passes that may have made it record R (module docstring), () where it is not seen; *own* is
     the recorder's pass matched with R, None where it prints nothing around its INSERT or none is matched."""
     return tuple(replace(call, passes=holding(begins, call.passes, skew) if own is None else tuple(
-        one for one in call.passes if one.may_hold(own))) for call in calls)  # fmt: skip
+        one for one in call.passes if one.may_hold(own, skew))) for call in calls)  # fmt: skip
 
 
-def made(calls: Sequence[Call], own: Optional[Pass], others: Collection[Pass],
+def made(calls: Sequence[Call], own: Optional[Pass], others: Collection[Pass], skew: datetime.timedelta,
          ran: Callable[[Call, Pass], bool]) -> Union[tuple[Call, Pass], str]:  # fmt: skip
     """The call that made R and the pass that ran it (module docstring), or why there is none.  *own*: the recorder's
     pass matched with R; *others*: every other pass on the row that may be the recorder's; *ran*: whether a pass is
-    shown to have run its call."""
+    shown to have run its call.  One that may hold *own*, and is shown to have run its call too, leaves neither."""
     if own is None:
         return NO_MATCH
     within = [(call, one) for call in calls for one in call.passes
-              if one.holds(own) and not any(one.may_hold(other) for other in others)]  # fmt: skip
+              if one.holds(own, skew) and not any(one.may_hold(other, skew) for other in others)]  # fmt: skip
     found = [(call, one) for call, one in within if ran(call, one)]
-    if len(found) == 1:
+    if len(found) == 1 and not any(ran(call, one) for call in calls for one in call.passes
+                                   if (call, one) != found[0] and one.by is not None and one.may_hold(own, skew)):  # fmt: skip
         return found[0]
     return TWO_RAN if found else NOT_RUN if within else HELD_BY_NONE
