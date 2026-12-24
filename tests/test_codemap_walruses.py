@@ -293,3 +293,54 @@ def test_a_walrus_of_a_return_is_live_where_the_def_returns():
             child.parent = node  # type: ignore[attr-defined]
     sites = [one for one in ast.walk(always) if isinstance(one, (ast.Assign, ast.NamedExpr))]
     assert [type(one) for one in reaching_exit(always.body[0], sites)] == [ast.NamedExpr]
+
+
+#: A statement that may raise with x stored, in ``try: .. / except: use(x)`` after ``x = 0``: is its x read there?
+STORED_THEN_RAISED = {
+    "x = p()": False,
+    "x, y = p()": False,  # the unpacking raises before it stores
+    "y, (x, z) = p()": True,  # y may be stored, x not: a flow knows no names, and takes one store for the other
+    "x, (y, z) = p()": True,
+    "[*x, (y, z)] = p()": True,
+    "x = p.y = p()": True,
+    "x = y[0] = p()": True,
+    "p.y = x = p()": False,
+    "x, p.y = p()": True,
+    "x += p()": False,
+    "x: int = p()": False,
+    "for x in p(): pass": True,  # the next turn's next() raises with this one's x
+    "for x in p(): break": False,
+    "for x, p()[0] in q(): break": True,
+    "with p() as x: pass": False,
+    "with p() as x, q(): pass": True,
+    "with p() as y, q() as x: pass": True,  # as above
+    "import x": False,
+    "import x, y": True,
+    "from p import x": False,
+    "from p import x, y": True,
+    "del x": False,
+    "del x, y": True,
+    "del (x, p()[0])": True,
+}
+
+
+@pytest.mark.parametrize("line", STORED_THEN_RAISED)
+def test_what_a_statement_stored_before_it_raised_is_read_by_the_handler(line):
+    source = f"def f(p, q, y, z, use):\n    x = 0\n    try:\n        {line}\n    except ValueError:\n        use(x)\n"
+    view = FlowView(read_modules([(M, source.encode())]))
+    (use,) = [span_of(M, one.args[0]) for one in ast.walk(view.index.trees[M])
+              if isinstance(one, ast.Call) and isinstance(one.func, ast.Name) and one.func.id == "use"]  # fmt: skip
+    read = {ref.binding.stmt.line for ref in view.bindings_of(DefKey(M, "f"))
+            if ref.binding.name == "x" and use in ref.reads}  # fmt: skip
+    assert read == ({2, 4} if STORED_THEN_RAISED[line] else {2})
+
+
+@pytest.mark.parametrize("line, part_way", [
+    ("del y[0]", False), ("del y.a", False), ("del (y[0],)", False), ("del y[0], y[1]", True), ("del (x, y[0])", True),
+    # an attribute's or an element's store counts as a name's does (R2187 1)
+    ("y.a = y[0] = x()", True), ("y[0], y.a = x()", True), ("y.a, y.b = x()", True), ("y.a = x = y()", False),
+    ("y.a = x()", False), ("(y.a,) = x()", False), ("y.a, (x, z) = y()", True), ("y[0] += x()", False)])
+def test_a_statement_that_raised_had_stored_what_it_stores_before_its_last_store(line, part_way):
+    tree, _none = _parted(f"def f(x, y):\n    a = 1\n    try:\n        {line}\n    except KeyError:\n        pass\n")
+    first, tried = tree.body[0].body
+    assert reaching(tried.handlers[0], [first, tried.body[0]], (), [first]) == [first, *tried.body[:part_way]]

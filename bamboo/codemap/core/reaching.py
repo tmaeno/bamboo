@@ -844,6 +844,41 @@ def catches_all(handler: ast.ExceptHandler) -> bool:
     return any(isinstance(name, ast.Name) and name.id in _CATCH_ALL for name in names)
 
 
+def _stores_then_raises(statement: ast.AST) -> bool:
+    """Whether *statement* may raise with one of its stores made, a name, an attribute or an element: a later store of
+    its own can raise -- an attribute, an element, an unpacking inside another --, a ``with``'s later item, a later name
+    of an ``import`` or of a ``del``.  A statement that stores once stores last."""
+    if isinstance(statement, (ast.Import, ast.ImportFrom)):
+        return len(statement.names) > 1
+    if isinstance(statement, ast.Delete):
+        gone = [one for target in statement.targets for one in _stores(target)]
+        return sum(not isinstance(one, (ast.Tuple, ast.List)) for one in gone) > 1
+    if isinstance(statement, ast.Assign):
+        targets: list[ast.expr] = statement.targets
+    elif isinstance(statement, (ast.For, ast.AsyncFor)):
+        targets = [statement.target]
+    elif isinstance(statement, (ast.With, ast.AsyncWith)):
+        targets = [item.optional_vars for item in statement.items if item.optional_vars is not None]
+        if any(item.optional_vars is not None for item in statement.items[:-1]):
+            return True
+    else:
+        return False
+    stores = [one for target in targets for one in _stores(target)]
+    made = next((at for at, one in enumerate(stores) if not isinstance(one, (ast.Tuple, ast.List))), None)
+    return made is not None and any(not isinstance(one, ast.Name) for one in stores[made + 1 :])
+
+
+def _stores(target: ast.expr) -> Iterator[ast.expr]:
+    """What storing to *target* does, in order: a name, an attribute, an element, or the unpacking of a display."""
+    if isinstance(target, ast.Starred):
+        yield from _stores(target.value)
+        return
+    yield target
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for one in target.elts:
+            yield from _stores(one)
+
+
 def _parts(statement: ast.AST) -> tuple[ast.AST, ...]:
     """The expressions of *statement*, of a ``match``'s case or of a handler that are evaluated apart from the rest
     (:func:`_evaluated_at`)."""
@@ -1011,11 +1046,15 @@ class _Flow:
         return state, state
 
     def _part_way(self, state: Optional[int], *places: ast.AST) -> Optional[int]:
-        """The state where the evaluation of *places* raises: before it, or after any ``:=`` of them."""
+        """The state where the evaluation of *places* raises: before it, after any ``:=`` of them, or after a store of a
+        statement that has another to make (:func:`_stores_then_raises`)."""
         if state is None:
             return state
         for place in places:
             state |= self.walruses.get(id(place), (0, 0))[1]
+            own = self.bits.get(id(place))
+            if own is not None and _stores_then_raises(place):
+                state |= own
         return state
 
     def _record(self, node: ast.AST, state: Optional[int]) -> None:
