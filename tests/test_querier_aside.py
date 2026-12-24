@@ -378,10 +378,9 @@ def test_a_value_written_over_itself_asks_for_every_other_value_from_the_stays_r
     again = _run(70)
     assert _by_lines(MADE_IT, again).open == {} and ("the ties", "assumed") in _by_lines(MADE_IT, again).rests
     assert _by_lines(MADE_IT, again, _run(60, value=None, sets=False)).open == {}
-    # its own runs of another value: away where one changed no row, or did not come past its commit
+    # its own runs of another value: away where one is seen to have changed no row, and not for want of a line
     for other, there in ((_run(60, "other"), True), (_run(60, "other", rows=0), False), (_run(46, "other"), True),
                          (_run(44, "other"), False), (replace(_run(60, "other"), rows=None), True),
-                         (replace(_run(60, "other"), rows=None, by=None, stopped=True), False),
                          (replace(_run(60, "other"), rows=None, by=None), True),
                          (replace(_run(20, "other"), rows=None, by=None), True)):  # fmt: skip
         assert _by_lines(MADE_IT, again, other).open == ({WRITE: (aside.ANOTHER_VALUE,)} if there else {})

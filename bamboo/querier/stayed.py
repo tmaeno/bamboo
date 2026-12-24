@@ -183,8 +183,8 @@ class Stayed:
 class OwnRun:
     """A run of a statement by its own line (:meth:`Recorders.own_runs`): what the line *said*, None where it cannot be
     read; its time and place; the first line past the call that its pass shows (*by*), None for none, or where its pass
-    is not told from another; *called*: whether it is shown to have called the recorder; *rows*: how many rows it changed, by a line past its commit, None where there is none that says so; *stopped*: no
-    line past the call stands after it in its file."""
+    is not told from another; *called*: whether it is shown to have called the recorder; *rows*: how many rows it
+    changed, by a line past its commit, None where there is none that says so."""
 
     said: Optional[Said]
     at: datetime.datetime
@@ -192,7 +192,6 @@ class OwnRun:
     by: Optional[datetime.datetime] = None
     called: bool = False
     rows: Optional[int] = None
-    stopped: bool = False
 
 
 class Recorders:
@@ -480,13 +479,9 @@ class Recorders:
                 said = self.pin.own_lines.said(line.record, line.placed, self._runs[statement], held.identity, held.laid,
                                                self._columns)  # fmt: skip
                 rests += said.rests if said is not None else ()
-                its = [each for each in passes if place in each.places]
-                own = [each for each in its if each.by is not None]
+                own = [each for each in passes if place in each.places and each.by is not None]
                 if len(own) != 1:
-                    later = any(file == place[0] and offset > place[1] and not each.sites.isdisjoint(one.target.past)
-                                for (file, offset), each in by_place.items())  # fmt: skip
-                    # the pass's other lines are looked for by the id that this one shows for its def's own value
-                    found.append(OwnRun(said, line.record.time, place, stopped=bool(its) and not later))
+                    found.append(OwnRun(said, line.record.time, place))
                     continue
                 past = by_place[own[0].places[-1]]
                 called = self._marked(one, own[0], by_place, held, passes, loose)

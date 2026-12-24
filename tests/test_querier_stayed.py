@@ -1347,7 +1347,7 @@ def test_another_pass_of_the_def_on_the_row_near_it_or_open_leaves_the_time_its_
 
 
 def test_every_run_of_a_write_is_read_by_its_own_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """3.15.142, C: whether it called the recorder, how many rows it changed, and whether anything comes after it."""
+    """3.15.142, C: whether it called the recorder, and how many rows it changed."""
     pin = Flagged(tmp_path, monkeypatch)
     (one,), flagged = pin.got.recordings, pin.got
     prints = next(site for site in one.target.before if site.span.line == pin.pin.line('"F2"'))
@@ -1369,41 +1369,41 @@ def test_every_run_of_a_write_is_read_by_its_own_line(tmp_path: Path, monkeypatc
             if record in own else None)  # fmt: skip
         shown, rests[:] = flagged.own_runs(one, held, (("key", "assumed"),))
         assert all(asked[-1]["key_premises"] == (("key", "assumed"),) for asked in held.asked)
-        found = [((each.at - AT).total_seconds(), each.by and (each.by - AT).total_seconds(), each.called, each.rows,
-                  each.stopped) for each in shown]  # fmt: skip
+        found = [((each.at - AT).total_seconds(), each.by and (each.by - AT).total_seconds(), each.called, each.rows)
+                 for each in shown]  # fmt: skip
         assert held.wanted == {prints} | one.target.before | one.target.past
         return found
 
     # with all that it rests on (R2062): whose the lines are, whose row the text takes, and the mark
     ties = [("tied", None), ("by", "assumed"), ("the text", "assumed")]
-    assert runs(*MARKED, taken=-2) == [(-1, 2, True, 1, False)] and rests == [*ties, *MARK_RESTS]
-    assert runs(*MARKED) == [(-1, 2, False, 1, False)] and rests == ties
-    assert runs(*MARKED, taken=-3600) == [(-1, 2, False, 1, False)]
-    assert runs(*MARKED, counts=["0"], taken=-2) == [(-1, 2, False, 0, False)]
-    assert runs(*MARKED, counts=["many"], taken=-2) == [(-1, 2, False, None, False)]
+    assert runs(*MARKED, taken=-2) == [(-1, 2, True, 1)] and rests == [*ties, *MARK_RESTS]
+    assert runs(*MARKED) == [(-1, 2, False, 1)] and rests == ties
+    assert runs(*MARKED, taken=-3600) == [(-1, 2, False, 1)]
+    assert runs(*MARKED, counts=["0"], taken=-2) == [(-1, 2, False, 0)]
+    assert runs(*MARKED, counts=["many"], taken=-2) == [(-1, 2, False, None)]
     # one with no line past the call, and two at once, of which a line past it may be either's
-    assert runs(*MARKED[:2]) == [(-1, None, False, None, True)]
+    assert runs(*MARKED[:2]) == [(-1, None, False, None)]
     two = [("F1", -5, THIS_ROW), ("F2", -4, THIS_ROW), *MARKED[:2], ("F3", 2, THIS_ROW)]
-    assert runs(*two) == [(-4, None, False, None, False), (-1, None, False, None, False)]
+    assert runs(*two) == [(-4, None, False, None), (-1, None, False, None)]
     # the same in two files, where each is told apart
-    assert runs(*two, files=["g", "g", "f", "f", "f"]) == [(-4, None, False, None, True), (-1, 2, False, 1, False)]
+    assert runs(*two, files=["g", "g", "f", "f", "f"]) == [(-4, None, False, None), (-1, 2, False, 1)]
     # where a line may give two counts, or be another print's, it gives none
-    assert runs(*MARKED, counts=["1|2"], taken=-2) == [(-1, 2, False, None, False)]
-    assert runs(*MARKED[:-1], ("F3+F4", 2, THIS_ROW)) == [(-1, 2, False, None, False)]
+    assert runs(*MARKED, counts=["1|2"], taken=-2) == [(-1, 2, False, None)]
+    assert runs(*MARKED[:-1], ("F3+F4", 2, THIS_ROW)) == [(-1, 2, False, None)]
     # a pass open when it begins, or a line that may be one's: then the time may be another's
     for early in (("F1", -99, THIS_ROW), ("F1", -99, ASIDE)):
-        assert runs(early, *MARKED, files=["g", *"fffff"], taken=-2) == [(-1, 2, False, 1, False)]
-    # only a line past the call, and after it, says that it went on
+        assert runs(early, *MARKED, files=["g", *"fffff"], taken=-2) == [(-1, 2, False, 1)]
+    # a line past the call that stands before it is none of its
     past, own = ("F3", -9, THIS_ROW), ("F2", -1, THIS_ROW)
-    assert runs(past, own) == [(-1, None, False, None, True)] == runs(own, ("F1", 5, THIS_ROW))
+    assert runs(past, own) == [(-1, None, False, None)] == runs(own, ("F1", 5, THIS_ROW))
     # a mark that rests on nothing shows the call all the same
     marks = flagged.pin.own_times
     flagged.pin.own_times = SimpleNamespace(of=lambda run: tuple(replace(one, rests=()) for one in marks.of(run)))  # type: ignore
-    assert runs(*MARKED, taken=-2) == [(-1, 2, True, 1, False)] and rests == ties
+    assert runs(*MARKED, taken=-2) == [(-1, 2, True, 1)] and rests == ties
     # nor of a run whose own line shows another id for its def's own value: its other lines are looked for by that one
-    assert runs(("F1", -3, ASIDE), ("F2", -1, ASIDE)) == [(-1, None, False, None, False)]
+    assert runs(("F1", -3, ASIDE), ("F2", -1, ASIDE)) == [(-1, None, False, None)]
     # an own line alone is a run as well
-    assert runs(("F2", -1, THIS_ROW)) == [(-1, None, False, None, True)]
+    assert runs(("F2", -1, THIS_ROW)) == [(-1, None, False, None)]
 
 
 def test_a_line_that_may_come_from_another_print_leaves_the_marked_pass_open(
