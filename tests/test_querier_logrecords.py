@@ -388,6 +388,20 @@ def test_absent_is_read_up_to_a_second_before_the_right_end():
     assert [(a, b) for a, b, _ in c.unsearched] == [(L._at("2026-12-01 10:30:00"), L._at(W[1]))]
 
 
+def test_a_read_begun_at_a_line_s_stamp_holds_that_second_in_part():
+    """Of a cut file's own rows only the first may begin so: the others are closed, in whole seconds (record.py)."""
+    log = {"m1": "server-log-clock"}
+    f = _file(covers=["2026-12-01 10:10:00", "2026-12-01 12:00:00"], covers_from="first_stamp", covers_to="asked")
+    (c,) = L.coverage(_cov_line([f]), log)
+    assert c.searched == ((L._at("2026-12-01 10:10:01"), L._at(W[1])),)
+    assert [(a, b) for a, b, _ in c.unsearched] == [(L._at(W[0]), L._at("2026-12-01 10:10:00"))]
+    rows = [["2026-12-01 10:10:00", "2026-12-01 10:20:00"], ["2026-12-01 10:30:00", "2026-12-01 12:00:00"]]
+    (c,) = L.coverage(_cov_line([{**f, "truncated": True, "read": {"key=1": rows}}]), log)
+    assert [a for a, _ in c.searched] == [L._at("2026-12-01 10:10:01"), L._at("2026-12-01 10:30:00")]
+    (c,) = L.coverage(_cov_line([{**f, "covers_from": "rotation"}]), log)
+    assert c.searched[0][0] == L._at("2026-12-01 10:10:00")  # from the file's first byte
+
+
 def test_a_rotated_files_absence_ends_at_its_mtime_not_its_covers_end():
     # covers end = mtime + margin_s (the recording step wrote the margin in); a record stamped inside the margin is
     # in the next file, so absence here ends a second before the mtime (R1142 1 / 2)
