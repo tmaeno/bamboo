@@ -86,7 +86,7 @@ from bamboo.querier.ownline import Said
 from bamboo.querier.owntime import shown_at
 from bamboo.querier.path import premises_of
 from bamboo.querier.pinviews import PinViews
-from bamboo.querier.place import PremisePair, printed_text
+from bamboo.querier.place import PremisePair, pairs_of, printed_text
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW, Placement
 from bamboo.querier.targetholds import (
     TargetHolds,
@@ -709,7 +709,7 @@ class Recorders:
             if row not in (THIS_ROW, MAY_BE_THIS_ROW) or (at & target.before and at & target.past):
                 neither.append(one.record.time)
                 continue
-            rests += _pairs(tied)
+            rests += pairs_of(tied)
             by_file.setdefault(one.record.file, []).extend(
                 Placement(site, one.record.time, row, one.record.token, (one.record.file, one.record.offset))
                 for site in sorted(at, key=lambda key: (key.span.line, key.span.col)))  # fmt: skip
@@ -722,9 +722,3 @@ class Recorders:
                 key=lambda one: one.after))  # fmt: skip
 
         return cut((THIS_ROW,)), cut((THIS_ROW, MAY_BE_THIS_ROW)), neither
-
-
-def _pairs(tied: Any) -> list[PremisePair]:
-    """A tie's keys with the verdicts it carries, None for a census key (place.Tie)."""
-    verdicts = dict(tied.verdicts)
-    return [(key, verdicts.get(key)) for key in tied.premises]

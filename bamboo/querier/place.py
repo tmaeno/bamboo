@@ -717,6 +717,12 @@ class Tie:
     verdicts: tuple[tuple[str, str], ...] = ()
 
 
+def pairs_of(tied: Tie) -> list[PremisePair]:
+    """A tie's keys with the verdicts it carries, None for a census key."""
+    verdicts = dict(tied.verdicts)
+    return [(key, verdicts.get(key)) for key in tied.premises]
+
+
 def printed_text(value: Any) -> str | None:
     """The text a print shows for a laid identity value: an int's (not a bool's) or a str's; None for another type."""
     if isinstance(value, bool) or not isinstance(value, (int, str)):

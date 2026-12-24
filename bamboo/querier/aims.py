@@ -38,7 +38,7 @@ a day on).  On the last two sides also that no other run uses the run's connecti
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Collection, Mapping, Optional, Protocol, Sequence, Union
 
 from bamboo.codemap.core.keys import DefKey, SiteKey, StmtKey
@@ -116,6 +116,10 @@ class Aim:
     committed_rests: tuple[PremisePair, ...] = ()
     #: the prints whose missing lines say that no run of the statement passed for the row, or none that changed it
     telling: tuple[Telling, ...] = ()
+    #: whether a line names the row the statement takes, by the value it takes it by, and what that value rests on;
+    #: None where it takes its rows by no one value
+    holds: Optional[TargetHolds] = None
+    holds_rests: tuple[PremisePair, ...] = ()
 
     @property
     def prints(self) -> frozenset[SiteKey]:
@@ -150,8 +154,13 @@ def aim(pin: PinLike, candidate: Statement, identity: Collection[ColumnKey] = ()
                                          None if may_end is None else (*rollbacks, *may_end))  # fmt: skip
     before = tuple(path.must_show(statement).before)
     ends = _Ends(tuple(commits or ()), tuple(rollbacks), None if may_end is None else tuple(may_end))
-    return Aim(candidate.site, statement, def_, before, path.reached_by(statement), committed, premises_of(rests),
-               tuple(_telling(pin, candidate, statement, def_, before, identity, ends)))  # fmt: skip
+    made = Aim(candidate.site, statement, def_, before, path.reached_by(statement), committed, premises_of(rests))
+    taken = _taken(pin, candidate, identity) if identity else None
+    if taken is None:
+        return made
+    holds = TargetHolds(pin.flow, statement, taken.value, only=taken.only)
+    return replace(made, telling=tuple(_telling(pin, candidate, statement, def_, before, identity, ends, taken, holds)),
+                   holds=holds, holds_rests=taken.rests)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -165,12 +174,9 @@ class _Ends:
 
 
 def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKey, before: Collection[SiteKey],
-             identity: Collection[ColumnKey], ends: _Ends) -> list[Telling]:  # fmt: skip
-    """What tells of *statement* on each side (module docstring)."""
-    taken = _taken(pin, candidate, identity) if identity else None
-    if taken is None:
-        return []
-    holds = TargetHolds(pin.flow, statement, taken.value, only=taken.only)
+             identity: Collection[ColumnKey], ends: _Ends, taken: Filled, holds: TargetHolds
+             ) -> list[Telling]:  # fmt: skip
+    """What tells of *statement*, which takes its row by *taken*, on each side (module docstring)."""
     # a print of the target's own binds shows the row it takes, whatever fills them: each of its texts takes it by one
     own = {one.print for one in pin.bind_prints.of(candidate.site) if one.text is not None}
     named = {site: landing for site in dict.fromkeys((*before, *pin.path.stand_in.prints_of(def_)))

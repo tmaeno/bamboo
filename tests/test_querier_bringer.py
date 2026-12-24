@@ -11,16 +11,26 @@ import pytest
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import SiteKey
+from bamboo.codemap.core.texts import HoleKey
+from bamboo.codemap.core.view import FlowView
 from bamboo.codemap.sql import keys as K
 from bamboo.querier import bringer
+from bamboo.querier import place as P
 from bamboo.querier import ran as R
+from bamboo.querier import targetholds as T
 from bamboo.querier.aside import UNREAD_LINE, ForRow, Open
 from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.stays import Beginning
 from tests.test_querier_aside import SKEW, Lines, _at, _run, _site
+from tests.test_querier_targetholds import COLUMN as ID
+from tests.test_querier_targetholds import (  # noqa: F401  # view: a fixture
+    _call,
+    _placed,
+    view,
+)
 
-T, OTHER = K.TableKey("t"), K.TableKey("u")
-COLUMN = K.ColumnKey(T, "state")
+TABLE, OTHER = K.TableKey("t"), K.TableKey("u")
+COLUMN = K.ColumnKey(TABLE, "state")
 #: statements that write the column, one that makes a row, one that deletes one; and prints
 ONE, TWO, THREE, NEW, GONE = (_site(n) for n in range(1, 6))
 PAST, BESIDE = _site(11), _site(12)
@@ -37,7 +47,7 @@ class World:
     """A pin, a recorder and what sets a write aside, each as far as the reading asks them."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, sites: Sequence[SiteKey] = (ONE, TWO), *,
-                 deletes: Any = ((GONE, T),), whole: bool = True, listed: bool = True) -> None:  # fmt: skip
+                 deletes: Any = ((GONE, TABLE),), whole: bool = True, listed: bool = True) -> None:  # fmt: skip
         self.absent: dict[SiteKey, Any] = {}  # what the lines of a write say: ABSENT where not given
         self.asked: list[tuple[SiteKey, Any, Any]] = []
         self.own: dict[SiteKey, Any] = {}
@@ -48,9 +58,11 @@ class World:
         self.whole_fills = True
         self.never: dict[Any, Mapping[SiteKey, Any]] = {}
         self.lines: list[Any] = []
+        self.placed: Sequence[Any] = ()  # where each line may stand
         self.also: frozenset[SiteKey] = frozenset()  # prints that each line may be of as well
+        self.tied: list[tuple[Any, ...]] = []  # what was asked of each line, whose row it is
         self.known: Any = self.row(0), (("the maker", "assumed"),)
-        writes = [SimpleNamespace(site=site, statement="s", kind="insert" if site == NEW else "update", table=T)
+        writes = [SimpleNamespace(site=site, statement="s", kind="insert" if site == NEW else "update", table=TABLE)
                   for site in sites]  # fmt: skip
         gone = [SimpleNamespace(site=site, statement="d", kind="delete", table=table) for site, table in deletes]
         store = SimpleNamespace(site=THREE, statement=None, kind="assign", table=None)
@@ -69,10 +81,18 @@ class World:
         self.recorders: Any = SimpleNamespace(
             history=SimpleNamespace(attribute="state", followed="the history"), listed=listed,
             texts_at=lambda site: [SimpleNamespace(op="update", at=site)] if site in self.binds else [],
-            count_said=lambda statement, line: self.counts.get((line.record.time - _at(0)).total_seconds()))
+            count_said=lambda statement, line: self.counts.get((line.record.time - _at(0)).total_seconds()),
+            premises=(("the recorder", "holds"),))
         sides = [SimpleNamespace(side=side, sites=frozenset({site}))
                  for side, site in ((R.AFTER, BESIDE), (R.BEFORE, TWO))]  # fmt: skip
-        self.aim: Any = SimpleNamespace(reached_by=(PAST,), telling=sides)
+        self.aim: Any = SimpleNamespace(reached_by=(PAST,), telling=sides, holds="the value it takes the row by",
+                                        holds_rests=(("the value", "holds"),))  # fmt: skip
+
+        def row_said(record: Any, *args: Any, **more: Any) -> tuple[str, Any]:
+            self.tied.append((*args, more))
+            return record.row, SimpleNamespace(premises=("a tie", "by"), verdicts=(("by", "assumed"),))
+
+        monkeypatch.setattr(bringer, "row_said", row_said)
         monkeypatch.setattr(bringer, "takes_by", lambda text, columns, whole: SimpleNamespace(
             bind=":b", rests=(("the where", "assumed"),)) if text.at in self.binds else None)  # fmt: skip
 
@@ -107,8 +127,10 @@ class World:
         n = len(rows) - 1 if n is None else n
         laid = tuple(self.row(one, rows) for one in range(len(rows)))
         found: Any = Lines(*self.lines)
-        for one in found.held:
-            one.record.token, one.sites = "the evidence", one.sites | self.also
+        found.identity, found.laid = (ID,), SimpleNamespace(value=lambda column: SimpleNamespace(value=7))
+        for number, one in enumerate(found.held):
+            one.record.token, one.record.row, one.sites = "the evidence", one.row, one.sites | self.also
+            one.placed, one.removed = (self.placed[number],) if self.placed else ("placed",), (("less", "holds"),)
         maker: Any = ("the maker", ())
         asked = ForRow(found, (("one row", "holds"),), {}, Beginning(laid[n], n, laid, ()), SKEW, maker)
         self.made = bringer.Bringers(self.pin, self.recorders, self)  # type: ignore[arg-type]
@@ -243,15 +265,70 @@ def test_the_value_may_have_come_by_a_write_that_leaves_no_row(world: World) -> 
     ([(PAST, 34.9, "m1", R.THIS_ROW)], None), ([(PAST, 55.1, "m1", R.THIS_ROW)], None),
     ([(PAST, 48, "m1", R.THIS_ROW), (BESIDE, 49, "m1", R.THIS_ROW)], None),
     ([(PAST, 48, "m1", R.THIS_ROW), (PAST, 47, "m1", R.THIS_ROW)], 48),  # that one says it changed no row
+    ([(PAST, 48, "m1", R.MAY_BE_THIS_ROW)], None),
+    ([(PAST, 48, "m1", R.THIS_ROW), (PAST, 49, "m1", R.MAY_BE_THIS_ROW)], None),  # either may be the run
+    ([(PAST, 48, "m1", R.THIS_ROW), (PAST, 49, "m1", R.NO_ID_HOLE)], 48),
 ])  # fmt: skip
 def test_the_run_is_that_of_the_one_line_past_the_write_beside_the_row(
         world: World, lines: Any, seen: Optional[float]) -> None:  # fmt: skip
     world.left_by_line(ONE)
     world.lines, world.counts = lines, {47: 0, 48: 1}
     got = world.of()
-    assert got.statement is not None and got.run == (None if seen is None else (_at(seen), "the evidence"))
+    assert got.statement is not None and (got.run is None) == (seen is None)
+    if got.run is not None and seen is not None:
+        assert (got.run.at, got.run.evidence) == (_at(seen), "the evidence")
     world.also = frozenset({TWO})  # a line that may be another print's, before the write
     assert world.of().run is None
+
+
+def test_a_line_is_the_rows_by_what_the_historys_reading_asks_and_the_run_rests_on_that(world: World) -> None:
+    world.lines, world.also = [(PAST, 48, "m1", R.THIS_ROW)], frozenset({BESIDE})
+    got = world.left_by_line(ONE).of()
+    ((placed, own, identity, laid, holds, more),) = world.tied
+    assert (placed, own, identity, holds) == (("placed",), {PAST, BESIDE}, (ID,), world.aim.holds)
+    assert laid.value(ID).value == 7
+    assert more == {"narrowed": (("less", "holds"),), "key_premises": (("one row", "holds"),)}
+    assert got.run.rests == (("the value", "holds"), ("a tie", None), ("by", "assumed"), ("the recorder", "holds"),
+                             ("log-times-utc", "assumed"), ("host-clocks-in-step", "assumed"))  # fmt: skip
+    assert not set(got.run.rests) & set(got.rests)  # the name stands without them
+    world.aim.holds = None  # it takes its rows by no one value
+    assert world.of().run is None and world.of().statement is not None
+
+
+def test_no_run_is_read_where_no_row_stands_before_the_stays(world: World) -> None:
+    world.lines = [(PAST, 0, "m1", R.THIS_ROW)]
+    got = world.left_by_line(ONE).of(rows=(("done", 0),))
+    assert got.statement is not None and got.run is None
+
+
+def test_a_line_that_shows_another_value_than_the_statement_takes_its_row_by_gives_no_run(
+        world: World, view: FlowView, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811  # fmt: skip
+    """R2274 1: by the tie itself, over a def that takes its row by ``tid``; each line shows our row's id, 7."""
+    monkeypatch.setattr(bringer, "row_said", T.row_said)
+    want, where = _call(view, "plain", "record(", "tid")
+    value = T.value_of(want)
+    assert value is not None
+    hole = HoleKey(None, False, 0, False)
+
+    def run(*shown: tuple[str, str], text: str = "7", only: bool = True) -> Any:
+        world.aim.holds = T.TargetHolds(view, where, value, only=only)
+        made = [_placed(*_call(view, "plain", marker, name)) for marker, name in shown]
+        world.placed = [P.Placed(one.print, None, {hole: text}, 0, "as built", None, None, one.template,
+                                 frozenset({hole}), ("a print",)) for one in made]  # fmt: skip
+        world.lines = [(PAST, 48 + n, "m1", R.THIS_ROW) for n in range(len(shown))]
+        got = world.left_by_line(ONE).of()
+        assert got.statement is not None
+        return got.run
+
+    after = ('"after"', "tid")
+    got = run(after)
+    assert got.at == _at(48) and ("a print", None) in got.rests
+    assert run(("log.info(other)", "other")) is None  # another object's id, though it is our row's
+    assert run(("int(tid)", "int(tid)")) is None  # another form of the value
+    assert run(after, text="8") is None  # the row of another id
+    assert run(after, only=False) is None  # it may take its row by a constant
+    assert run(after, after) is None  # two runs, and which is not said
+    assert run(after, ("log.info(other)", "other")).at == _at(48)
 
 
 def test_the_lines_of_every_statement_that_may_write_the_value_are_looked_for(monkeypatch: pytest.MonkeyPatch) -> None:

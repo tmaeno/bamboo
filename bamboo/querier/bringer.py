@@ -24,8 +24,10 @@ The rest are **left**, each with why; one nobody asked for the lines of is left.
 none is, one of the premises is false: that is said, and is no "not known".
 
 **Which run** brought V to the row at R is a line's to say, of the one left: one that stands past its write (reached_by,
-or what tells after it), is surely of the row, on the machine that wrote R, between the row before R and R by the
-clocks, and does not say that no row was changed.  Two leave it open."""
+or what tells after it), on the machine that wrote R, between the row before R and R by the clocks, and does not say
+that no row was changed.  It has to name the row by the very value the statement takes its row by (targetholds.row_said,
+as the history's own reading asks it): an id of the row's class may be that of another row than the run wrote.  Two that
+may be such a line leave it open."""
 
 from __future__ import annotations
 
@@ -41,12 +43,14 @@ from bamboo.codemap.sql.keys import ColumnKey
 from bamboo.querier.aims import NoAim
 from bamboo.querier.aside import UNREAD_LINE, Asides, ForRow, Open, Stretch
 from bamboo.querier.laidrows import HistoryRow
+from bamboo.querier.logrecords import HOST_CLOCKS
 from bamboo.querier.ownwrite import takes_by
 from bamboo.querier.pinviews import PinViews
-from bamboo.querier.place import PremisePair, printed_text
-from bamboo.querier.ran import AFTER, THIS_ROW
+from bamboo.querier.place import PremisePair, pairs_of, printed_text
+from bamboo.querier.ran import AFTER, MAY_BE_THIS_ROW, THIS_ROW
+from bamboo.querier.stayask import LOG_CLOCK
 from bamboo.querier.stayed import Recorders
-from bamboo.querier.targetholds import Wanted
+from bamboo.querier.targetholds import Wanted, row_said
 
 #: why nothing is read
 NO_ROW_BEFORE = "no row before the stay's whose maker is shown says another value"
@@ -54,19 +58,31 @@ NOT_LISTED = "the statements that write the column are not every one"
 #: why a statement is left, beside the reasons of the ways that it was asked by
 MAY_BE_NEW = "the row may have been deleted and made anew"
 A_RUN_WROTE = "a run of it was to write the value"
+#: a line's time beside a history row's
+BESIDE: tuple[PremisePair, ...] = ((LOG_CLOCK, CENSUS_ASSUMED), (HOST_CLOCKS, CENSUS_ASSUMED))
 
 #: per value, the statements that can write none of it, each with what that rests on
 Never = Callable[[Any], Mapping[SiteKey, Sequence[PremisePair]]]
 
 
 @dataclass(frozen=True)
+class Seen:
+    """The run of the one left: the time (*at*) and the *evidence* of its line beside the stay's row, and what that
+    *rests* on, beside what the statement's being named does."""
+
+    at: datetime.datetime
+    evidence: Any
+    rests: tuple[PremisePair, ...]
+
+
+@dataclass(frozen=True)
 class Brought:
-    """*statement*: the one left, None where more are or none is; *run*: the time and the evidence of its line that
-    stands beside the stay's row, None where there is no one such line; *left*: each statement that may have written the
-    value, with why; *away*: how many are not; *rests*: what the answer rests on."""
+    """*statement*: the one left, None where more are or none is; *run*: its run that wrote the value, None where no one
+    line shows it; *left*: each statement that may have written the value, with why; *away*: how many are not; *rests*:
+    what the statement's being named rests on."""
 
     statement: Optional[Any]
-    run: Optional[tuple[datetime.datetime, Any]]
+    run: Optional[Seen]
     left: Mapping[SiteKey, tuple[str, ...]]
     away: int
     rests: tuple[PremisePair, ...]
@@ -222,19 +238,28 @@ class Bringers:
 
     # --- the run ---
 
-    def _run(self, site: SiteKey, statement: Any, asked: ForRow) -> Optional[tuple[datetime.datetime, Any]]:
-        """The one line of the statement past its write that stands on the row beside the stay's, on its machine."""
-        aim = self.asides.aim_of(site)
-        if isinstance(aim, NoAim):
+    def _run(self, site: SiteKey, statement: Any, asked: ForRow) -> Optional[Seen]:
+        """The run of the statement by its one line past its write beside the stay's row (module docstring)."""
+        aim, begins, skew = self.asides.aim_of(site), asked.begins, asked.skew
+        if isinstance(aim, NoAim) or aim.holds is None or not begins.n:
             return None
         past = {*aim.reached_by, *(one for told in aim.telling if told.side == AFTER for one in told.sites)}
-        begins, skew = asked.begins, asked.skew
         lo, hi = begins.rows[begins.n - 1].time - skew, begins.row.time + skew
-        found = [(one.record.time, one.record.token) for one in asked.lines.at(past)
-                 if one.sites <= past and one.record.machine == begins.row.host and one.record.time is not None
-                 and lo <= one.record.time <= hi and asked.whose(one)[0] == THIS_ROW
-                 and self.recorders.count_said(statement, one) != 0]  # fmt: skip
-        return found[0] if len(found) == 1 else None
+        found = []
+        for one in asked.lines.at(past):
+            at = one.record.time
+            if at is None or not lo <= at <= hi or one.record.machine != begins.row.host \
+                    or self.recorders.count_said(statement, one) == 0:  # fmt: skip
+                continue
+            whose, tied = row_said(one.record, one.placed, past, asked.lines.identity, asked.lines.laid, aim.holds,
+                                   narrowed=one.removed, key_premises=asked.keys)  # fmt: skip
+            if whose in (THIS_ROW, MAY_BE_THIS_ROW):
+                found.append((whose == THIS_ROW and one.sites <= past, at, one.record.token, tied))
+        if len(found) != 1 or not found[0][0]:
+            return None
+        ((_sure, at, evidence, tied),) = found
+        return Seen(at, evidence, tuple(dict.fromkeys(
+            (*aim.holds_rests, *pairs_of(tied), *self.recorders.premises, *BESIDE))))  # fmt: skip
 
 
 def deletes_of(pin: PinViews, columns: Collection[ColumnKey]) -> Optional[dict[SiteKey, tuple[Any, ...]]]:
