@@ -1,4 +1,8 @@
-"""The renderer's texts against the ways Python has: a name bound any way it knows."""
+"""The renderer's texts against the ways Python has: a name bound any way it knows, and shapes a fuzz of random
+defs, run for real, found where a text was called completely read while a run gives another (2026-12-24)."""
+
+import re
+import textwrap
 
 import pytest
 
@@ -67,6 +71,117 @@ def test_a_write_by_a_walrus_says_nothing_of_the_guards_it_was_not_run_under():
         """)
     assert got.complete
     assert "SELECT 1 FROM t WHERE q AND a" in {T.reading(one).text for one in got.templates}
+
+
+#: Defs whose text a loop over known items writes, with the texts a run of them gives (r() runs one to three passes).
+KNOWN_LOOPS = {
+    "in a loop, the text not begun anew": ("""
+        for i in r():
+            for j in ["h ", "k "]:
+                sql += j
+        """, ["S h k ", "S h k h k ", "S h k h k h k "], False),
+    "in a loop over known items": ("""
+        for i in ["1 ", "2 "]:
+            for j in ["h ", "k "]:
+                sql += j
+        """, ["S h k h k "], False),
+    "in a loop, begun anew on one way only": ("""
+        for i in r():
+            if c():
+                sql = "N "
+            for j in ["h ", "k "]:
+                sql += j
+        """, ["S h k ", "S h k h k ", "N h k ", "N h k h k "], False),
+    "sets the name after another write": ("""
+        x = "x0 "
+        for j in ["h ", "k "]:
+            for l in r():
+                x = "b "
+            x = "d "
+        sql += x
+        """, ["S d "], False),
+    "sets the name on one way, adds on the other": ("""
+        for j in ["h ", "k "]:
+            if c():
+                sql = j
+            else:
+                sql += j
+        """, ["S h k ", "h k ", "k "], False),
+    "read inside, grown by the pass before": ("""
+        y = "y0 "
+        for j in ["h ", "k "]:
+            y += j
+            sql += y
+        """, ["S y0 h y0 h k "], False),
+    "the text run inside, grown by the pass before": ("""
+        for j in ["h ", "k "]:
+            sql += j
+            if c():
+                break
+        """, ["S h ", "S h k "], False),
+    "alone": ("""
+        for j in ["h ", "k "]:
+            sql += j
+        """, ["S h k "], True),
+    "in a loop, the text begun anew": ("""
+        for i in r():
+            sql = "N "
+            for j in ["h ", "k "]:
+                sql += j
+        """, ["N h k "], True),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("kind", KNOWN_LOOPS)
+def test_a_loop_over_known_items_is_unrolled_only_where_it_adds_once(kind):
+    """Its passes, one after the other, are the text it leaves where the name is only added to and the loop is not come
+    to again holding what it left; else the text is any text -- never a complete list that a run's text is not in."""
+    body, texts, unrolled = KNOWN_LOOPS[kind]
+    lines = textwrap.indent(textwrap.dedent(body).strip("\n"), "    ")
+    _view_of, got = _read(f'def f(cur, r, c):\n    sql = "S "\n{lines}\n    cur.execute(sql)\n')
+    assert got.complete
+    read = [T.reading(one).text for one in got.templates]
+    assert all(any(re.fullmatch(re.escape(one).replace(r"\{\}", ".*"), text) for one in read) for text in texts), read
+    assert not unrolled or set(texts) <= set(read) and not any("{}" in one for one in read), read
+
+
+#: A write of the text where no ``if`` says whether it runs (e() may raise, c() is any value).
+BEHIND_NO_TEST = {
+    "an except's body": "try:\n    e()\nexcept ValueError:\n    {}\n",
+    "a try's else": "try:\n    e()\nexcept ValueError:\n    pass\nelse:\n    {}\n",
+    "a case": "match c():\n    case 1:\n        {}\n",
+    "a guarded case": "match c():\n    case _ if c():\n        {}\n",
+    "an except inside an except": (
+        "try:\n    try:\n        e()\n    except KeyError:\n        pass\nexcept ValueError:\n    {}\n"),
+}
+
+
+@pytest.mark.parametrize("write", ['sql += "d "', 'sql = "N "'])
+@pytest.mark.parametrize("kind", BEHIND_NO_TEST)
+def test_a_write_behind_no_test_that_did_not_run_says_nothing_of_the_tests_around_it(kind, write):
+    """Under a test that holds (``m`` is "a"), the text without the write was dropped, and the rest said to be all."""
+    block = textwrap.indent(BEHIND_NO_TEST[kind].format(write), "        ")
+    _view_of, got = _read(
+        f'def f(cur, e, c):\n    m = "a"\n    sql = "S "\n    if m:\n{block}    if m:\n        sql += "b "\n'
+        "    cur.execute(sql)\n")
+    assert got.complete
+    texts = {T.reading(one).text for one in got.templates}
+    assert texts == {"S b ", "S d b " if "+=" in write else "N b "}
+
+
+def test_the_write_of_an_except_that_holds_the_read_too_is_told_by_its_tests():
+    _view_of, got = _read("""
+        def f(cur, e):
+            m = "a"
+            try:
+                e()
+            except ValueError:
+                sql = "S "
+                if m:
+                    sql += "d "
+                cur.execute(sql)
+        """)
+    assert [T.reading(one).text for one in got.templates] == ["S d "]
 
 
 def test_a_walrus_before_a_plus_equals_is_a_chain_of_its_own_and_its_skipping_says_nothing():

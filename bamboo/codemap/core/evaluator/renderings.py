@@ -497,6 +497,8 @@ class _Reader:
             if inner is not None and not self.within(inner, at) and (
                     self.known_items(inner) is not None or name in self.grown_names(inner)):  # fmt: skip
                 whole.setdefault(id(inner), inner)
+        if any(self.known_items(one) is not None and not self.adds_up(name, one) for one in whole.values()):
+            return self.hole(None, "a loop over known items that does more than add to the name")
         if whole:
             rest = [one for one in writes if not any(self.within(inner, one.stmt) for inner in whole.values())
                     and not self.zero_passes_of(one, at, writes)]  # fmt: skip
@@ -511,6 +513,9 @@ class _Reader:
         options: list[tuple[Any, bool, bool]] = []  # (write, from the pass before, the loop at zero passes)
         for one in writes:
             back = loop is not None and self.within(loop, one.stmt) and not _before(one.stmt, at)
+            if back and loop is not None and self.known_items(loop) is not None:
+                # the pass before had another item than the one this chain took: its text is not read
+                return self.hole(None, "what an earlier pass of a loop over known items left")
             if back and self.passes.get(id(loop), 0) >= UNKNOWN_PASSES - 1:
                 # past the passes unrolled (today's any_pass reads UNKNOWN_PASSES): the passes before are one covering
                 # repeat part, so a run of more passes still matches (spec v0.43's complete; R297)
@@ -574,6 +579,30 @@ class _Reader:
             return None
         return self.last_writes([one for one in dict.fromkeys(r.write for r in reached) if isinstance(one, Binding)
                                  and not self.within(loop, one.stmt)], loop_at)  # fmt: skip
+
+    def adds_up(self, name: str, loop: ast.AST) -> bool:
+        """Whether *name* after *loop*, a for over a known sequence, is what it held before the loop and then what each
+        pass adds, once (:meth:`unrolled`): the body binds it by ``+=`` alone, and the loop is not come to again
+        holding what an earlier run of it left there -- an enclosing loop's pass binds the name anew on every way
+        to it."""
+        own = [ref.binding for ref in self.view.bindings_of(self.view._scope_key(self.view._enclosing_scope(loop)))  # type: ignore[attr-defined]
+               if ref.binding.name == name and self.within(loop, ref.binding.stmt)]  # fmt: skip
+        if not own or not all(self.augmented(one) for one in own):
+            return False
+        loop_at = self.view._span(loop)  # type: ignore[attr-defined]
+        outer = self._outer_loop(loop)
+        while outer is not None:
+            top = self._along(self.view._span(outer.body[0]), name)  # type: ignore[attr-defined]
+            if top is None:
+                return False
+            if any(one.write in own for one in top):  # the next pass begins with what this loop left
+                anew = [ref.binding.stmt for ref in self.view.bindings_of(self.view._scope_key(self.view._enclosing_scope(loop)))  # type: ignore[attr-defined]
+                        if ref.binding.name == name and self.within(outer, ref.binding.stmt)
+                        and not self.augmented(ref.binding) and isinstance(self.view._binder(ref.binding.stmt), ast.stmt)]  # type: ignore[attr-defined]  # fmt: skip
+                if not anew or not self.view.must_pass(anew, loop_at, region=self.view._span(outer)):  # type: ignore[attr-defined]
+                    return False
+            outer = self._outer_loop(outer)
+        return True
 
     def pass_premises(self, loop: ast.AST) -> tuple[dict, dict]:
         """Spec 7.4 v0.43.2's pass-position premise (R1 / R3): for each name a test in *loop*'s body reads and the
@@ -1780,6 +1809,24 @@ def _loop_holding(node: Optional[ast.AST]) -> Optional[ast.AST]:
     return None
 
 
+def _behind_no_test(node: ast.AST, read: ast.AST) -> bool:
+    """Whether the statement *node* sits in a block that runs, or not, by what no ``if`` around it says, and *read*
+    does not: an ``except``'s body, a ``try``'s ``else``, a ``match``'s case.  That *node* did not run then says nothing
+    of the tests around it."""
+    child, current = node, getattr(node, "parent", None)
+    while current is not None and not isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                                                            ast.Module, ast.ClassDef)):  # fmt: skip
+        block: list = []
+        if isinstance(current, (ast.ExceptHandler, ast.match_case)):
+            block = current.body
+        elif hasattr(current, "handlers"):  # a try, or one with except*
+            block = current.orelse  # type: ignore[attr-defined]
+        if any(child is one for one in block) and not _within(read, block):
+            return True
+        child, current = current, getattr(current, "parent", None)
+    return False
+
+
 def _held_in_pass(holder: ast.AST, node: ast.AST) -> bool:
     """Whether the statement *node* sits in the body or else of *holder* (an ``if``) with no loop between."""
     current = getattr(node, "parent", None)
@@ -2521,8 +2568,8 @@ class _Pruner:
             return None  # a `:=` or an except's name: what keeps it from running is not the guards of a statement alone
         if self._in_loop_or_guarded_body(node, (ast.For, ast.AsyncFor, ast.While)):
             return None  # a loop that may run zero times, or another pass
-        if self._cut_away_from(node, self.view._stmt(read)):
-            return None  # an exception may cut the way before it and still reach the read
+        if self._cut_away_from(node, self.view._stmt(read)) or _behind_no_test(node, self.view._stmt(read)):
+            return None  # an exception may cut the way before it and still reach the read; or no `if` lets it run
         try:
             if self.view.cannot_pass([skipped.stmt], read, start=chosen.stmt):
                 return None  # it runs before *chosen* or on no way from it to the read: overwritten, it says nothing
@@ -2552,7 +2599,8 @@ class _Pruner:
             return None
         if _loop_holding(skip_node) is not loop or _loop_holding(read_node) is not loop:
             return None
-        if not skipped.stmt.line < read.line or self._cut_away_from(skip_node, read_node):
+        if not skipped.stmt.line < read.line or self._cut_away_from(skip_node, read_node) or _behind_no_test(
+                skip_node, read_node):  # fmt: skip
             return None
         position: Optional[tuple] = None
         if self.unknown_in is not None:
