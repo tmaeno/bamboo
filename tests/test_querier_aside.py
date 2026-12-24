@@ -230,19 +230,23 @@ FLUSH, CLOCKED = _site(20), _site(21)
 
 
 def _write(site: SiteKey, kind: str = "insert", column: K.ColumnKey = BIRTH, clock: Optional[str] = "db", offset: Any = None,
-           changed: bool = False) -> Any:  # fmt: skip
-    return SimpleNamespace(site=site, statement="its text", kind=kind, attribute=column.column, columns=(column,),
+           changed: bool = False, named: bool = True) -> Any:  # fmt: skip
+    """*named*: whether the map gives the write's attribute, or its column alone."""
+    return SimpleNamespace(site=site, statement="its text", kind=kind, attribute=column.column if named else None, columns=(column,),
                            changed_set=changed, value=SimpleNamespace(clock=clock, offset=offset))  # fmt: skip
 
 
 def _born(at: Optional[float], *writes: Any, since: float = 0, whole: bool = True, own: Any = None, lines: Any = (),
-          told: Sequence[aims.Telling] = (), **more: Any) -> aside.Answer:  # fmt: skip
+          told: Sequence[aims.Telling] = (), kept: Mapping[K.ColumnKey, str] = {BIRTH: "born"}, **more: Any
+          ) -> aside.Answer:  # fmt: skip
     """The fetched row's birth column holds *at* seconds; *writes*: every one of the corpus, the excepted INSERT's by
-    default; *own*: the runs that FLUSH's own lines show, *told* what tells of it."""
+    default; *own*: the runs that FLUSH's own lines show, *told* what tells of it; *kept*: the attribute that the class
+    keeps in a column."""
     got: Any = _asides()
+    got.pin.columns = SimpleNamespace(attribute_of=lambda column, written: kept.get(column) if written else "a read")
     every = list(writes) or [_write(WRITE)]
     got.pin.writes = SimpleNamespace(writes=every, writers_of=lambda attribute: SimpleNamespace(
-        writes=[one for one in every if one.attribute == attribute], statements_complete=whole,
+        writes=[one for one in every if (one.attribute or kept.get(one.columns[0])) == attribute], statements_complete=whole,
         statements_assumed=(("typed", "assumed"),)))  # fmt: skip
     plain = got._aim_of
     got._aim_of = lambda site: plain(site) if site == WRITE else aims.Aim(  # type: ignore[arg-type]
@@ -268,6 +272,21 @@ def test_an_insert_is_away_where_the_row_there_is_older_than_the_stretch() -> No
         assert _why(_born(-1, write)) == (aside.NO_LINE_TELLS,)
     assert _born(-1, _write(WRITE, column=STATE), _write(WRITE)).open == {}
     assert _why(_born(-1, _write(WRITE), _write(WRITE, kind="update", column=STATE))) == (aside.NO_LINE_TELLS,)
+
+
+def test_an_insert_that_names_its_columns_alone_is_read_by_the_attribute_the_class_keeps_there() -> None:
+    """3.15.145: getTasksToRefine_JEDI writes its SQL out beside the class, and the map gives it columns alone."""
+    made = _write(WRITE, named=False)
+    assert _born(-1, made).away == {WRITE: (("typed", "assumed"),)}
+    for at, since in ((-0.5, 0), (5, 0), (None, 0)):  # the row's own time is of the stretch, or not there
+        assert _why(_born(at, made, since=since)) == (aside.NO_LINE_TELLS,)  # type: ignore[arg-type]
+    assert _why(_born(-1, made, kept={})) == (aside.NO_LINE_TELLS,)  # no class keeps an attribute in it, or two do
+    both = SimpleNamespace(**{**vars(made), "columns": (BIRTH, STATE)})
+    assert _why(_born(-1, both, kept={BIRTH: "born", STATE: "state"})) == (aside.NO_LINE_TELLS,)
+    # another statement may have set it in the stretch, whether the map names the attribute there or its column alone
+    for named in (True, False):
+        assert _why(_born(-1, made, _write(CLOCKED, kind="update", named=named))) == (aside.NO_LINE_TELLS,)
+    assert _why(_born(-1, made, whole=False)) == (aside.NO_LINE_TELLS,)
 
 
 def test_a_column_that_another_statement_may_have_given_an_older_time_says_nothing_of_the_birth() -> None:

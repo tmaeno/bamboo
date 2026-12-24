@@ -227,15 +227,22 @@ class Asides:
         if not made or any(one.kind != "insert" for one in made):
             return None
         for one in made:
-            if one.value.clock != "db" or one.value.offset is not None or one.attribute is None:
+            attribute = one.attribute if one.attribute is not None else self._kept_in(one.columns)
+            if one.value.clock != "db" or one.value.offset is not None or attribute is None:
                 continue
             born = next((time for column in one.columns if (time := asked.laid(column)) is not None), None)
             if born is None or born + SECOND > stretch.lo.replace(microsecond=0):
                 continue
-            rests = self._kept_since(one.attribute, frozenset(one.columns), stretch, asked)
+            rests = self._kept_since(attribute, frozenset(one.columns), stretch, asked)
             if rests is not None:
                 return rests
         return None
+
+    def _kept_in(self, columns: Collection[ColumnKey]) -> Optional[AttributeKey]:
+        """The one attribute that a class keeps in *columns*; None for none and for more.  An INSERT written out beside the
+        class, getTasksToRefine_JEDI's, names its columns alone."""
+        kept = {self.pin.columns.attribute_of(column, written=True) for column in columns}
+        return kept.pop() if len(kept) == 1 else None
 
     def _kept_since(self, attribute: AttributeKey, columns: frozenset[ColumnKey], stretch: Stretch, asked: ForRow
                     ) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
