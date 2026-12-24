@@ -666,6 +666,116 @@ async def test_a_list_cut_or_listing_names_not_asked_is_not_known(tmp_path):
     assert r["machines"][SERVER[0]]["status"] == "listed"
 
 
+W = ("2026-10-14 10:00:00", "2026-10-14 10:00:00")
+MAIN = "panda-__main__.log"
+
+
+async def test_an_ask_of_every_machine_names_those_whose_list_lacks_the_log(tmp_path):
+    # the dry run of 55 asks (2026-12-24): a log on no machine left a record naming none, read as unanswered
+    panda = FakePanda(
+        lists_with({SERVER[0]: ADDER_FILES, SERVER[1]: []}),
+        {(SERVER[0], ADDER): [found()]},
+    )
+    _, (main, adder) = await run(
+        tmp_path, panda, [ask(MAIN, ["7339"], W), ask(ADDER, ["7339"], W)]
+    )
+    none = {"service": "server", "status": "no such log", "error": None, "files": []}
+    assert main["machines"] == {
+        SERVER[0]: none,
+        SERVER[1]: none,
+        JEDI[0]: {**none, "service": "jedi"},
+    }
+    assert [x["status"] for x in main["list_logs"]["machines"].values()] == [
+        "listed"
+    ] * 3
+    assert {m: x["status"] for m, x in adder["machines"].items()} == {
+        SERVER[0]: "listed",
+        SERVER[1]: "no such log",
+        JEDI[0]: "no such log",
+    }
+    assert [c[1:3] for c in panda.calls if c[0] == "grep"] == [(SERVER[0], ADDER)]
+
+
+@pytest.mark.parametrize(
+    "listed, status",
+    [
+        (["panda-DBProxy.log", "panda-adder.log"], "no such log"),
+        # the cut may have left it out: it comes after the last name, or nothing is listed, or in no order
+        (["panda-DBProxy.log", "panda-DBProxy.log-20261014.gz"], "list cut"),
+        ([], "list cut"),
+        (
+            ["panda-adder.log", "panda-DBProxy.log", "panda-adder.log-20261014.gz"],
+            "list cut",
+        ),
+    ],
+)
+async def test_a_cut_list_lacks_a_log_only_where_it_goes_on_past_its_name(
+    tmp_path, listed, status
+):
+    lists = lists_with({SERVER[0]: [], SERVER[1]: []})
+    lists["server"][SERVER[0]] = {
+        "result": [entry(n, "2026-10-14 07:00:00") for n in listed],
+        "truncated": True,
+    }
+    asks = [ask(n, ["7339"], W) for n in (MAIN, ADDER, "panda-DBProxy.log")]
+    greps = {(SERVER[0], n): [found()] for n in listed}
+    _, (main, *_rest) = await run(tmp_path, FakePanda(lists, greps), asks)
+    assert main["machines"][SERVER[0]]["status"] == status
+    assert main["list_logs"]["machines"][SERVER[0]]["status"] == "list cut"
+
+
+def test_a_cut_list_that_goes_on_past_a_log_shows_none_of_its_rotated_files_either():
+    def names(*n):
+        return [{"name": x} for x in n]
+
+    log = "panda-a.log"
+    assert R.lacking(names("panda-b.log"), [log], cut=True) == {log}
+    assert R.lacking(names("panda-a.log-20261014.gz"), [log], cut=True) == set()
+    # sorted before the log's own name, so the cut may have come at it
+    assert R.lacking(names("panda-a.lo"), [log], cut=True) == set()
+    assert R.lacking([], [log], cut=False) == {log}
+
+
+async def test_a_machine_with_no_list_is_not_said_to_lack_a_log(tmp_path):
+    lists = lists_with({SERVER[0]: [], SERVER[1]: []})
+    lists["server"][SERVER[0]] = {"status": "failed", "error": "scandir"}
+    lists["server"][SERVER[1]] = {
+        "result": [entry("panda-zzz.log", "2026-10-14 07:00:00")],
+        "ignores_names": True,
+    }
+    path, records, (left,) = await run_round(
+        tmp_path, FakePanda(lists, {}), [ask(MAIN, ["7339"], W)]
+    )
+    assert path is None and records == []
+    assert left["why"] == [f"{SERVER[0]}: list failed: scandir"]
+    machines, *_ = await R.list_machines(
+        FakePanda(lists, {}).parts(), [MAIN], R.Answers(tmp_path, "again")
+    )
+    assert {m: x.lacks for m, x in machines.items()} == {
+        SERVER[0]: set(),
+        SERVER[1]: set(),
+        JEDI[0]: {MAIN},
+    }
+
+
+async def test_an_ask_that_names_its_machine_is_answered_as_before(tmp_path):
+    lists = lists_with({SERVER[0]: ADDER_FILES, SERVER[1]: []})
+    lists["server"][SERVER[1]] = {
+        "result": [entry(ADDER, "2026-10-14 07:00:00")],
+        "truncated": True,
+    }
+    asks = [ask(MAIN, ["7339"], W, m) for m in (SERVER[0], SERVER[1], "nowhere")]
+    asks.append(ask(ADDER, ["7339"], W, SERVER[0]))
+    panda = FakePanda(lists, {(SERVER[0], ADDER): [found()]})
+    _, records = await run(tmp_path, panda, asks)
+    assert [{m: x["status"] for m, x in r["machines"].items()} for r in records] == [
+        {SERVER[0]: "no such log"},
+        {SERVER[1]: "list cut"},
+        {"nowhere": "not listed"},
+        {SERVER[0]: "listed"},
+    ]
+
+
 async def test_asks_of_one_file_share_a_grep_and_each_record_keeps_its_own_strings(
     tmp_path,
 ):
