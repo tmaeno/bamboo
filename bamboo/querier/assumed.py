@@ -1,8 +1,9 @@
-"""The assumptions that readings of the querier's rest on and that no list names yet, each in whole sentences.
+"""The assumptions of the querier's own that its readings rest on, each in whole sentences.
 
-A claim that rests on one is withheld until a version of the output contract lists its key (positive.LISTED; design
-3.15.144).  The sentences are what is asked of the one who can say whether they hold, and an answer is given for the
-very words: so a text that changes needs a new answer, and a test holds each to its hash.
+A claim that rests on one stands only where the output contract lists its key (positive.LISTED; design 3.15.144): from
+v0.10.16 on all four, the two on the log files for what is read from a day on.  The sentences are what is asked of the
+one who can say whether they hold, and an answer is given for the very words: so a text that changes needs a new
+answer, and a test holds each to its hash.
 
 What the map's records rest on has its text with the map (its tables of premise texts).  These four speak of what no
 code shows: the files, the machines, the values and the connections that the code runs with."""

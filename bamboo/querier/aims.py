@@ -27,12 +27,13 @@ the target (design 3.15.142):
   write can stand (PATH.after, along the map's arms_where_changed).
 
 A line of the last two comes after the run holds the row, so after the commit of every run that held it before; and
-where the run itself changed the row more than once, after all it did to it before the target.  For that the target takes its rows by one value alone: every row an UPDATE or a DELETE changes has the identity equal to one
-bind, whatever else the WHERE asks (ownwrite.takes_by), or an INSERT gives it one, and one name stands under that bind
-at every run (targetholds.filled_by).  What such an absence rests on besides goes with it: that no process outside the
-services the landing speaks of runs the target, by hand (rows-written-by-corpus) or as MCP (mcp-dated); that a line
-written is still there, and that the machines asked are every one (two keys no contract lists yet, so that a claim on
-them is withheld).  On the last two sides also that no other run uses the run's connection meanwhile (ONE_RUN)."""
+where the run itself changed the row more than once, after all it did to it before the target.  For that the target
+takes its rows by one value alone: every row an UPDATE or a DELETE changes has the identity equal to one bind, whatever
+else the WHERE asks (ownwrite.takes_by), or an INSERT gives it one, and one name stands under that bind at every run
+(targetholds.filled_by).  What such an absence rests on besides goes with it: that no process outside the services the
+landing speaks of runs the target, by hand (rows-written-by-corpus) or as MCP (mcp-dated); that a line written is still
+there, and that the machines asked are every one (assumed.LINES_KEPT and MACHINES_LISTED, which the contract lists from
+a day on).  On the last two sides also that no other run uses the run's connection meanwhile (ONE_RUN)."""
 
 from __future__ import annotations
 

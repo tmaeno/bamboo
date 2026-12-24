@@ -1,11 +1,13 @@
-"""The assumptions no list names yet (design 3.15.144): their words, and that none is named without them."""
+"""The querier's own assumptions (design 3.15.144): their words, and that none is named without them."""
 
 from __future__ import annotations
 
 import ast
+import datetime
 import hashlib
 import importlib
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -31,10 +33,19 @@ def test_the_words_are_those_the_question_is_asked_in(key: str, words: str) -> N
     assert len(assumed.TEXTS) == 4
 
 
-def test_none_is_listed_and_so_each_withholds() -> None:
-    held = tuple((key, positive.UNLISTED_ASSUMED) for key in assumed.TEXTS)
-    assert positive.stand([(key, "assumed") for key in assumed.TEXTS], None, {}).withheld == held
-    assert not any(set(assumed.TEXTS) & (one.assumed | one.facts) for one in positive.LISTED.values())
+def test_each_is_listed_from_v0_10_16_on_and_the_two_on_the_log_files_from_a_day_on() -> None:
+    pairs, files = [(key, "assumed") for key in assumed.TEXTS], (assumed.LINES_KEPT, assumed.MACHINES_LISTED)
+    day = datetime.datetime(2026, 12, 14)
+
+    def stand(read: Optional[datetime.datetime], version: str = "0.10.16") -> positive.Standing:
+        return positive.stand(pairs, None, {}, version, read_from={} if read is None else dict.fromkeys(files, read))
+
+    assert stand(day) == positive.Standing(True, tuple(assumed.TEXTS), (), ())
+    assert stand(day - datetime.timedelta(seconds=1)).withheld == tuple((key, positive.BEFORE_START) for key in files)
+    assert stand(None).withheld == tuple((key, positive.NO_WINDOW) for key in files)  # from when is not said
+    before = [version for version, one in positive.LISTED.items() if not set(assumed.TEXTS) & (one.assumed | one.facts)]
+    assert before == [version for version in positive.LISTED if version != "0.10.16"]
+    assert stand(day, "0.10.15").withheld == tuple((key, positive.UNLISTED_ASSUMED) for key in assumed.TEXTS)
 
 
 def _said_assumed(module: str) -> tuple[set[str], set[str]]:
