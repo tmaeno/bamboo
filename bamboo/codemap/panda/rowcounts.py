@@ -18,6 +18,14 @@ run between -- the binding for a name, the test for ``x.rowcount`` itself; a cou
 Read from one run (:func:`tests_from`), only the bindings reaching the read on the ways from it, one turn, count: a
 name another run's count or a constant binds on the ways not through it is still its count there.
 
+It is no run's where that is not sure (:func:`_own`, :func:`_whole`): the count is another cursor's, or the cursor's
+name or an attribute it goes by is bound again before the count is read; other code has its turn between the run and the
+count with no call written (a ``with`` entered or left, a ``for``'s head, a ``yield``, an ``await``, a comprehension);
+the count's name is bound in a way :func:`pathcond.bindings` does not list, or by another scope; a way comes to the read
+past the run, or past every binding of a name that is a parameter; a way from the run binds the name nowhere.  A call
+written between the two is not asked (a ``fetchall``, get_tasks_inputdatasets_JEDI): one that runs a statement on the
+same cursor would be missed.
+
 **The test.**  The count against 0 or 1 -- ``== 0``, ``< 1``, ``<= 0``, ``!= 0``, ``> 0``, ``>= 1``, ``== 1``,
 ``!= 1``, either side -- or the count alone, or ``not`` it; and those as one operand of an ``and``, whose body holds
 the comparison's reading and whose ``else`` holds nothing, since another operand can fail there.
@@ -79,13 +87,18 @@ def _read_at(node: ast.expr, func: ast.AST, start: Optional[ast.AST] = None) -> 
     if not isinstance(node, ast.Name):
         return None
     own = [one for one in pathcond.bindings(func, node.id) if not one.nested]
-    if not own:
+    if not own or node.id in _unlisted(func):
         return None
     read = pathcond.site_of(node)
     if start is None:
         reached = {id(site) for site in reaching(read, [one.site for one in own])}
+        given = [func.args] if node.id in C.parameter_names(func) else []  # type: ignore[attr-defined]
+        if reaching(read, given, [one.site for one in own]):
+            return None  # what the caller handed in may stand
     else:
-        reached = {id(site) for site in reaching_from(start, read, [one.site for one in own]) if site is not start}
+        reached = {id(site) for site in reaching_from(start, read, [one.site for one in own])}
+        if id(start) in reached:
+            return None  # a way from the run binds the name nowhere: it holds what it held before the run
     held = [one for one in own if id(one.site) in reached]
     if not held or not all(_counted(one) for one in held):
         return None
@@ -175,6 +188,8 @@ def _tests(func: ast.AST) -> _Tests:
             read_at = _read_at(count, func) or []
             ran = {id(one): one for one in (_one_run(site, runs) for site in read_at)}
             run = next(iter(ran.values())) if len(ran) == 1 else None
+            if run is not None and not all(_whole(func, run, site) and _own(func, run, site) for site in read_at):
+                run = None
             tests[id(node)] = (node, reading[0], reading[1], run)
     held = (runs, tests)
     setattr(func, _HELD, held)
@@ -220,7 +235,7 @@ def tests_from(func: ast.AST, call: ast.AST) -> list[tuple[ast.If, Optional[str]
             if reading is None or count is None:
                 continue
             read_at = _read_at(count, func, mine) or []
-            if read_at and all(_one_run(site, runs) is mine for site in read_at):
+            if read_at and all(_one_run(site, runs) is mine and _own(func, mine, site) for site in read_at):
                 found[id(node)] = (node, reading[0], reading[1])
     held[id(mine)] = sorted(found.values(), key=lambda one: one[0].lineno)
     setattr(func, _HELD_FROM, held)
@@ -237,10 +252,103 @@ def count_of_run(node: ast.expr, func: ast.AST, call: ast.AST) -> bool:
         return False
     runs = _tests(func)[0]
     mine = pathcond.site_of(call)
-    return all(_one_run(site, runs) is mine for site in read_at)
+    return all(_one_run(site, runs) is mine and _whole(func, mine, site) and _own(func, mine, site) for site in read_at)
 
 
 def _one_run(site: ast.AST, runs: list[ast.AST]) -> Optional[ast.AST]:
     """The one run reaching *site* with no other between, or ``None``."""
     reached = reaching(site, runs)
     return reached[0] if len(reached) == 1 else None
+
+
+def _whole(func: ast.AST, run: ast.AST, site: ast.AST) -> bool:
+    """Whether every way to *site*, where the count is read, passes *run*: past it the count is of a run before."""
+    args = getattr(func, "args", None)
+    return args is None or not reaching(site, [args], [run])
+
+
+def _own(func: ast.AST, run: ast.AST, site: ast.AST) -> bool:
+    """Whether the count read at the statement *site* is of the cursor that *run* ran on, as *run* left it."""
+    counts = [one for one in _expressions(site) if isinstance(one, ast.Attribute) and one.attr == "rowcount"]
+    cursor = next((one.func.value for one in _expressions(run) if isinstance(one, ast.Call) and isinstance(
+        one.func, ast.Attribute) and one.func.attr in _RUNS), None)  # its only run: _one_run is None of two
+    if cursor is None or not counts or any(ast.dump(one.value) != ast.dump(cursor) for one in counts):
+        return False
+    held = {one.id for one in ast.walk(cursor) if isinstance(one, ast.Name)}
+    through = {one.attr for one in ast.walk(cursor) if isinstance(one, ast.Attribute)}
+    if held & _unlisted(func):
+        return False
+    moved = [one.site for name in held for one in pathcond.bindings(func, name) if not one.nested]
+    moved += [pathcond.site_of(one) for one in C.own_nodes(func) if isinstance(one, ast.Attribute)
+              and not isinstance(one.ctx, ast.Load) and one.attr in through]  # fmt: skip
+    if any(one is run for one in moved) or any(one is not run for one in reaching_from(run, site, moved)):
+        return False
+    if any(isinstance(one, _HANDS_ON) for one in (*_expressions(run), *_expressions(site))):
+        return False
+    around, held_too = _around(run), _around(site)
+    if any(isinstance(one, _ENTERED) and not any(one is two for two in held_too) for one in around):
+        return False  # a ``with`` left, or a loop's head come to again, on every way from the run to the count
+    loops = [one for one in around if isinstance(one, _LOOPS) and any(one is two for two in held_too)]
+    return not any(
+        _hands_on(one) and reaching(one, [run], loops)
+        and reaching(site, [one], [run, *loops], entered=[one])
+        for one in C.own_nodes(func) if isinstance(one, ast.stmt))  # fmt: skip
+
+
+#: Where other code has its turn with no call written: in an expression, and as a statement's body is entered or left.
+_HANDS_ON = (ast.Yield, ast.YieldFrom, ast.Await, ast.comprehension)
+_ENTERED = (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)
+_LOOPS = (ast.For, ast.AsyncFor, ast.While)
+
+
+def _hands_on(statement: ast.stmt) -> bool:
+    return isinstance(statement, _ENTERED) or any(isinstance(one, _HANDS_ON) for one in _expressions(statement))
+
+
+def _expressions(statement: ast.AST) -> list[ast.AST]:
+    """What *statement* evaluates itself: neither its blocks nor the body of a def or a lambda in it."""
+    found: list[ast.AST] = []
+    stack = [one for one in ast.iter_child_nodes(statement)
+             if not isinstance(one, (ast.stmt, ast.ExceptHandler, ast.match_case))]  # fmt: skip
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        if not isinstance(node, ast.Lambda):
+            stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _around(node: ast.AST) -> list[ast.AST]:
+    """The loops and the ``with`` s of *node*'s function in whose body it stands."""
+    found: list[ast.AST] = []
+    child, current = node, getattr(node, "parent", None)
+    while current is not None and not isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        if isinstance(current, (*_ENTERED, ast.While)) and any(child is one for one in current.body):
+            found.append(current)
+        child, current = current, getattr(current, "parent", None)
+    return found
+
+
+#: Held on a function: :func:`_unlisted`'s names.
+_HELD_UNLISTED = "_rowcount_unlisted"
+
+
+def _unlisted(func: ast.AST) -> frozenset[str]:
+    """The names that *func* binds in a way :func:`pathcond.bindings` does not list -- a def, a class, an import, a
+    ``match``'s capture --, and those it, or a def in it, names ``global`` or ``nonlocal``."""
+    held: Optional[frozenset[str]] = getattr(func, _HELD_UNLISTED, None)
+    if held is None:
+        names: set[str] = set()
+        for one in ast.walk(func):
+            if isinstance(one, (ast.Global, ast.Nonlocal)):
+                names.update(one.names)
+        for one in C.own_nodes(func):
+            if isinstance(one, (ast.Import, ast.ImportFrom)):
+                names.update((alias.asname or alias.name).split(".")[0] for alias in one.names)
+            elif isinstance(one, (ast.MatchAs, ast.MatchStar)) and one.name:
+                names.add(one.name)
+            elif isinstance(one, ast.MatchMapping) and one.rest:
+                names.add(one.rest)
+        held = frozenset(names | {one.name for one in C.bound_defs(func)})
+        setattr(func, _HELD_UNLISTED, held)
+    return held

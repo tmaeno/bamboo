@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+from typing import Any
 
 from bamboo.codemap.core import view
 from bamboo.codemap.core.pathcond import attach_parents
@@ -938,9 +939,9 @@ def test_a_negative_index_is_a_position_where_its_function_knows_the_length(tmp_
         pathcond.attach_parents(tree)
         pathcond.attach_end_positions(tree)
         return [
-            (ast.unparse(one), pathcond.literal_position(one.slice))
+            (ast.unparse(one), position)
             for one in ast.walk(tree)
-            if isinstance(one, ast.Subscript) and pathcond.literal_position(one.slice) is not None
+            if isinstance(one, ast.Subscript) and (position := pathcond.literal_position(one.slice)) is not None
         ]
 
     unpacked = "def f(rows):\n    a = {r[-1] for r in rows}\n    for x, y, z in rows:\n        pass\n"
@@ -5367,8 +5368,10 @@ def test_a_stored_statement_has_no_row_count_where_it_is_stored():
     stored = next(one.call for one in sql.executions(func) if one.deferred == "extracted_sqls['job']")
     run = next(one.call for one in sql.executions(func) if one.call.lineno == _x_line(_X_STORES, "# RUN JOB"))
 
-    assert rowcounts.tests_of(func, stored) == []
-    assert [node.lineno for node, _body, _other in rowcounts.tests_of(func, run)] == [
+    assert rowcounts.tests_of(func, stored) == rowcounts.tests_from(func, stored) == []
+    # The test is come to past the run too, where the statement was stored: it is the run's on the ways from it alone.
+    assert rowcounts.tests_of(func, run) == []
+    assert [node.lineno for node, _body, _other in rowcounts.tests_from(func, run)] == [
         _x_line(_X_STORES, "if self.cur.rowcount != 1:")
     ]
 
@@ -8646,7 +8649,7 @@ def _beyond(tmp_path):
         sqlwrite.attach_routes(froms, calls)
         side = sqlwrite.read_side(modules, attributor, calls)
         plugin._attach_not_run_on(junctions, calls)
-    lines = _BEYOND.split("\n")
+    lines: list[str] = _BEYOND.split("\n")
 
     def variable(line: int) -> str:
         return lines[line - 1].split("execute(")[1].split(" ")[0]
@@ -8907,13 +8910,15 @@ def _bd2(tmp_path, master: str = BD2_MASTER):
     record_file.write_text(json.dumps(BD2_RECORD))
     recorded, _stamp = calls_mod.read_recorded(record_file)
     calls = sqlwrite.corpus_calls(modules, fixture_roots({"pandajedi": tmp_path / "pandajedi"}), recorded)
+    assert calls is not None
+    types = calls.types
     with sql.across_calls(calls):
         record = view.reach_record(calls, MAP_ID, VERSION, plugin._DatabaseLeaves())
 
     def target(rel: str, name: str) -> Target:
         (tree,) = [module.tree for module in modules if module.rel_path == rel]
         func = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name)
-        owned = calls.types.method_class(rel, func)
+        owned = types.method_class(rel, func)
         return Target(rel, func, owned[1] if owned else None)
 
     return modules, calls, record, target
@@ -9107,7 +9112,7 @@ def test_a_record_with_more_sources_than_the_reader_keeps_says_how_many(tmp_path
     def read(cap: int) -> tuple[SkeletonHole, SkeletonHole]:
         holes = SkeletonHole(expression="msg", prints="token"), SkeletonHole(expression="c", prints="token")
         statement = SimpleNamespace(line=line, runs=[], handed_runs=[], rows=[SimpleNamespace(holes=list(holes))])
-        fragment = SimpleNamespace(
+        fragment: Any = SimpleNamespace(
             function_prints=[SimpleNamespace(owner=f"{rel}::report", runs=[], statements=[statement])],
             key_froms=[],
             entities=[],
@@ -9187,7 +9192,7 @@ def test_a_record_past_the_cap_keeps_each_end_once_per_f_string_it_is_made_throu
     def read(cap: int) -> SkeletonHole:
         hole = SkeletonHole(expression="okMsg", prints="token")
         statement = SimpleNamespace(line=line, runs=[], handed_runs=[], rows=[SimpleNamespace(holes=[hole])])
-        fragment = SimpleNamespace(
+        fragment: Any = SimpleNamespace(
             function_prints=[SimpleNamespace(owner=f"{rel}::broker", runs=[], statements=[statement])],
             key_froms=[],
             entities=[],
@@ -9295,7 +9300,7 @@ def _bb4(tmp_path, owner: str, mark: str, expressions: tuple[str, ...]):
     trees = {module.rel_path: module.tree for module in modules}
     holes = {expression: SkeletonHole(expression=expression, prints="token") for expression in expressions}
     statement = SimpleNamespace(line=_x_line(BB4_BUFFER, mark), runs=[], handed_runs=[], rows=[SimpleNamespace(holes=list(holes.values()))])
-    fragment = SimpleNamespace(
+    fragment: Any = SimpleNamespace(
         function_prints=[SimpleNamespace(owner=f"{rel}::TaskBuffer.{owner}", runs=[], statements=[statement])],
         key_froms=[],
         entities=[],
@@ -9438,7 +9443,7 @@ def _p58_objects(tmp_path) -> list:
     trees = {module.rel_path: module.tree for module in modules}
     hole = SkeletonHole(expression="return_list", prints="token")
     statement = SimpleNamespace(line=_x_line(P58_PROXY, "# RETURN"), runs=[], handed_runs=[], rows=[SimpleNamespace(holes=[hole])])
-    fragment = SimpleNamespace(
+    fragment: Any = SimpleNamespace(
         function_prints=[SimpleNamespace(owner=f"{rel}::TaskComplexModule.getTasksToBeProcessed_JEDI", runs=[], statements=[statement])],
         key_froms=[],
         entities=[],
@@ -9908,7 +9913,8 @@ def _bd3(tmp_path, owner: str, mark: str, expressions: tuple[str, ...]) -> dict:
     trees = {module.rel_path: module.tree for module in modules}
     holes = {expression: SkeletonHole(expression=expression, prints="token") for expression in expressions}
     statement = SimpleNamespace(line=_x_line(BD3_SHARES, mark), runs=[], handed_runs=[], rows=[SimpleNamespace(holes=list(holes.values()))])
-    fragment = SimpleNamespace(function_prints=[SimpleNamespace(owner=f"{rel}::{owner}", runs=[], statements=[statement])], key_froms=[], entities=[])
+    printing = SimpleNamespace(owner=f"{rel}::{owner}", runs=[], statements=[statement])
+    fragment: Any = SimpleNamespace(function_prints=[printing], key_froms=[], entities=[])
     with sql.across_calls(calls):
         reader = heldfrom._Reader(calls, record, [], set(), trees)
         heldfrom.hole_ways(fragment, reader, trees)
