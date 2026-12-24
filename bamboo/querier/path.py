@@ -302,7 +302,7 @@ class Path:
 
         def between(stmt: StmtKey, commit: StmtKey) -> bool:
             return stmt in (target, commit) or (
-                leads(self.view, target, stmt, turn) and leads(self.view, stmt, commit, turn))  # fmt: skip
+                leads(self.view, target, stmt, turn) and self._comes(held, stmt, commit, turn))  # fmt: skip
 
         calls = self.sites.calls_from(def_)
         kept: dict[StmtKey, tuple[str, ...]] = {}
@@ -349,7 +349,8 @@ class Path:
         exception that may leave it.  A way that rolled back first left no write.  Within one turn of the innermost loop
         that holds *target*, whose next turn is another row's: before the turn ends as well, and what an exception leads
         to past the loop is the def's as before.  A statement counts as the run comes to it, before it can raise: that a
-        print come to wrote its line is for the reader to rest on."""
+        print come to wrote its line is for the reader to rest on.  A *target* that a ``finally`` holds is not read: what
+        brought the run there, an exception or a return, goes on when it ends, and no statement shows it."""
         def_ = self._def_of(target)
         held = self._def(def_)
         around = held.loops.get(target) or []
@@ -366,7 +367,8 @@ class Path:
                 return False
 
         inside = [one for one in statements if self.may_follow(target, one)]
-        if not any(reached(one) for one in inside):  # nor where no way takes the arms at all
+        if any(arm.kind == "finally" for arm in self.view.arms_of(target)) or not any(
+                reached(one) for one in inside):  # nor where no way takes the arms at all  # fmt: skip
             return False
         region = [one.key for one in held.refs if one.key != target and (turn is None or _inside(one.key, turn))]
         # an ``if`` with no ``else`` is a way off the end by itself, but not where its body is the arm taken
@@ -376,24 +378,52 @@ class Path:
         leaves = [*commits, *(one for one in region if held.kind[one] in _LEAVES), *falls, *(
             one.key for one in held.refs if one.stmt_type == "Return" and one.key not in region)]  # fmt: skip
         gone = {*inside, *rollbacks}
-        if any(reached(one, gone, inside) for one in leaves if one not in gone):
+        # an ``if`` that runs the target in its test is itself a way off the end
+        if target in falls or any(reached(one, gone, inside) for one in leaves if one not in gone):
             return False
-        return not any(reached(one, gone, inside) for one in region
-                       if one not in gone and self._may_leave(held, one))  # fmt: skip
+        # past the loop too: an exception may lead there, and what runs there may raise again
+        return not any(reached(one.key, gone, inside) for one in held.refs
+                       if one.key != target and one.key not in gone and self._may_leave(held, one.key))  # fmt: skip
 
     def _may_leave(self, held: _Def, stmt: StmtKey) -> bool:
         """Whether an exception *stmt* raises may leave its def: no ``try`` whose body holds it catches every one."""
         if held.kind[stmt] in _QUIET:
             return False
-        for arm in self.view.arms_of(stmt):
-            if arm.kind != "try-body":
-                continue
-            for one in held.refs:
-                for other in self.view.arms_of(one.key):
-                    if other.kind == "except" and other.key.stmt == arm.key.stmt and (
-                            other.test is None or self._is_every(other.test)):  # fmt: skip
-                        return False
-        return True
+        return not any(arm.kind == "try-body" and self._takes_every(held, arm.key.stmt) for arm in self.view.arms_of(stmt))
+
+    def _takes_every(self, held: _Def, try_: StmtKey) -> bool:
+        """Whether a handler of *try_* takes every exception."""
+        return any(arm.kind == "except" and arm.key.stmt == try_ and (arm.test is None or self._is_every(arm.test))
+                   for one in held.refs for arm in self.view.arms_of(one.key))  # fmt: skip
+
+    def _raised_to(self, held: _Def, stmt: StmtKey) -> list[StmtKey]:
+        """The statements that a run may come to next where *stmt* raises: the first of each handler and ``finally`` of the
+        tries around it, out to one that takes every exception, and so on from these, which may raise as well."""
+        found: list[StmtKey] = []
+        for at in (left := [stmt]):  # it grows as it is read
+            for arm in reversed(self.view.arms_of(at)):
+                if held.kind.get(arm.key.stmt) not in _TRIES or arm.kind == "finally":
+                    continue
+                parts = ("handler", "finally") if arm.kind == "try-body" else ("finally",)
+                for (holder, part, _index), block in held.blocks.items():
+                    if holder == arm.key.stmt and part in parts:
+                        first = block[0]
+                        while held.kind[first] in _TRIES:  # a ``try`` does nothing by itself: its body's first runs
+                            first = held.blocks[first, "body", 0][0]
+                        if first not in found:
+                            found.append(first)
+                            left.append(first)
+                if arm.kind == "try-body" and self._takes_every(held, arm.key.stmt):
+                    break
+        return found
+
+    def _comes(self, held: _Def, stmt: StmtKey, to: StmtKey, turn: Optional[StmtKey], avoiding: Sequence[StmtKey] = ()
+               ) -> bool:  # fmt: skip
+        """Whether a run that came to *stmt* may come on to *to* by a way that passes none of *avoiding*, as
+        :func:`_way` reads it: once *stmt* ran, or where it raised part way.  What a call did before it raised stands."""
+        return _way(self.view, stmt, to, avoiding, turn) or any(
+            one == to or one not in avoiding and _way(self.view, one, to, avoiding, turn)
+            for one in self._raised_to(held, stmt))  # fmt: skip
 
     def _is_every(self, test: Span) -> bool:
         caught = self.view.expr_of(test)
@@ -412,15 +442,20 @@ class Path:
         bound: dict[StmtKey, list[str]] = {}
         for ref in self.view.bindings_of(def_):
             bound.setdefault(ref.binding.stmt, []).append(ref.binding.name)
-        return all(one.key in making or self._raises_nothing(one, bound.get(one.key, [])) for one in self._def(def_).refs
-                   if one.key != place and leads(self.view, one.key, place, None))  # fmt: skip
+        held = self._def(def_)
+        return self._reached(def_, place) and all(
+            one.key in making or self._raises_nothing(one, bound.get(one.key, [])) for one in held.refs
+            if one.key != place and self._comes(held, one.key, place, None))  # fmt: skip
 
     def _raises_nothing(self, one: StmtRef, names: Sequence[str]) -> bool:
         """Whether *one*, which binds *names*, is one of those that cannot fail (:meth:`comes_first`)."""
         if one.stmt_type == "Pass":
             return True
         if one.stmt_type == "Expr":
-            return isinstance(self.view.expr_of(one.key), E.Constant)
+            try:
+                return isinstance(self.view.expr_of(one.key), E.Constant)
+            except ViewError:  # in brackets: the statement is no expression's own place
+                return False
         if one.stmt_type not in ("Assign", "AnnAssign") or len(names) != 1:
             return False
         value = self.view.value_of(Binding(one.key, names[0]))
@@ -447,7 +482,7 @@ class Path:
             return None
 
         def between(start: StmtKey, one: StmtKey) -> bool:
-            return leads(self.view, start, one, turn) and leads(self.view, one, target, turn)
+            return leads(self.view, start, one, turn) and self._comes(held, one, target, turn)
 
         if not any(self.view.must_pass([lock], to=stmt, region=region, flags=True) and not any(
                 one in (lock, target) or between(lock, one) for one in ends) for lock in locks):  # fmt: skip
@@ -522,13 +557,17 @@ class Path:
         last = [one for one in self.last_before(target, statements, ends, sure=sure) if one in sure]
         if may_end is None or not self.view.must_pass(last, target, region=def_):
             return None
-        around = self._def(def_).loops.get(target) or []
-        if handed and any(_way(self.view, target, one, ends, around[-1] if around else None) for one in statements):
+        held = self._def(def_)
+        around = held.loops.get(target) or []
+        turn = around[-1] if around else None
+        # one past the loop is no other turn's, though the way there leaves a ``while`` by its header
+        if handed and any(self._comes(held, target, one, turn if turn is not None and _inside(one, turn) else None, ends)
+                          for one in statements):  # fmt: skip
             return None
 
         def between(stmt: StmtKey) -> bool:
             return (stmt in last or any(leads(self.view, one, stmt, None) for one in last)) and (
-                stmt == target or _way(self.view, stmt, target, last))  # fmt: skip
+                stmt == target or self._comes(held, stmt, target, None, last))  # fmt: skip
 
         if any(between(one) for one in (*ends, *may_end)):
             return None
@@ -540,9 +579,10 @@ class Path:
         call on a way to it, or one of its own statement, may reach a def of *writers* or a call whose target is not
         known; else the assumptions.  Asked of a recorder's INSERT, it is the rest of :meth:`alone`'s answer."""
         def_ = self._def_of(target)
+        held = self._def(def_)
         return self._writes_nothing([
             one for one in self.sites.calls_from(def_)
-            if self._statement(one.site) == target or leads(self.view, self._statement(one.site), target, None)
+            if (at := self._statement(one.site)) == target or self._comes(held, at, target, None)
         ], writers)  # fmt: skip
 
     def _writes_nothing(self, calls: Sequence[CallSite], writers: Collection[DefKey]) -> Optional[tuple[str, ...]]:
