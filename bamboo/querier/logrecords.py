@@ -380,7 +380,10 @@ def _searched(line: RecordLine) -> tuple[FileSearch, ...]:
 # A bound reaches DB time by its clock: mtime and recorder as they are, naming host-clocks-in-step; log and
 # log-or-recorder only through the machine's log clock key (`log_clock`, machine -> the premise key under which its
 # stamps read as DB time; R-e's pair offsets come later), else the stretch it bounds is unsearched, `clock-unknown`.
-# "Absent" is read only inside a stretch up to a second before its right end.  A file holding a record of the string
+# Every bound is a whole second cut down.  "Absent" is read only inside a stretch up to a second before its right end:
+# the end is the stamp of the first line not read, the time just before the read was asked, or the last write seen, and
+# more may have come in that second.  A read that began at a line's stamp (`first_stamp`) may have passed over lines of
+# that second, so there it begins a second after.  A file holding a record of the string
 # whose time cannot be placed (no log clock) is unsearched for that string as a whole: a hit somewhere in it may be
 # in the window (R1119 1).  No record is read here beyond its stamp; the hits themselves are R-b's.
 
@@ -468,6 +471,8 @@ def _file_stretches(fs: FileSearch, string: str, log_clock: Mapping[str, str]
         if da is None or db is None:
             lost.append((None, "clock-unknown"))
             continue
+        if a.clock == LOG and a == lo:
+            da += SECOND
         premises.update(pa + pb)
         if cap is not None and db > cap:
             db = cap
