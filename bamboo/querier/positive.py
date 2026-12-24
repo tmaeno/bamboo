@@ -17,7 +17,8 @@ its verdict after (v0.10.10 (2)):
 A key listed with a start stands only for what is read from it on, whatever its verdict: *read_from* gives per key the
 earliest time, naive UTC, the claim reads under it -- for a fact about log lines the log times read, never the subject's
 birth; for the archive's the row's making; for the status log the time of the row before the one that begins the stay,
-or the birth.
+or the birth.  A stated fact starts at the later of the version's start and of the one its answers name for the dump's
+pin (its ``since``; v0.10.17 (3)), a pin's code being what it speaks of; one that names none leaves the version's.
 
 Any other key withholds the claim, and why is kept per key.  ``stop`` makes the step's stop of them: premise-not-listed
 where listing the key would lift it (an assumed key, or a fact the dump holds, not listed), else premise-not-held.
@@ -35,7 +36,13 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Protocol, Sequence
 
 from bamboo.codemap.core.view import CENSUS_ASSUMED, CENSUS_BROKEN, CENSUS_HOLDS, HELD
-from bamboo.querier.assumed import ID_DIGITS, LINES_KEPT, MACHINES_LISTED, ONE_RUN
+from bamboo.querier.assumed import (
+    ID_DIGITS,
+    LINES_IN_ORDER,
+    LINES_KEPT,
+    MACHINES_LISTED,
+    ONE_RUN,
+)
 from bamboo.querier.contract import (
     CONTRACT,
     OPEN_REASONS,
@@ -46,6 +53,7 @@ from bamboo.querier.contract import (
     WRITERS_OPEN,
     UnknownCause,
 )
+from bamboo.querier.laidrows import when
 
 
 @dataclass(frozen=True)
@@ -181,6 +189,21 @@ LISTED: Mapping[str, Listed] = {
                        **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
                        "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20),
                        **dict.fromkeys((LINES_KEPT, MACHINES_LISTED), _FILES_START)}),
+    # v0.10.17 (tmaeno's answer 2026-12-24 11:53:15Z to b05a3592's 1): the fifth assumption of assumed.TEXTS, on the
+    # log files as two of the others and from their start on
+    "0.10.17": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                 "schema-is-stamped-ddl", "identity-names-one-object",
+                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
+                                 "bind-runner-reads-only", "rows-written-by-corpus", "store-object-as-typed",
+                                 "host-clocks-in-step", "status-log-records-commits", "filled-part-stays-in-place",
+                                 "history-rows-written-by-corpus", "outside-returns-outside",
+                                 "runner-runs-only-sql", "driver-talks-only-to-db", LINES_KEPT, MACHINES_LISTED,
+                                 ID_DIGITS, ONE_RUN, LINES_IN_ORDER}),
+                      frozenset({"mcp-dated", *_ARCHIVE_FACTS, *_LOG_FACTS}),
+                      {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
+                       **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
+                       "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20),
+                       **dict.fromkeys((LINES_KEPT, MACHINES_LISTED, LINES_IN_ORDER), _FILES_START)}),
 }
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.
@@ -208,7 +231,8 @@ def listed(version: str) -> Listed:
 
 class Fact(Protocol):
     """A premise_facts entry as the build stamped it -- core.view's premise_facts_of gives StatedFact(source, as_of,
-    answers) -- its source (A / T), as_of and answers as (name, sha256) pairs in the stamp's order."""
+    answers, since) -- its source (A / T), as_of and answers as (name, sha256) pairs in the stamp's order, and from when
+    on it holds for the dump's pin: an ISO time, "" where its answers name none, None in a dump that does not say."""
 
     @property
     def source(self) -> str: ...
@@ -216,6 +240,8 @@ class Fact(Protocol):
     def as_of(self) -> str: ...
     @property
     def answers(self) -> Sequence[tuple[str, str]]: ...
+    @property
+    def since(self) -> Optional[str]: ...
 
 
 @dataclass(frozen=True)
@@ -237,6 +263,12 @@ def stated_fact_item(key: str, fact: Fact, covers: Optional[Mapping[str, str]] =
             "covers": None if covers is None else dict(covers), "asks": []}  # fmt: skip
 
 
+def _start(entry: Listed, key: str, fact: Optional[Fact]) -> Optional[datetime.datetime]:
+    """From when on *key* holds, by *entry* and by the *fact* the dump holds of it; None where neither names a start."""
+    said = when(fact.since) if fact is not None else None
+    return max((one for one in (entry.starts.get(key), said) if one is not None), default=None)
+
+
 def stand(premises: Sequence[tuple[str, Optional[str]]], facts: Optional[Mapping[str, Fact]],
           status: Mapping[str, str], version: str = DECLARED, *,
           read_from: Optional[Mapping[str, datetime.datetime]] = None) -> Standing:
@@ -250,7 +282,7 @@ def stand(premises: Sequence[tuple[str, Optional[str]]], facts: Optional[Mapping
     withheld: list[tuple[str, str]] = []
     for key, verdict in dict.fromkeys((str(k), v) for k, v in premises):
         fact = None if facts is None or status.get(key) != HELD else facts.get(key)
-        start, read = entry.starts.get(key), (read_from or {}).get(key)
+        start, read = _start(entry, key, fact), (read_from or {}).get(key)
         late = None if start is None else NO_WINDOW if read is None else BEFORE_START if read < start else None
         why: Optional[str] = None
         if key in entry.facts:

@@ -1,12 +1,12 @@
 """The assumptions of the querier's own that its readings rest on, each in whole sentences.
 
 A claim that rests on one stands only where the output contract lists its key (positive.LISTED; design 3.15.144): from
-v0.10.16 on all four, the two on the log files for what is read from a day on.  The sentences are what is asked of the
-one who can say whether they hold, and an answer is given for the very words: so a text that changes needs a new
-answer, and a test holds each to its hash.
+v0.10.16 on the first four, and from v0.10.17 on the fifth; the three on the log files for what is read from a day on.
+The sentences are what is asked of the one who can say whether they hold, and an answer is given for the very words:
+so a text that changes needs a new answer, and a test holds each to its hash.
 
-What the map's records rest on has its text with the map (its tables of premise texts).  These four speak of what no
-code shows: the files, the machines, the values and the connections that the code runs with."""
+What the map's records rest on has its text with the map (its tables of premise texts).  These speak of what no code
+shows: the files, the machines, the values and the connections that the code runs with."""
 
 from __future__ import annotations
 
@@ -21,6 +21,9 @@ ID_DIGITS = "row-ids-as-digits"
 #: else another run's commit would let the row go, and another's write could stand between a run's own and what it did
 #: next
 ONE_RUN = "one-run-a-connection"
+#: of two lines in one file the one that stands first was written first (design 3.15.145); that the code opens each file
+#: to append is not in it
+LINES_IN_ORDER = "log-lines-in-order"
 
 TEXTS: Mapping[str, str] = {
     LINES_KEPT: "Where a process of panda_httpd.service, panda_daemon.service or panda_jedi.service comes to a "
@@ -41,4 +44,7 @@ TEXTS: Mapping[str, str] = {
     ONE_RUN: "While a run's transaction is open, from its first statement to its commit or rollback, no other run "
              "executes a statement on that run's database connection.  A run is one execution of a function of PanDA, "
              "with all that it calls.",
+    LINES_IN_ORDER: "The PanDA log directory /var/log/panda on each machine lies on a local file system that appends "
+                    "as POSIX says, and apart from logrotate's rotation and compression nobody edits, rewrites or "
+                    "reorders the files in it.",
 }  # fmt: skip
