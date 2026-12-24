@@ -46,6 +46,10 @@ def test_a_census_premise_verdict_and_none_where_its_census_is_missing():
 def test_the_stamped_premise_facts_by_key_and_none_without_them():
     got = view.premise_facts_of(_facts(_ENTRY))
     assert got == {"mcp-dated": view.StatedFact("T", "2026-12-18T12:17:00Z", (("relayed.md", "a" * 64),))}
+    assert got["mcp-dated"].since is None  # a dump older than 0.45.45 says nothing of a start
+    for start in ("", "2026-12-14T00:00:00Z"):
+        read = view.premise_facts_of(_facts({**_ENTRY, "since": start}))
+        assert read is not None and read["mcp-dated"].since == start
     assert view.premise_facts_of(_fragment()) is None
     assert view.premise_facts_of(_facts()) == {}
     with pytest.raises(TypeError, match="not a dict"):

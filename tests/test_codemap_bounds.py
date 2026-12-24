@@ -65,9 +65,14 @@ def _table(tmp_path, rows: list[dict], name: str = "bounds.json") -> B.Table:
 _ANSWERS = [{"name": "answer.json", "sha256": "3" * 64}]
 
 
+_WRITTEN = {"script": "write_facts.py", "sha256": "4" * 64, "checked": {"name": "pins_asked.json", "sha256": "5" * 64}}
+
+
 def _facts(tmp_path, premises: list[dict]) -> B.PremiseFacts:
+    """*premises* read, each with no start named where it says none."""
     path = tmp_path / "facts.json"
-    path.write_text(json.dumps({"format": 1, "premises": premises}))
+    held = [{"since": "", **one} for one in premises]
+    path.write_text(json.dumps({"format": 2, "written_by": _WRITTEN, "premises": held}))
     return B.read_premise_facts(path)
 
 
@@ -592,6 +597,32 @@ def test_a_premises_pins_are_read_and_stamped(tmp_path):
     assert stamped["premises"][0]["pins"] == [{"path": "pandaserver/pandamcp/mcp_main.py", "sha256": "b" * 64}]
     with pytest.raises(B.BoundsError, match="fields not known"):
         _facts(tmp_path, [{"key": "mcp-dated", "source": "T", "as_of": "x", "pins": [{"path": "p", "hash": "h"}]}])
+
+
+def test_a_facts_file_says_since_when_each_fact_holds_and_what_wrote_it(tmp_path):
+    """v0.45.45 (R2118, R2163 1): both are asked for, and the stamp copies both."""
+    entry = {"key": "k", "source": "T", "as_of": "2026-12-24T02:40:57Z", "answers": _ANSWERS}
+    facts = _facts(tmp_path, [{**entry, "since": "2026-12-14T00:00:00Z"}])
+    assert facts.premises["k"].since == "2026-12-14T00:00:00Z"
+    assert facts.written_by == B.WrittenBy("write_facts.py", "4" * 64, ("pins_asked.json", "5" * 64))
+    stamped = B.premise_facts_json(facts)
+    assert stamped["written_by"] == _WRITTEN and stamped["premises"][0]["since"] == "2026-12-14T00:00:00Z"
+    assert _facts(tmp_path, [entry]).premises["k"].since == ""  # the answers name no start
+    for bad in ("2026-12-14", "2026-12-14 00:00:00", "2026-12-14T00:00:00", "before 2026-12-14",
+                "2026-02-30T00:00:00Z", "2026-2-3T00:00:00Z", "2026-12-14T00:00:00Z\n"):  # fmt: skip
+        with pytest.raises(B.BoundsError, match="is no time"):
+            _facts(tmp_path, [{**entry, "since": bad}])
+    path = tmp_path / "raw.json"
+    for raw, why in (({"format": 1, "premises": []}, "not 2"), ({"format": 2, "premises": []}, "written_by"),
+                     ({"format": 2, "written_by": _WRITTEN, "premises": [entry]}, "no since"),
+                     ({"format": 2, "written_by": {**_WRITTEN, "sha256": "4"}, "premises": []}, "64 lowercase"),
+                     ({"format": 2, "written_by": {**_WRITTEN, "script": ""}, "premises": []}, "no script"),
+                     ({"format": 2, "written_by": {**_WRITTEN, "checked": {"name": "", "sha256": "5" * 64}},
+                       "premises": []}, "no list"),
+                     ({"format": 2, "written_by": {**_WRITTEN, "by": "me"}, "premises": []}, "not known")):  # fmt: skip
+        path.write_text(json.dumps(raw))
+        with pytest.raises(B.BoundsError, match=why):
+            B.read_premise_facts(path)
 
 
 def test_a_sha256_not_64_lowercase_hex_is_refused_where_the_stamp_copies_it(tmp_path):

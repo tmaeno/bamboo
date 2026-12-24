@@ -23,6 +23,7 @@ import hashlib
 import json
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -48,8 +49,12 @@ FILE_FIELDS = frozenset({"name", "sha256"})
 ROW_FIELDS = frozenset({"key", "scope_sha256", "reads", "kind", "classes", "premise", "source", "evidence"})
 KEY_FIELDS = frozenset({"path", "scope", "form", "note", "nth"})
 READ_FIELDS = frozenset({"path", "qualname", "sha256"})
-FACTS_FIELDS = frozenset({"format", "premises"})
-PREMISE_FIELDS = frozenset({"key", "source", "as_of", "agrees_with", "answers", "classes", "unresolved", "pins"})
+FACTS_FIELDS = frozenset({"format", "written_by", "premises"})
+WRITTEN_FIELDS = frozenset({"script", "sha256", "checked"})
+PREMISE_FIELDS = frozenset({"key", "source", "as_of", "since", "agrees_with", "answers", "classes", "unresolved",
+                            "pins"})  # fmt: skip
+#: A premise's start: a time of UTC, to the second.
+_SINCE = "%Y-%m-%dT%H:%M:%SZ"
 PIN_FIELDS = frozenset({"path", "sha256"})
 AGREES_FIELDS = frozenset({"record", "as_of"})
 UNRESOLVED_FIELDS = frozenset({"name", "check", "section"})
@@ -126,7 +131,10 @@ class Premise:
     it rests on, the classes it names (``module:Class``), the names that resolve to none, and the files it is pinned
     to (``pins``: pin-relative path and sha256).  The premise's reader reads its pins: today only mcp-dated's
     (panda.dispatch), which holds the premise only where every pinned file has that hash; the lift's bind reads
-    none."""
+    none.
+
+    *since*: from when on the answer holds for the pin the facts are read with, ``""`` where the answers name no start;
+    None as a dump older than KEYS_SCHEMA 0.45.45 holds it, which says nothing of a start."""
 
     key: str
     source: str
@@ -136,14 +144,26 @@ class Premise:
     classes: tuple[str, ...]
     unresolved: tuple[Unresolved, ...]
     pins: tuple[tuple[str, str], ...] = ()
+    since: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
+class WrittenBy:
+    """What wrote a premise-facts file: the script's name and sha256, and the list it held the pins to, (name, sha256):
+    which file each fact was answered for, in the words of the ask that names it."""
+
+    script: str
+    sha256: str
+    checked: tuple[str, str]
 
 
 @dataclass(frozen=True, slots=True)
 class PremiseFacts:
-    """The premise-facts input as read: its file's name and sha256, and its keys."""
+    """The premise-facts input as read: its file's name and sha256, what wrote it, and its keys."""
 
     name: str
     sha256: str
+    written_by: WrittenBy
     premises: Mapping[str, Premise]
 
 
@@ -229,19 +249,23 @@ def read_table(path: Path) -> Table:
 def read_premise_facts(path: Path) -> PremiseFacts:
     """The premise-facts input at *path*, checked as :func:`read_table` checks the table: each key once, its source
     one of A / T, its ``as_of`` given, at least one answer (contract v0.10.6: a result's stated-fact item copies the
-    stamp's answers, at least one), each answer's and pin's sha256 64 lowercase hex digits.  Its file name and
-    sha256 are kept for the stamp."""
+    stamp's answers, at least one), each answer's and pin's sha256 64 lowercase hex digits, its ``since`` given, a time
+    or ``""``; and what wrote the file, so that a fact that is held can be traced to the check of its pins.  Its file
+    name and sha256 are kept for the stamp."""
     raw = Path(path).read_bytes()
     try:
         facts = _known(json.loads(raw), FACTS_FIELDS, "the premise facts")
     except json.JSONDecodeError as error:
         raise BoundsError(f"{path}: not JSON ({error})") from error
-    if facts.get("format") != 1:
-        raise BoundsError(f"{path}: format {facts.get('format')!r}, not 1")
+    if facts.get("format") != 2:
+        raise BoundsError(f"{path}: format {facts.get('format')!r}, not 2")
     premises: dict[str, Premise] = {}
     try:
+        written = written_by(facts["written_by"])
         for i, held in enumerate(facts.get("premises", ())):
             made = premise_entry(held, f"premise {i}")
+            if made.since is None:
+                raise BoundsError(f"premise {i}: no since -- a time, or \"\" where the answers name no start")
             if made.key in premises:
                 raise BoundsError(f"premise {i}: key {made.key!r} twice")
             premises[made.key] = made
@@ -249,14 +273,32 @@ def read_premise_facts(path: Path) -> PremiseFacts:
         if isinstance(error, BoundsError):
             raise
         raise BoundsError(f"{path}: {error!r}") from error
-    return PremiseFacts(Path(path).name, hashlib.sha256(raw).hexdigest(), premises)
+    return PremiseFacts(Path(path).name, hashlib.sha256(raw).hexdigest(), written, premises)
+
+
+def _is_time(text: str) -> bool:
+    try:
+        return datetime.strptime(text, _SINCE).strftime(_SINCE) == text
+    except ValueError:
+        return False
+
+
+def written_by(held: Any) -> WrittenBy:
+    """What wrote a premise-facts file, checked: the script and the list named, their sha256 64 lowercase hex digits."""
+    one = _known(held, WRITTEN_FIELDS, "written_by")
+    checked = _file(one["checked"], "written_by checked")
+    made = WrittenBy(str(one["script"]), _sha256(one["sha256"], "written_by"), checked)
+    if not made.script or not made.checked[0]:
+        raise BoundsError("written_by: no script, or no list, named")
+    return made
 
 
 def premise_entry(held: Any, where: str) -> Premise:
     """One premise entry, as the premise-facts input writes it and the dump's stamp copies it
     (:func:`premise_facts_json`), checked: its fields known, a key, its source one of A / T, its ``as_of`` given, every
     unresolved name among its classes, at least one answer (contract v0.10.6: a result's stated-fact item copies the
-    stamp's answers, at least one), each answer's and pin's sha256 64 lowercase hex digits.  The build's input
+    stamp's answers, at least one), each answer's and pin's sha256 64 lowercase hex digits, its ``since``, where it is
+    there, a time of UTC to the second or ``""``.  The build's input
     (:func:`read_premise_facts`) and a dump's reader (core.view.premise_facts_of) check alike.  Raises BoundsError, or
     KeyError / TypeError on a field of the wrong shape."""
     one = _known(held, PREMISE_FIELDS, where)
@@ -268,7 +310,8 @@ def premise_entry(held: Any, where: str) -> Premise:
                    tuple(Unresolved(**_known(u, UNRESOLVED_FIELDS, f"{where} unresolved"))
                          for u in one.get("unresolved", ())),
                    tuple((str(x["path"]), _sha256(x["sha256"], f"{where} pin"))
-                         for x in (_known(y, PIN_FIELDS, f"{where} pin") for y in one.get("pins", ()))))  # fmt: skip
+                         for x in (_known(y, PIN_FIELDS, f"{where} pin") for y in one.get("pins", ()))),
+                   str(one["since"]) if "since" in one else None)  # fmt: skip
     if not made.key:
         raise BoundsError(f"{where}: no key")
     if made.source not in ("A", "T") or not made.as_of:
@@ -277,14 +320,20 @@ def premise_entry(held: Any, where: str) -> Premise:
         raise BoundsError(f"{where}: an unresolved name is not among its classes")
     if not made.answers:
         raise BoundsError(f"{where}: no answers -- a stated fact names the words it rests on")
+    if made.since and not _is_time(made.since):
+        raise BoundsError(f"{where}: since {made.since!r} is no time as 2026-12-14T00:00:00Z")
     return made
 
 
 def premise_facts_json(facts: PremiseFacts) -> dict[str, Any]:
     """*facts* as the dump's ``premise_facts`` holds them: the input's file name (not its path) and sha256, and each
-    key with its source, as_of, agrees_with, answers, classes, unresolved names and pins -- no names of persons."""
+    key with its source, as_of, since, agrees_with, answers, classes, unresolved names, pins -- no names of persons --
+    and what wrote it."""
+    by = facts.written_by
     return {"file": facts.name, "sha256": facts.sha256,
-            "premises": [{"key": one.key, "source": one.source, "as_of": one.as_of,
+            "written_by": {"script": by.script, "sha256": by.sha256,
+                           "checked": {"name": by.checked[0], "sha256": by.checked[1]}},
+            "premises": [{"key": one.key, "source": one.source, "as_of": one.as_of, "since": one.since,
                           "agrees_with": [{"record": r, "as_of": a} for r, a in one.agrees_with],
                           "answers": [{"name": n, "sha256": s} for n, s in one.answers],
                           "classes": list(one.classes),

@@ -245,7 +245,8 @@ def _facts(pins):
     from bamboo.codemap.core import bounds
 
     premise = bounds.Premise("mcp-dated", "T", "2026-12-18T12:17:00Z", (), (("relayed", "0" * 64),), (), (), pins)
-    return bounds.PremiseFacts("facts.json", "1" * 64, {"mcp-dated": premise})
+    return bounds.PremiseFacts("facts.json", "1" * 64,
+        bounds.WrittenBy("w.py", "2" * 64, ("asked.json", "3" * 64)), {"mcp-dated": premise})
 
 
 def test_a_fact_is_held_only_where_the_files_it_is_pinned_to_are_the_source_s(tmp_path):
@@ -262,7 +263,8 @@ def test_a_fact_is_held_only_where_the_files_it_is_pinned_to_are_the_source_s(tm
 
     def facts(key, *pins):
         made = bounds.Premise(key, "T", "2026-12-22T09:43:10Z", (), (("relayed", "0" * 64),), (), (), pins)
-        return bounds.PremiseFacts("facts.json", "1" * 64, {key: made})
+        return bounds.PremiseFacts("facts.json", "1" * 64,
+            bounds.WrittenBy("w.py", "2" * 64, ("asked.json", "3" * 64)), {key: made})
 
     for key in logfiles.FACT_KEYS:
         assert dispatch.pinned_status(facts(key, (path, good)), key, tmp_path) == "held"

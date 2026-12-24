@@ -5608,7 +5608,9 @@ DUMP_FORMAT_PUTS = 2
 #: that rests on (write_backs_of refuses the older version, which may have missed one).
 #: 0.45.43: the stamp's census uncalled-code and its premise (core.census, panda.uncalledcode): what the code that runs
 #: where no call is written writes.  No other record moves.
-KEYS_SCHEMA = "0.45.43"
+#: 0.45.45: premise_facts says of each fact since when it holds for the pin, and what wrote the file (core.bounds).
+#: A row count is a run's own only where the cursor is the run's and nothing else had its turn (panda.rowcounts).
+KEYS_SCHEMA = "0.45.45"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7869,8 +7871,9 @@ class MapFragment(BaseModel):
     #: core.deployment.deployment_of; ``None`` without the input -- every deployment premise unknown.
     deployment: Optional[dict[str, Any]] = Field(default=None, exclude_if=lambda value: value is None)
     #: The premise facts the build was handed (spec 11.3; M2a premise work, design d2 section 4): the input's file
-    #: name and sha256, and per key its source, ``as_of`` (the time of the word or the read), ``agrees_with``, the
-    #: answers it rests on (name and sha256) and the files it is pinned to; ``None`` without the input -- no premise
+    #: name and sha256, what wrote it, and per key its source, ``as_of`` (the time of the word or the read), ``since``
+    #: (from when on it holds for the pin; v0.45.45), ``agrees_with``, the answers it rests on (name and sha256) and the
+    #: files it is pinned to; ``None`` without the input -- no premise
     #: of that kind is used.  The keys the build checks, their status in hand_ins.premise_status: ``mcp-dated`` (s7
     #: ask 1: a dump's reader drops MCP's request stops where it is held), ``archive-as-stamped-ddl`` and
     #: ``archive-copies-keep-values`` (panda.archive; v0.45.32).

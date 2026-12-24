@@ -374,7 +374,8 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "dialect, inputs of the build like the instance record (core.deployment)"
     ),
     "premise_facts": (
-        "the premise facts the build was handed (spec 11.3; M2a premise work): each key's source, as_of, answers and "
+        "the premise facts the build was handed (spec 11.3; M2a premise work): each key's source, as_of, since, "
+        "answers and "
         "pins, an input of the build like deployment (core.bounds)"
     ),
     "hand_ins": (

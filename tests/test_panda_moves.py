@@ -963,7 +963,7 @@ def test_a_run_on_a_table_named_at_run_time_holds_every_table_one_of_them_per_ru
 # --- life_of --------------------------------------------------------------------------------------------------------
 
 
-def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.43",
+def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.45",
               stamped: Optional[dict[str, Any]] = None, extra: tuple[dict[str, Any], ...] = ()) -> Any:  # fmt: skip
     found, strays = _build(source, keys=keys)
     return SimpleNamespace(
@@ -1119,7 +1119,8 @@ def test_the_archive_premises_are_held_by_a_word_pinned_to_the_ddl_the_facts_cit
 
     def facts(pins, key=archive.ARCHIVE_COPIES_KEEP_VALUES):
         made = bounds.Premise(key, "T", "2026-12-22T08:14:03Z", (), (("relayed", "0" * 64),), (), (), pins)
-        return bounds.PremiseFacts("facts.json", "1" * 64, {key: made})
+        return bounds.PremiseFacts("facts.json", "1" * 64,
+            bounds.WrittenBy("w.py", "2" * 64, ("asked.json", "3" * 64)), {key: made})
 
     keys = archive.ARCHIVE_COPIES_KEEP_VALUES, archive.ARCHIVE_AS_STAMPED_DDL
     assert set(keys) == set(archive.PREMISE_TEXTS)

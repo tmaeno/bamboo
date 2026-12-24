@@ -139,11 +139,14 @@ census_premise_of = _census.premise_of
 
 class StatedFact(NamedTuple):
     """One premise-facts entry as the dump's stamp holds it (MapFragment.premise_facts; contract v0.10.6 T3): its
-    *source* (A / T), its *as_of*, and the *answers* it rests on, (name, sha256) each, in the stamp's order."""
+    *source* (A / T), its *as_of*, and the *answers* it rests on, (name, sha256) each, in the stamp's order; *since*:
+    from when on it holds for the dump's pin, ``""`` where its answers name no start, None in a dump older than
+    KEYS_SCHEMA 0.45.45, which says nothing of a start."""
 
     source: str
     as_of: str
     answers: tuple[tuple[str, str], ...]
+    since: Optional[str] = None
 
 
 def premise_facts_of(fragment: Any) -> Optional[dict[str, StatedFact]]:
@@ -168,7 +171,7 @@ def premise_facts_of(fragment: Any) -> Optional[dict[str, StatedFact]]:
             raise ValueError(f"{where}: {error!r}") from error
         if made.key in found:
             raise ValueError(f"{where}: key {made.key!r} twice")
-        found[made.key] = StatedFact(made.source, made.as_of, made.answers)
+        found[made.key] = StatedFact(made.source, made.as_of, made.answers, made.since)
     return found
 #: class_of's read-change kinds and forms and its NotAClass reasons (the querier's TieHolds, R1235 2), prefixed alike.
 CLASS_BINDS, CLASS_HOOK, CLASS_NONE_AS_NULL, CLASS_UNREAD = (_classes.BINDS, _classes.HOOK, _classes.NONE_AS_NULL,
