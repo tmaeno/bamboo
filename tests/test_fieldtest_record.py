@@ -308,6 +308,36 @@ async def test_a_window_across_a_rotation_reads_both_files_and_the_tail_covers_f
     assert "margin_s" not in cur
 
 
+async def test_a_current_file_read_from_its_first_byte_covers_from_its_rotation_whatever_its_first_stamp(
+    tmp_path,
+):
+    # a server's panda-DBProxy.log begins with a line stamped an hour ahead (2026-12-24): later than the list, the
+    # grep and the window's end.  The list after the greps shows no rotation, so the file read is the file listed
+    panda = FakePanda(
+        lists_with({SERVER[0]: ADDER_FILES}),
+        {
+            (SERVER[0], ADDER): [
+                found(
+                    rec(10, "2026-10-14 11:30:00,1 x 7339"),
+                    first="2026-10-14 13:00:05,000",
+                )
+            ]
+        },
+    )
+    asks = [
+        ask(ADDER, ["7339"], ("2026-10-14 11:00:00", "2026-10-14 11:40:00"), SERVER[0])
+    ]
+    _, (r,) = await run(tmp_path, panda, asks)
+    (f,) = r["machines"][SERVER[0]]["files"]
+    assert f["file"] == ADDER and f["status"] == "answered"
+    assert f["covers_from"] == "rotation" and f["covers_to"] == "asked"
+    assert (
+        f["covers"][0] == "2026-10-14 06:59:58"
+        and f["covers"][1] > "2026-10-14 11:40:00"
+    )
+    assert [x["offset"] for x in f["records"]] == [10]
+
+
 async def test_a_tail_that_began_inside_the_file_covers_from_its_first_stamp_and_none_without_one(
     tmp_path,
 ):
