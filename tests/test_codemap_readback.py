@@ -19,7 +19,7 @@ import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import view
-from bamboo.codemap.core.census import ASSUMED
+from bamboo.codemap.core.census import ASSUMED, CALLERS_SEEN, HOLDS
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.keys import Module, SiteKey, to_json
@@ -73,6 +73,26 @@ RB_ON_HOLD = """\
 """
 
 
+#: RG's spec class with the methods that the three defs call on the task, each as pin s writes it but for the regular
+#: expression: without them a call's target is not known, and the task may be kept there.
+RB_SPEC = RG_SPEC + """
+    def check_split_rule(self, key: str) -> bool:
+        return self.splitRule is not None and task_split_rules.is_active(key, self.splitRule)
+
+    def is_hpo_workflow(self) -> bool:
+        return self.check_split_rule("hpoWorkflow")
+
+    def get_max_num_jobs(self) -> int | None:
+        return None
+
+    def useScout(self) -> bool:
+        return self.check_split_rule("useScout")
+
+    def isPostScout(self) -> bool:
+        return self.check_split_rule("isPostScout")
+"""
+
+
 def _rb_modules(text: str, spec: str, tmp_path: Path) -> list[SourceModule]:
     modules = []
     for rel, source in ((RG_SPEC_REL, spec), (RG_REL, text)):
@@ -99,7 +119,7 @@ def _rb_statements(module: Module, tree: ast.AST) -> list[Statement]:
 
 def _rb_arms(
     text: str, tmp_path: Path, spec: str = RG_SPEC, prefix: str = RB_ARM_BIND, outcome: str = "",
-    incomplete: str = "", into: Optional[list[MapFragment]] = None,
+    incomplete: str = "", into: Optional[list[MapFragment]] = None, census: bool = True,
 ) -> list[Branch]:  # fmt: skip
     """The two write-back arms of _check_task, read_back attached as the plugin attaches it: the statements starting
     with *prefix*, each branch's outcome *outcome* or the value its bind store binds.  *incomplete*: the run on a line
@@ -147,6 +167,8 @@ def _rb_arms(
                             if isinstance(one, ast.Call) and ast.unparse(one.func) == "self.cur.execute"],
             statements=[statement_json(one) for one in _rb_statements(named, trees[RG_REL])],
         )  # fmt: skip
+        if census:  # as the build hands it: no form of a load that no site holds
+            record.spelled.sites.unheld = {}
         readback.attach(fragment, modules, calls, values, record)
     if into is not None:
         into.append(fragment)
@@ -194,10 +216,14 @@ def _rb_display(text: str, more: str = "") -> str:
 RB_RUN = "self.cur.execute(sql_update_task_status + comment, var_map)"
 
 
-def _rb_backs(text: str, tmp_path: Path, premises: Any = (), **how: Any) -> list[tuple[int, str, list[int]]]:
+#: What a write-back of a task that a caller hands over rests on: the calls into the arm's def are every one.
+RB_RESTS = ((CALLERS_SEEN, HOLDS),)
+
+
+def _rb_backs(text: str, tmp_path: Path, premises: Any = RB_RESTS, **how: Any) -> list[tuple[int, str, list[int]]]:
     """What the records say: the run's line, the column, the reads' lines; each rests on *premises*."""
     held: list[MapFragment] = []
-    _rb_arms(text, tmp_path, into=held, **how)
+    _rb_arms(text, tmp_path, into=held, **{"spec": RB_SPEC, **how})
     held[0].keys_schema = readback.WRITE_BACK_KEYS[-1]
     found = readback.write_backs_of(held[0])
     assert all(key == (one.write, one.column) for key, one in found.items())
@@ -265,6 +291,89 @@ def test_a_store_that_may_be_missed_leaves_the_run_unsaid(put: list[str], tmp_pa
     assert [line for line, _column, _reads in _rb_backs(text, tmp_path)] == _rb_runs(text)[1:]
 
 
+@pytest.mark.parametrize(("where", "line"), [
+    ("the arm's def", "self.held = original_task_spec"),
+    ("the arm's def", "self.tasks.append(original_task_spec)"),
+    ("the arm's def", "later = lambda: original_task_spec"),
+    ("the arm's def", "original_task_spec = self.other"),
+    ("the caller", "self.held = orig_task_spec"),
+    ("the caller", "orig_task_spec = self.other"),
+    ("the reader", "self.held = orig_task_spec"),
+])  # fmt: skip
+def test_a_task_that_something_else_may_hold_leaves_both_runs_unsaid(where: str, line: str, tmp_path: Path) -> None:
+    """R2053: what holds the task may change its status between the row's read and the arm."""
+    after = {"the arm's def": "num_avalanche = None", "the caller": RN_SKIP_TEST,
+             "the reader": "orig_task_spec.pack(tmp_res)"}  # fmt: skip
+    lines = RN_TASKS.splitlines()
+    at = next(number for number, one in enumerate(lines) if one.strip().startswith(after[where]))
+    indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+    into = at if where == "the caller" else at + 1
+    lines.insert(into, indent + line)
+    text = "\n".join(lines) + "\n"
+    assert _rb_backs(text, tmp_path) == []
+
+
+def test_a_def_that_another_call_may_reach_leaves_both_runs_unsaid(tmp_path: Path) -> None:
+    """The auditor's R2163 3 (a): the callers' list, and that it is every one."""
+    assert _rb_backs(RN_TASKS, tmp_path, census=False) == []
+    more = ("\n    def again(self, held) -> None:\n"
+            "        self._check_task_with_unprocessed_inputs(1, '', None, held, False)\n")  # fmt: skip
+    assert _rb_backs(RN_TASKS + more, tmp_path) == []
+
+
+#: Defs beside the three, handed the task.
+RB_HANDED = """
+    def set_it(self, spec) -> None:
+        spec.status = "x"
+
+    def set_by_name(self, spec, name) -> None:
+        setattr(spec, name, "x")
+
+    def set_below(self, spec) -> None:
+        self.set_it(spec)
+
+    def set_in_dict(self, spec) -> None:
+        spec.__dict__["status"] = "x"
+
+    def only_reads(self, spec) -> bool:
+        return spec.status == "x"
+"""
+
+
+@pytest.mark.parametrize("where", ["the arm's def", "the caller", "the reader"])
+@pytest.mark.parametrize(("call", "said"), [
+    ("self.set_it({})", False), ("self.set_by_name({}, 'status')", False), ("self.set_below({})", False),
+    ("self.set_in_dict({})", False), ("{}.setOnHold()", False), ("setattr({}, 'status', 'x')", False),
+    ("{}.__dict__['status'] = 'x'", False), ("self.only_reads({})", True), ("{}.is_hpo_workflow()", True),
+    ("{}.errorDialog = 'x'", True),
+    # a call that no reader can follow: outside the corpus, of an object or a value of no known class, of no known def
+    ("json.dumps({})", False), ("math.floor({})", False), ("self.proxy.put({})", False), ("self.callback({})", False),
+    ("tmp_log.put({})", False), ("{}.no_such_method()", False), ("[len, str][0]({})", False), ("print({})", False),
+])  # fmt: skip
+def test_a_def_handed_the_task_on_the_way_may_change_its_status(
+        where: str, call: str, said: bool, tmp_path: Path) -> None:  # fmt: skip
+    """R2163 3 (b): between the row's read and the arm the status may be set by whom the task is handed to."""
+    place, name = {"the arm's def": ("num_avalanche = None", "original_task_spec"),
+                   "the caller": (RN_SKIP_TEST, "orig_task_spec"),
+                   "the reader": ("orig_task_spec.pack(tmp_res)", "orig_task_spec")}[where]  # fmt: skip
+    lines = RN_TASKS.splitlines()
+    at = next(number for number, one in enumerate(lines) if one.strip().startswith(place))
+    indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+    lines.insert(at if where == "the caller" else at + 1, indent + call.format(name))
+    text = "\n".join(lines) + "\n" + RB_HANDED
+    assert bool(_rb_backs(text, tmp_path)) == said
+
+
+def test_a_task_kept_after_the_arm_is_the_run_s_own_at_the_arm(tmp_path: Path) -> None:
+    lines = RN_TASKS.splitlines()
+    call = next(number for number, one in enumerate(lines) if "= self._check_task_with_unprocessed_inputs(" in one)
+    end = next(number for number, one in enumerate(lines) if number > call and one.strip() == ")")
+    lines.insert(end + 1, lines[call][: len(lines[call]) - len(lines[call].lstrip())] + "self.held = orig_task_spec")
+    lines.insert(end + 2, lines[call][: len(lines[call]) - len(lines[call].lstrip())] + "break")
+    text = "\n".join(lines) + "\n"
+    assert [line for line, _column, _reads in _rb_backs(text, tmp_path)] == _rb_runs(text)
+
+
 def test_the_record_says_what_its_stores_rest_on(tmp_path: Path) -> None:
     """R2022 A5: a run before it was handed the map, and the driver changes none of the binds, by assumption."""
     lines = RN_TASKS.splitlines()
@@ -272,7 +381,7 @@ def test_the_record_says_what_its_stores_rest_on(tmp_path: Path) -> None:
         indent = lines[at].partition(RB_ARM)[0]
         lines.insert(at + 1, f"{indent}self.cur.execute('SELECT 1 FROM dual', var_map)")
     text = "\n".join(lines) + "\n"
-    rests = ((RUNNER_READS_ONLY, ASSUMED),)
+    rests = tuple(sorted(((RUNNER_READS_ONLY, ASSUMED), *RB_RESTS)))
     assert [line for line, _column, _reads in _rb_backs(text, tmp_path, rests)] == _rb_runs(text)
 
 
@@ -657,6 +766,7 @@ def test_a_name_arm_its_bind_store_hands_on_is_read_back_as_the_store_s_would_be
         assert back.column == "jedi_tasks.status"
         assert back.keys == [f"jediTaskID at {RG_REL}:{min(calls)} and {RG_REL}:{max(calls)}"]
         if between:
+            assert branch.line is not None
             assert back.locked and back.between == [f"{RG_REL}:{branch.line + 1} write"], back.between
             assert writes_its_value(branch)
         else:

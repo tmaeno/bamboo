@@ -150,16 +150,17 @@ def later():
 '''
 
 
-def _ask(body: str, top: str = "", in_def: bool = True) -> bool:
+def _ask(body: str, top: str = "", in_def: bool = True, how: str = "made_here", name: str = "o") -> bool:
     """made_here for ``o`` where a def with *body* says ``use(o)`` last, below *top*; the module's own code where not
-    *in_def*.  ``both()`` may run make or leaky, ``some(o)`` the def looks or keeps, ``o.some()`` the methods looks or
-    tells, ``Two()`` a good ``__init__`` or one that keeps, ``half()`` make or what is outside, ``part()`` make or what
-    is not read; ``unsited()`` has no site; ``open`` and the like go anywhere."""
+    *in_def*; or what *how* says there of *name*.  ``both()`` may run make or leaky, ``some(o)`` the def looks or
+    keeps, ``o.some()`` the methods looks or tells, ``Two()`` a good ``__init__`` or one that keeps, ``half()`` make or
+    what is outside, ``part()`` make or what is not read; ``unsited()`` has no site; ``open`` and the like go
+    anywhere."""
     body = textwrap.dedent(body)
     body = "\n\ndef f(given, items):\n" + textwrap.indent(body, "    ") if in_def else "\n\n" + body
     source = _TOP + top + body
     index = read_modules([(M, source.encode())])
-    flow = FlowView(index)
+    flow, asked_of = FlowView(index), name
     known = {key.qualname: key for key in index.records}
     sites, asked = [], None
     for scope, record in index.records.items():
@@ -195,12 +196,17 @@ def _ask(body: str, top: str = "", in_def: bool = True) -> bool:
             sites.append(CallSite(SiteKey(span_of(M, one), "call"), scope, (out,)))
     asked = asked or next(one for one in ast.walk(index.trees[M]) if isinstance(one, ast.Call)
                           and ast.unparse(one.func) == "use")  # fmt: skip
-    held = next(one for one in ast.walk(asked) if isinstance(one, ast.Name) and one.id == "o")
+    held = next((one for one in ast.walk(asked) if isinstance(one, ast.Name) and one.id == asked_of), None)
     with tempfile.TemporaryDirectory() as root:
         (Path(root) / "pkg").mkdir()
         (Path(root) / M.path).write_text(source)
         owned = OwnObjects(Sites(sites, index, unheld={}), flow, ClassIndex(index, flow, Path(root), sites))
-        return owned.made_here(held, flow._stmt(flow.statement_of(span_of(M, asked))))
+        at = flow._stmt(flow.statement_of(span_of(M, asked)))
+        if how != "made_here":
+            said_of: bool = getattr(owned, how)(asked_of, at)
+            return said_of
+        assert held is not None
+        return owned.made_here(held, at)
 
 
 USE = "if o is not None:\n    use(o.x)\n"
@@ -284,3 +290,31 @@ def test_a_class_may_look_at_what_isinstance_is_handed() -> None:
     body = "o = Spec()\n{}\n" + USE
     assert not _ask(body.format("isinstance(o, Spec)"), top)
     assert _ask(body.format("isinstance(o, Spec)")) and _ask(body.format("setattr(o, 'x', 2)"), top)
+
+
+@pytest.mark.parametrize(("body", "own"), [
+    ("o = Spec()\nuse(o.x)\n", True),
+    ("o = Spec()\nkeeps(o)\nuse(o.x)\n", False),
+    ("o = Spec()\nuse(o.x, (o := given), o.x)\n", False),  # the first read is of the object made here, the last not
+    ("o = Spec()\nuse(given)\n", False),  # the statement reads it nowhere
+])  # fmt: skip
+def test_what_a_statement_reads_of_a_name_is_an_object_of_the_run_s_own(body: str, own: bool) -> None:
+    assert _ask(body, how="made_and_kept") is own
+
+
+@pytest.mark.parametrize(("body", "name", "kept_by_none"), [
+    ("use(given.x)\n", "given", True),
+    ("looks(given)\nuse(given.x)\n", "given", True),
+    ("use(given.x)\nkeeps(given)\n", "given", True),  # kept after
+    ("keeps(given)\nuse(given.x)\n", "given", False),
+    ("if items:\n    keeps(given)\nuse(given.x)\n", "given", False),
+    ("HELD.append(given)\nuse(given.x)\n", "given", False),
+    ("given.__dict__['x'] = 1\nuse(given.x)\n", "given", False),
+    ("if items:\n    given = Spec()\nuse(given.x)\n", "given", False),  # bound to something else
+    ("o = Spec()\nuse(o.x)\n", "o", False), ("use(HELD.x)\n", "HELD", False),  # no parameter: no caller's object
+    ("use(items)\n", "given", False),  # the statement reads it nowhere
+])  # fmt: skip
+def test_a_parameter_s_object_is_as_much_the_caller_s_own_as_at_the_call(
+        body: str, name: str, kept_by_none: bool) -> None:  # fmt: skip
+    """The def's half of it alone: what the caller did with it is the caller's to ask (made_and_kept at the call)."""
+    assert _ask(body, how="kept_by_none", name=name) is kept_by_none

@@ -5609,7 +5609,9 @@ DUMP_FORMAT_PUTS = 2
 #: 0.45.43: the stamp's census uncalled-code and its premise (core.census, panda.uncalledcode): what the code that runs
 #: where no call is written writes.  No other record moves.
 #: 0.45.45: premise_facts says of each fact since when it holds for the pin, and what wrote the file (core.bounds).
-#: A row count is a run's own only where the cursor is the run's and nothing else had its turn (panda.rowcounts).
+#: write_backs says of a run that it leaves its column only where the object that the value is read off is the run's
+#: own, and rests on callers-seen where a caller hands it over (write_backs_of refuses the older versions).  A row count
+#: is a run's own only where the cursor is the run's and nothing else had its turn (panda.rowcounts).
 KEYS_SCHEMA = "0.45.45"
 
 

@@ -57,6 +57,21 @@ class OwnObjects:
             return False
         return self._made(name, frozenset()) and self._kept_nowhere(func, name.id, at)
 
+    def made_and_kept(self, name: str, at: ast.stmt) -> bool:
+        """:meth:`made_here` of what *name* holds where the statement *at* reads it; False where *at* reads none."""
+        reads = _reads(name, at)
+        return bool(reads) and all(self.made_here(one, at) for one in reads)
+
+    def kept_by_none(self, name: str, at: ast.stmt) -> bool:
+        """Whether the def holding the statement *at* takes *name* as a parameter, binds it nowhere else, and keeps its
+        object nowhere on the ways to *at*: the object is then as much the caller's own there as it was at the call."""
+        func = self.flow._enclosing_scope(at)
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or name not in C.parameter_names(func):
+            return False
+        if not _reads(name, at) or any(name in _assigned_by(one) for one in own_statements(func)):
+            return False
+        return self._kept_nowhere(func, name, at)
+
     # --- made ---------------------------------------------------------------------------------------------------------
 
     def _made(self, name: ast.Name, under_way: frozenset[DefKey]) -> bool:
@@ -173,6 +188,8 @@ class OwnObjects:
         if isinstance(up, ast.Attribute):
             if not isinstance(up.ctx, ast.Load):
                 return False
+            if up.attr == "__dict__":
+                return True  # its attributes, handed out whole
             if isinstance(over, ast.Call) and over.func is up:
                 targets = _every_target(self._at.get(self.flow._span(over)))
                 return not targets or not all(self._parameter_kept_nowhere(one, None, 0) for one in targets)
@@ -230,6 +247,11 @@ class OwnObjects:
             self._parameters[key] = True  # a call of itself keeps nothing its other uses do not
             self._parameters[key] = self._kept_nowhere(node, name, None)
         return self._parameters[key]
+
+
+def _reads(name: str, at: ast.stmt) -> list[ast.Name]:
+    names = (one for one in ast.walk(at) if isinstance(one, ast.Name) and one.id == name)
+    return [one for one in names if isinstance(one.ctx, ast.Load)]
 
 
 def own_statements(func: _Function) -> list[ast.stmt]:

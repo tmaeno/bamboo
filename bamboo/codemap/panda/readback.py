@@ -34,7 +34,11 @@ an arm read back so, locked and with nothing between.  One arm among others says
 stores are BindFills' (panda.bindfills): a map that comes from outside the def, a key computed at run time, and a map
 another name holds or a call is handed between the store and the run leave the bind open, and then nothing is said.
 What the stores' being every one rests on is in the record (:attr:`WriteBack.premises`); what an arm read back rests on
--- the row by its key, the lock, no end and no write between -- is not.
+-- the row by its key, the lock, no end and no write between -- is not.  And where a store reads the value off an object
+(``original_task_spec.status``), the object is the run's own, so that nobody else changes it between the row's read and
+the store (:mod:`bamboo.codemap.core.ownobject`): made in the run and kept nowhere, in the arm's def, or in every def
+that hands it to the arm's, which keeps its parameter nowhere on the ways to the arm.  A def that is handed the object
+on the way and changes the attribute is the value reader's to see (:meth:`_Judge._field_touched`).
 """
 
 from __future__ import annotations
@@ -42,11 +46,17 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.astwalk import walk
-from bamboo.codemap.core.keys import SiteKey, from_json, to_json
+from bamboo.codemap.core.census import ASSUMED, CALLERS_SEEN, HOLDS
+from bamboo.codemap.core.classes import ClassIndex
+from bamboo.codemap.core.closing import is_assumption, premise_key
+from bamboo.codemap.core.corpus import span_of
+from bamboo.codemap.core.flowview import FlowView, ViewError
+from bamboo.codemap.core.keys import Module, SiteKey, from_json, to_json
 from bamboo.codemap.core.models import (
     KEY_PARAMETER,
     KEY_ROWS,
@@ -56,7 +66,9 @@ from bamboo.codemap.core.models import (
     MapFragment,
     ReadBack,
 )
+from bamboo.codemap.core.ownobject import OwnObjects
 from bamboo.codemap.core.reaching import reaching, reaching_from
+from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import heldfrom, mustprints, sql, transactions
 from bamboo.codemap.panda.bindfills import BindFills
 from bamboo.codemap.sql import keys as sql_keys
@@ -67,8 +79,9 @@ _FOR_UPDATE = re.compile(r"\bFOR\s+UPDATE\b", re.I)
 
 
 #: The keys-schema versions whose dumps say of a statement that it leaves a column as it was: an older one's silence
-#: says nothing, and one of 0.45.41 may say it where a store of the bind was not seen.
-WRITE_BACK_KEYS = ("0.45.42", "0.45.43", "0.45.45")
+#: says nothing, one of 0.45.41 may say it where a store of the bind was not seen, and one of 0.45.42 or 0.45.43 where
+#: something else holds the object that the value is read off.
+WRITE_BACK_KEYS = ("0.45.45",)
 
 
 class WriteBacksMissing(ValueError):
@@ -123,8 +136,16 @@ def attach(fragment: MapFragment, modules: Iterable[Any], calls: Any, reader: An
                 branch.read_back = found
                 count += 1
     fragment.write_backs = [write_back_json(one) for one in judge.write_backs(
-        lambda: BindFills.of_fragment(fragment, record.spelled.sites))]  # fmt: skip
+        lambda: BindFills.of_fragment(fragment, record.spelled.sites), record.spelled.sites)]  # fmt: skip
     return count
+
+
+def _same_statement(flow: FlowView, module: Module, statement: ast.stmt) -> Optional[ast.stmt]:
+    """The statement of *flow*'s own tree of *module* that stands where *statement* does."""
+    try:
+        return flow._stmt(span_of(module, statement))
+    except ViewError:
+        return None
 
 
 class _Point:
@@ -141,6 +162,9 @@ class _Judge:
         #: Each run whose text is every one it may have, by its place.
         self.whole_runs = {_at(site.span): site for one in fragment.statement_runs if one["complete"]
                            and isinstance(site := from_json(one["site"], "SiteKey"), SiteKey)}  # fmt: skip
+        #: The value of each store of :attr:`filled`: the arm, the value as written there -- a name or a field of one
+        #: (:func:`_direct`) --, and the calls (file, line) at which it was read where its name is a parameter.
+        self.values: dict[ast.stmt, tuple[_Point, ast.expr, set[tuple[str, int]]]] = {}
         #: What the arms read back say of each run they fill: (file, the call, column) -> its def, the bind, and the
         #: reads by the store.
         self.filled: dict[tuple[str, ast.Call, str], tuple[Any, str, dict[ast.stmt, ReadBack]]] = {}
@@ -222,14 +246,19 @@ class _Judge:
             assert run.varmap is not None
             held = self.filled.setdefault((file, run.call, back.column), (func, put, {}))
             held[2][handing.statement] = back
+        calls = {(point.file, point.statement.lineno) for point, _ways, call in readings if call is not None}
+        self.values[handing.statement] = (arm, value, calls)
         return back
 
-    def write_backs(self, fills: Callable[[], BindFills]) -> list[WriteBack]:
-        """The runs every store of whose bind, by *fills*, is of an arm read back, locked and with nothing between."""
+    def write_backs(self, fills: Callable[[], BindFills], sites: Sites) -> list[WriteBack]:
+        """The runs every store of whose bind, by *fills*, is of an arm read back, locked and with nothing between, the
+        value's object the run's own."""
         found: list[WriteBack] = []
         if not self.filled:
             return found
         filling = fills()
+        assert sites.index is not None
+        owned = OwnObjects(sites, filling.flow, ClassIndex(sites.index, filling.flow, Path(), sites.found))
         for (file, call, named), (func, bind, arms) in self.filled.items():
             site = self.whole_runs.get(_at_node(file, call))
             table, _dot, column = named.partition(".")
@@ -239,6 +268,10 @@ class _Judge:
             if site is None or not stores or not all(
                     one in backs and backs[one].locked and not backs[one].between for one in stores):  # fmt: skip
                 continue
+            own = [self._own(owned, statement) for statement in arms if _at_node(file, statement) in stores]
+            if any(one is None for one in own):
+                continue
+            premises = tuple(sorted({*premises, *(two for one in own if one is not None for two in one)}))
             given = [one for run in runs for write in sqltext.writes(run.sql) for name, one in write.columns.items()
                      if name.lower() == column]  # fmt: skip
             if any(one.kind != "bind" or one.text != bind for one in given):
@@ -250,6 +283,48 @@ class _Judge:
                 site, ColumnKey(TableKey(table), column),
                 tuple(sorted((one for one in reads if one is not None), key=str)), premises))  # fmt: skip
         return sorted(found, key=lambda one: (str(one.write), str(one.column)))
+
+    def _own(self, owned: OwnObjects, store: ast.stmt) -> Optional[set[tuple[str, str]]]:
+        """What it rests on that the object *store* reads its value off is reached by nothing but the run, as (key,
+        verdict); None where that is not shown.  A parameter's object is its caller's: every call into the def hands it
+        a name whose object that caller made and kept nowhere, and the calls are every one (callers-seen)."""
+        if store not in self.values:
+            return None
+        point, value, calls = self.values[store]
+        if isinstance(value, ast.Name):
+            return set()  # its ways end at the row's column with no step: the column's own value, a string or a number
+        if not (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)):
+            return None  # an object of an object, an element: whose it is is not read
+        name, flow, sites = value.value.id, owned.flow, owned.sites
+        modules = [module for module in flow.index.trees if module.path == point.file]
+        same = (_same_statement(flow, module, point.statement) for module in modules)
+        statement = next((one for one in same if one is not None), None)
+        if statement is None:
+            return None
+        if not calls:
+            return set() if owned.made_and_kept(name, statement) else None
+        def_ = flow.function_of(flow._span(statement))
+        if def_ is None or not owned.kept_by_none(name, statement):
+            return None
+        callers = sites.callers_of(def_)
+        if not callers.complete:
+            return None
+        rests: set[tuple[str, str]] = {(CALLERS_SEEN, HOLDS)}
+        for rule in callers.closed_by:
+            if is_assumption(rule):
+                key = premise_key(rule)
+                if key is None:
+                    return None  # an assumption that no reader could be told
+                rests.add((key, ASSUMED))
+        read = set()
+        for call in callers.calls:
+            at = flow._stmt(flow.statement_of(call.site.site.span))
+            given = flow.arguments_at(call.site.site, def_, call.via).get(name) if not call.launched else None
+            handed = flow._expr(given.expr) if given is not None and given.expr is not None else None
+            if not isinstance(handed, ast.Name) or not owned.made_and_kept(handed.id, at):
+                return None
+            read.add((call.site.site.span.module.path, at.lineno))
+        return rests if read == calls and not callers.premises else None
 
     @staticmethod
     def _stores(filling: BindFills, site: SiteKey, bind: str
