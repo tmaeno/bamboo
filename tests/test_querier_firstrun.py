@@ -412,7 +412,7 @@ def test_a_run_wrote_between_its_last_print_before_and_the_first_that_shows_it_r
 
 
 def test_a_run_shown_to_have_committed_carries_what_that_rests_on() -> None:
-    aim, rests = replace(AIM, committed_rests=(("a rule", None),)), (("a rule", None),)
+    aim, rests = replace(AIM, committed_rests=(("a rule", None),)), (("a rule", None), *stays.IN_ORDER)
     whose: Callable[[Any], Any] = lambda one: (one.row, None)  # noqa: E731
     lines = [_line(1, BEFORE), _line(2, DONE), _line(3, BEFORE), _line(5, REACHED)]
     assert [(one.persisted, one.rests) for one in F.runs_of(aim, lines, whose)] == [(True, rests), (False, ())]
@@ -685,15 +685,16 @@ def test_a_premise_that_holds_from_a_day_on_is_read_from_the_first_line_looked_f
     for since, ended in ((AT, F.NAMED_BY), (datetime.datetime(2026, 11, 12, 20, 19), F.NAMED_WITHHELD)):
         got = _by_history(pin, monkeypatch, replace(_named(STATEMENT, (key,)), since=since)).of(_asked())
         assert got.ended == ended
-    # the two on the log files from 2026-12-14 on, and the two on the values and the connections whatever is read
-    files, other = (("log-lines-not-lost", "assumed"), ("log-machines-listed", "assumed")), (
-        ("row-ids-as-digits", "assumed"), ("one-run-a-connection", "assumed"))
+    # the three on the log files from 2026-12-14 on, and the two on the values and the connections whatever is read
+    files, other = ([(key, "assumed") for key in keys] for keys in (
+        ("log-lines-not-lost", "log-machines-listed", "log-lines-in-order"),
+        ("row-ids-as-digits", "one-run-a-connection")))  # fmt: skip
     day = datetime.datetime(2026, 12, 14)
     for rests, since, ended in ((files, day, F.NAMED_BY), (files, day - datetime.timedelta(seconds=1), F.NAMED_WITHHELD),
                                 (other, AT, F.NAMED_BY)):  # fmt: skip
         got = _by_history(pin, monkeypatch, replace(_named(STATEMENT, rests), since=since)).of(_asked())
         assert got.ended == ended and len([one for one in got.question if one.startswith(F.PREMISE)]) == (
-            0 if ended == F.NAMED_BY else 2)  # fmt: skip
+            0 if ended == F.NAMED_BY else 3)  # fmt: skip
     # what the question itself rests on counts as well
     run, real = _by_history(pin, monkeypatch, _named(STATEMENT, ())), F.I.intake
     for more, ended in (((), F.NAMED_BY), ((("log-lines-not-lost", "assumed"),), F.NAMED_WITHHELD)):

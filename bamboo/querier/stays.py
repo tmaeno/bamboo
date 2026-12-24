@@ -74,6 +74,8 @@ import datetime
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Collection, Optional, Sequence, Union
 
+from bamboo.codemap.core.view import CENSUS_ASSUMED
+from bamboo.querier.assumed import LINES_IN_ORDER
 from bamboo.querier.intake import Question
 from bamboo.querier.laidrows import HistoryLike, HistoryRow, HistoryRows, RawValue, when
 from bamboo.querier.ran import THIS_ROW, Placement, PremisePair, Span
@@ -94,6 +96,12 @@ MAY_BE_ONE = "a line near the row that may be a pass of this row"
 #: why no pass is shown to have made R
 NO_MATCH, HELD_BY_NONE = "no pass of the recorder is matched with the row", "no pass holds the recorder's alone"
 NOT_RUN, TWO_RAN = "the pass that holds it is not shown to have called it", "two passes are shown to have called it"
+#: every handler on a file opens it to append, and writes a line by logging's own code: the map's census logger-handlers
+#: (keys 0.45.46), handed on with no verdict, since the stamp's is PinViews.judged's to read
+HANDLERS_APPEND = "log-handlers-append"
+#: what a cut of a file's lines into passes (``passes``) rests on beside whose the lines are: that they stand there in
+#: the order they were written in.  Every reader that cuts names both
+IN_ORDER: tuple[PremisePair, ...] = ((LINES_IN_ORDER, CENSUS_ASSUMED), (HANDLERS_APPEND, None))
 
 
 @dataclass(frozen=True)

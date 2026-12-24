@@ -11,9 +11,10 @@ from typing import Optional
 
 import pytest
 
+from bamboo.codemap.core import census as C
 from bamboo.codemap.core.view import CENSUS_HOLDS
 from bamboo.codemap.panda import view as PV
-from bamboo.querier import assumed, firstrun, positive, stayask
+from bamboo.querier import assumed, firstrun, positive, stayask, stays
 
 HERE = Path(assumed.__file__).parent
 #: the first run's modules and what they read by: those that say of a premise that it is assumed
@@ -26,25 +27,29 @@ SAYING = sorted(path.stem for path in HERE.glob("*.py")
     ("log-machines-listed", "b08f7be1b03944d58671b1a15dbd0d9ead162fa433d006f58eda93206b241da5"),
     ("row-ids-as-digits", "3f59833d137803274eb091ad41335245f9af34277981c3c1542f77fcae534d87"),
     ("one-run-a-connection", "b9c7ff740e9b79b81a25a92cd7e9981ed857696cc0050adc9c20e8a1464a5bee"),
+    ("log-lines-in-order", "2d7b538ba5c80758ec41b92ee58544ccecadab513c8954c88f3dcaf3cbfe6d76"),
 ])  # fmt: skip
 def test_the_words_are_those_the_question_is_asked_in(key: str, words: str) -> None:
     """An answer is given for the words: a text that moves needs a new answer, and then a new hash here."""
     assert hashlib.sha256(assumed.TEXTS[key].encode("utf-8")).hexdigest() == words
-    assert len(assumed.TEXTS) == 4
+    assert len(assumed.TEXTS) == 5
 
 
-def test_each_is_listed_from_v0_10_16_on_and_the_two_on_the_log_files_from_a_day_on() -> None:
-    pairs, files = [(key, "assumed") for key in assumed.TEXTS], (assumed.LINES_KEPT, assumed.MACHINES_LISTED)
+def test_each_is_listed_from_its_version_on_and_the_three_on_the_log_files_from_a_day_on() -> None:
+    pairs = [(key, "assumed") for key in assumed.TEXTS]
+    files = (assumed.LINES_KEPT, assumed.MACHINES_LISTED, assumed.LINES_IN_ORDER)
     day = datetime.datetime(2026, 12, 14)
 
-    def stand(read: Optional[datetime.datetime], version: str = "0.10.16") -> positive.Standing:
+    def stand(read: Optional[datetime.datetime], version: str = "0.10.17") -> positive.Standing:
         return positive.stand(pairs, None, {}, version, read_from={} if read is None else dict.fromkeys(files, read))
 
     assert stand(day) == positive.Standing(True, tuple(assumed.TEXTS), (), ())
     assert stand(day - datetime.timedelta(seconds=1)).withheld == tuple((key, positive.BEFORE_START) for key in files)
     assert stand(None).withheld == tuple((key, positive.NO_WINDOW) for key in files)  # from when is not said
     before = [version for version, one in positive.LISTED.items() if not set(assumed.TEXTS) & (one.assumed | one.facts)]
-    assert before == [version for version in positive.LISTED if version != "0.10.16"]
+    assert before == [version for version in positive.LISTED if version not in ("0.10.16", "0.10.17")]
+    # a passage is cut by the order of a file's lines: under v0.10.16 what says so by its key is withheld
+    assert stand(day, "0.10.16").withheld == ((assumed.LINES_IN_ORDER, positive.UNLISTED_ASSUMED),)
     assert stand(day, "0.10.15").withheld == tuple((key, positive.UNLISTED_ASSUMED) for key in assumed.TEXTS)
 
 
@@ -88,3 +93,21 @@ def test_a_key_is_spelled_in_one_place_and_is_none_of_the_map_s() -> None:
                if isinstance(node, ast.Constant) and node.value in assumed.TEXTS]  # fmt: skip
     assert spelled == [("assumed", key) for key in assumed.TEXTS]
     assert not set(assumed.TEXTS) & set(PV.CENSUS_PREMISE_KEYS)
+
+
+def test_every_reader_that_cuts_a_file_s_lines_into_passes_names_what_their_order_rests_on() -> None:
+    """R2234: what orders the lines of a file goes through stays.passes, or by the places of what that cut."""
+    cuts, names = {}, {}
+    for path in sorted(HERE.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        called = [ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)]
+        cuts[path.stem] = {name for name in called if name in ("stays.passes", "stays.surely_before", "surely_before")}
+        named = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
+        names[path.stem] = named.count("stays.IN_ORDER")
+    assert {module: found for module, found in cuts.items() if found} == {
+        "firstrun": {"stays.passes"}, "stayed": {"stays.passes", "stays.surely_before"}, "stays": {"surely_before"}}
+    # once each: where the lines are cut
+    assert {module: n for module, n in names.items() if n} == {"firstrun": 1, "stayed": 1}
+    # the assumption, and beside it the map's checked one, whose verdict is the stamp's
+    assert stays.IN_ORDER == ((assumed.LINES_IN_ORDER, "assumed"), (C.LOG_HANDLERS_APPEND, None))
+    assert C.LOG_HANDLERS_APPEND in PV.CENSUS_PREMISE_KEYS

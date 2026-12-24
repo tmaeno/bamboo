@@ -196,7 +196,7 @@ class _Opened:
 
 def runs_of(target: Aim, lines: Iterable[Held], whose: Whose) -> tuple[D.Run, ...]:
     """The runs of *target*'s def that reached its statement, by the *lines* that stand at one of its prints alone and
-    are surely the row's (module docstring)."""
+    are surely the row's (module docstring).  Where a run ends is told by the order of its file's lines."""
     files: dict[tuple[str, str], list[Placement]] = {}
     for one in lines:
         if len(one.sites) != 1 or not one.sites <= target.prints or whose(one)[0] != THIS_ROW:
@@ -223,7 +223,7 @@ def runs_of(target: Aim, lines: Iterable[Held], whose: Whose) -> tuple[D.Run, ..
                 inside = own is not None
                 out.append(D.Run(own.after if own is not None else NO_ROW_BEFORE, line.at, False, line.evidence))
             if inside and line.site in target.committed:
-                out[-1] = replace(out[-1], persisted=True, rests=target.committed_rests)
+                out[-1] = replace(out[-1], persisted=True, rests=(*target.committed_rests, *stays.IN_ORDER))
     return tuple(out)
 
 

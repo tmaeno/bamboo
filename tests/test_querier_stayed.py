@@ -898,7 +898,8 @@ def test_a_line_is_said_to_be_the_targets_with_all_it_rests_on(pin: Pin, monkeyp
         "S1", "S2", "M1", "M2", "C1", "C2", "E1", "E2", "R1", "R2")}  # fmt: skip
     assert lines.asked == [(("placed 0",), target.before | target.past, lines.identity, lines.laid, target.holds,
                             {"narrowed": ("less 0",), "key_premises": (("key", "assumed"),)})]  # fmt: skip
-    assert answer.premises == (("log", "assumed"), *got.premises, ("tied", None), ("by", "assumed"))
+    # whose each line is, and that a file's lines stand as they were written: a pass is cut by their places
+    assert answer.premises == (("log", "assumed"), *got.premises, ("tied", None), ("by", "assumed"), *stays.IN_ORDER)
     assert got.premises != ()
 
 
@@ -914,7 +915,7 @@ def test_another_hosts_lines_are_not_read(pin: Pin, monkeypatch: pytest.MonkeyPa
     lines = _Lines(pin, monkeypatch, *S, *OWN, host="other")
     answer = _of_row(_recorders(pin.views()), lines)
     assert lines.asked == [] and answer.match is None and answer.recorded.seen == ()
-    assert len(answer.recorded.calls) == 8
+    assert len(answer.recorded.calls) == 8 and not set(stays.IN_ORDER) & set(answer.premises)
 
 
 # --- what a pass's own line says (design 3.15.141) --------------------------------------------------------------------
@@ -1378,8 +1379,8 @@ def test_every_run_of_a_write_is_read_by_its_own_line(tmp_path: Path, monkeypatc
         assert held.wanted == {prints} | one.target.before | one.target.past
         return found
 
-    # with all that it rests on (R2062): whose the lines are, whose row the text takes, and the mark
-    ties = [("tied", None), ("by", "assumed"), ("the text", "assumed")]
+    # with all that it rests on (R2062): whose the lines are and how they stand, whose row the text takes, and the mark
+    ties = [("tied", None), ("by", "assumed"), *stays.IN_ORDER, ("the text", "assumed")]
     assert runs(*MARKED, taken=-2) == [(-1, 2, True, 1)] and rests == [*ties, *MARK_RESTS]
     assert runs(*MARKED) == [(-1, 2, False, 1)] and rests == ties
     assert runs(*MARKED, taken=-3600) == [(-1, 2, False, 1)]
@@ -1437,7 +1438,8 @@ def test_every_pass_of_the_recorder_is_cut_host_by_host_and_none_may_be_unsure(
     assert said is not None and {host: [(one.first, one.by) for one in found] for host, found in said[0].items()} == {
         "host": [(AT, AT + datetime.timedelta(seconds=1)), (AT + datetime.timedelta(seconds=7), AT + datetime.timedelta(
             seconds=8))], "other": [(AT + datetime.timedelta(seconds=5), None)]}  # fmt: skip
-    assert said[1] == (("tied", None), ("by", "assumed")) and all(asked[-1]["key_premises"] == keys for asked in lines.asked)
+    assert said[1] == (("tied", None), ("by", "assumed"), *stays.IN_ORDER)
+    assert all(asked[-1]["key_premises"] == keys for asked in lines.asked)
     assert {site.span.line for site in lines.wanted} == {pin.line('"R1"'), pin.line('"R2"')}
     for row in (MAY_BE_THIS_ROW, ASIDE):
         lines = _Lines(pin, monkeypatch, *OWN, ("R1", 5, row))

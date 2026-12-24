@@ -682,7 +682,8 @@ class Recorders:
                 rests: list[PremisePair]) -> tuple[tuple[stays.Pass, ...], tuple[stays.Pass, ...],
                                                    list[datetime.datetime]]:  # fmt: skip
         """The passes of *target*'s def on the asked row: those cut from lines that are surely its, those cut from any
-        that may be, and the times of its lines that name the id and are neither."""
+        that may be, and the times of its lines that name the id and are neither.  What they rest on goes into *rests*:
+        whose the lines are, and that the lines of a file stand in the order they were written in."""
         if target.holds is None:
             return (), (), []
         sites = target.before | target.past
@@ -702,6 +703,8 @@ class Recorders:
             by_file.setdefault(one.record.file, []).extend(
                 Placement(site, one.record.time, row, one.record.token, (one.record.file, one.record.offset))
                 for site in sorted(at, key=lambda key: (key.span.line, key.span.col)))  # fmt: skip
+        if by_file:
+            rests += stays.IN_ORDER
 
         def cut(rows: Collection[str]) -> tuple[stays.Pass, ...]:
             return tuple(sorted((one for found in by_file.values() for one in stays.passes(
