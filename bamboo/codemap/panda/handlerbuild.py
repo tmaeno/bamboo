@@ -28,11 +28,20 @@ records, so no reader re-applies it.
   read level joins the levels the code *may* set (:attr:`~bamboo.codemap.panda.loggers.Logger.levels`: no order of the
   statements is read, so each counts), one set on a logger's own handler too; an unread hit gives the reason
   ``handlers changed``.
+- How a line comes into its file (the form ``file-mode``; V71/design_append.d1.md, R2211 3, R2212): a handler that
+  opens its file for append, as logging's own classes do where no mode is given, and writes by their own code has put
+  its line there, after every line written before, when the log call returns.  What may be otherwise is a hit, and any
+  such breaks log-handlers-append for the whole dump: a reader that orders two lines of one file by their places asks
+  that premise.  So is a handler laid on a logger that is not shown to be one of logging's own, made there, or taken
+  from another logger's; a StreamHandler on any stream but the process's own stdout and stderr; and a store of one of
+  :data:`_WRITING` on an object of no known class.  A handler that opens for ``w`` is no read add either: it cuts the
+  file at each start.
 """
 
 from __future__ import annotations
 
 import ast
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
@@ -50,7 +59,7 @@ from bamboo.codemap.panda.loggerbuild import WrapsWalk
 
 FORMS = ("add-handler", "remove-handler", "handlers-store", "propagate-store", "set-level", "add-filter",
          "remove-filter", "formatter", "disable", "disabled-store", "basic-config", "dict-config", "file-config",
-         "logger-class", "other")  # fmt: skip
+         "logger-class", "other", "file-mode")  # fmt: skip
 RECEIVERS = ("loggers", "root", "handler", "names", "unknown")
 #: A logging object's settings by method and by field, each with its form.
 _METHODS = {"addHandler": "add-handler", "removeHandler": "remove-handler", "setLevel": "set-level",
@@ -75,6 +84,25 @@ _HARMLESS = frozenset(f"logging.{one}" for one in (
 _HANDLERS_MUTATORS = ("append", "extend", "insert", "remove", "clear", "pop")
 _FILE_HANDLERS = ("logging.FileHandler", "logging.handlers.RotatingFileHandler",
                   "logging.handlers.TimedRotatingFileHandler", "logging.handlers.WatchedFileHandler")  # fmt: skip
+#: The argument that is a file handler's mode, by place; TimedRotatingFileHandler takes none, and opens for append.
+_MODE_AT = {"logging.FileHandler": 1, "logging.handlers.RotatingFileHandler": 1,
+            "logging.handlers.WatchedFileHandler": 1}  # fmt: skip
+#: logging's own handlers that are asked where they are made: a file one its mode, a StreamHandler its stream; and all.
+_ASKED = (*_FILE_HANDLERS, "logging.StreamHandler")
+_OWN = (*_ASKED, "logging.NullHandler")
+#: How a configuration names one of logging's handler classes.
+_SPELLED = re.compile(r"logging\.(handlers\.)?\w*Handler")
+#: What keeps a display it is handed in another container, or gives back one that holds what it holds.
+_KEEPS = ("append", "extend", "insert", "setdefault", "update", "__setitem__", "copy", "deepcopy", "dict", "list",
+          "tuple", "OrderedDict", "ChainMap")  # fmt: skip
+#: The streams that no code here opens: a StreamHandler on any other may write a file opened in any way.
+_STANDARD = ("sys.stdout", "sys.stderr")
+#: What decides when and where a handler's line is written: a class's own, or one laid on a handler or a logger, is not
+#: logging's.
+_WRITING = frozenset({"emit", "handle", "callHandlers", "_open", "_builtin_open", "flush", "acquire", "release",
+                      "createLock", "mode"})  # fmt: skip
+#: The forms whose every hit leaves open how some line comes into its file; a configuration's does where it is unread.
+_MODE_OPEN = ("file-mode", "other", "logger-class", "file-config", "handlers-store")
 _LEVEL_NUMBERS = {0: "NOTSET", 10: "DEBUG", 20: "INFO", 30: "WARNING", 40: "ERROR", 50: "CRITICAL"}
 _LEVEL_ALIASES = {"WARN": "WARNING", "FATAL": "CRITICAL"}
 _PANDA_MAKERS = ("getLogger", "setup_logger")
@@ -195,11 +223,37 @@ def _handler_made(module: _Module, call: ast.Call) -> Optional[tuple[Optional[st
             return None, "stderr"
         return (None, "stdout") if spelled == "sys.stdout" else ("", None)
     if said in _FILE_HANDLERS:
+        if not _appends(module, said, call):
+            return "", None
         arg = call.args[0] if call.args else next((one.value for one in call.keywords if one.arg == "filename"), None)
         if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.rsplit("/", 1)[-1]:
             return arg.value.rsplit("/", 1)[-1], None
         return "", None
     return None
+
+
+def _appends(module: _Module, said: str, call: ast.Call) -> bool:
+    """Whether the handler that *call* makes, of logging's class *said*, opens its file for append: no mode is given, or
+    a constant one that says so; or, a StreamHandler, writes to the process's own stdout or stderr.  False where an
+    argument is not written out."""
+    if any(isinstance(one, ast.Starred) for one in call.args) or any(one.arg is None for one in call.keywords):
+        return False
+    if said == "logging.StreamHandler":
+        return all(_standard(module, one) for one in (*call.args, *(one.value for one in call.keywords)))
+    at = _MODE_AT.get(said)
+    given = [one.value for one in call.keywords if one.arg == "mode"]
+    if at is not None and len(call.args) > at:
+        given.append(call.args[at])
+    return all(_append_mode(one) for one in given)
+
+
+def _standard(module: _Module, stream: ast.expr) -> bool:
+    """Whether *stream*, handed to a StreamHandler, is sys.stdout or sys.stderr, or None, which is stderr."""
+    return isinstance(stream, ast.Constant) and stream.value is None or module.imported(stream) in _STANDARD
+
+
+def _append_mode(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("a")
 
 
 def _last(func: ast.AST) -> Optional[str]:
@@ -264,6 +318,13 @@ class _Module:
         while held is not None and not isinstance(held, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
             held = self.parents.get(id(held))
         return held if held is not None else self.tree
+
+    def holder_of(self, node: ast.AST) -> Optional[ast.AST]:
+        """The function, class or lambda whose own scope *node* stands in; None at the module's top."""
+        held = self.parents.get(id(node))
+        while held is not None and not isinstance(held, _SCOPES):
+            held = self.parents.get(id(held))
+        return held
 
     def loop_of(self, name: ast.Name) -> Optional[tuple[ast.For, ast.expr]]:
         """The loop over ``X.handlers`` (``.copy()``, ``list(...)``) that alone binds *name* where it stands, and X."""
@@ -509,12 +570,19 @@ class _Census:
         """Whether *node*, whose setting *attr* is used, may be a logging object: not where mypy gives only classes that
         are none of logging's, and below none.  Where no class is known, by :data:`_TELLING`, or where the walk finds
         its makers."""
+        known = self._classes_logging(module, node, past)
+        if known is not None:
+            return known
+        if past and isinstance(node, ast.Name) and node.id == "self":
+            return False  # a walked-past file's own object
+        return attr in _TELLING or (not past and self._makers(module, node) is not None)
+
+    def _classes_logging(self, module: _Module, node: ast.AST, past: bool) -> Optional[bool]:
+        """Whether a class mypy gives *node* is one of logging's or below one; None where it gives none."""
         read = self.typed is not None and not past
         classes = self.typed.receiver_classes(span_of(module.module, node)) if read and self.typed is not None else ()
         if not isinstance(classes, tuple) or not classes:
-            if past and isinstance(node, ast.Name) and node.id == "self":
-                return False  # a walked-past file's own object
-            return attr in _TELLING or (not past and self._makers(module, node) is not None)
+            return None
         for one in classes:
             held = one.cls if isinstance(one, TM.ClassObject) else one
             if isinstance(held, OutsideType) and (held.fqname.startswith("logging.") or held.fqname == _ANY_CLASS):
@@ -699,6 +767,15 @@ class _Census:
                 self._name(held, node, up)
             if isinstance(node, ast.Attribute) and node.attr in (*_METHODS, *_FIELDS):
                 self._setting(held, node, up, past)
+            if isinstance(node, ast.Attribute) and node.attr in _WRITING and not isinstance(node.ctx, ast.Load) and (
+                    self._classes_logging(held, node.value, past) is not False):  # fmt: skip
+                self._mode_hit(held, node)
+            if isinstance(node, ast.ClassDef):
+                self._handler_class(held, node)
+            if isinstance(node, ast.Constant) and _spells(node):
+                self._spelled(held, node, up)
+            if isinstance(node, ast.Dict) and _another_s(node):
+                self._mode_hit(held, node)
             if isinstance(node, ast.Call):
                 if _last(node.func) in _PANDA_MAKERS or _maker_prefix(held, node.func) is not None:
                     self._maker_level(held, node, past)
@@ -720,16 +797,52 @@ class _Census:
             if name == "logging.getLogger" and called is not None:
                 continue
             if name in _HARMLESS and isinstance(node.ctx, ast.Load):  # type: ignore[attr-defined]
+                shown = _only_tells(module, node) if called is None else _appends(module, name, called)
+                if name in _ASKED and not shown:
+                    self._mode_hit(module, node)
                 continue
             if _settled(name) is not None:  # logging.root.setLevel(..), logging.root.handlers: the setting's own hit
                 continue
             form = _MODULE_CALLS.get(name, "other")
             if form == "basic-config" and called is not None:
                 self._add(module, node, form, ("root", (), ()), self._basic_read(module, called))
+                if not all(self._basic_appends(module, one) for one in called.keywords):
+                    self._mode_hit(module, node)
             elif form == "dict-config" and called is not None:
                 self._dict_config(module, called)
             else:
                 self._add(module, node, form, ("unknown", (), ()), False)
+
+    def _mode_hit(self, module: _Module, node: ast.AST) -> None:
+        self._add(module, node, "file-mode", ("handler", (), ()), False)
+
+    def _logging_s(self, module: _Module, handler: Optional[ast.expr]) -> bool:
+        """Whether *handler*, laid on a logger, is surely one that a class of logging's own makes here, its mode or its
+        stream asked where it is made, or one that a loop takes from another logger's: any other may write anyhow."""
+        made: list[ast.expr] = [handler] if handler is not None else []
+        if isinstance(handler, ast.Name):
+            if module.loop_of(handler) is not None:
+                return True
+            made = self._values(module, handler)
+        return bool(made) and all(isinstance(one, ast.Call) and module.imported(one.func) in _OWN for one in made)
+
+    def _basic_appends(self, module: _Module, given: ast.keyword) -> bool:
+        """Whether a keyword handed to basicConfig leaves its handlers logging's own, their files opened for append."""
+        if given.arg == "stream":
+            return _standard(module, given.value)
+        if given.arg == "handlers":
+            return isinstance(given.value, (ast.List, ast.Tuple)) and all(
+                self._logging_s(module, one) for one in given.value.elts)  # fmt: skip
+        return given.arg is not None and (given.arg != "filemode" or _append_mode(given.value))
+
+    def _handler_class(self, module: _Module, node: ast.ClassDef) -> None:
+        """A class below one of logging's handlers that writes in a way of its own.  One below a class of :data:`_ASKED`
+        is a hit by its base's name (:func:`_only_tells`): its own ``__init__`` may hand any mode or stream on."""
+        own = _WRITING & {name for name in _WRITING if any(module.holder_of(one) is node
+                                                           for one in module._binders(name, node))}  # fmt: skip
+        if own and any(one.startswith("logging.") and one.endswith("Handler")
+                       for one in self.bases.outside_of(module.module, node)):  # fmt: skip
+            self._mode_hit(module, node)
 
     def _setting(self, module: _Module, node: ast.Attribute, up: Optional[ast.AST], past: bool) -> None:
         """A use of a logging object's setting: a call of a method, a store into a field, or anything else."""
@@ -742,6 +855,8 @@ class _Census:
             form = _METHODS[node.attr]
             if call is None:
                 self._add(module, node, form, receiver, False)  # the bound method handed on: called with what?
+                if form == "add-handler":
+                    self._mode_hit(module, node)
             elif form == "set-level":
                 level = _level(module, _argument(call, "level"))
                 self._add(module, node, form, receiver, level is not None, level=level)
@@ -749,6 +864,8 @@ class _Census:
                 added = self._added(module, call, past)
                 entries, sources = added if added is not None else ((), ())
                 self._add(module, node, form, receiver, added is not None, entries, None, sources)
+                if not self._logging_s(module, _argument(call, "hdlr")):
+                    self._mode_hit(module, node)
             else:
                 # a formatter set on a handler made here is that handler's own form: read
                 self._add(module, node, form, receiver, form == "formatter" and receiver[0] == "handler" and not
@@ -775,6 +892,13 @@ class _Census:
         called = _last(node.func)
         if called not in ("getattr", "setattr", "delattr", "__setattr__", "__getattribute__"):
             return
+        if called in ("setattr", "delattr", "__setattr__") and node.args:
+            method = called == "__setattr__" and isinstance(node.func, ast.Attribute) and len(node.args) == 2
+            on = node.func.value if method and isinstance(node.func, ast.Attribute) else node.args[0]
+            for one in node.args:
+                if isinstance(one, ast.Constant) and one.value in _WRITING and one is not on and (
+                        self._classes_logging(module, on, past) is not False):  # fmt: skip
+                    self._mode_hit(module, node)
         names = [one for one in node.args if isinstance(one, ast.Constant) and one.value in (*_METHODS, *_FIELDS)]
         for one in names[:1]:
             attr = str(one.value)
@@ -784,6 +908,8 @@ class _Census:
                 continue  # a field read by its name sets nothing
             if self._logging(module, given, attr, past):
                 self._add(module, node, {**_FIELDS, **_METHODS}[attr], self._receiver(module, given, past), False)
+                if attr == "addHandler":
+                    self._mode_hit(module, node)
 
     def _maker_level(self, module: _Module, node: ast.Call, past: bool) -> None:
         """A PandaLogger maker handed log_level, or arguments not written out: a set-level on the logger it makes."""
@@ -837,6 +963,46 @@ class _Census:
         names = tuple(sorted({*loggers, *([""] if isinstance(config, dict) and "root" in config else [])}))
         self._add(module, node, "dict-config", ("names", (), names) if read else ("unknown", (), ()), read)
 
+    def _spelled(self, module: _Module, node: ast.Constant, up: Optional[ast.AST]) -> None:
+        """A string that spells one of logging's handler classes: the ``class`` of a handler in a configuration, of a
+        dictConfig here or of one that a library is handed (uvicorn's ``log_config``), whose mode and stream say how it
+        opens its file, where nothing may change the configuration after (:meth:`_handed_as_written`).  Spelled anywhere
+        else, something may make one of it, unseen."""
+        fields = _fields(up) if isinstance(up, ast.Dict) and None not in up.keys else {}
+        said = [fields[one] for one in ("mode", "stream") if one in fields]
+        if fields.get("class") is not node or not all(isinstance(one, ast.Constant) for one in said) or not _configured(
+                {one: held.value for one, held in fields.items() if isinstance(held, ast.Constant)}
+                ) or not self._handed_as_written(module, up):  # fmt: skip
+            self._mode_hit(module, node)
+
+    def _handed_as_written(self, module: _Module, display: Optional[ast.AST]) -> bool:
+        """Whether the outermost display that holds *display* is handed to a call as it is written: in place, or by the
+        one name it is bound to, which nothing but the binding and that call ever names (:meth:`_literal_dict`'s rule):
+        a second use may change what the display says.  A call that keeps it in another container hands it to nobody."""
+
+        def handed(one: Optional[ast.AST]) -> bool:
+            above = module.parents.get(id(one))
+            call = module.parents.get(id(above)) if isinstance(above, ast.keyword) else above
+            return isinstance(call, ast.Call) and call.func is not one and _last(call.func) not in _KEEPS
+
+        up = module.parents.get(id(display))
+        while isinstance(up, (ast.Dict, ast.List, ast.Tuple)):
+            display, up = up, module.parents.get(id(up))
+        if isinstance(up, (ast.keyword, ast.Call)):
+            return handed(display)
+        target = up.targets[0] if isinstance(up, ast.Assign) and len(up.targets) == 1 else (
+            up.target if isinstance(up, ast.AnnAssign) else None)  # fmt: skip
+        if not isinstance(target, ast.Name):
+            return False
+        scope = module.holder_of(target)
+        within = isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
+        if (_named(scope) if within and scope is not None else self._uses)[target.id] != 2:
+            return False
+        used = [one for one in ast.walk(module.tree) if isinstance(one, (ast.Name, ast.Attribute))
+                and isinstance(one.ctx, ast.Load) and target.id in (getattr(one, "id", ""), getattr(one, "attr", ""))
+                and (not within or module.holder_of(one) is scope)]  # fmt: skip
+        return any(map(handed, used))
+
     def _literal_dict(self, module: _Module, arg: Optional[ast.AST]) -> Optional[ast.Dict]:
         """A dictConfig's literal: a display, or what a name or ``self.name`` holds where nothing but the binding and
         this use ever names it: a second use may change what the display says.  A function's own name is counted in the
@@ -855,6 +1021,56 @@ class _Census:
                          and isinstance(one.targets[0], ast.Name) and one.targets[0].id == arg.attr]  # fmt: skip
             uses = self._uses[arg.attr]
         return bound[0] if len(bound) == 1 and uses == 2 and isinstance(bound[0], ast.Dict) else None
+
+
+def _fields(display: ast.Dict) -> dict[object, ast.expr]:
+    """What *display* holds under each constant key."""
+    keyed = zip(display.keys, display.values, strict=True)
+    return {one.value: held for one, held in keyed if isinstance(one, ast.Constant)}
+
+
+def _another_s(display: ast.Dict) -> bool:
+    """Whether *display*, a dict written out, configures what is not shown to be one of logging's own: an object by a
+    factory (``()``); a handler under ``handlers`` that is not written out, or whose class is another's or not written;
+    a ``class`` of such a kind beside a file's name, a stream or a mode, wherever it stands.  A handler of a class that
+    is logging's by its name is asked where that is spelled (:meth:`_Census._spelled`)."""
+    fields = _fields(display)
+    handlers = fields.get("handlers")
+    if isinstance(handlers, ast.Dict):
+        told = [_fields(one) if isinstance(one, ast.Dict) else {} for one in handlers.values]
+        if any("()" not in one and not _spells(one.get("class")) for one in told):
+            return True
+    elif handlers is not None and "version" in fields:
+        return True
+    beside = "class" in fields and bool(fields.keys() & {"filename", "stream", "mode"})
+    return "()" in fields or beside and not _spells(fields["class"])
+
+
+def _spells(node: Optional[ast.expr]) -> bool:
+    """Whether *node* is a string that spells one of logging's handler classes."""
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and (
+        _SPELLED.fullmatch(node.value) is not None)  # fmt: skip
+
+
+def _configured(handler: Mapping[object, object]) -> bool:
+    """Whether a configured *handler* is one of logging's own that opens its file for append, or writes to the process's
+    own stdout or stderr."""
+    made = handler.get("class")
+    if made == "logging.StreamHandler":
+        return handler.get("stream") in (None, *(f"ext://{one}" for one in _STANDARD))
+    return made in _OWN and str(handler.get("mode", "a")).startswith("a")
+
+
+def _only_tells(module: _Module, node: ast.AST) -> bool:
+    """Whether a class's name at *node* only says what an object is: in an annotation, or as what isinstance or
+    issubclass asks.  Anywhere else -- handed on, bound, a class's base -- something may make one of it, unseen."""
+    up = module.parents.get(id(node))
+    while isinstance(up, (ast.Tuple, ast.List, ast.Subscript, ast.BinOp)):
+        node, up = up, module.parents.get(id(up))
+    if isinstance(up, ast.Call):
+        return _last(up.func) in ("isinstance", "issubclass") and node in up.args[1:]
+    return isinstance(up, (ast.arg, ast.AnnAssign)) and up.annotation is node or (
+        isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef)) and up.returns is node)  # fmt: skip
 
 
 def _named(tree: ast.AST) -> Counter[str]:
@@ -1051,10 +1267,13 @@ def hits_json(found: Sequence[Hit]) -> tuple[dict[str, Any], ...]:
 
 def stamp(found: Sequence[Hit]) -> C.CensusStamp:
     """The census as the stamp records it; handler-settings-read holds: every hit is read, or leaves the loggers it may
-    reach answering partly."""
+    reach answering partly.  log-handlers-append is broken by any hit that leaves open how a line comes into its file,
+    for every file alike."""
+    opened = any(one.form in _MODE_OPEN or one.form == "dict-config" and not one.read for one in found)
     return C.CensusStamp(C.LOGGER_HANDLERS, C.OVER[C.LOGGER_HANDLERS], FORMS, C.BOUNDARIES[C.LOGGER_HANDLERS],
                          len(found), hits_json(found),
-                         premises=(C.Verdict(C.HANDLER_SETTINGS_READ, C.HOLDS),))  # fmt: skip
+                         premises=(C.Verdict(C.HANDLER_SETTINGS_READ, C.HOLDS),
+                                   C.Verdict(C.LOG_HANDLERS_APPEND, C.BROKEN if opened else C.HOLDS)))  # fmt: skip
 
 
 def counts(found: Sequence[Hit]) -> dict[str, int]:

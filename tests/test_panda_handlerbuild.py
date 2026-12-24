@@ -161,7 +161,8 @@ def test_the_census_stamp_names_its_forms_boundary_and_premise(built) -> None:  
     stamp = HB.stamp(built[0])
     assert stamp.name == C.LOGGER_HANDLERS and stamp.count == len(built[0]) == 9
     assert stamp.boundary == ("computed-names", "exec-eval", "outside-the-pin", "test-modules")
-    assert [(one.key, one.verdict) for one in stamp.premises] == [("handler-settings-read", C.HOLDS)]
+    assert [(one.key, one.verdict) for one in stamp.premises] == [
+        ("handler-settings-read", C.HOLDS), ("log-handlers-append", C.HOLDS)]  # fmt: skip
     assert stamp.hits is not None and {one["form"] for one in stamp.hits} <= set(HB.FORMS)
 
 
@@ -212,17 +213,19 @@ _ALL, _ONE, _NONE = ("a", "b"), ("a",), ()
     ("held = logging.handlers.RotatingFileHandler('x.log')", [], _NONE),  # a module, no logger's list
     # unread, on the logger it names
     ("_a.setLevel(level)", ["set-level"], _ONE), ("_a.level = level", ["set-level"], _ONE),
-    ("add = _a.addHandler", ["add-handler"], _ONE), ("getattr(_a, 'addHandler')(h)", ["add-handler"], _ONE),
+    ("at = _a.setLevel", ["set-level"], _ONE),
+    ("add = _a.addHandler", ["add-handler", "file-mode"], _ONE),
+    ("getattr(_a, 'addHandler')(h)", ["add-handler", "file-mode"], _ONE),
     ("setattr(_a, 'propagate', True)", ["propagate-store"], _ONE), ("_a.propagate = True", ["propagate-store"], _ONE),
     ("_a.handlers.clear()", ["handlers-store"], _ONE), ("held = _a.handlers", ["handlers-store"], _ONE),
     ("_a.handlers = []", ["handlers-store"], _ONE), ("_a.handlers[:] = []", ["handlers-store"], _ONE),
     ("_a.disabled = True", ["disabled-store"], _ONE), ("_a.addFilter(print)", ["add-filter"], _ONE),
     ("_a.filters.append(print)", ["add-filter"], _ONE), ("_a.parent = _std", ["other"], _ONE),
-    ("_a.setLevel(*[level])", ["set-level"], _ONE), ("_a.addHandler(h)", ["add-handler"], _ONE),
+    ("_a.setLevel(*[level])", ["set-level"], _ONE), ("_a.addHandler(h)", ["add-handler", "file-mode"], _ONE),
     ("[one.setFormatter(logging.Formatter('x')) for one in _a.handlers]", ["formatter"], _ALL),  # a comprehension's
     # unread, on a logger not known: any
     ("_a.handlers[0].setLevel(logging.ERROR)", ["set-level"], _ALL), ("sub.setLevel(level)", ["set-level"], _ALL),
-    ("anything.addHandler(h)", ["add-handler"], _ALL), ("off(50)", ["disable"], _ALL),
+    ("anything.addHandler(h)", ["add-handler", "file-mode"], _ALL), ("off(50)", ["disable"], _ALL),
     ("logging.captureWarnings(True)", ["other"], _ALL), ("held = logging.basicConfig", ["basic-config"], _ALL),
     ("logging.config.dictConfig(anything)", ["dict-config"], _ALL), ("held = logging", ["other"], _ALL),
     ("logging.Logger.manager.disable = 50", ["other"], _ALL), ("held = logging.getLogger", ["other"], _ALL),
@@ -586,3 +589,275 @@ class Held:
     assert [(one.form, one.receiver, one.read) for one in hits] == [("dict-config", "names", changed is None)]
     mine = loggers[("pkg/m.py", _line(source, "mine ="))]
     assert mine.why("handlers") == changed and not mine.handlers
+
+
+# --- how a line comes into its file (V71 design_append d1; R2211, R2212) ---
+
+#: Each way to make a handler that opens its file for append, or says nothing of one.
+_APPENDS = """\
+import logging
+import logging.config
+import logging.handlers
+import socketserver
+import sys
+from collections.abc import Callable
+from logging import FileHandler as Named
+from logging.handlers import RotatingFileHandler
+from typing import Optional
+
+
+PATH = "logging.FileHandler is named here, and no class is"
+
+
+class Served(socketserver.BaseRequestHandler):
+    def handle(self):
+        return None
+
+
+class Form(logging.Formatter):
+    mode = "w"
+
+
+class Echo(logging.Handler):
+    def close(self):
+        mode = "w"
+        return mode
+
+
+class Reader:
+    mode = "w"
+
+    def flush(self):
+        self.mode = "r"
+
+
+class Below(Reader):
+    def emit(self, record):
+        self.mode = "w"
+
+
+CONFIG = {"handlers": {"access": {"class": "logging.StreamHandler", "stream": "ext://sys.stdout", "formatter": PATH},
+                       "file": {"class": "logging.FileHandler", "filename": PATH, "mode": "a"}}}
+
+
+def served(run):
+    held = [{"class": "logging.FileHandler", "filename": PATH}]
+    run(held)
+    run({"loggers": {"one": {"handlers": ["access"], "level": "INFO"}}}, {"version": 2, "class": PATH})
+    run(log_config=CONFIG, other={"class": "logging.StreamHandler"}, kind={"class": "seat", "row": 1})
+
+
+def read(one: Reader, make):
+    setattr(one, "mode", "r")
+    return make(logging.NullHandler)
+
+
+def given_back(one: Optional[logging.FileHandler], two: logging.FileHandler | None,
+               asks: Callable[[Named], bool]) -> logging.FileHandler:
+    return one or two
+
+
+def made(path, size, log: logging.Logger, given: logging.FileHandler) -> "logging.FileHandler | None":
+    logging.FileHandler(path)
+    logging.FileHandler(path, "a")
+    logging.FileHandler(path, encoding="utf-8", mode="a")
+    Named(filename=path)
+    RotatingFileHandler(path, maxBytes=size, backupCount=2)
+    RotatingFileHandler(path, "a", size)
+    logging.handlers.TimedRotatingFileHandler(path, "h", 24, 1)
+    logging.handlers.WatchedFileHandler(path, "a")
+    logging.basicConfig(filename="/tmp/one.log", filemode="a")
+    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(stream=sys.stderr)
+    logging.StreamHandler(None)
+    logging.StreamHandler(stream=sys.stdout)
+    logging.basicConfig(handlers=[logging.StreamHandler(), logging.FileHandler(path)])
+    log.addHandler(logging.handlers.RotatingFileHandler(path, maxBytes=size))
+    if size:
+        two = Named(path)
+    else:
+        two = logging.NullHandler()
+    log.addHandler(two)
+    for taken in logging.getLogger("other").handlers:
+        log.addHandler(taken)
+    logging.config.dictConfig({"version": 1, "disable_existing_loggers": False, "handlers": {
+        "one": {"class": "logging.StreamHandler"}, "two": {"class": "logging.FileHandler", "filename": "x.log"},
+        "out": {"class": "logging.StreamHandler", "stream": "ext://sys.stdout"},
+        "err": {"class": "logging.StreamHandler", "stream": "ext://sys.stderr"},
+        "three": {"class": "logging.handlers.RotatingFileHandler", "filename": "y.log", "mode": "a"},
+        "four": {"class": "logging.NullHandler"}}})
+    held: logging.FileHandler = given
+    if isinstance(held, (logging.FileHandler, Named)) and not isinstance(log, logging.FileHandler):
+        return held
+    return None
+"""
+
+
+def _configured(handlers: str, there: bool = False) -> str:
+    """A dictConfig of *handlers*; the hit is at the call, or *there*, where a class of logging's own is spelled."""
+    call, own = ("", "  # HIT") if there else ("  # HIT", "")
+    return (f'def f():\n    logging.config.dictConfig({{"version": 1, "disable_existing_loggers": False,{call}\n'
+            f'        "handlers": {handlers}}}){own}\n')  # fmt: skip
+
+
+#: Each way that leaves open how a line comes into its file, a def or a class each; the hit's line is marked.
+_OPEN = {
+    "a mode by place": 'def f(path):\n    logging.FileHandler(path, "w")  # HIT\n',
+    "a mode by name": 'def f(path):\n    Named(path, mode="w")  # HIT\n',
+    "a mode that is not written": "def f(path, how):\n    logging.FileHandler(path, how)  # HIT\n",
+    "a rotating one's": 'def f(path):\n    logging.handlers.RotatingFileHandler(path, "r+")  # HIT\n',
+    "a watched one's": 'def f(path):\n    logging.handlers.WatchedFileHandler(path, mode="x")  # HIT\n',
+    "a watched one's by place": 'def f(path):\n    logging.handlers.WatchedFileHandler(path, "w")  # HIT\n',
+    "two modes": 'def f(path):\n    logging.FileHandler(path, "a", mode="w")  # HIT\n',
+    "arguments spread": "def f(all):\n    logging.FileHandler(*all)  # HIT\n",
+    "keywords spread": "def f(path, all):\n    logging.handlers.TimedRotatingFileHandler(path, **all)  # HIT\n",
+    "the class bound to a name": "Made = logging.FileHandler  # HIT\n",
+    "the class handed on": "def f(make):\n    return make(Named)  # HIT\n",
+    "the class handed on second": "def f(make):\n    return make(1, Named)  # HIT\n",
+    "the class asked of itself": "def f():\n    return isinstance(Named, type)  # HIT\n",
+    "the class bound beside its type": "held: type = logging.FileHandler  # HIT\n",
+    "the class as a decorator": "@Named  # HIT\ndef f():\n    pass\n",
+    "a class of a table": 'MAKERS = {"file": logging.FileHandler}  # HIT\n',
+    "a class below a file handler": "class Own(logging.FileHandler):  # HIT\n    pass\n",
+    "a class below a stream handler": "class Own(logging.StreamHandler):  # HIT\n    pass\n",
+    "a stream opened anew": 'def f(path):\n    logging.StreamHandler(open(path, "w"))  # HIT\n',
+    "a stream that is none": 'def f():\n    logging.StreamHandler("out")  # HIT\n',
+    "a stream handed in": "def f(out):\n    logging.StreamHandler(stream=out)  # HIT\n",
+    "a stream handler's class handed on": "def f(make):\n    return make(logging.StreamHandler)  # HIT\n",
+    "basicConfig's stream": 'def f(path):\n    logging.basicConfig(stream=open(path, "w"))  # HIT\n',
+    "a configured stream": _configured('{"x": {"class": "logging.StreamHandler", "stream": "cfg://out"}}', True),
+    "a configuration handed to a library": 'def f(run):\n    run(log_config={"handlers": {"x": {  # the class\n'
+                                           '        "class": "logging.FileHandler", "mode": "w"}}})  # HIT\n',
+    "a configured mode that is not written": 'def f(run, how):\n'
+                                             '    run({"class": "logging.FileHandler", "mode": how})  # HIT\n',
+    "a configured stream that is not written": 'def f(run, out):\n'
+                                               '    run({"class": "logging.StreamHandler", "stream": out})  # HIT\n',
+    "a configured handler spread": 'def f(run, more):\n    run({"class": "logging.FileHandler", **more})  # HIT\n',
+    "a handler's class of another's name": 'def f(run):\n    run({"class": "logging.handlers.QueueHandler"})  # HIT\n',
+    "a handler's class by its name": 'def f(load):\n    return load("logging.handlers.RotatingFileHandler")  # HIT\n',
+    "a handler's class beside another": 'def f(run):\n    run({"class": "logging.NullHandler",\n'
+                                        '         "kind": "logging.FileHandler"})  # HIT\n',
+    "a handler's class under another key": 'KIND = {"kind": "logging.FileHandler"}  # HIT\n',
+    "a mode laid on an object of no known class": 'def f(one):\n    one.mode = "w"  # HIT\n',
+    "an emit laid by name on one": 'def f(one):\n    setattr(one, "emit", print)  # HIT\n',
+    "a logger's own way to its handlers": "def f(log: logging.Logger, mine):\n    log.callHandlers = mine  # HIT\n",
+    "a class that flushes itself": "class Own(logging.Handler):  # HIT\n    flush = None\n",
+    **{f"a class with its own {one}": f"class Own(logging.Handler):  # HIT\n    def {one}(self):\n        pass\n"
+       for one in ("emit", "_open", "acquire", "release", "createLock")},
+    "one two below": "class Mid(logging.Handler):\n    pass\n\n\nclass Own(Mid):  # HIT\n    def handle(self, r):\n"
+                     "        return True\n",
+    "a mode laid on": 'def f(one: logging.FileHandler):\n    one.mode = "w"  # HIT\n',
+    "another open laid on": "def f(one: logging.FileHandler, mine):\n    one._builtin_open = mine  # HIT\n",
+    "a mode laid on by name": 'def f(one: logging.FileHandler):\n    setattr(one, "mode", "w")  # HIT\n',
+    "a mode by the object's own": 'def f(one: logging.FileHandler):\n    one.__setattr__("mode", "w")  # HIT\n',
+    "a mode by object's": 'def f(one: logging.FileHandler):\n    object.__setattr__(one, "mode", "w")  # HIT\n',
+    "a mode taken off": 'def f(one: logging.FileHandler):\n    delattr(one, "mode")  # HIT\n',
+    "an emit laid on": "def f(one: logging.StreamHandler, mine):\n    one.emit = mine  # HIT\n",
+    "basicConfig's mode": 'def f():\n    logging.basicConfig(filename="/tmp/x.log", filemode="w")  # HIT\n',
+    "basicConfig spread": "def f(all):\n    logging.basicConfig(**all)  # HIT\n",
+    "another's handler laid": "def f(log: logging.Logger, path):\n    log.addHandler(Elsewhere(path))  # HIT\n",
+    "a handler handed in": "def f(log: logging.Logger, one: logging.Handler):\n    log.addHandler(one)  # HIT\n",
+    "a handler that may be another's": "def f(log: logging.Logger, c):\n    one = logging.StreamHandler()\n"
+                                       "    if c:\n        one = Elsewhere()\n    log.addHandler(one)  # HIT\n",
+    "a handler off an object": "def f(log: logging.Logger, me):\n    log.addHandler(me.handler)  # HIT\n",
+    "no handler written": "def f(log: logging.Logger, all):\n    log.addHandler(*all)  # HIT\n",
+    "the adding handed on": "def f(log: logging.Logger):\n    return log.addHandler  # HIT\n",
+    "the adding by name": 'def f(log: logging.Logger):\n    return getattr(log, "addHandler")  # HIT\n',
+    "basicConfig's handlers": "def f(one):\n    logging.basicConfig(handlers=[logging.StreamHandler(), one])  # HIT\n",
+    "basicConfig's list": "def f(all):\n    logging.basicConfig(handlers=all)  # HIT\n",
+    "a configured mode": _configured('{"x": {"class": "logging.FileHandler", "filename": "x", "mode": "w"}}', True),
+    "a configured factory": _configured('{"x": {"()": "pkg.m.make"}}', True),
+    "a configured factory beside a class": _configured('{"x": {"()": "a.b", "class": "logging.StreamHandler"}}', True),
+    "a factory handed to a library": 'def f(run):\n    run(log_config={"handlers": {"x": {"()": "a.b"}}})  # HIT\n',
+    **{f"another's class beside a {one}": f'def f(run):\n    run({{"class": "a.Kept", "{one}": "w"}})  # HIT\n'
+       for one in ("filename", "stream", "mode")},
+    "a class held in a name beside a file": 'def f(run, cls):\n    run({"class": cls, "filename": "x"})  # HIT\n',
+    "another's class by its own arguments": 'def f(run):\n'
+                                            '    run(log_config={"handlers": {"x": {"class": "a.Kept"}}})  # HIT\n',
+    "a configured class held in a name": 'def f(run, cls):\n    run({"handlers": {"x": {"class": cls}}})  # HIT\n',
+    "a configured handler of no class": 'def f(run):\n    run({"handlers": {"x": {"level": "INFO"}}})  # HIT\n',
+    "a configured handler not written": 'def f(run, one):\n    run({"handlers": {"x": one}})  # HIT\n',
+    "configured handlers spread": 'def f(run, all):\n    run({"handlers": {**all}})  # HIT\n',
+    "configured handlers not written": 'def f(run, all):\n    run({"version": 1, "handlers": all})  # HIT\n',
+    "a configuration changed after": 'def f(run):\n    held = {"x": {"class": "logging.FileHandler"}}  # HIT\n'
+                                     '    held["x"]["mode"] = "w"\n    run(held)\n',
+    "a configuration under two names": 'def f(run):\n    held = {"class": "logging.FileHandler"}  # HIT\n'
+                                       '    other = held\n    other["mode"] = "w"\n    run(other)\n',
+    "a module's configuration used twice": 'HELD = {"class": "logging.FileHandler"}  # HIT\n\n\ndef f(run):\n'
+                                           '    HELD.update(mode="w")\n    run(HELD)\n',
+    "a configuration put into another": 'def f(run, held):\n'
+                                        '    held.update({"x": {"class": "logging.FileHandler"}})  # HIT\n',
+    "a configuration copied": 'def f(run):\n    held = {"x": {"class": "logging.FileHandler"}}  # HIT\n'
+                              '    other = dict(held)\n    other["x"]["mode"] = "w"\n    run(other)\n',
+    "a configuration kept by its name": 'def f(run):\n    held = dict(x={"class": "logging.FileHandler"})  # HIT\n',
+    "a configuration bound anew": 'def f(run, other):\n    held = {"class": "logging.FileHandler"}  # HIT\n'
+                                  "    if other:\n        held = other\n    run(held)\n",
+    "a configuration another def's name hands": 'def f():\n    held = {"class": "logging.FileHandler"}  # HIT\n'
+                                                "    return held\n\n\ndef g(run, held):\n    run(held)\n",
+    "a configuration given back": 'def f():\n    return {"class": "logging.FileHandler"}  # HIT\n',
+    "a configuration bound twice": 'def f(run):\n    one = two = {"class": "logging.FileHandler"}  # HIT\n'
+                                   "    run(one)\n",
+    "a configuration bound to an element": 'def f(run, held):\n    held[0] = {"class": "logging.FileHandler"}  # HIT\n',
+    "a configuration that is called": 'def f():\n    held = {"class": "logging.FileHandler"}  # HIT\n    held()\n',
+    "a configuration only bound": 'HELD = {"class": "logging.FileHandler"}  # HIT\n',
+    "a handler configured by no dict": _configured('{"x": 1}'),
+    "handlers configured by no dict": _configured("[1]"),
+    "a configured class of another's": _configured('{"x": {"class": "y.Z"}}'),
+}  # fmt: skip
+_HEAD = ("import logging\nimport logging.config\nimport logging.handlers\nfrom logging import FileHandler as Named\n"
+         "from elsewhere import Elsewhere\n\n\n")  # fmt: skip
+#: What breaks the premise by a form the census had before.
+_KNOWN = {
+    "another class of logging's": ("def f(q):\n    logging.handlers.QueueHandler(q)\n", "other"),
+    "the handlers replaced": ("def f(log: logging.Logger, all):\n    log.handlers = all\n", "handlers-store"),
+    "the handlers changed": ("def f(log: logging.Logger, one):\n    log.handlers.append(one)\n", "handlers-store"),
+    "a stream laid on": ("def f(one: logging.FileHandler, s):\n    one.stream = s\n", "other"),
+    "a configuration not written": ("def f(d):\n    logging.config.dictConfig(d)\n", "dict-config"),
+    "a configuration's file": ("def f(path):\n    logging.config.fileConfig(path)\n", "file-config"),
+    "the loggers' class": ("def f(c):\n    logging.setLoggerClass(c)\n", "logger-class"),
+}
+
+
+def _append_verdict(hits: Any) -> str:
+    (verdict,) = [one.verdict for one in HB.stamp(hits).premises if one.key == C.LOG_HANDLERS_APPEND]
+    return verdict
+
+
+def test_handlers_that_open_for_append_are_no_hit(tmp_path: Path) -> None:
+    hits, _loggers = _build(tmp_path / PACKAGE, {"m.py": _APPENDS})
+    assert [one for one in hits if one.form == "file-mode"] == [] and _append_verdict(hits) == C.HOLDS
+    assert HB.stamp(hits).forms[-1] == "file-mode"
+
+
+@pytest.mark.parametrize("past", [False, True], ids=["corpus", "walked past"])
+@pytest.mark.parametrize("name", _OPEN)
+def test_what_leaves_open_how_a_line_comes_into_its_file_is_a_hit(tmp_path: Path, name: str, past: bool) -> None:
+    source = _HEAD + _OPEN[name]
+    hits, _loggers = _build(tmp_path / PACKAGE, {"m.py": "" if past else source}, source if past else "")
+    found = [(one.line, one.receiver, one.read) for one in hits if one.form == "file-mode"]
+    assert found == [(_line(source, "# HIT"), "handler", False)] and _append_verdict(hits) == C.BROKEN
+
+
+@pytest.mark.parametrize("name", _KNOWN)
+def test_a_use_the_census_does_not_read_breaks_it_too(tmp_path: Path, name: str) -> None:
+    source, form = _KNOWN[name]
+    hits, _loggers = _build(tmp_path / PACKAGE, {"m.py": _HEAD + source})
+    assert [(one.form, one.read) for one in hits] == [(form, False)] and _append_verdict(hits) == C.BROKEN
+
+
+def test_a_handler_that_cuts_its_file_is_no_read_add(tmp_path: Path) -> None:
+    """FileHandler("x.log", "w") was given as read, with its file, and nothing named its mode."""
+    source = _HEAD + """\
+from pandacommon.pandalogger.PandaLogger import PandaLogger
+
+_kept = PandaLogger().getLogger("kept")
+_kept.addHandler(logging.FileHandler("/tmp/kept.log", "a"))
+_cut = PandaLogger().getLogger("cut")
+_cut.addHandler(logging.FileHandler("/tmp/cut.log", "w"))
+"""
+    hits, loggers = _build(tmp_path / PACKAGE, {"m.py": source})
+    adds = {one.line: one.read for one in hits if one.form == "add-handler"}
+    assert adds == {_line(source, "_kept.add"): True, _line(source, "_cut.add"): False}
+    kept, cut = (loggers["pkg/m.py", _line(source, f"_{one} = ")] for one in ("kept", "cut"))
+    assert [one.file for one in kept.handlers] == ["kept.log"] and kept.why("handlers") is None
+    assert cut.handlers == () and cut.why("handlers") == "handlers changed"

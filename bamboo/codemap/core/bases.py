@@ -192,6 +192,13 @@ class ClassBases:
         return frozenset(named.name for one in lines for clause in self._clauses_of(one) for named in clause.named
                          if isinstance(named, _Outside)), unread  # fmt: skip
 
+    def outside_of(self, module: Module, node: ast.ClassDef) -> frozenset[str]:
+        """What :meth:`outside_above` names, for any class statement of *module*, a walked-past file's too."""
+        held = _Class(module, node)
+        return frozenset(named.name for one in (held, *self._line(held, ())[1].values())
+                         for clause in self._clauses_of(one) for named in clause.named
+                         if isinstance(named, _Outside))  # fmt: skip
+
     def binds_below(self, node: ast.ClassDef, names: Iterable[str]) -> Optional[bool]:
         """Whether a class an object of the class statement *node* may be of binds one of *names* in its body, itself or
         by a base; None where one of those classes, or its order, is not known."""

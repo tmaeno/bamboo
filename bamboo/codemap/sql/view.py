@@ -47,7 +47,8 @@ from bamboo.codemap.sql.statement import entry_text, reads_whole
 from bamboo.codemap.sql.statement import filled_at_all as filled_at_all
 
 #: The keys-schema versions whose statements hold in ``where`` what its reading leaves out (:func:`whole_where`).
-WHERE_KEYS = ("0.45.35", "0.45.36", "0.45.37", "0.45.38", "0.45.39", "0.45.41", "0.45.42", "0.45.43", "0.45.45")
+WHERE_KEYS = ("0.45.35", "0.45.36", "0.45.37", "0.45.38", "0.45.39", "0.45.41", "0.45.42", "0.45.43", "0.45.45",
+              "0.45.46")  # fmt: skip
 
 #: The calls that run a statement in every DB-API driver: the cursor's own.  The database's layer adds its own runners
 #: (a function that runs a statement it is handed) by name.

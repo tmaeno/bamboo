@@ -103,6 +103,8 @@ NO_WALKED_PAST_SQL = "no-walked-past-sql"
 PLUGIN_INTERFACE = "plugin-interface"
 #: M1b: the logger-handlers census's, in place of the first part of the assumed handlers-read (R1728).
 HANDLER_SETTINGS_READ = "handler-settings-read"
+#: v0.45.46 (R2211, R2212): the logger-handlers census's second, for a reader that orders two lines of one file.
+LOG_HANDLERS_APPEND = "log-handlers-append"
 LOGGERS_FOLLOWED = "loggers-followed"
 #: v0.45.43: the uncalled-code census's.
 UNCALLED_WRITES_NOT = "uncalled-code-writes-no-followed-row"
@@ -155,6 +157,12 @@ PREMISE_TEXTS: dict[str, str] = {
     HANDLER_SETTINGS_READ: "every setting of a logging object's handlers, level, filters and propagation in the corpus "
                            "and the files it walks past is one the logger-handlers census reads, or one it counts, "
                            "and then the loggers it may reach answer partly",
+    LOG_HANDLERS_APPEND: "every handler that the code the census reads makes on a file opens it for append and writes "
+                         "each line by logging's own code: where one log call had returned before another began, its "
+                         "line stands before the other's in the file.  It says nothing across a rotation, between two "
+                         "files, of a file that a process's stdout or stderr goes to, or of what else writes the file; "
+                         "and that a line is one write is read from Python 3.11's logging (PandaLogger.py's handlers "
+                         "by the versions read, censusbuild.FACT_SOURCES)",
     LOGGERS_FOLLOWED: "every logger is followed from the expression it comes from, over uses of a closed list, and one "
                       "a use outside the list loses is among the loggers of every print not read otherwise",
     UNCALLED_WRITES_NOT: "no code that runs where no call is written -- a special method but __init__ and __call__, a "
@@ -175,7 +183,8 @@ RESTS_ON = {MEMORY_PROFILING_OFF: MEMORY_PROFILE_TURNS, SUFFIX_MAKERS_READ: SUFF
             INSTANCE_STORES_SEEN: INSTANCE_STORES,
             STANDARD_LEVEL_NAMES: LEVEL_NAMES,
             **dict.fromkeys(WRITE_PREMISE_KEYS, WRITE_PREMISES),
-            HANDLER_SETTINGS_READ: LOGGER_HANDLERS, LOGGERS_FOLLOWED: LOGGER_SOURCES,
+            HANDLER_SETTINGS_READ: LOGGER_HANDLERS, LOG_HANDLERS_APPEND: LOGGER_HANDLERS,
+            LOGGERS_FOLLOWED: LOGGER_SOURCES,
             UNCALLED_WRITES_NOT: UNCALLED_CODE,
             **{key: TABLE_FACTS for key in PREMISE_TEXTS
                if key in (PANDALOGGER_FILE_RULE, PANDALOGGER_LINE_FORM, PANDALOGGER_LOGGER_NAMES)
