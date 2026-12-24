@@ -382,6 +382,9 @@ class _Reader:
             return list(writes)
         out = []
         for one in writes:
+            if not isinstance(self.view._binder(one.stmt), ast.stmt):  # type: ignore[attr-defined]
+                out.append(one)  # a `:=` or an except's name: no statement's ways start at it, so it is kept
+                continue
             through = [other.stmt for other in added if other != one]
             start = None if self.parameter(one) else one.stmt
             if not through or not self.view.must_pass(through, at, start=start):  # type: ignore[attr-defined]
@@ -405,6 +408,9 @@ class _Reader:
         try:
             value = self.view.value_of(binding)  # type: ignore[attr-defined]
             stmt = binding.stmt
+            if isinstance(self.view._binder(stmt), ast.NamedExpr):  # type: ignore[attr-defined]
+                # a `:=` binds inside a statement, in a test's part or a loop's test: no statement's run stands for it
+                return self.hole(None, "a name bound inside an expression")
             if isinstance(value, Span):
                 got = self.text(self.view.expr_of(value), depth, params)  # type: ignore[attr-defined]
                 return self.carry(got, stmt, binding.name)
@@ -619,7 +625,7 @@ class _Reader:
                 if isinstance(write, Binding) and self.within(loop, write.stmt):
                     continue  # this loop's own back edge: not the first pass
                 return None
-            node = self.view._stmt(write.stmt)  # type: ignore[attr-defined]
+            node = self.view._binder(write.stmt)  # type: ignore[attr-defined]
             if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
                 return None
             value = _display_value(node.value)
@@ -815,8 +821,9 @@ class _Reader:
         return loop is not None and not self.within(loop, at)
 
     def loop_of(self, stmt: StmtKey) -> Optional[ast.AST]:
-        """The innermost for / while of *stmt*'s function whose body holds *stmt*."""
-        node = self.view._stmt(stmt)  # type: ignore[attr-defined]
+        """The innermost for / while of *stmt*'s function whose body holds *stmt*, a statement or what binds a name (a
+        ``:=``, an ``except``'s handler)."""
+        node = self.view._binder(stmt)  # type: ignore[attr-defined]
         child, current = node, getattr(node, "parent", None)
         while current is not None and not isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
                                                                 ast.Module, ast.ClassDef)):  # fmt: skip
@@ -826,7 +833,7 @@ class _Reader:
         return None
 
     def within(self, loop: ast.AST, stmt: StmtKey) -> bool:
-        return _within(self.view._stmt(stmt), loop.body)  # type: ignore[attr-defined]
+        return _within(self.view._binder(stmt), loop.body)  # type: ignore[attr-defined]
 
     def zero_passes_of(self, write: Binding, at: StmtKey, writes: Sequence[Binding]) -> bool:
         """Whether reading *write* at *at* is a loop at zero passes: another of *writes* sits in a loop that holds
@@ -1699,7 +1706,7 @@ def _bound_in(view: Any, binding: Binding, loop: ast.AST) -> bool:
     """Whether *binding* sits in *loop*: its target (the loop statement itself) or a binding in its body, nested
     blocks included (R329 1: an assignment, an augmented / annotated one, a for / with target, a walrus, an except
     name)."""
-    node = view._stmt(binding.stmt)
+    node = view._binder(binding.stmt)
     return node is loop or _within(node, loop.body)  # type: ignore[attr-defined]
 
 
@@ -2065,7 +2072,7 @@ class _ChainEnv(Env):
             value = self.view.value_of(key)
         except ViewError:
             return NOT_KNOWN
-        if isinstance(value, Span) and value in self.took and _loop_holding(self.view._stmt(key.stmt)) is None:
+        if isinstance(value, Span) and value in self.took and _loop_holding(self.view._binder(key.stmt)) is None:
             return Known(self.took[value], "a return the chain took")  # a write run once: the call's one return
         if not isinstance(value, Span):
             if getattr(value, "kind", None) == "parameter" and key.name in self.handed:
@@ -2473,7 +2480,7 @@ class _Pruner:
         with that pass's value)."""
         out: dict = {}
         for name, binding in pins.items():
-            node = self.view._stmt(binding.stmt) if isinstance(binding, Binding) else None
+            node = self.view._binder(binding.stmt) if isinstance(binding, Binding) else None
             if (isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add) and isinstance(node.target, ast.Name)
                     and node.target.id == name and _appends_text(node.value)):  # fmt: skip
                 out[name] = ("empty", False)
@@ -2509,7 +2516,9 @@ class _Pruner:
         """What reading *chosen* at *read* says about *skipped*, another write reaching the read (3.2b (b)): the way
         from *chosen* to the read avoided it, so not all of its own guards below the ones it shares with *chosen*
         held -- or None where nothing may be said (not between the two, in a loop / try / with body, no guard)."""
-        node = self.view._stmt(skipped.stmt)
+        node = self.view._binder(skipped.stmt)
+        if not isinstance(node, ast.stmt):
+            return None  # a `:=` or an except's name: what keeps it from running is not the guards of a statement alone
         if self._in_loop_or_guarded_body(node, (ast.For, ast.AsyncFor, ast.While)):
             return None  # a loop that may run zero times, or another pass
         if self._cut_away_from(node, self.view._stmt(read)):
@@ -2534,7 +2543,9 @@ class _Pruner:
         holding in this pass: (its guards not shared with the read, the pass position) -- the position None in a
         pass reader (its own premise), else (loop, the later-pass premise where a pass ran before, {name: the value
         *chosen* holds}).  None where any of that is not so."""
-        skip_node, read_node = self.view._stmt(skipped.stmt), self.view._stmt(read)
+        skip_node, read_node = self.view._binder(skipped.stmt), self.view._stmt(read)
+        if not isinstance(skip_node, ast.stmt):
+            return None  # as in _skipped
         loop = self.unknown_in if self.unknown_in is not None else _loop_holding(read_node)
         body = getattr(loop, "body", None)
         if loop is None or body is None or not (_within(skip_node, body) and _within(read_node, body)):
@@ -2546,12 +2557,12 @@ class _Pruner:
         position: Optional[tuple] = None
         if self.unknown_in is not None:
             if chosen is not None and (not isinstance(chosen, Binding)
-                                       or _within(self.view._stmt(chosen.stmt), body) and _before(chosen.stmt, read)):
+                                       or _within(self.view._binder(chosen.stmt), body) and _before(chosen.stmt, read)):
                 return None  # a write of this pass: what it says is (b)'s own rule, not this one
         elif chosen is _COVER:
             position = (loop, reader.pass_premises(loop)[1], {})
         elif isinstance(chosen, Binding):
-            node = self.view._stmt(chosen.stmt)
+            node = self.view._binder(chosen.stmt)
             back = _within(node, body)
             if back and _before(chosen.stmt, read):
                 return None  # a write of this pass: (b)'s own rule
