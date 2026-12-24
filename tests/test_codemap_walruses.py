@@ -1,0 +1,295 @@
+"""Where a ``:=`` binds, as core.reaching and FlowView read it: where Python evaluates it, in the order it evaluates a
+statement's parts, and beside the earlier value where it may go unevaluated.  Each source is a def ``f``; the answers
+were held against real runs of random defs (2026-12-24)."""
+
+import ast
+
+import pytest
+
+from bamboo.codemap.core.corpus import read_modules, span_of
+from bamboo.codemap.core.flowview import FlowView
+from bamboo.codemap.core.keys import DefKey, Module, Span
+from bamboo.codemap.core.pathcond import attach_parents
+from bamboo.codemap.core.reaching import reaching, reaching_exit
+from tests.codemap_roots import FIXTURE
+
+M = Module(FIXTURE, "pkg/m.py")
+
+
+#: ``:=`` in every place an expression has, after ``x = 0`` and before ``return x``: (the line, whether 0 may be read).
+WALRUSES = {
+    "an if's test": ("if (x := 1): pass", False),
+    "the first operand of an and": ("if (x := 1) and p(): pass", False),
+    "a later operand of an and": ("if p() and (x := 1): pass", True),
+    "a later operand of an or": ("p() or (x := 1)", True),
+    "an and inside an and": ("if p() and (p() and (x := 1)): pass", True),
+    "a conditional expression's test": ("y = 2 if (x := 1) else 3", False),
+    "a conditional expression's branch": ("y = 2 if p() else (x := 1)", True),
+    "the second part of a comparison": ("y = p() < (x := 1)", False),
+    "the third part of a comparison": ("y = p() < p() < (x := 1)", True),
+    "a comprehension's element": ("y = [(x := 1) for i in r()]", True),
+    "a comprehension's condition": ("y = [i for i in r() if (x := 1)]", True),
+    "an assert's test": ("assert (x := 1)", False),
+    "a call's argument": ("y = str((x := 1))", False),
+    "a call's argument, an or": ("y = str(p() or (x := 1))", True),
+    "a while's test": ("while (x := 1): break", False),
+    "a while's test, an and": ("while p() and (x := 1): break", True),
+    "a for's iterable": ("for i in str((x := 1)): pass", False),
+    "a lambda's default": ("y = lambda a=(x := 1): a", False),
+    "two of a statement, one surely": ("y = (p() and (x := 1), (x := 1))", False),
+}
+
+
+@pytest.mark.parametrize("kind", WALRUSES)
+def test_a_walrus_its_statement_may_skip_leaves_the_earlier_value(kind):
+    """``p() and (x := 1)`` read as if it always ran forgot what x held before."""
+    line, earlier = WALRUSES[kind]
+    source = f"def f(p, r):\n    x = 0\n    {line}\n    return x\n"
+    view = FlowView(read_modules([(M, source.encode())]))
+    (last,) = [one for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.Return)]
+    assert isinstance(last.value, ast.Name)
+    reached = view.expr_of(span_of(M, last.value)).bindings
+    values = {ast.unparse(view._expr(one)) for one in map(view.value_of, reached) if isinstance(one, Span)}
+    assert values == ({"0", "1"} if earlier else {"1"})
+
+
+def test_a_walrus_in_a_for_s_iterable_runs_once_so_a_pass_s_own_write_is_read_by_the_next():
+    view = FlowView(read_modules([(M, b"""def f(r, use):
+    for i in (x := r()):
+        use(x)
+        x = 2
+    return x
+""")]))
+    first, last = sorted((one for one in ast.walk(view.index.trees[M]) if isinstance(one, ast.Name)
+                          and one.id == "x" and isinstance(one.ctx, ast.Load)), key=lambda one: one.lineno)  # fmt: skip
+    assert {one.stmt.line for one in view.expr_of(span_of(M, first)).bindings} == {2, 4}
+    assert {one.stmt.line for one in view.expr_of(span_of(M, last)).bindings} == {2, 4}  # no pass, or some
+
+
+#: What each ``use(x)`` may read after ``x = 0``, in the order of the source: a write by what it gives ("0", "1", ..)
+#: or by the kind of its statement.  Held against real runs (random defs, 2026-12-24: no write missed).
+WHERE_A_WALRUS_BINDS = {
+    "a return's, read by its finally": (
+        "try:\n        return p((x := 1))\n    finally:\n        use(x)", [{"0", "1"}]),
+    "bound before the raise that a handler takes": (
+        "try:\n        p((x := 1), p())\n    except ValueError:\n        use(x)", [{"0", "1"}]),
+    "a for's iterable, before a raise": (
+        "try:\n        for i in p((x := 1)):\n            pass\n    except ValueError:\n        use(x)", [{"0", "1"}]),
+    "a while's test, before a raise": (
+        "try:\n        while p((x := 1)):\n            x = 2\n    except ValueError:\n        use(x)",
+        [{"0", "1", "2"}]),
+    "a match's subject, where no case matched": (
+        "match p((x := 1)):\n        case 1:\n            pass\n    use(x)", [{"1"}]),
+    "a match's subject, before a raise": (
+        "try:\n        match p((x := 1)):\n            case _:\n                x = 2\n"
+        "    except ValueError:\n        use(x)",
+        [{"0", "1"}]),
+    "a guard that failed": (
+        "match p():\n        case 1 if (x := 1):\n            pass\n    use(x)", [{"0", "1"}]),
+    "a guard that raised": (
+        "try:\n        match p():\n            case 1 if p((x := 1)):\n                pass\n    except ValueError:\n"
+        "        use(x)", [{"0", "1"}]),
+    "a guard, read in its case": ("match p():\n        case 1 if (x := 1):\n            use(x)", [{"1"}]),
+    "an earlier guard, read by a later one": (
+        "match p():\n        case 1 if (x := 1):\n            pass\n        case _ if use(x):\n            pass",
+        [{"0", "1"}]),
+    "a capture, read by its guard": ("match p():\n        case x if use(x):\n            pass", [{"Match"}]),
+    "an earlier case's capture, read by a later guard": (
+        "match p():\n        case [x] if p():\n            pass\n        case _ if use(x):\n            pass",
+        [{"0", "Match"}]),
+    "a capture whose case matched is read by no later guard": (
+        "match p():\n        case [x]:\n            pass\n        case _ if use(x):\n            pass", [{"0"}]),
+    "a capture whose guard failed, read by a later case": (
+        "match p():\n        case x if p():\n            pass\n        case _:\n            use(x)", [{"0", "Match"}]),
+    # one way too many: in a case that captures nothing the match is a write as a statement still (below)
+    "another case's capture": (
+        "match p():\n        case 1:\n            use(x)\n        case x:\n            pass", [{"0", "Match"}]),
+    "a case that captures another name": (
+        "match p():\n        case [y]:\n            use(x)\n        case x:\n            pass", [{"0", "Match"}]),
+    "a conditional expression's test, then its branch": ("y = p((x := 1), use(x)) if (x := 2) else 0", [{"1"}]),
+    "an assignment's value, then its target": ("p[(x := 1)] = (x := 2)\n    use(x)", [{"1"}]),
+    "a comprehension's condition, then its element": ("y = [p((x := 1), use(x)) for i in p() if (x := 2)]", [{"1"}]),
+    "a dict comprehension's condition, key and value": (
+        "y = {(x := 1): p((x := 2), use(x)) for i in p() if (x := 3)}", [{"2"}]),
+    "a with's later item": ("with p() as x, p((x := 1)):\n        use(x)", [{"With", "1"}]),
+    "a with's first item": ("with p((x := 1)) as x:\n        use(x)", [{"With"}]),
+    "a while's test, each time": ("while (x := 1):\n        use(x)\n        x = 2", [{"1"}]),
+    "an assert's message, before the raise alone": (
+        "try:\n        assert p(), (x := 1)\n        use(x)\n    except AssertionError:\n        use(x)",
+        [{"0"}, {"0", "1"}]),
+    "what a handler catches, its body and a later handler's": (
+        "try:\n        p()\n    except (x := p()):\n        use(x)\n    except ValueError:\n        use(x)",
+        [{"p()"}, {"p()"}]),
+    "a name read where a handler says what it catches, before its :=": (
+        "try:\n        p()\n    except p(use(x), (x := p())):\n        pass", [{"0"}]),
+    "a name read where a handler says what it catches, after the body": (
+        "try:\n        x = 2\n        p()\n    except p(use(x)):\n        pass", [{"2"}]),
+    "what a handler catches, where none matched": (
+        "try:\n        try:\n            p()\n        except (x := p()):\n            pass\n"
+        "    except ValueError:\n        use(x)",
+        [{"0", "p()"}]),
+    "a with's item is not what its body writes": (
+        "with p((x := 1)):\n        use(x)\n        x = p((x := 2))", [{"1"}]),
+    # the side of a test that says which of its parts ran
+    "an and, true and false": ("if p() and (x := 1):\n        use(x)\n    else:\n        use(x)", [{"1"}, {"0", "1"}]),
+    "an or, true and false": ("if p() or (x := 1):\n        use(x)\n    else:\n        use(x)", [{"0", "1"}, {"1"}]),
+    "a not of an and": ("if not (p() and (x := 1)):\n        use(x)\n    else:\n        use(x)", [{"0", "1"}, {"1"}]),
+    "an and in an or": (
+        "if p() or p() and (x := 1):\n        use(x)\n    else:\n        use(x)", [{"0", "1"}, {"0", "1"}]),
+    "an or in an and": ("if (p() or (x := 1)) and (x := 2):\n        use(x)\n    else:\n        use(x)",
+                        [{"2"}, {"1", "2"}]),
+    "a chained comparison": (
+        "if p() < p() < (x := 1):\n        use(x)\n    else:\n        use(x)", [{"1"}, {"0", "1"}]),
+    "a conditional expression as a test": (
+        "if (p() and (x := 1)) if p() else (x := 2):\n        use(x)\n    else:\n        use(x)",
+        [{"1", "2"}, {"0", "1", "2"}]),
+    "the value of a := as a test": (
+        "if (y := p() and (x := 1)):\n        use(x)\n    else:\n        use(x)", [{"1"}, {"0", "1"}]),
+    "an and in a call says nothing of its parts": ("if p(p() and (x := 1)):\n        use(x)", [{"0", "1"}]),
+    "an and inside an and": ("if (p() and (x := 1)) and p():\n        use(x)", [{"1"}]),
+    "a conditional expression whose test holds the and": (
+        "if p() if p() and (x := 1) else (x := 2):\n        use(x)", [{"1", "2"}]),
+    "a while's or, and what follows": ("while p() or (x := 1):\n        pass\n    use(x)", [{"1"}]),
+    "a comprehension, after it": ("y = [(x := 1) for i in p() if (x := 2)]\n    use(x)", [{"0", "1", "2"}]),
+    "a dict comprehension, after it": ("y = {(x := 1): (x := 2) for i in p()}\n    use(x)", [{"0", "2"}]),
+    "two of a call, before a raise": (
+        "try:\n        p((x := 1), (x := 2), p())\n    except ValueError:\n        use(x)", [{"0", "1", "2"}]),
+    "a starred argument after a keyword's": ("p(k=(x := 1), *p((x := 2)))\n    use(x)", [{"1"}]),
+    "two later items of a with": ("with p(), p((x := 1)), p((x := 2)):\n        use(x)", [{"2"}]),
+    "an elif": ("if p():\n        pass\n    elif p() and (x := 1):\n        use(x)\n    else:\n        use(x)",
+                [{"1"}, {"0", "1"}]),
+    "an and in a while, its body and what follows": (
+        "while p() and (x := 1):\n        use(x)\n    use(x)", [{"1"}, {"0", "1"}]),
+    "an and in an assert": ("assert p() and (x := 1)\n    use(x)", [{"1"}]),
+    "an and in a guard, its case and the next": (
+        "match p():\n        case 1 if p() and (x := 1):\n            use(x)\n        case _:\n            use(x)",
+        [{"1"}, {"0", "1"}]),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("kind", WHERE_A_WALRUS_BINDS)
+def test_a_walrus_binds_where_python_evaluates_it(kind):
+    body, wanted = WHERE_A_WALRUS_BINDS[kind]
+    view = FlowView(read_modules([(M, f"def f(p, use):\n    x = 0\n    {body}\n".encode())]))
+    uses = sorted((span_of(M, one.args[0]) for one in ast.walk(view.index.trees[M])
+                   if isinstance(one, ast.Call) and isinstance(one.func, ast.Name) and one.func.id == "use"),
+                  key=lambda one: (one.line, one.col))  # fmt: skip
+    held: dict = {one: set() for one in uses}
+    for ref in view.bindings_of(DefKey(M, "f")):
+        for read in ref.reads:
+            if read in held:
+                value = view.value_of(ref.binding)
+                held[read].add(ast.unparse(view._expr(value)) if isinstance(value, Span)
+                               else type(view._binder(ref.binding.stmt)).__name__)  # fmt: skip
+    assert [held[one] for one in uses] == wanted
+
+
+def _parted(source):
+    tree = ast.parse(source)
+    attach_parents(tree)
+    return tree, [one for one in ast.walk(tree) if isinstance(one, ast.NamedExpr)]
+
+
+def _lines(found):
+    return [one.lineno for one in found]
+
+
+def test_a_match_is_a_statement_too_and_reaches_what_follows_it_whatever_its_cases_capture():
+    """order.py hands every statement of a def as a site: can the match run before what its case holds?  (R2174 1)"""
+    tree, _none = _parted("def f(v):\n    a = 1\n    match v:\n        case 1:\n            b = 2\n"
+                          "        case [2]:\n            return 3\n    d = 4\n")
+    first, match, last = tree.body[0].body
+    inner, leaves = (case.body[0] for case in match.cases)
+    sites = [first, match, inner, leaves]
+    for target in (inner, leaves):
+        assert reaching(target, [match]) == [match] and _lines(reaching(target, sites, (), sites)) == [2, 3]
+    assert reaching(last, [match]) == [match] and _lines(reaching(last, sites, (), sites)) == [2, 3, 5]
+    assert _lines(reaching(inner, [first, match])) == [2, 3]  # it kills no name's earlier write there
+
+
+def test_a_handler_the_run_did_not_enter_is_come_to_by_nothing():
+    """Its type is not evaluated and its body does not run (R2174 2)."""
+    tree, _none = _parted("def f(f):\n    a = 1\n    try:\n        x = f()\n    except ValueError:\n        y = 2\n"
+                          "    except KeyError:\n        z = 3\n")
+    first, tried = tree.body[0].body
+    one, other = tried.handlers
+    assert _lines(reaching(other, [first])) == [2]
+    for how in ({"taken": [(tried, "handler", 0)]}, {"raised": [one]}):
+        assert _lines(reaching(one, [first], **how)) == [2]
+        assert reaching(other, [first], **how) == reaching(other.body[0], [first], **how) == []
+
+
+def test_what_a_handler_catches_is_read_up_to_the_handler_the_run_entered():
+    """A run that entered the second handler evaluated the first one's type before it, and no later one (R2176 1)."""
+    tree, _none = _parted("def g(f, x):\n    x = 1\n    try:\n        x = f()\n    except f(x):\n        pass\n"
+                          "    except f(x, 2):\n        pass\n    except f(x, 3):\n        pass\n")
+    first, tried = tree.body[0].body
+    sites = [tree.body[0].args, first, tried.body[0]]
+    reads = [handler.type.args[0] for handler in tried.handlers]
+    assert [reaching(one, sites) for one in reads] == [[first]] * 3
+    for how in ({"taken": [(tried, "handler", 1)]}, {"raised": [tried.handlers[1]]}):
+        assert [reaching(one, sites, **how) for one in reads] == [[first], [first], []]
+        assert [reaching(one, sites, **how) for one in tried.handlers] == [[], [first], []]
+
+
+def test_what_an_inner_handler_catches_is_read_where_the_raise_went_on_to_an_outer_one():
+    tree, _none = _parted("def g(f, x):\n    try:\n        try:\n            x = f()\n            f()\n"
+                          "        except f(x):\n            pass\n    except KeyError:\n        pass\n")
+    (outer,) = tree.body[0].body
+    (inner,), args = outer.body, tree.body[0].args
+    read = inner.handlers[0].type.args[0]
+    assert reaching(read, [args, inner.body[0]], raised=outer.handlers) == [args, inner.body[0]]
+    assert reaching(inner.handlers[0], [args, inner.body[0]], raised=outer.handlers) == []
+
+
+def test_a_raise_that_a_suppress_swallowed_is_not_read_where_the_handlers_entered_are_told():
+    """They are the raises of the run that its marks show; a ``with`` shows none."""
+    tree, _none = _parted("from contextlib import suppress\ndef f(p, x):\n    try:\n        with suppress(OSError):\n"
+                          "            x = p()\n        p(x)\n    except ValueError:\n        pass\n")
+    (tried,), args = tree.body[1].body, tree.body[1].args
+    held, last = tried.body
+    assert reaching(last, [args, held.body[0]]) == [args, held.body[0]]
+    assert reaching(last, [args, held.body[0]], raised=tried.handlers) == [held.body[0]]
+
+
+def test_a_return_writes_the_walruses_of_its_value_and_not_itself():
+    """What is live where the def returns is what ran before its return; a := of the value is among it (R2174 3)."""
+    tree, walruses = _parted("def f(p):\n    a = 1\n    if p:\n        return (x := p)\n    q = 2\n")
+    first, branch, last = tree.body[0].body
+    sites = [first, branch, branch.body[0], last, *walruses]
+    assert reaching_exit(tree.body[0], sites, (), sites) == [first, branch, last, *walruses]
+
+
+@pytest.mark.parametrize("test, part, reads", [
+    ("p and (x := 1)", "body", [False, True]), ("p and (x := 1)", "orelse", [True, True]),
+    ("p or (x := 1)", "body", [True, True]), ("p or (x := 1)", "orelse", [False, True])])  # fmt: skip
+def test_the_arm_a_reader_says_was_taken_says_which_walrus_ran(test, part, reads):
+    tree, walruses = _parted(f"def f(p):\n    x = 0\n    if {test}:\n        pass\n    return x\n")
+    first, branch, last = tree.body[0].body
+    found = reaching(last, [first, *walruses], taken=[(branch, part, 0)])
+    assert [any(one is site for one in found) for site in (first, *walruses)] == reads
+
+
+def test_a_walrus_of_a_with_whose_later_item_raised_into_its_suppress():
+    tree, walruses = _parted("from contextlib import suppress\ndef f(p):\n    x = 0\n"
+                             "    with suppress(ValueError), p((x := 1)), p((x := 2)):\n        pass\n    return x\n")
+    first, _with, last = tree.body[1].body
+    assert reaching(last, [first, *walruses]) == [first, *walruses]
+
+
+def test_a_walrus_of_a_return_is_live_where_the_def_returns():
+    tree = ast.parse("def f(p):\n    x = 0\n    if p:\n        return (x := 1)\n    return x\n")
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            child.parent = node  # type: ignore[attr-defined]
+    (func,) = tree.body
+    first = func.body[0]
+    (walrus,) = [one for one in ast.walk(func) if isinstance(one, ast.NamedExpr)]
+    assert reaching_exit(func, [first, walrus]) == [first, walrus]
+    assert reaching_exit(func, [first], killers=[walrus]) == [first]
+    always = ast.parse("def f():\n    x = 0\n    return (x := 1)\n")
+    for node in ast.walk(always):
+        for child in ast.iter_child_nodes(node):
+            child.parent = node  # type: ignore[attr-defined]
+    sites = [one for one in ast.walk(always) if isinstance(one, (ast.Assign, ast.NamedExpr))]
+    assert [type(one) for one in reaching_exit(always.body[0], sites)] == [ast.NamedExpr]

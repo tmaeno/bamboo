@@ -74,7 +74,15 @@ from bamboo.codemap.core.keys import (
     StmtKey,
 )
 from bamboo.codemap.core.pathcond import attach_parents
-from bamboo.codemap.core.reaching import is_the_builtin, reaching, reaching_end, walked
+from bamboo.codemap.core.reaching import (
+    captured_names,
+    in_evaluation_order,
+    is_the_builtin,
+    reaching,
+    reaching_end,
+    skips,
+    walked,
+)
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 #: The scopes a Name read may sit in that bindings_of does not read: a lambda's, a comprehension's.
@@ -1908,7 +1916,7 @@ def _with_walruses_before(load: ast.Name, written: list[ast.AST], reached: Itera
     when it is consumed, not where it is written, so a walrus inside one reaches a later statement's read here though
     at run time it may not have run (0 generator expressions holding a walrus on pins s, d and j)."""
     statement = _statement_holding(load)
-    found: list[tuple[ast.NamedExpr, bool]] = []
+    found: list[tuple[ast.AST, bool]] = []
     for site in written:
         if not isinstance(site, ast.NamedExpr) or _statement_holding(site) is not statement:
             continue
@@ -1936,9 +1944,17 @@ def _with_walruses_before(load: ast.Name, written: list[ast.AST], reached: Itera
         elif (site.end_lineno, site.end_col_offset) > (load.lineno, load.col_offset):  # type: ignore[operator]
             continue
         found.append((site, _runs_whenever(site, common)))
-    if not found:
+    # A capture binds before its case's guard reads it, and before a later case's where its own guard failed.
+    captures: list[tuple[ast.AST, bool]] = []
+    if any(site is statement for site in written):
+        cases = _cases_to(load, statement)
+        captures = [(case.pattern, case is cases[-1]) for case in cases if load.id in captured_names(case)]
+    if not found and not captures:
         return list(reached)
-    found.sort(key=lambda one: (one[0].lineno, one[0].col_offset))
+    made: dict[int, ast.AST] = {id(pattern): statement for pattern, _ in captures if statement is not None}
+    certainly = {id(site): sure for site, sure in [*found, *captures]}
+    ordered = in_evaluation_order([site for site, _ in [*found, *captures]])
+    found = [(made.get(id(site), site), certainly[id(site)]) for site in ordered]
     certain = [index for index, (_, sure) in enumerate(found) if sure]
     if certain:
         return [site for site, _ in found[certain[-1] :]]
@@ -1981,6 +1997,15 @@ def _child_toward(holder: ast.AST, node: ast.AST) -> ast.AST:
     return current
 
 
+def _cases_to(load: ast.AST, statement: Optional[ast.AST]) -> list[ast.match_case]:
+    """The cases of *statement*, a ``match``, up to the one whose guard holds *load*; none where no guard does."""
+    if not isinstance(statement, ast.Match):
+        return []
+    held = next((at for at, case in enumerate(statement.cases)
+                 if case.guard is not None and (load is case.guard or _below(load, case.guard))), None)  # fmt: skip
+    return [] if held is None else [case for case in statement.cases[: held + 1] if case.guard is not None]
+
+
 def _runs_whenever(site: ast.AST, common: ast.AST) -> bool:
     """Whether *site* runs whenever *common*'s part after it runs: no conditional edge between them, and at *common*
     a BoolOp's earlier operand or an IfExp's test."""
@@ -1993,11 +2018,7 @@ def _runs_whenever(site: ast.AST, common: ast.AST) -> bool:
             if isinstance(common, ast.IfExp):
                 return current is common.test
             return True
-        if isinstance(parent, ast.BoolOp) and current is not parent.values[0]:
-            return False
-        if isinstance(parent, ast.IfExp) and current is not parent.test:
-            return False
-        if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)):
+        if skips(parent, current):
             return False
         current = parent
 

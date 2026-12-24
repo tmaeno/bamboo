@@ -84,10 +84,13 @@ from __future__ import annotations
 
 import ast
 from collections import OrderedDict
-from typing import Collection, Iterator, Optional, Sequence
+from functools import cmp_to_key
+from typing import Any, Collection, Iterable, Iterator, Optional, Sequence, TypeVar
 
 from bamboo.codemap.core import callfacts
 from bamboo.codemap.core.astwalk import walk
+
+_Node = TypeVar("_Node", bound=ast.AST)
 
 #: The nodes whose body is a scope of its own.
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
@@ -144,7 +147,10 @@ def reaching(
     values.  So a parameter rebound on some paths only comes back beside
     the rebinding: ``if days is None: days = 3`` leaves both.  A ``:=``
     handed in as itself, the expression :func:`pathcond.bindings` names,
-    writes where the statement holding it does, and comes back as itself.
+    writes where Python evaluates it (:meth:`_Flow._outcomes`), and comes
+    back as itself; one that may go unevaluated (``p and (x := e)``) leaves
+    beside it what was there, but where the test's outcome says it ran: in
+    the body of ``if p and (x := e):``.
 
     The scope is the one *target* is in.  A write inside a nested function is
     to another variable and reaches nothing here.  If no write is in this
@@ -218,7 +224,7 @@ def reaching_each(
         flow, bits = held
         state = flow.entry.get(id(statement))
         found.append(
-            [site for site in sites if state and state & bits.get(id(_placed(site)), 0)]
+            [site for site in sites if state and state & bits.get(id(site), 0)]
         )
     return found
 
@@ -259,11 +265,105 @@ def _ancestors(node: ast.AST) -> Iterator[ast.AST]:
         current = getattr(current, "parent", None)
 
 
-def _placed(node: ast.AST) -> ast.AST:
-    """Where a write sits in the flow: a ``:=`` at the statement holding it, any other write as itself."""
-    if isinstance(node, ast.NamedExpr):
-        return _statement_of(node) or node
-    return node
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+#: By the id of each node from a ``:=`` up to its place (:func:`_evaluated_at`): when the last ``:=`` in it runs, among
+#: them all, and the bits of those in it.
+_Held = dict[int, tuple[int, int]]
+
+
+def skips(parent: ast.AST, child: ast.AST) -> bool:
+    """Whether *parent*, an expression or a statement, may be evaluated without *child*, a direct child of it: a later
+    operand of an ``and`` / ``or``, a branch of a conditional expression, a part of a comprehension (Python allows no
+    ``:=`` in an iterable of one), a lambda's body, a comparison past its second operand, an ``assert``'s message, a
+    case's guard."""
+    if isinstance(parent, ast.BoolOp):
+        return child is not parent.values[0]
+    if isinstance(parent, ast.IfExp):
+        return child is not parent.test
+    if isinstance(parent, ast.Compare):
+        return any(child is one for one in parent.comparators[1:])
+    if isinstance(parent, ast.Assert):
+        return child is parent.msg
+    if isinstance(parent, ast.Lambda):
+        return child is parent.body
+    return isinstance(parent, (*_COMPREHENSIONS, ast.match_case))
+
+
+def _evaluated_at(node: ast.NamedExpr) -> ast.AST:
+    """The expression or statement :class:`_Flow` evaluates that holds *node*: the test of an ``if``, a ``while`` or an
+    ``assert`` and its message, a ``for``'s iterable, a ``match``'s subject, a case's guard, what a handler catches;
+    else its statement."""
+    child: ast.AST = node
+    while not isinstance(child, ast.stmt):
+        parent = getattr(child, "parent", None)
+        if parent is None or any(child is part for part in _parts(parent)):
+            return child
+        child = parent
+    return child
+
+
+def _held_by(walruses: Iterable[ast.NamedExpr], bits: dict[int, int]) -> _Held:
+    found: _Held = {}
+    for at, node in enumerate(in_evaluation_order({id(one): one for one in walruses}.values())):
+        place = _evaluated_at(node)
+        current: ast.AST = node
+        while True:
+            found[id(current)] = at, found.get(id(current), (0, 0))[1] | bits[id(node)]
+            if current is place:
+                break
+            current = current.parent  # type: ignore[attr-defined]
+    return found
+
+
+def in_evaluation_order(nodes: Iterable[_Node]) -> list[_Node]:
+    """*nodes*, expressions, those of one statement as Python evaluates them: in source order (a node when it is done,
+    after what it holds), but for a conditional expression's test, an assignment's value and a comprehension's
+    generators, each before the rest, and a call's keywords after its other arguments."""
+    return sorted(nodes, key=cmp_to_key(_first_of))
+
+
+def _first_of(one: ast.AST, other: ast.AST) -> int:
+    ours, theirs = _within_statement(one), _within_statement(other)
+    held = {id(node): at for at, node in enumerate(theirs)}
+    at = next((index for index, node in enumerate(ours) if id(node) in held), None)
+    if at:  # the lowest node holding both, and its child toward each; 0 or none: one holds the other, or no such node
+        common, first = ours[at], ours[at - 1]
+        if held[id(common)]:
+            ranks = (_rank(common, first), _rank(common, theirs[held[id(common)] - 1]))
+            if ranks[0] != ranks[1]:
+                return -1 if ranks[0] < ranks[1] else 1
+    ours_at, theirs_at = _done_at(one), _done_at(other)
+    return (ours_at > theirs_at) - (ours_at < theirs_at)
+
+
+def _done_at(node: Any) -> tuple[int, int, int, int]:
+    """Where *node* ends in the source, and of two that end there the inner first."""
+    return node.end_lineno or 0, node.end_col_offset or 0, -node.lineno, -node.col_offset
+
+
+def _within_statement(node: ast.AST) -> list[ast.AST]:
+    """*node* and what holds it, up to its statement."""
+    found: list[ast.AST] = []
+    current: Optional[ast.AST] = node
+    while current is not None:
+        found.append(current)
+        current = None if isinstance(current, ast.stmt) else getattr(current, "parent", None)
+    return found
+
+
+def _rank(holder: ast.AST, child: ast.AST) -> int:
+    """When *holder* evaluates its direct child *child*, where that is not the order they are written in."""
+    if isinstance(child, ast.keyword):
+        return 1
+    if isinstance(holder, ast.IfExp):
+        return int(child is not holder.test)
+    if isinstance(holder, (ast.Assign, ast.AnnAssign)):
+        return int(child is not holder.value)
+    if isinstance(holder, ast.DictComp):
+        return 1 if child is holder.key else 2 if child is holder.value else 0
+    if isinstance(holder, _COMPREHENSIONS):
+        return int(child is holder.elt)  # type: ignore[union-attr]
+    return 0
 
 
 #: The flows :func:`_writes` read last, by what it was asked: readers ask one scope with the same writes again and
@@ -319,15 +419,15 @@ def _writes_read(
     passing: Sequence[ast.stmt],
     taken: Sequence[tuple[ast.AST, str, int]] = (),
 ) -> Optional[tuple[_Flow, dict[int, int]]]:
-    own = [_placed(node) for node in (*sites, *killers) if _scope_of(node) is scope]
+    own = [node for node in (*sites, *killers) if _scope_of(node) is scope]
     if not own:
         return None
-    again = {id(_placed(node)) for node in rereads if _scope_of(node) is scope}
+    again = {id(node) for node in rereads if _scope_of(node) is scope}
     ids = sorted({id(node) for node in own} | again)
     bits = {key: 1 << index for index, key in enumerate(ids)}
     # A ``+=`` handed in as a killer kills, as every killer does: the caller
     # knows the value goes no further as itself.
-    killed = {id(_placed(node)) for node in killers} - again
+    killed = {id(node) for node in killers} - again
     keeps = 0
     for node in own:
         adds = isinstance(node, ast.AugAssign) and id(node) not in killed
@@ -335,7 +435,7 @@ def _writes_read(
             keeps |= bits[id(node)]
     for key in again:
         keeps |= bits[key]
-    on_entry = frozenset(id(_placed(node)) for node in entered if id(_placed(node)) in bits)
+    on_entry = frozenset(id(node) for node in entered if id(node) in bits)
     entered_handlers = None if raised is None else frozenset(id(node) for node in raised)
     return (
         _flow(
@@ -347,6 +447,7 @@ def _writes_read(
             entered_handlers,
             frozenset(id(node) for node in passing),
             frozenset((id(node), part, index) for node, part, index in taken),
+            _held_by([node for node in own if isinstance(node, ast.NamedExpr)], bits),
         ),
         bits,
     )
@@ -372,7 +473,7 @@ def reaching_exit(
     state = flow.exit
     if not state:
         return []
-    return [site for site in sites if state & bits.get(id(_placed(site)), 0)]
+    return [site for site in sites if state & bits.get(id(site), 0)]
 
 
 def reaching_end(
@@ -399,7 +500,7 @@ def reaching_end(
     state = flow.end
     if not state:
         return []
-    return [site for site in sites if state & bits.get(id(_placed(site)), 0)]
+    return [site for site in sites if state & bits.get(id(site), 0)]
 
 
 def _scope_of(node: ast.AST) -> Optional[ast.AST]:
@@ -419,9 +520,14 @@ def _encloses(outer: Optional[ast.AST], scope: ast.AST) -> bool:
 
 
 def _statement_of(node: ast.AST) -> Optional[ast.AST]:
+    """The statement that reads *node*; for a name in what a handler catches that expression, evaluated once the body
+    has raised."""
     current: Optional[ast.AST] = node
     while current is not None and not isinstance(current, ast.stmt):
-        current = getattr(current, "parent", None)
+        parent = getattr(current, "parent", None)
+        if isinstance(parent, ast.ExceptHandler):
+            return current
+        current = parent
     return current
 
 
@@ -434,6 +540,7 @@ def _flow(
     raised: Optional[frozenset[int]] = None,
     passing: frozenset[int] = frozenset(),
     taken: frozenset[tuple[int, str, int]] = frozenset(),
+    walruses: Optional[_Held] = None,
 ) -> _Flow:
     """The flow for this set of writes, kept on the scope -- by everything that makes it, *passing* and *taken* too.
 
@@ -452,7 +559,7 @@ def _flow(
     if flow is None:
         if len(held) >= _KEPT:
             del held[next(iter(held))]
-        flow = held[key] = _Flow(scope, bits, keeps, entered, once, raised, passing, taken)
+        flow = held[key] = _Flow(scope, bits, keeps, entered, once, raised, passing, taken, walruses)
     return flow
 
 
@@ -737,6 +844,28 @@ def catches_all(handler: ast.ExceptHandler) -> bool:
     return any(isinstance(name, ast.Name) and name.id in _CATCH_ALL for name in names)
 
 
+def _parts(statement: ast.AST) -> tuple[ast.AST, ...]:
+    """The expressions of *statement*, of a ``match``'s case or of a handler that are evaluated apart from the rest
+    (:func:`_evaluated_at`)."""
+    if isinstance(statement, (ast.For, ast.AsyncFor)):
+        return (statement.iter,)
+    if isinstance(statement, (ast.If, ast.While)):
+        return (statement.test,)
+    if isinstance(statement, ast.Assert):
+        return (statement.test,) if statement.msg is None else (statement.test, statement.msg)
+    if isinstance(statement, ast.Match):
+        return (statement.subject,)
+    if isinstance(statement, ast.match_case):
+        return () if statement.guard is None else (statement.guard,)
+    return (statement.type,) if isinstance(statement, ast.ExceptHandler) and statement.type is not None else ()
+
+
+def captured_names(case: ast.match_case) -> set[str]:
+    """The names that the pattern of *case* binds."""
+    return {name for node in ast.walk(case.pattern)
+            if (name := node.rest if isinstance(node, ast.MatchMapping) else getattr(node, "name", None)) is not None}
+
+
 def _irrefutable(case: ast.match_case) -> bool:
     pattern = case.pattern
     return (
@@ -799,8 +928,11 @@ class _Flow:
         raised: Optional[frozenset[int]] = None,
         passing: frozenset[int] = frozenset(),
         taken: frozenset[tuple[int, str, int]] = frozenset(),
+        walruses: Optional[_Held] = None,
     ) -> None:
         self.bits = bits
+        #: what holds the ``:=`` among the writes; which ones they are is in *bits*, so a flow is kept without it
+        self.walruses: _Held = walruses or {}
         self.keeps = keeps
         #: the arms a reader says the run took (:func:`reaching`'s *taken*): ``(id(node), part, index)``
         self.taken = taken
@@ -825,10 +957,66 @@ class _Flow:
 
     # -- plumbing -------------------------------------------------------------
     def _gen(self, state: Optional[int], node: ast.AST) -> Optional[int]:
-        bit = self.bits.get(id(node))
-        if bit is None or state is None:
+        """*state* once *node* is evaluated and has written."""
+        return self._written(self._evaluated(state, node), node)
+
+    def _written(self, state: Optional[int], node: ast.AST) -> Optional[int]:
+        own = self.bits.get(id(node))
+        if own is None or state is None:
             return state
-        return state | bit if bit & self.keeps else bit
+        return state | own if own & self.keeps else own
+
+    def _evaluated(self, state: Optional[int], node: ast.AST) -> Optional[int]:
+        return _join(*self._outcomes(state, node))
+
+    def _outcomes(self, state: Optional[int], node: ast.AST) -> tuple[Optional[int], Optional[int]]:
+        """*state* once *node*, an expression or a statement's own, is evaluated: where it is true, and where false.
+        ``p and (x := e)`` is true only where the ``:=`` ran."""
+        if state is None or id(node) not in self.walruses:
+            return state, state
+        if isinstance(node, ast.BoolOp):
+            on = int(isinstance(node.op, ast.Or))  # the outcome that goes on to the next operand
+            ended: Optional[int] = None
+            for value in node.values:
+                sides = self._outcomes(state, value)
+                state, ended = sides[on], _join(ended, sides[1 - on])
+            return (ended, state) if on else (state, ended)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            true, false = self._outcomes(state, node.operand)
+            return false, true
+        if isinstance(node, ast.IfExp):
+            true, false = self._outcomes(state, node.test)
+            body, orelse = self._outcomes(true, node.body), self._outcomes(false, node.orelse)
+            return _join(body[0], orelse[0]), _join(body[1], orelse[1])
+        if isinstance(node, ast.Compare):
+            ended = state = self._evaluated(self._evaluated(state, node.left), node.comparators[0])
+            for value in node.comparators[1:]:
+                state = self._evaluated(state, value)
+                ended = _join(ended, state)
+            return state, ended
+        if isinstance(node, ast.NamedExpr):
+            true, false = self._outcomes(state, node.value)
+            return self._written(true, node), self._written(false, node)
+        if isinstance(node, _COMPREHENSIONS):  # any number of turns, and Python allows no ``:=`` in an iterable of one
+            ended = state
+            for test in [test for one in node.generators for test in one.ifs]:
+                state, false = self._outcomes(state, test)
+                ended = _join(ended, false)
+            for value in [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]:
+                state = self._evaluated(state, value)
+            return _join(ended, state), _join(ended, state)
+        own = (one for one in ast.iter_child_nodes(node) if id(one) in self.walruses and not isinstance(one, ast.stmt))
+        for part in sorted(own, key=lambda one: self.walruses[id(one)][0]):
+            state = self._evaluated(state, part)
+        return state, state
+
+    def _part_way(self, state: Optional[int], *places: ast.AST) -> Optional[int]:
+        """The state where the evaluation of *places* raises: before it, or after any ``:=`` of them."""
+        if state is None:
+            return state
+        for place in places:
+            state |= self.walruses.get(id(place), (0, 0))[1]
+        return state
 
     def _record(self, node: ast.AST, state: Optional[int]) -> None:
         if state is None:
@@ -843,8 +1031,7 @@ class _Flow:
             if isinstance(catcher, _Finally):
                 catcher.raised = _join(catcher.raised, state)
                 return
-            if catcher.opens:
-                catcher.state = _join(catcher.state, state)
+            catcher.state = _join(catcher.state, state)
             if catcher.catches_all:
                 return
 
@@ -896,7 +1083,7 @@ class _Flow:
         # A statement read as a ``pass`` raises only as a ``pass`` would, and goes on to the next.
         passing = id(node) in self.passing
         if self.raised is not None or (not passing and _raises(node)):
-            self._raise(state)
+            self._raise(self._part_way(state, node, *_parts(node)))
         method = None if passing else getattr(self, "_" + type(node).__name__, None)
         if method is None:
             return self._gen(state, node)
@@ -905,7 +1092,7 @@ class _Flow:
 
     # -- leaving a block ------------------------------------------------------
     def _Return(self, node: ast.Return, state: Optional[int]) -> Optional[int]:
-        self._return(state)
+        self._return(self._evaluated(state, node))
         return None
 
     def _Raise(self, node: ast.Raise, state: Optional[int]) -> Optional[int]:
@@ -921,19 +1108,24 @@ class _Flow:
             self._jump(state, self._loops[-1], 1)
         return None
 
+    def _Assert(self, node: ast.Assert, state: Optional[int]) -> Optional[int]:
+        return self._gen(self._outcomes(state, node.test)[0], node)
+
     # -- compound statements --------------------------------------------------
     def _If(self, node: ast.If, state: Optional[int]) -> Optional[int]:
-        state = self._gen(state, node)
+        true, false = (self._gen(side, node) for side in self._outcomes(state, node.test))
         if (id(node), "body", 0) in self.taken:
-            return self._block(node.body, state)
+            return self._block(node.body, true)
         if (id(node), "orelse", 0) in self.taken:
-            return self._block(node.orelse, state)
-        return _join(self._block(node.body, state), self._block(node.orelse, state))
+            return self._block(node.orelse, false)
+        return _join(self._block(node.body, true), self._block(node.orelse, false))
 
     def _With(
         self, node: ast.With | ast.AsyncWith, state: Optional[int]
     ) -> Optional[int]:
         entered = self._gen(state, node)
+        if id(node) in self.bits:  # a later item's ``:=`` runs after an earlier one's target
+            entered = self._part_way(entered, *node.items[1:])
         first = swallowing_item(node)
         if first is None:
             return self._block(node.body, entered)
@@ -942,10 +1134,11 @@ class _Flow:
         swallowed = _Handlers(False, self.raised is None)
         self._catchers.append(swallowed)
         if first < len(node.items) - 1:
-            self._raise(_join(state, entered))  # a later item's __enter__: its targets bound or not yet
+            # a later item's __enter__: its targets bound or not yet
+            self._raise(self._part_way(_join(state, entered), node))
         body = self._block(node.body, entered)
         self._catchers.pop()
-        return _join(body, swallowed.state)
+        return _join(body, swallowed.state if swallowed.opens else None)
 
     _AsyncWith = _With
 
@@ -958,7 +1151,8 @@ class _Flow:
         while True:
             loop = _Loop(len(self._catchers))
             self._loops.append(loop)
-            end = self._block(node.body, self._gen(head, node))
+            into = self._outcomes(head, node.test)[0] if isinstance(node, ast.While) else head
+            end = self._block(node.body, self._gen(into, node))
             self._loops.pop()
             passed = _join(end, loop.continues)
             again = before | (passed or 0)
@@ -967,6 +1161,7 @@ class _Flow:
             head = again
 
     def _For(self, node: ast.For | ast.AsyncFor, state: Optional[int]) -> Optional[int]:
+        state = self._evaluated(state, node.iter)
         if state is None:
             return None
         once = id(node) in self.once or _runs_exactly_once(node)
@@ -994,9 +1189,10 @@ class _Flow:
         if isinstance(node.test, ast.Constant) and node.test.value:
             return breaks
         ended = passed if once or (id(node), "body", 0) in self.taken else head
+        ended = self._gen(self._outcomes(ended, node.test)[1], node)
         if (id(node), "orelse", 0) in self.taken:
-            return self._block(node.orelse, self._gen(ended, node))
-        return _join(self._block(node.orelse, self._gen(ended, node)), breaks)
+            return self._block(node.orelse, ended)
+        return _join(self._block(node.orelse, ended), breaks)
 
     def _Try(self, node: ast.Try, state: Optional[int]) -> Optional[int]:
         guard = _Finally() if node.finalbody else None
@@ -1019,13 +1215,21 @@ class _Flow:
         into = {index for index in range(len(node.handlers)) if (id(node), "handler", index) in self.taken}
         normal = None if into else self._block(node.orelse, body)
         if caught is not None and caught.state is not None and (id(node), "orelse", 0) not in self.taken:
-            for index, handler in enumerate(node.handlers):
-                if self.raised is not None and id(handler) not in self.raised:
+            unmatched = self._part_way(caught.state, *(part for one in node.handlers for part in _parts(one)))
+            if unmatched != caught.state:
+                self._raise(unmatched)  # with what the handlers' own ``:=`` wrote
+            entered = [index for index, handler in enumerate(node.handlers) if (index in into if into else True)
+                       and (self.raised is None or id(handler) in self.raised)]  # fmt: skip
+            tried: Optional[int] = caught.state
+            # What a handler catches is evaluated where none before it matched: up to the last one entered, or each one.
+            for index, handler in enumerate(node.handlers[: entered[-1] + 1 if entered else None]):
+                if handler.type is not None:
+                    self._record(handler.type, tried)
+                    tried = self._evaluated(tried, handler.type)
+                if index not in entered:
                     continue
-                if into and index not in into:
-                    continue
-                self._record(handler, caught.state)
-                out = self._block(handler.body, self._gen(caught.state, handler))
+                self._record(handler, tried)
+                out = self._block(handler.body, self._gen(tried, handler))
                 if out is not None and handler.name and id(handler) in self.bits:
                     out = 0  # Python deletes the name at the handler's end
                 normal = _join(normal, out)
@@ -1049,13 +1253,24 @@ class _Flow:
     _TryStar = _Try
 
     def _Match(self, node: ast.Match, state: Optional[int]) -> Optional[int]:
-        entered = self._gen(state, node)
+        state = self._evaluated(state, node.subject)
         chosen = [index for index in range(len(node.cases)) if (id(node), "case", index) in self.taken]
         out: Optional[int] = None
         for index, case in enumerate(node.cases):
-            if chosen and index not in chosen:
-                continue
-            out = _join(out, self._block(case.body, entered))
-        if not chosen and not any(_irrefutable(case) for case in node.cases):
-            out = _join(out, state)  # no case matched
-        return out
+            # A capture binds before the guard is read, and stays where the guard, or the rest of the pattern, fails.
+            # The statement stands for its captures, as a site, and for itself, as one of a def's statements: it is
+            # written in every case, and kills only in one that captures the one name the cases bind.
+            captured = self._gen(state, node)
+            if not captured_names(case) or len(set().union(*(captured_names(one) for one in node.cases))) > 1:
+                captured = _join(captured, state)
+            entered, failed = captured, None
+            if case.guard is not None:
+                if self.raised is not None or may_raise(case.guard):
+                    self._raise(self._part_way(captured, case.guard))
+                entered, failed = self._outcomes(captured, case.guard)
+            if not chosen or index in chosen:
+                out = _join(out, self._block(case.body, entered))
+            if _irrefutable(case):
+                return out
+            state = _join(_join(state, captured), failed)
+        return out if chosen else _join(out, state)  # no case matched
