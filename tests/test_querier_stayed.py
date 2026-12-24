@@ -1376,6 +1376,7 @@ def test_every_run_of_a_write_is_read_by_its_own_line(tmp_path: Path, monkeypatc
         assert all(asked[-1]["key_premises"] == (("key", "assumed"),) for asked in held.asked)
         found = [((each.at - AT).total_seconds(), each.by and (each.by - AT).total_seconds(), each.called, each.rows)
                  for each in shown]  # fmt: skip
+        assert {each.host for each in shown} <= {"host"}
         assert held.wanted == {prints} | one.target.before | one.target.past
         return found
 

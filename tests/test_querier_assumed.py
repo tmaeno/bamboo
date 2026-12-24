@@ -105,7 +105,8 @@ def test_every_reader_that_cuts_a_file_s_lines_into_passes_names_what_their_orde
         named = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
         names[path.stem] = named.count("stays.IN_ORDER")
     assert {module: found for module, found in cuts.items() if found} == {
-        "firstrun": {"stays.passes"}, "stayed": {"stays.passes", "stays.surely_before"}, "stays": {"surely_before"}}
+        "firstrun": {"stays.passes"}, "stayed": {"stays.passes", "stays.surely_before"}, "stays": {"surely_before"},
+        "aside": {"surely_before"}}  # the maker's line and a run's, each with what its own cut rests on
     # once each: where the lines are cut
     assert {module: n for module, n in names.items() if n} == {"firstrun": 1, "stayed": 1}
     # the assumption, and beside it the map's checked one, whose verdict is the stamp's

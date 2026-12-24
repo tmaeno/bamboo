@@ -28,8 +28,8 @@ stands before it holds the row.  With R the row that begins V's stay and r1 the 
 - a run that was to write V and called the recorder left a row of its own.  Before R it is R's maker or its write did not
   stand; after R it had read another value, so V had gone without a row: open;
 - one that did not call it is too early where it is seen past its write before r1; up to R it may have begun the stay:
-  open; after R it wrote V over V.  Then V may have gone and come back by it, and every excepted write of any other value
-  is asked about too, from R on (*again*);
+  open; after R, or past the line of R's maker (:meth:`Asides._past_the_maker`), it wrote V over V.  Then V may have
+  gone and come back by it, and every excepted write of any other value is asked about too, from R on (*again*);
 - a run that was to write another value is of no matter before R.  After R, with V written again, it is such a write: away
   where its line past the commit says that it changed no row.  One with no such line may have committed all the same:
   its process may have been stopped between the two, as JEDI's is several times a day."""
@@ -65,8 +65,8 @@ from bamboo.querier.ran import (
     Since,
     ran,
 )
-from bamboo.querier.stayed import Recorders, Recording
-from bamboo.querier.stays import Beginning, Pass, each_left_a_row
+from bamboo.querier.stayed import OwnRun, Recorders, Recording
+from bamboo.querier.stays import Beginning, Pass, each_left_a_row, surely_before
 from bamboo.querier.targetholds import TargetHolds, Wanted, names_the_row
 
 DAY, SECOND = datetime.timedelta(days=1), datetime.timedelta(seconds=1)
@@ -247,7 +247,10 @@ class Asides:
     def _kept_since(self, attribute: AttributeKey, columns: frozenset[ColumnKey], stretch: Stretch, asked: ForRow
                     ) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
         """What it rests on that no statement gave the row another time in *attribute* over *stretch* than the INSERT that
-        made it; None where one may have."""
+        made it; None where one may have.  The map's writers of an attribute are the statements that write a column of
+        its name: where its *columns* are named otherwise, some would be missing, and nothing is said (R2244)."""
+        if {column.column for column in columns} != {attribute.name.lower()}:
+            return None
         writers = self.pin.writes.writers_of(attribute)
         rests: list[PremisePair] = list(writers.statements_assumed)
         if not writers.statements_complete:
@@ -305,12 +308,23 @@ class Asides:
                 if run.at >= row - skew and (asked.maker is None or run.place not in asked.maker[0].places):
                     return Open((WENT_AND_CAME,))
             elif run.by is None or run.by >= before:
-                if run.at <= row + skew:
+                if run.at <= row + skew and not self._past_the_maker(run, asked):
                     return Open((MAY_HAVE_BEGUN,))
                 again = True
         if again and not all(run.rows == 0 for run in others):
             return Open((ANOTHER_VALUE,))
         return Again((*on, *more)) if again else (*on, *more)
+
+    @staticmethod
+    def _past_the_maker(run: OwnRun, asked: ForRow) -> bool:
+        """Whether *run* wrote after the stay's row was made (design 3.15.145): the maker printed its line past the
+        recorder's call once the row was in the history, and the run printed its own, which stands before its write on
+        every way, surely after that line, on the row's machine.  The maker's write holds the row until its commit, so
+        the run's found V there.  That the two are of two transactions is one-run-a-connection's to say."""
+        if asked.maker is None or run.host != asked.begins.row.host:
+            return False
+        by, _rests = asked.maker
+        return by.by is not None and surely_before((by.by, by.by_place), (run.at, run.place), asked.skew)
 
     @staticmethod
     def _whole(told: OwnPrint, stretch: Stretch, asked: ForRow) -> tuple[tuple[str, ...], tuple[PremisePair, ...]]:

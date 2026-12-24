@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 import pytest
 
-from bamboo.codemap.core.keys import Module, SiteKey, Span
+from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, SiteKey, Span
 from bamboo.codemap.core.models import FunctionTransactions
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql import keys as K
@@ -229,11 +229,16 @@ BIRTH, STATE = K.ColumnKey(K.TableKey("t"), "born"), K.ColumnKey(K.TableKey("t")
 FLUSH, CLOCKED = _site(20), _site(21)
 
 
+def _attribute(name: str) -> AttributeKey:
+    return AttributeKey(DefKey(M, "Row", 0), name)
+
+
 def _write(site: SiteKey, kind: str = "insert", column: K.ColumnKey = BIRTH, clock: Optional[str] = "db", offset: Any = None,
            changed: bool = False, named: bool = True) -> Any:  # fmt: skip
     """*named*: whether the map gives the write's attribute, or its column alone."""
-    return SimpleNamespace(site=site, statement="its text", kind=kind, attribute=column.column if named else None, columns=(column,),
-                           changed_set=changed, value=SimpleNamespace(clock=clock, offset=offset))  # fmt: skip
+    return SimpleNamespace(site=site, statement="its text", kind=kind, columns=(column,), changed_set=changed,
+                           attribute=_attribute(column.column) if named else None,
+                           value=SimpleNamespace(clock=clock, offset=offset))  # fmt: skip
 
 
 def _born(at: Optional[float], *writes: Any, since: float = 0, whole: bool = True, own: Any = None, lines: Any = (),
@@ -243,10 +248,14 @@ def _born(at: Optional[float], *writes: Any, since: float = 0, whole: bool = Tru
     default; *own*: the runs that FLUSH's own lines show, *told* what tells of it; *kept*: the attribute that the class
     keeps in a column."""
     got: Any = _asides()
-    got.pin.columns = SimpleNamespace(attribute_of=lambda column, written: kept.get(column) if written else "a read")
+
+    def in_(column: K.ColumnKey) -> Optional[AttributeKey]:
+        return _attribute(kept[column]) if column in kept else None
+
+    got.pin.columns = SimpleNamespace(attribute_of=lambda column, written: in_(column) if written else "a read")
     every = list(writes) or [_write(WRITE)]
     got.pin.writes = SimpleNamespace(writes=every, writers_of=lambda attribute: SimpleNamespace(
-        writes=[one for one in every if (one.attribute or kept.get(one.columns[0])) == attribute], statements_complete=whole,
+        writes=[one for one in every if (one.attribute or in_(one.columns[0])) == attribute], statements_complete=whole,
         statements_assumed=(("typed", "assumed"),)))  # fmt: skip
     plain = got._aim_of
     got._aim_of = lambda site: plain(site) if site == WRITE else aims.Aim(  # type: ignore[arg-type]
@@ -283,6 +292,8 @@ def test_an_insert_that_names_its_columns_alone_is_read_by_the_attribute_the_cla
     assert _why(_born(-1, made, kept={})) == (aside.NO_LINE_TELLS,)  # no class keeps an attribute in it, or two do
     both = SimpleNamespace(**{**vars(made), "columns": (BIRTH, STATE)})
     assert _why(_born(-1, both, kept={BIRTH: "born", STATE: "state"})) == (aside.NO_LINE_TELLS,)
+    # kept under another name, whose writers are not all told by the map (R2244)
+    assert _why(_born(-1, made, kept={BIRTH: "madeAt"})) == (aside.NO_LINE_TELLS,)
     # another statement may have set it in the stretch, whether the map names the attribute there or its column alone
     for named in (True, False):
         assert _why(_born(-1, made, _write(CLOCKED, kind="update", named=named))) == (aside.NO_LINE_TELLS,)
@@ -318,7 +329,8 @@ SAYS = read_statement(K.StatementKey(LINE, K.digest("s")), "UPDATE t SET a=:a WH
 CALLED = (("the mark", "assumed"),)
 #: the row before the stay's at 0 s, the stay's own at 50 s, made by the pass whose line stands at 49 s
 ROWS = [(0, "m1"), (50, "m1")]
-MAKER = (Pass("def", _at(49), _at(51), places=(("a.log", 49),)), (("made", "assumed"),))
+MAKER = (Pass("def", _at(49), _at(51), places=(("a.log", 49), ("a.log", 51)), by_place=("a.log", 51)),
+         (("made", "assumed"),))  # fmt: skip
 
 
 def _run(at: float, value: Optional[str] = "done", by: Optional[float] = None, *, called: bool = False,
@@ -326,7 +338,7 @@ def _run(at: float, value: Optional[str] = "done", by: Optional[float] = None, *
     """A run whose own line stands at *at* seconds; seen past its call half a second on, or at *by*."""
     past = _at(at + 0.5 if by is None else by)
     return OwnRun(**{"said": Said(SAYS, row, sets, value), "at": _at(at), "place": ("a.log", int(at)), "by": past,
-                     "called": called, "rows": rows, **more})  # type: ignore[arg-type]  # fmt: skip
+                     "called": called, "rows": rows, "host": "m1", **more})  # type: ignore[arg-type]  # fmt: skip
 
 
 def _by_lines(*runs: OwnRun, maker: Any = MAKER, rows: Any = ROWS, others: Any = None, lines: Any = (),
@@ -369,7 +381,7 @@ def test_a_write_whose_every_run_prints_its_value_is_away_where_none_can_have_be
 @pytest.mark.parametrize(("run", "why"), [
     (_run(20), aside.MAY_HAVE_BEGUN), (_run(-9, by=-4.9), aside.MAY_HAVE_BEGUN), (_run(-9, by=20), aside.MAY_HAVE_BEGUN),
     (replace(_run(-9), by=None), aside.MAY_HAVE_BEGUN),  # not seen past its write
-    (_run(54.9), aside.MAY_HAVE_BEGUN),  # the clocks may differ by so much
+    (_run(54.9, place=("b.log", 54)), aside.MAY_HAVE_BEGUN),  # the clocks may differ by so much
     (_run(20, called=True), None),  # it left a row where it stood, and there is none
     (_run(49, called=True, place=("a.log", 48)), aside.WENT_AND_CAME), (_run(70, called=True), aside.WENT_AND_CAME),
     (_run(20, value="other"), None), (_run(70, value="other"), None),  # with V not written again it is not the row's
@@ -378,6 +390,32 @@ def test_a_run_that_was_to_write_the_value_is_the_maker_too_early_or_leaves_the_
         run: OwnRun, why: Optional[str]) -> None:  # fmt: skip
     got = _by_lines(MADE_IT, run)
     assert got.open == ({} if why is None else {WRITE: (why,)})
+
+
+@pytest.mark.parametrize(("run", "past"), [
+    # the maker's line past the call stands at 51 s, at offset 51 of a.log on m1; a stamp in one file says nothing
+    (_run(50.9, place=("a.log", 53)), True), (_run(53, place=("a.log", 53)), True),
+    (_run(53, place=("a.log", 50)), False),
+    # in another file of the machine by the stamps, whatever the offset: past where they lie more than 10 s apart
+    (_run(54.9, place=("b.log", 99)), False), (_run(54.9, place=("b.log", 1)), False),
+    # another machine's file of the same name
+    (replace(_run(53, place=("a.log", 53)), host="m2"), False),
+    (replace(_run(56, place=("a.log", 1)), host="m2"), True),
+])  # fmt: skip
+def test_a_run_whose_line_stands_past_the_makers_wrote_after_the_row(run: OwnRun, past: bool) -> None:
+    """3.15.145: pending written over pending 61 ms after the row, in the same file."""
+    got = _by_lines(MADE_IT, run)
+    assert got.open == ({} if past else {WRITE: (aside.MAY_HAVE_BEGUN,)})
+
+
+def test_a_run_past_the_makers_is_one_only_where_the_maker_is_known_and_seen_past_its_call() -> None:
+    late = _run(53, place=("a.log", 53))
+    assert _by_lines(late, maker=None).open == {WRITE: (aside.MAY_HAVE_BEGUN,)}
+    by, rests = MAKER
+    unseen = (replace(by, by=None, by_place=None), rests)
+    assert _by_lines(MADE_IT, late, maker=unseen).open == {WRITE: (aside.MAY_HAVE_BEGUN,)}
+    # with the value written over itself, a run of another value after the row opens it as before
+    assert _by_lines(MADE_IT, late, replace(_run(60, "other"), rows=None)).open == {WRITE: (aside.ANOTHER_VALUE,)}
 
 
 def test_a_run_shown_to_have_called_the_recorder_is_the_rows_maker_only_where_that_is_known() -> None:

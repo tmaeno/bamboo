@@ -183,7 +183,7 @@ class OwnRun:
     """A run of a statement by its own line (:meth:`Recorders.own_runs`): what the line *said*, None where it cannot be
     read; its time and place; the first line past the call that its pass shows (*by*), None for none, or where its pass
     is not told from another; *called*: whether it is shown to have called the recorder; *rows*: how many rows it
-    changed, by a line past its commit, None where there is none that says so."""
+    changed, by a line past its commit, None where there is none that says so; *host*: the machine of its line."""
 
     said: Optional[Said]
     at: datetime.datetime
@@ -191,6 +191,7 @@ class OwnRun:
     by: Optional[datetime.datetime] = None
     called: bool = False
     rows: Optional[int] = None
+    host: str = ""
 
 
 class Recorders:
@@ -480,13 +481,13 @@ class Recorders:
                 rests += said.rests if said is not None else ()
                 own = [each for each in passes if place in each.places and each.by is not None]
                 if len(own) != 1:
-                    found.append(OwnRun(said, line.record.time, place))
+                    found.append(OwnRun(said, line.record.time, place, host=host))
                     continue
                 past = by_place[own[0].places[-1]]
                 called = self._marked(one, own[0], by_place, held, passes, loose, skew)
                 rests += called or ()
                 found.append(OwnRun(said, line.record.time, place, own[0].by, called is not None,
-                                    self._count_past_a_commit(statement, past)))  # fmt: skip
+                                    self._count_past_a_commit(statement, past), host))  # fmt: skip
         return found, tuple(dict.fromkeys(rests))
 
     def own_passes(self, held: HeldLines, key_premises: Sequence[PremisePair]
