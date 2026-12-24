@@ -5615,7 +5615,10 @@ DUMP_FORMAT_PUTS = 2
 #: 0.45.46: the logger-handlers census asks how each handler opens its file and writes a line, and says so by a second
 #: premise, log-handlers-append (core.census, panda.handlerbuild).  A handler that does not open for append is no read
 #: add.  No other record moves.
-KEYS_SCHEMA = "0.45.46"
+#: 0.45.47: a NOT in a statement's WHERE is carried to the terms it stands before (sql.text._test): ``NOT a=:b`` is a
+#: leaf ``unequal``, where it was one ``other``, and so in Statement.where and in the trees of the conditions.  And the
+#: logger-handlers census reads a logging configuration that a library is handed (panda.handlerbuild).  No form moves.
+KEYS_SCHEMA = "0.45.47"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

@@ -3298,6 +3298,8 @@ _CLOCKS: dict[type[exp.Expr], str] = {exp.CurrentDate: "CURRENT_DATE", exp.Systi
 _INTERVAL_UNITS = {"DAY": 86400.0, "HOUR": 3600.0, "MINUTE": 60.0, "SECOND": 1.0}
 #: How :class:`Test` turns a comparison round to put its column on the left.
 _TURNED = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
+#: What a comparison under a ``NOT`` asks.
+_DENIED = {"=": "<>", "<>": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 _ORDERS: dict[type[exp.Binary], str] = {exp.LT: "<", exp.LTE: "<=", exp.GT: ">", exp.GTE: ">="}
 
 
@@ -3523,12 +3525,15 @@ def _correlation_off(node, through: set[int], outside):
     return node
 
 
-def _test(node: Optional[exp.Expression], text: str, scope, root, sql: str) -> Twin:
-    """The term *node* of a clause as a :class:`Test`, or the ``all`` of a ``BETWEEN``'s two."""
+def _test(node: Optional[exp.Expression], text: str, scope, root, sql: str, negated: bool = False) -> Twin:
+    """The term *node* of a clause as a :class:`Test`, the ``all`` of a ``BETWEEN``'s two, or what a ``NOT`` stands
+    before, term by term.  *negated*: under an odd number of ``NOT``\\ s.
+
+    A ``NOT`` is carried inwards: ``NOT a=b`` is ``a<>b``, ``NOT a<b`` is ``a>=b``, and ``NOT (x AND y)`` is ``NOT x``
+    or ``NOT y``.  SQL answers the two alike for every row: where a side is NULL both are unknown."""
     other = Twin("test", test=Test("other", text))
     if node is None:
         return other
-    negated = False
     while isinstance(node, (exp.Not, exp.Paren)):
         negated ^= isinstance(node, exp.Not)
         node = node.this
@@ -3550,22 +3555,21 @@ def _test(node: Optional[exp.Expression], text: str, scope, root, sql: str) -> T
         sides = tuple(_side(one, scope, root, sql) for one in node.expressions)
         kind, op = ("unequal", "NOT IN") if negated else ("equal", "IN")
         return Twin("test", test=Test(kind, text, owner, node.this.name, op, sides))
-    if negated:
-        return other
+    if isinstance(node, (exp.And, exp.Or)):  # under a NOT: the clause's tree opens every other
+        halves = tuple(_test(one, text, scope, root, sql, negated) for one in (node.this, node.expression))
+        return Twin("all" if isinstance(node, exp.And) is not negated else "any", halves)
     if isinstance(node, exp.Between):
         owner = _column_owner(node.this, scope, root)
         if owner is None:
             return other
-        return Twin(
-            "all",
-            (
-                Twin("test", test=Test("compare", text, owner, node.this.name, ">=", (_side(node.args["low"], scope, root, sql),))),
-                Twin("test", test=Test("compare", text, owner, node.this.name, "<=", (_side(node.args["high"], scope, root, sql),))),
-            ),
-        )
+        ends = (("<", "low"), (">", "high")) if negated else ((">=", "low"), ("<=", "high"))
+        made = [Test("compare", text, owner, node.this.name, op, (_side(node.args[end], scope, root, sql),))
+                for op, end in ends]  # fmt: skip
+        return Twin("any" if negated else "all", tuple(Twin("test", test=one) for one in made))
     if isinstance(node, (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)):  # = and <>, and _ORDERS' keys
         left, right = node.this, node.expression
         op = "=" if isinstance(node, exp.EQ) else "<>" if isinstance(node, exp.NEQ) else _ORDERS[type(node)]
+        op = _DENIED[op] if negated else op
         if _column_owner(left, scope, root) is None and _column_owner(right, scope, root) is not None:
             left, right, op = right, left, _TURNED.get(op, op)
         owner = _column_owner(left, scope, root)

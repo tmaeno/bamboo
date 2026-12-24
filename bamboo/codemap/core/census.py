@@ -156,7 +156,8 @@ PREMISE_TEXTS: dict[str, str] = {
                       "outside the corpus that subclasses a corpus class",
     HANDLER_SETTINGS_READ: "every setting of a logging object's handlers, level, filters and propagation in the corpus "
                            "and the files it walks past is one the logger-handlers census reads, or one it counts, "
-                           "and then the loggers it may reach answer partly",
+                           "and then the loggers it may reach answer partly.  It does not say what a library does "
+                           "with a configuration it is handed, before or instead of applying it",
     LOG_HANDLERS_APPEND: "every handler that the code the census reads makes on a file opens it for append and writes "
                          "each line by logging's own code: where one log call had returned before another began, its "
                          "line stands before the other's in the file.  It says nothing across a rotation, between two "

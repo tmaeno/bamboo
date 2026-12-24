@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
+import sqlite3
 from types import SimpleNamespace
 from typing import Optional
 
@@ -210,8 +212,11 @@ _TREES = [
     ("{} id=:id", ["other None"], False),  # does not parse
     ("{} AND a=:a", ["equal a=:a", "other {}"], False),
     ("a=:a AND {}", ["equal a=:a", "other {}"], False),
-    ("NOT (a=:a AND {})", ["other NOT (a=:a AND {})"], False),
-    ("NOT a=:a", ["other NOT a=:a"], False),
+    ("NOT (a=:a AND {})", [["any", "unequal NOT (a=:a AND {})", "other NOT (a=:a AND {})"]], False),
+    ("NOT a=:a", ["unequal NOT a=:a"], True),
+    ("id=:id AND NOT (a=:a AND b=0)", ["equal id=:id", ["any", *["unequal NOT (a=:a AND b=0)"] * 2]], True),
+    ("NOT a LIKE :a", ["other NOT a LIKE :a"], False),
+    ("NOT (a=:a OR rownum<2)", [["all", *[f"{one} NOT (a=:a OR rownum<2)" for one in ("unequal", "other")]]], False),
     ("(a=:a AND {}) OR b=:b", [["any", "equal a=:a", "equal b=:b"], "other {}"], False),
     ("a=:a OR {}", [["any", "equal a=:a", "other {}"]], False),
     ("a=:a AND rownum<2", ["equal a=:a", "other rownum<2"], False),
@@ -241,6 +246,50 @@ def test_what_a_where_leaves_out_stands_in_it(clause, tree, whole):
     assert reads_whole(statement) is whole
     back = statement_from_json(json.loads(json.dumps(statement_json(statement))))
     assert back == statement and reads_whole(back) is whole
+
+
+#: A clause under ``NOT``s, and what it asks: each term as its column, its operator and its values.
+_DENIED = [
+    ("NOT a=1", "a <> 1"),
+    ("NOT a<>1", "a = 1"),
+    ("NOT 1<a", "a <= 1"),
+    ("NOT a<=1", "a > 1"),
+    ("NOT a>1", "a <= 1"),
+    ("NOT a>=1", "a < 1"),
+    ("NOT NOT a=1", "a = 1"),
+    ("NOT a IN (1,2)", "a NOT IN 1 2"),
+    ("NOT a IS NULL", "a not_null"),
+    ("NOT a BETWEEN 1 AND 2", "(a < 1 any a > 2)"),
+    ("NOT (NOT a BETWEEN 1 AND 2)", "(a >= 1 all a <= 2)"),
+    ("NOT (a=1 AND NOT b=2)", "(a <> 1 any b = 2)"),
+    ("NOT (NOT (a=1 AND b=2))", "(a = 1 all b = 2)"),
+    ("NOT (NOT (a=1 OR b=2))", "(a = 1 any b = 2)"),
+    ("NOT (a=1 OR (b<2 AND a IS NULL))", "(a <> 1 all (b >= 2 any a not_null))"),
+]
+
+
+def _asked(statement: Statement, node: Cond) -> str:
+    if node.node in ("any", "all"):
+        items = [_asked(statement, one) for one in node.items]
+        return items[0] if len(items) == 1 else f"({f' {node.node} '.join(items)})"
+    assert node.column is not None
+    said = [node.column.column, *([node.op] if node.values else [node.node])]
+    return " ".join([*said, *(str(_at(statement, one.at)) for one in node.values)])
+
+
+@pytest.mark.parametrize(("clause", "asked"), _DENIED)
+def test_a_not_is_carried_to_the_terms_it_stands_before(clause, asked):
+    """And the rows the terms ask for are the rows SQL gives for the clause, a NULL's among them."""
+    statement = _read(f"SELECT a FROM t WHERE {clause}")
+    assert _asked(statement, statement.where) == asked
+    assert reads_whole(statement)
+    spelled = asked.replace("NOT IN 1 2", "NOT IN (1,2)").replace("not_null", "IS NOT NULL")
+    spelled = spelled.replace(" any ", " OR ").replace(" all ", " AND ")
+    rows = sqlite3.connect(":memory:")
+    rows.execute("CREATE TABLE t (a, b)")
+    rows.executemany("INSERT INTO t VALUES (?,?)", itertools.product((None, 0, 1, 2, 3), repeat=2))
+    of = [rows.execute(f"SELECT a, b FROM t WHERE {one} ORDER BY a, b").fetchall() for one in (clause, spelled)]
+    assert of[0] == of[1]
 
 
 def test_a_join_is_a_leaf_and_a_subquery_is_read_through():

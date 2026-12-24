@@ -414,8 +414,8 @@ def _leaves(node: Cond, path: tuple[int, ...] = ()) -> Iterator[tuple[tuple[int,
 
 def _leaf_of(where: Cond, pair: Pair, place: Optional[TextSpan]) -> Optional[tuple[int, ...]]:
     """The path of the leaf of *where* that tests *pair*'s column where its term is written; else, for a term of the
-    statement's own rows, of the leaf written there that names no column -- an ``other`` leaf, as ``NOT x='D'`` or
-    ``x IN (SELECT ...)`` read.  A subquery's own term (``consult``, ``negated``) is in no leaf of where: its subquery's
+    statement's own rows, of the leaf written there that names no column -- an ``other`` leaf, as ``x IN (SELECT ...)``
+    reads.  A subquery's own term (``consult``, ``negated``) is in no leaf of where: its subquery's
     tree (:attr:`Rows.tree`) holds it."""
     if place is None:
         return None
@@ -443,8 +443,9 @@ def reads_whole(statement: Statement) -> bool:
     """Whether :attr:`Statement.where` says all the statement asks of a row: every leaf reads as a comparison, or asks
     by a subquery that does, and no part of a leaf is one the code fills (``a={}`` may be filled with ``1 OR 1=1``).
 
-    It says that nothing is left out, not what is asked: ``id=:id AND status=:old`` is whole.  A term under a ``NOT``
-    is one leaf ``other``, and so not whole, though all of it is written."""
+    It says that nothing is left out, not what is asked: ``id=:id AND status=:old`` is whole.  A ``NOT`` is carried to
+    the terms it stands before (:func:`bamboo.codemap.sql.text._test`): ``NOT status=:old`` is whole too, and
+    ``NOT a LIKE :b`` is not, as ``a LIKE :b`` is not."""
     return all(_reads(leaf, statement.text) for _path, leaf in _leaves(statement.where))
 
 

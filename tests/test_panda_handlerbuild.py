@@ -861,3 +861,63 @@ _cut.addHandler(logging.FileHandler("/tmp/cut.log", "w"))
     kept, cut = (loggers["pkg/m.py", _line(source, f"_{one} = ")] for one in ("kept", "cut"))
     assert [one.file for one in kept.handlers] == ["kept.log"] and kept.why("handlers") is None
     assert cut.handlers == () and cut.why("handlers") == "handlers changed"
+
+
+# --- a configuration that a library takes ---
+
+_CONFIG = '{"version": 1, "disable_existing_loggers": %s, "loggers": {"%s": {"level": "ERROR"}}}'
+#: A configuration handed to a library, whether it is read, and whether the logger ``panda.log.a`` then answers partly.
+_HANDED = {
+    "of other loggers": (f"def f(run):\n    run(log_config={_CONFIG % (False, 'uvicorn')})\n", True, False),
+    # laid by another way to the name of a PandaLogger logger: it may come before the first getLogger
+    "of ours": (f"def f(run):\n    run(log_config={_CONFIG % (False, 'panda.log.a')})\n", False, True),
+    "that turns the others off": (f"def f(run):\n    run(log_config={_CONFIG % (True, 'uvicorn')})\n", False, True),
+    "that says nothing of them": ('def f(run):\n    run({"version": 1, "root": {"level": "ERROR"}})\n', False, True),
+    "by its one name": (f"HELD = {_CONFIG % (False, 'uvicorn')}\n\n\ndef f(run):\n    run(HELD)\n", True, False),
+    "changed after": (f"def f(run):\n    held = {_CONFIG % (False, 'uvicorn')}\n    held.clear()\n    run(held)\n",
+                      False, True),
+    "not written out in part": ('def f(run, some):\n    run({"version": 1, "disable_existing_loggers": False, '
+                                '"loggers": some})\n', False, True),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", _HANDED)
+def test_a_configuration_handed_to_a_library_is_read_as_a_dict_config(tmp_path: Path, name: str) -> None:
+    source, read, partly = _HANDED[name]
+    source = "from pandacommon.pandalogger.PandaLogger import PandaLogger\n\n_a = PandaLogger().getLogger('a')\n" + (
+        source)  # fmt: skip
+    hits, loggers = _build(tmp_path / PACKAGE, {"m.py": source})
+    kind = "names" if read or name == "of ours" else "unknown"
+    assert [(one.form, one.receiver, one.read) for one in hits] == [("dict-config", kind, read)]
+    assert (loggers["pkg/m.py", 3].why("handlers") == "handlers changed") is partly
+    assert _append_verdict(hits) == (C.HOLDS if read else C.BROKEN)
+
+
+def test_a_configuration_that_nothing_names_again_sets_nothing(tmp_path: Path) -> None:
+    source = f"HELD = {_CONFIG % (True, 'x')}\n\n\ndef f():\n    held = {_CONFIG % (True, 'x')}\n"
+    hits, _loggers = _build(tmp_path / PACKAGE, {"m.py": source})
+    assert hits == []
+
+
+def test_a_dict_config_s_own_is_one_hit_and_a_dict_with_a_version_is_none(tmp_path: Path) -> None:
+    source = f"""\
+import logging.config
+
+logging.config.dictConfig({_CONFIG % (False, "x")})
+HELD = {_CONFIG % (False, "y")}
+logging.config.dictConfig(HELD)
+
+
+def f(duid):
+    return {{"duid": duid, "version": 1}}
+"""
+    hits, _loggers = _build(tmp_path / PACKAGE, {"m.py": source})
+    assert [(one.form, one.line, one.names) for one in hits] == [("dict-config", 3, ("x",)), ("dict-config", 5, ("y",))]
+
+
+@pytest.mark.parametrize("key", ["handlers", "loggers", "root", "formatters", "filters", "incremental",
+                                 "disable_existing_loggers"])  # fmt: skip
+def test_a_version_beside_any_of_a_configuration_s_keys_is_one(tmp_path: Path, key: str) -> None:
+    source = f'def f(run):\n    run({{"version": 1, "{key}": {{}}}})\n    run({{"{key}": {{}}}})\n'
+    hits, _loggers = _build(tmp_path / PACKAGE, {"m.py": source})
+    assert [(one.form, one.line, one.read) for one in hits] == [("dict-config", 2, False)]

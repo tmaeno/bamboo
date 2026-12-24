@@ -15,6 +15,8 @@ records, so no reader re-applies it.
   loggers, by their names in a walked-past file), or a handler made in place (none); ``names`` -- loggers named by
   constants (a literal dictConfig's, a walked-past file's); ``unknown``.  A receiver mypy gives only classes that are
   none of logging's, and below none, is no hit.
+- A dictConfig's form is a configuration's written out, whoever takes it: one handed to a library (uvicorn's
+  ``log_config``) sets what a dictConfig here would.
 - Read (:attr:`Hit.read`): an added handler whose file (a path's last component), stream and level are known -- made in
   place, or taken from read loggers' ``.handlers`` with the level the same loop sets --; a level a constant gives; a
   constant propagate; a literal dictConfig, a basicConfig of constant keywords.  Everything else is unread.
@@ -326,6 +328,13 @@ class _Module:
             held = self.parents.get(id(held))
         return held
 
+    def outermost(self, display: Optional[ast.AST]) -> Optional[ast.AST]:
+        """The outermost dict, list or tuple written out that holds *display*, itself where none does."""
+        up = self.parents.get(id(display))
+        while isinstance(up, (ast.Dict, ast.List, ast.Tuple)):
+            display, up = up, self.parents.get(id(up))
+        return display
+
     def loop_of(self, name: ast.Name) -> Optional[tuple[ast.For, ast.expr]]:
         """The loop over ``X.handlers`` (``.copy()``, ``list(...)``) that alone binds *name* where it stands, and X."""
         held = self.parents.get(id(name))
@@ -512,6 +521,8 @@ class _Census:
         self._paths: dict[str, str] = {}
         #: how often each name stands in the files, in any form (:func:`_named`)
         self._uses: Counter[str] = Counter()
+        #: the configurations written out that a dictConfig here takes, by id
+        self._taken: set[int] = set()
 
     # --- the walk to base makers ---
 
@@ -759,6 +770,7 @@ class _Census:
         return set()
 
     def scan(self, held: _Module, past: bool) -> None:
+        configs: list[ast.Dict] = []
         for node in ast.walk(held.tree):
             self._rests = set()
             up = held.parents.get(id(node))
@@ -776,10 +788,16 @@ class _Census:
                 self._spelled(held, node, up)
             if isinstance(node, ast.Dict) and _another_s(node):
                 self._mode_hit(held, node)
+            if isinstance(node, ast.Dict) and _is_config(node):
+                configs.append(node)
             if isinstance(node, ast.Call):
                 if _last(node.func) in _PANDA_MAKERS or _maker_prefix(held, node.func) is not None:
                     self._maker_level(held, node, past)
                 self._by_name(held, node, past)
+        for one in configs:  # handed to a library, which configures logging by it (uvicorn's ``log_config``)
+            bound = self._bound_as(held, one)
+            if id(one) not in self._taken and (bound is None or bound[1] > 1):  # a name nothing else names hands none
+                self._config(held, one, one, self._handed_as_written(held, one))
 
     def _add(self, module: _Module, node: ast.AST, form: str, receiver: tuple[str, tuple[SiteKey, ...],
              tuple[str, ...]], read: bool, entries: Sequence[Entry] = (), level: Optional[str] = None,
@@ -951,6 +969,12 @@ class _Census:
         if literal is None:
             self._add(module, node, "dict-config", ("unknown", (), ()), False)
             return
+        self._taken.add(id(literal))
+        self._config(module, node, literal, True)
+
+    def _config(self, module: _Module, node: ast.expr, literal: ast.Dict, handed: bool) -> None:
+        """What a configuration written out sets: read where it is *handed* to its caller as it is written, says that
+        the loggers made before stay on, and holds nothing but what is read here."""
         try:
             config = ast.literal_eval(literal)
         except (ValueError, SyntaxError):
@@ -958,7 +982,7 @@ class _Census:
             return
         known = {"version", "disable_existing_loggers", "formatters", "handlers", "loggers", "root"}
         read = isinstance(config, dict) and set(config) <= known and config.get("disable_existing_loggers") is False \
-            and not config.get("incremental", False)  # fmt: skip
+            and not config.get("incremental", False) and handed  # fmt: skip
         loggers = config.get("loggers", {}) if isinstance(config, dict) else {}
         names = tuple(sorted({*loggers, *([""] if isinstance(config, dict) and "root" in config else [])}))
         self._add(module, node, "dict-config", ("names", (), names) if read else ("unknown", (), ()), read)
@@ -985,23 +1009,29 @@ class _Census:
             call = module.parents.get(id(above)) if isinstance(above, ast.keyword) else above
             return isinstance(call, ast.Call) and call.func is not one and _last(call.func) not in _KEEPS
 
-        up = module.parents.get(id(display))
-        while isinstance(up, (ast.Dict, ast.List, ast.Tuple)):
-            display, up = up, module.parents.get(id(up))
-        if isinstance(up, (ast.keyword, ast.Call)):
-            return handed(display)
+        outer = module.outermost(display)
+        if isinstance(module.parents.get(id(outer)), (ast.keyword, ast.Call)):
+            return handed(outer)
+        bound = self._bound_as(module, display)
+        if bound is None or bound[1] != 2:
+            return False
+        name, _count, scope = bound
+        used = [one for one in ast.walk(module.tree) if isinstance(one, (ast.Name, ast.Attribute))
+                and isinstance(one.ctx, ast.Load) and name in (getattr(one, "id", ""), getattr(one, "attr", ""))
+                and (scope is None or module.holder_of(one) is scope)]  # fmt: skip
+        return any(map(handed, used))
+
+    def _bound_as(self, module: _Module, display: Optional[ast.AST]) -> Optional[tuple[str, int, Optional[ast.AST]]]:
+        """The one name that the outermost display holding *display* is bound to, how often it stands, in any form, in
+        the function that binds it or else in every file, and that function; None where it is bound to no one name."""
+        up = module.parents.get(id(module.outermost(display)))
         target = up.targets[0] if isinstance(up, ast.Assign) and len(up.targets) == 1 else (
             up.target if isinstance(up, ast.AnnAssign) else None)  # fmt: skip
         if not isinstance(target, ast.Name):
-            return False
+            return None
         scope = module.holder_of(target)
-        within = isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
-        if (_named(scope) if within and scope is not None else self._uses)[target.id] != 2:
-            return False
-        used = [one for one in ast.walk(module.tree) if isinstance(one, (ast.Name, ast.Attribute))
-                and isinstance(one.ctx, ast.Load) and target.id in (getattr(one, "id", ""), getattr(one, "attr", ""))
-                and (not within or module.holder_of(one) is scope)]  # fmt: skip
-        return any(map(handed, used))
+        within = scope if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+        return target.id, (_named(within) if within is not None else self._uses)[target.id], within
 
     def _literal_dict(self, module: _Module, arg: Optional[ast.AST]) -> Optional[ast.Dict]:
         """A dictConfig's literal: a display, or what a name or ``self.name`` holds where nothing but the binding and
@@ -1044,6 +1074,14 @@ def _another_s(display: ast.Dict) -> bool:
         return True
     beside = "class" in fields and bool(fields.keys() & {"filename", "stream", "mode"})
     return "()" in fields or beside and not _spells(fields["class"])
+
+
+def _is_config(display: ast.Dict) -> bool:
+    """Whether *display* is a configuration as logging.config.dictConfig takes one: its ``version``, beside any other of
+    its keys."""
+    keys = _fields(display).keys()
+    return "version" in keys and bool(keys & {"handlers", "loggers", "root", "formatters", "filters", "incremental",
+                                              "disable_existing_loggers"})  # fmt: skip
 
 
 def _spells(node: Optional[ast.expr]) -> bool:
