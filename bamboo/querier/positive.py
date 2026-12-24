@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Protocol, Sequence
 
 from bamboo.codemap.core.view import CENSUS_ASSUMED, CENSUS_BROKEN, CENSUS_HOLDS, HELD
+from bamboo.querier.assumed import ID_DIGITS, LINES_KEPT, MACHINES_LISTED, ONE_RUN
 from bamboo.querier.contract import (
     CONTRACT,
     OPEN_REASONS,
@@ -59,6 +60,8 @@ class Listed:
 
 #: v0.10.10 (5)'s one start: tmaeno's "from long ago", read as before this day
 _LOG_FACTS_START = datetime.datetime(2026, 9, 28)
+#: v0.10.16's: the start of pin b, as the contract's item (3) reads it
+_FILES_START = datetime.datetime(2026, 12, 14)
 _LOG_FACTS = ("log-times-utc", "log-level-debug", "logging-set-by-code-only", "log-dir-no-links")
 _ARCHIVE_FACTS = ("archive-as-stamped-ddl", "archive-copies-keep-values")
 
@@ -160,6 +163,24 @@ LISTED: Mapping[str, Listed] = {
                       {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
                        **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
                        "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20)}),
+    # v0.10.16 (tmaeno's answer 2026-12-24 02:40:57Z to cacabbcc's 1): the four assumptions of assumed.TEXTS.  The two
+    # on the log files have a start, since what was read of the files and the machines speaks of these days: it is pin
+    # b's, as notice c6ee8d71 reads the answer to 3.  The two on the values and the connections have none.  A start is
+    # a key's and not a pin's: a claim on a pin whose code runs since a later day reads nothing from before that day
+    # (byhistory's *stands_from*), so nothing opens by an earlier one
+    "0.10.16": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                 "schema-is-stamped-ddl", "identity-names-one-object",
+                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
+                                 "bind-runner-reads-only", "rows-written-by-corpus", "store-object-as-typed",
+                                 "host-clocks-in-step", "status-log-records-commits", "filled-part-stays-in-place",
+                                 "history-rows-written-by-corpus", "outside-returns-outside",
+                                 "runner-runs-only-sql", "driver-talks-only-to-db", LINES_KEPT, MACHINES_LISTED,
+                                 ID_DIGITS, ONE_RUN}),
+                      frozenset({"mcp-dated", *_ARCHIVE_FACTS, *_LOG_FACTS}),
+                      {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
+                       **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
+                       "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20),
+                       **dict.fromkeys((LINES_KEPT, MACHINES_LISTED), _FILES_START)}),
 }
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.

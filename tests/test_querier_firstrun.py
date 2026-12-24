@@ -685,6 +685,15 @@ def test_a_premise_that_holds_from_a_day_on_is_read_from_the_first_line_looked_f
     for since, ended in ((AT, F.NAMED_BY), (datetime.datetime(2026, 11, 12, 20, 19), F.NAMED_WITHHELD)):
         got = _by_history(pin, monkeypatch, replace(_named(STATEMENT, (key,)), since=since)).of(_asked())
         assert got.ended == ended
+    # the two on the log files from 2026-12-14 on, and the two on the values and the connections whatever is read
+    files, other = (("log-lines-not-lost", "assumed"), ("log-machines-listed", "assumed")), (
+        ("row-ids-as-digits", "assumed"), ("one-run-a-connection", "assumed"))
+    day = datetime.datetime(2026, 12, 14)
+    for rests, since, ended in ((files, day, F.NAMED_BY), (files, day - datetime.timedelta(seconds=1), F.NAMED_WITHHELD),
+                                (other, AT, F.NAMED_BY)):  # fmt: skip
+        got = _by_history(pin, monkeypatch, replace(_named(STATEMENT, rests), since=since)).of(_asked())
+        assert got.ended == ended and len([one for one in got.question if one.startswith(F.PREMISE)]) == (
+            0 if ended == F.NAMED_BY else 2)  # fmt: skip
     # what the question itself rests on counts as well
     run, real = _by_history(pin, monkeypatch, _named(STATEMENT, ())), F.I.intake
     for more, ended in (((), F.NAMED_BY), ((("log-lines-not-lost", "assumed"),), F.NAMED_WITHHELD)):

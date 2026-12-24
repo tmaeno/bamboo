@@ -248,7 +248,7 @@ MTIME, RECORDER, LOG = "mtime", "recorder", "log"
 #: an end the record does not say: a log stamp or the recorder's now.  R-d2 reads it as a log bound (it reaches DB
 #: time only through the clock key or a pair), and it rests on the host clocks too.
 LOG_OR_RECORDER = "log-or-recorder"
-#: the assumed premise every mtime / recorder bound rests on (R1135; the map's premise_facts key)
+#: the assumed premise every mtime / recorder bound rests on (R1135; its words: the output contract v0.10.10, (4))
 HOST_CLOCKS = "host-clocks-in-step"
 TIME_FORM = "%Y-%m-%d %H:%M:%S"
 #: covers_from -> the start bound's clock; "list" is a file not read, covers null covers nothing
