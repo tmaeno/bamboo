@@ -12,7 +12,7 @@ import pytest
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
-from bamboo.codemap.core.keys import ArmKey, DefKey, Module, StmtKey
+from bamboo.codemap.core.keys import ArmKey, DefKey, Module, SiteKey, StmtKey
 from bamboo.codemap.core.view import FlowView
 from bamboo.codemap.panda.view import StandIn, arms_where_changed
 from bamboo.querier.path import Path
@@ -114,6 +114,12 @@ def test_a_line_some_write_that_stands_leaves_out_shows_none(tmp_path: FsPath, b
     assert not Def(tmp_path, _in_try(body)).after('"p"')
 
 
+def test_a_test_that_runs_the_write_is_a_way_past_the_line_by_itself(tmp_path: FsPath) -> None:
+    one, both = "if self.cur.execute(S, x):\n    " + P, "else:\n    log.info(\"q\")\n"
+    assert not Def(tmp_path, one).after('"p"')
+    assert Def(tmp_path, one + both).after('"p"', '"q"') and not Def(tmp_path, one + both).after('"p"')
+
+
 def test_of_two_prints_only_both_together_may_show_every_write(tmp_path: FsPath) -> None:
     either = 'if n > 0:\n    if x:\n        log.info("p")\n    else:\n        log.info("q")\n'
     made = Def(tmp_path, _in_try(COUNT + either + COMMIT))
@@ -143,6 +149,11 @@ def test_of_two_prints_only_both_together_may_show_every_write(tmp_path: FsPath)
      "    except Exception:\n        self.rollback()\n", True),
     ("for one in xs:\n    try:\n        " + S + "        g(one)\n        " + P +
      "    except Exception:\n        pass\n", False),
+    # out of the loop, into a handler that may raise before it rolls back
+    ("try:\n    for one in xs:\n        " + S + "        g(one)\n        " + P +
+     "except Exception:\n    g(x)\n    self.rollback()\n    return False\n", False),
+    # what brought the run into a ``finally``, a raise or a return, goes on when it ends
+    ("try:\n    g(x)\nfinally:\n    " + S + P, False), ("try:\n    return g(x)\nfinally:\n    " + S + P, False),
     # killChildTasks_JEDI: the line comes right after the write, and only its own print may raise before it is written
     ("try:\n    for one in xs:\n        " + S + "        " + P + "        g(one)\n"
      "except Exception:\n    if x:\n        self.rollback()\n    return False\n", True),
@@ -207,6 +218,60 @@ def test_arms_that_no_way_takes_together_show_nothing(tmp_path: FsPath) -> None:
     for sides, shown in ((("body",), True), (("orelse",), False), (("body", "orelse"), False)):
         arms = tuple(ArmKey(test, side, 0) for side in sides)
         assert made.path.after(target, made.at('"p"'), taken=arms, **ends) == shown
+
+
+RAISED = "try:\n    {}    return False\nexcept Exception:\n    {}\n"
+
+
+def _call(made: Def, *words: str) -> Any:
+    """The one call that stands as a statement and holds one of *words*."""
+    (stmt,) = made.at(*words)
+    return SiteKey(stmt, "call")
+
+
+@pytest.mark.parametrize("arm", ["pass", "try:\n        pass\n    finally:\n        pass"])
+def test_what_a_call_did_before_it_raised_stands_in_the_handler(tmp_path: FsPath, arm: str) -> None:
+    """The way on from a call that raised is its handler's, and what it ran before is of the same transaction."""
+    raised, runs = RAISED.format("self.runs(x)\n", arm), {DefKey(M, "P.runs")}
+    made = Def(tmp_path, raised + S)
+    assert made.path.quiet(made.at("execute(S")[0], runs) is None
+    made = Def(tmp_path, S + raised + "self.still(x)\n")
+    assert made.path.alone(_call(made, "still(x)"), made.at("execute(S"), [], runs, may_end=[], sure=made.at("execute(S"),
+                           handed=False) is None  # fmt: skip
+    assert not Def(tmp_path, LOCK + P + raised + S).past_lock()
+    made = Def(tmp_path, S + RAISED.format("self.ends(x)\n", arm) + "self.commit()\n" + P)
+    assert made.path.committed_by(made.at("execute(S")[0], made.at("commit()"), made.at("ends(")) == ((), ())
+    # a handler that does not lead there
+    kept = "if x:\n" + textwrap.indent(RAISED.format("self.runs(x)\n", "return True"), "    ")
+    made = Def(tmp_path, kept + S)
+    assert made.path.quiet(made.at("execute(S")[0], runs) is not None
+    assert Def(tmp_path, LOCK + P + kept + S).past_lock()
+
+
+def test_a_raise_leads_into_the_first_statement_of_a_try_that_begins_the_handler(tmp_path: FsPath) -> None:
+    made = Def(tmp_path, "try:\n    self.runs(x)\nexcept Exception:\n    try:\n        " + S + "    finally:\n        pass\n")
+    assert made.path.quiet(made.at("execute(S")[0], {DefKey(M, "P.runs")}) is None
+
+
+def test_a_value_handed_over_in_a_loop_may_be_written_past_it(tmp_path: FsPath) -> None:
+    """A ``while`` is left by its header, which is no other turn's then."""
+    for loop in ("for one in xs:\n    ", "while x:\n    "):
+        for more, alone in (("", True), (S, False), ("self.commit()\n" + S, True)):
+            made = Def(tmp_path, loop + S + "    self.still(x)\n" + more)
+            writes, call = made.at("execute(S"), _call(made, "still(x)")
+            got = made.path.alone(call, writes, made.at("commit()"), set(), may_end=[], sure=writes, handed=True)
+            assert (got is not None) == alone
+
+
+@pytest.mark.parametrize(("body", "first"), [
+    (P, True), ("y = x\n" + P, True), ("g(x)\n" + P, False), ("if x:\n    return\n" + P, False),
+    ("return\n" + P, False),  # no run comes to it
+    (RAISED.format("g(x)\n", "pass") + P, False),  # it comes only where another call failed
+    ("(x)\n" + P, False),
+])  # fmt: skip
+def test_a_print_comes_first_where_nothing_before_it_may_fail(tmp_path: FsPath, body: str, first: bool) -> None:
+    made = Def(tmp_path, body)
+    assert made.path.comes_first(_call(made, '"p"')) == first
 
 
 Q = 'log.info("q")\n'
