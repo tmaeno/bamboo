@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from bamboo.codemap.panda.logfiles import LogFile
+from bamboo.querier import logrecords as L
 from bamboo.querier import place as P
 from bamboo.querier import ran as R
 
@@ -115,6 +116,77 @@ def test_not_seen_is_refused_naming_each_gap():
     before_w = Cov("m1", unsearched=((W[0] - datetime.timedelta(hours=2), W[0] - datetime.timedelta(hours=1),
                                       "truncated"),))
     assert one((before_w,)).answer == R.NOT_SEEN
+
+
+def _in_record_form(*files: dict) -> R.SpanAnswer:
+    """RAN over what coverage() reads of a record of record.py's, whose times are whole seconds, each cut down."""
+    ask = {"name": "panda-x.log", "service": "unsettled", "machine": None, "strings": ["id=1"],
+           "window": [f"{W[0]}", f"{W[1]}"], "whole_records": True}  # fmt: skip
+    machines = {"m1": {"status": "listed", "files": [
+        {"file": f"panda-x.log-{n}", "status": "answered", "records": [], "covers_from": "mtime", "covers_to": "rotation",
+         **one} for n, one in enumerate(files)]}}  # fmt: skip
+    line = L.RecordLine(L.Token("q0", 1, "records-r1.jsonl", 1), {"ask": ask, "round": 1, "machines": machines})
+    return _ran(expected=_asked(_file(L.coverage(line, {"m1": "log-times-utc"}))))
+
+
+BEFORE, AFTER_W = f"{W[0] - datetime.timedelta(hours=5)}", f"{W[1] + datetime.timedelta(hours=1)}"
+
+
+def test_the_files_of_a_machine_that_meet_at_a_rotation_leave_no_gap():
+    """The next file starts at the very second the last one ends, its margin off.  A day's rotation stands in nearly
+    every span."""
+    met = _t(30)
+    old = {"covers": [BEFORE, f"{met + datetime.timedelta(seconds=600)}"], "margin_s": 600}
+    live = {"covers": [f"{met}", AFTER_W], "covers_to": "asked", "covers_from": "rotation"}
+    assert _in_record_form(old, live).answer == R.NOT_SEEN
+    assert _in_record_form(live, old).answer == R.NOT_SEEN  # in whichever order they stand
+    gap = ("panda-x.log: m1: not-covered", f"panda-x.log: m1: {R.NOT_SEARCHED}")
+    for later in (1, 2, 60):  # a second that neither file is known to hold
+        late = {**live, "covers": [f"{met + datetime.timedelta(seconds=later)}", AFTER_W]}
+        assert _in_record_form(old, late).reasons == gap
+    cut = {**live, "truncated": True, "searched": [[f"{met}", f"{_t(40)}"]]}
+    assert _in_record_form(old, cut).reasons == gap
+
+
+def test_the_second_of_the_line_a_read_began_at_is_searched_only_where_another_file_holds_it():
+    began = _t(30)
+    live = {"covers": [f"{began}", AFTER_W], "covers_from": "first_stamp", "covers_to": "asked"}
+    for ended, answer in ((began, R.UNKNOWN), (began + R.SECOND, R.NOT_SEEN), (_t(31), R.NOT_SEEN)):
+        old = {"covers": [BEFORE, f"{ended + datetime.timedelta(seconds=600)}"], "margin_s": 600}
+        assert _in_record_form(old, live).answer == answer
+    early = {**live, "covers": [f"{W[0] - R.SECOND}", AFTER_W]}  # begun before the window, as record.py asks for it
+    assert _in_record_form(early).answer == R.NOT_SEEN == _in_record_form({**early, "covers_from": "rotation"}).answer
+    assert _in_record_form({**live, "covers": [f"{W[0]}", AFTER_W]}).answer == R.UNKNOWN
+
+
+@pytest.mark.parametrize("last", ["rotation", "asked", "end_stamp"])
+def test_the_second_in_which_the_last_file_ends_is_not_searched(last: str):
+    """A rotation's second may have lines in a file that is not there; of the second of a line not read some lines were
+    read and some not; that in which the live file was asked for went on."""
+    def ending(at: datetime.datetime) -> R.SpanAnswer:
+        return _in_record_form({"covers": [BEFORE, f"{at}"], "covers_to": last, "covers_from": "mtime"})
+
+    assert ending(W[1] + R.SECOND).answer == R.NOT_SEEN
+    assert ending(W[1]).reasons == ("panda-x.log: m1: not-covered", f"panda-x.log: m1: {R.NOT_SEARCHED}")
+
+
+@pytest.mark.parametrize(("span", "seen"), [
+    ((0, 0), True), ((0, 0.9), True), ((-0.1, 0), False), ((59.4, 60.9), True), ((59.4, 61), False), ((61, 61), False),
+    ((60.5, 60.9), True), ((30.5, 30.5), True)])  # fmt: skip
+def test_a_stretch_holds_each_whole_second_to_its_last(span: tuple[float, float], seen: bool):
+    """Of a stretch from the first second to the sixtieth: the times of a span have parts of a second."""
+    at = (T + datetime.timedelta(seconds=span[0]), T + datetime.timedelta(seconds=span[1]))
+    whole = (T, T + datetime.timedelta(seconds=60))
+    gaps, _premises = R._gaps(at, (Cov("m1", searched=(whole,)),))
+    assert gaps == ([] if seen else [f"m1: {R.NOT_SEARCHED}"])
+    assert bool(R._gaps(at, (Cov("m1", unsearched=((*whole, "not-covered"),)),))[0]) == (span[1] >= 0 and span[0] < 61)
+
+
+def test_stretches_that_lie_in_one_another_or_in_no_order_are_read_as_one():
+    def part(*minutes: tuple[int, int]) -> list[str]:
+        return R._gaps(W, (Cov("m1", searched=tuple((_t(a), _t(b)) for a, b in minutes)),))[0]
+
+    assert part((0, 60), (10, 20)) == part((30, 60), (0, 40)) == [] != part((0, 20), (30, 60))
 
 
 def test_an_absence_is_read_over_a_file_of_every_name_the_logger_may_have():

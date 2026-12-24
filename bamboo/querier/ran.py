@@ -73,6 +73,7 @@ MAY_BE_THIS_ROW = "may be this row"
 NO_BEFORE_PRINT = "no print must show before the target"
 NOT_ASKED, NOT_SEARCHED, FILES_HOW = "not asked", "not searched", "files"
 NO_MACHINE = "no machine answered"
+SECOND = datetime.timedelta(seconds=1)
 NOT_TELLING = "a print whose missing line tells nothing"
 #: on which side of the target a print tells (aims.Telling)
 BEFORE, LOCKED, AFTER = "before", "past the lock", "after"
@@ -249,7 +250,9 @@ def _asked(site: Any, files: Mapping[str, Sequence[Any]], covered: Covered) -> d
 
 def _gaps(span: Span, coverage: Sequence[CoverageLike]) -> tuple[list[str], list[str]]:
     """The gaps of *coverage* over *span* (record.py's words, "not searched" for a part no stretch covers) and the
-    premises the searched stretches rest on."""
+    premises the searched stretches rest on.  A stretch holds each whole second from its first to its last one
+    (logrecords.coverage).  A file's ends at the last second before its rotation's, and the next file's begins with the
+    rotation's own second: between the two there is none that was not searched."""
     gaps: list[str] = []
     premises: list[str] = []
     lo, hi = span
@@ -257,13 +260,13 @@ def _gaps(span: Span, coverage: Sequence[CoverageLike]) -> tuple[list[str], list
         if one.nothing_to_search:
             continue
         for a, b, why in one.unsearched:
-            if a <= hi and b >= lo:
+            if a <= hi and lo < b + SECOND:
                 gaps.append(f"{one.machine}: {why}")
-        at = lo
+        at = lo  # the first time that no stretch read so far holds
         for a, b in sorted(one.searched):
-            if a <= at <= b:
-                at = max(at, b)
-        if at < hi:
+            if a <= at:
+                at = max(at, b + SECOND)
+        if at <= hi:
             gaps.append(f"{one.machine}: {NOT_SEARCHED}")
         premises.extend(one.premises)
     return gaps, premises
