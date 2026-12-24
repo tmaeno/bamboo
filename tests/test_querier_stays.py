@@ -132,8 +132,9 @@ def _at(seconds: float) -> datetime.datetime:
     return T0 + datetime.timedelta(seconds=seconds)
 
 
-def _cut(*lines: tuple[str, float], row: str = THIS_ROW) -> tuple[S.Pass, ...]:
-    placed = [Placement(site, _at(t), row, f"{site}@{t}") for site, t in lines]
+def _cut(*lines: tuple[str, float], row: str = THIS_ROW, file: str = "f") -> tuple[S.Pass, ...]:
+    """The passes of *lines*, which stand in *file* as they are given."""
+    placed = [Placement(site, _at(t), row, f"{site}@{t}", (file, n)) for n, (site, t) in enumerate(lines)]
     return S.passes("recorder", placed, BEFORE, REACHED)
 
 
@@ -225,6 +226,18 @@ def test_two_passes_at_once_are_not_ordered():
     assert _match(begun, last).one == last[0]
 
 
+def test_two_passes_of_one_file_stand_by_their_places_and_of_two_files_by_times_far_apart():
+    """A stamp is taken before its line is written, so in one file the later line may bear the earlier one."""
+    begun = _begun((0.002, "m3"))
+    back = _cut(("start", 0.001), ("done", 0.002), ("start", 0), ("done", 0.001))
+    assert back[0].after == _at(0) and _match(begun, back).one == back[1]  # by its place the first
+    # in two files their stamps would have to lie further apart than passes that hang together do
+    begun, first, second = _begun((3, "m3")), (("start", -1), ("done", 0)), (("start", 3), ("done", 4))
+    assert _match(begun, _cut(*first, *second)).one is not None
+    got = _match(begun, [*_cut(*first), *_cut(*second, file="g")])
+    assert (got.one, got.why) == (None, S.OVERLAP)
+
+
 def test_a_pass_that_cannot_have_written_the_row_in_its_place_is_refused():
     """Three rows and three passes, R's place taken by a pass over the skew later: some pass is missing, some extra."""
     begun = _begun((-3, "m3"), (4, "m3"))
@@ -266,7 +279,7 @@ def test_a_match_says_over_which_time_its_rows_and_passes_were_counted():
     """A line missing there makes a wrong one: from the first pass or row to the last, the skew at both ends."""
     before, after = _cut(("start", -4), ("done", -3)), _cut(("start", 3), ("done", 4))
     assert _match(_begun(), before).until == _at(5) and _match(_begun(), after).until == _at(9)
-    two = _match(_begun((-2, "m3")), [*_cut(("start", -4), ("done", -3)), *_cut(("start", 0), ("done", 1))])
+    two = _match(_begun((-2, "m3")), _cut(("start", -4), ("done", -3), ("start", 0), ("done", 1)))
     assert two.until == _at(6)
     assert _match(_begun(), ()).until is None
 
@@ -314,42 +327,43 @@ def test_a_defs_pass_holds_the_recorders_by_the_files_order():
     around, before, after = (
         _in("f", ("start", 0, 90), ("done", 0, 110))[0], _in("f", ("start", 0, 90), ("done", 0, 95))[0],
         _in("f", ("start", 0, 105), ("done", 0, 110))[0])  # fmt: skip
-    assert [one.may_hold(OWN) for one in (around, before, after)] == [True, False, False]
+    assert [one.may_hold(OWN, SKEW) for one in (around, before, after)] == [True, False, False]
     # it goes on past its target before the recorder's last line
-    assert not _in("f", ("start", 0, 90), ("done", 0, 100))[0].may_hold(OWN)
+    assert not _in("f", ("start", 0, 90), ("done", 0, 100))[0].may_hold(OWN, SKEW)
     # the last line before the target counts, not the first
-    assert not _in("f", ("start", 0, 90), ("binds", 0, 102), ("done", 0, 110))[0].may_hold(OWN)
+    assert not _in("f", ("start", 0, 90), ("binds", 0, 102), ("done", 0, 110))[0].may_hold(OWN, SKEW)
 
 
-def test_in_two_files_the_times_decide_and_equal_ones_set_nothing_aside():
+def test_in_two_files_the_times_decide_only_where_they_lie_far_apart():
     def holds(first: float, last: float) -> bool:
-        return _in("g", ("start", first, 1), ("done", last, 2))[0].may_hold(OWN)
+        return _in("g", ("start", first, 1), ("done", last, 2))[0].may_hold(OWN, SKEW)
 
     assert holds(0, 0) and holds(-1, 1)
-    assert not holds(0.001, 1) and not holds(-1, -0.001)  # one host's clock: no skew
+    assert holds(9.9, 11) and holds(-11, -9.9)  # one host's clock, which may have moved
+    assert not holds(10.1, 11) and not holds(-11, -10.1)
     placeless = S.Pass("mover", _at(0), _at(0))
-    assert placeless.may_hold(OWN)
+    assert placeless.may_hold(OWN, SKEW)
 
 
 def test_a_pass_with_no_line_past_its_call_may_hold_any_later_one():
     unfinished = _in("f", ("start", -60, 5))[0]
-    assert unfinished.by is None and unfinished.may_hold(OWN)
+    assert unfinished.by is None and unfinished.may_hold(OWN, SKEW)
     own = _in("f", ("start", 0, 100), by_def="recorder")[0]  # the recorder's pass itself not seen to end
-    assert _in("f", ("start", -1, 90), ("done", 1, 110))[0].may_hold(own)
-    assert not _in("f", ("start", -1, 90), ("done", 0, 99))[0].may_hold(own)
+    assert _in("f", ("start", -1, 90), ("done", 1, 110))[0].may_hold(own, SKEW)
+    assert not _in("f", ("start", -1, 90), ("done", 0, 99))[0].may_hold(own, SKEW)
 
 
 def test_a_pass_surely_holds_one_it_is_seen_around():
     around = _in("f", ("start", 0, 90), ("done", 0, 110))[0]
-    assert around.holds(OWN) and around.may_hold(OWN)
-    # it may hold one where an end is not seen, or where the times of two files are equal, and does not surely
+    assert around.holds(OWN, SKEW) and around.may_hold(OWN, SKEW)
+    # it may hold one where an end is not seen, or where the times of two files lie near, and does not surely
     for one, inner in ((_in("f", ("start", 0, 90))[0], OWN), (around, _in("f", ("start", 0, 100), by_def="recorder")[0]),
-                       (_in("g", ("start", 0, 1), ("done", 1, 2))[0], OWN),
-                       (_in("g", ("start", -1, 1), ("done", 0, 2))[0], OWN)):  # fmt: skip
-        assert one.may_hold(inner) and not one.holds(inner)
-    assert _in("g", ("start", -1, 1), ("done", 1, 2))[0].holds(OWN)
-    assert not _in("f", ("start", 0, 105), ("done", 0, 110))[0].holds(OWN)
-    assert not _in("f", ("start", 0, 90), ("done", 0, 95))[0].holds(OWN)
+                       (_in("g", ("start", -9.9, 1), ("done", 11, 2))[0], OWN),
+                       (_in("g", ("start", -11, 1), ("done", 9.9, 2))[0], OWN)):  # fmt: skip
+        assert one.may_hold(inner, SKEW) and not one.holds(inner, SKEW)
+    assert _in("g", ("start", -10.1, 1), ("done", 10.1, 2))[0].holds(OWN, SKEW)
+    assert not _in("f", ("start", 0, 105), ("done", 0, 110))[0].holds(OWN, SKEW)
+    assert not _in("f", ("start", 0, 90), ("done", 0, 95))[0].holds(OWN, SKEW)
 
 
 def _call(site: str, statements: Sequence[str], *found: S.Pass) -> S.Call:
@@ -373,7 +387,7 @@ AROUND = _in("f", ("start", -1, 90), ("done", 1, 110))[0]
 
 
 def _who(*calls: S.Call, own: Optional[S.Pass] = OWN, others: Sequence[S.Pass] = (), ran: Sequence[str] = ("h1",)) -> Any:
-    return S.made(calls, own, others, lambda call, one: call.site in ran)
+    return S.made(calls, own, others, SKEW, lambda call, one: call.site in ran)
 
 
 def test_the_pass_that_made_the_row_is_the_one_that_ran_its_call_around_the_recorders_alone():

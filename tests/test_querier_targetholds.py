@@ -281,7 +281,6 @@ def test_a_statement_that_binds_the_name_itself_reads_another_value(view: FlowVi
         assert not _holds(view, def_, marker, "tid")
 
 
-@pytest.mark.xfail(strict=True, reason="the flow does not say that a store may raise with the name bound (todo.md)")
 def test_a_store_that_raises_after_the_name_is_bound_gives_another_value(view: FlowView) -> None:
     assert not _holds(view, "part_way", '"before it"', "tid")
 
