@@ -99,12 +99,11 @@ NOT_ALONE, NOT_MATCHED = "another may have written after it", "it may have match
 NOT_THE_ROW = "its statement is not shown to have taken the row"
 NOT_LISTED = "the statements or the recorders are not every one"
 NO_ASK = "no ask shows every line of the time to be held"
-#: what the code and a pass's own line say of the calls (design 3.15.141).  What a line sets aside rests on a key that
-#: no contract lists, so nothing settles by it yet
+#: what the code and a pass's own line say of the calls (design 3.15.141)
 MADE = "a pass is shown to have made the row"
 MADE_IF_HELD = "a pass would be the row's maker, were every line held"
 BY_VALUE = "calls set aside, since no value of theirs is the row's"
-BY_LINE = f"passes set aside by their own line, held by a key not listed ({LINES_KEPT})"
+BY_LINE = f"passes set aside by their own line, which rests on {LINES_KEPT}"
 #: of a write excepted from the history's word: it is set aside for the question, by the code or the value; or by any way
 AWAY, SET_ASIDE = "away by the code or the value", "set aside"
 #: a line a print was dropped for (R1832), with what that rests on: the map's premise, and the boundary it names

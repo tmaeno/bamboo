@@ -25,19 +25,20 @@ from bamboo.codemap.core import keys as core_keys
 from bamboo.codemap.sql import keys as sql_keys
 
 #: The contract revision this module writes and reads (``result.json``'s ``contract``): the revision that last moved
-#: result.json's form or a reading rule (R1417) -- v0.10.15, which lists three closing rules as assumed:
-#: outside-returns-outside, runner-runs-only-sql and driver-talks-only-to-db.  By v0.10.14 a claim read off a followed
-#: history stands only where the map names no write whose history row may be missing or false
-#: (status-log-records-commits, its text narrowed); v0.10.13 listed history-rows-written-by-corpus; v0.10.12 listed
-#: filled-part-stays-in-place; v0.10.11 listed status-log-records-commits and gave the archive facts a start; v0.10.10
-#: added the stops of a claim withheld (writers-open, premise-not-held, premise-not-listed) with their causes, and
-#: listed three more assumed keys and four stated facts; v0.10.9 named a row by its family's tables and its attributes'
-#: values (RowRef and a reading's row), and added INTAKE's value-not-held, one assumed key and two facts; v0.10.8 listed
-#: five assumed keys; v0.10.6 added Step.premises' stated-fact item (T3 (a)).  A text-only revision does not move it.  A
-#: result of an earlier value ("0.9", "0.10.6", "0.10.8" .. "0.10.14") is that revision's form and reading, read by that
-#: revision's reader and its frozen schema, not this one; v0.10.1 .. v0.10.5 take no value, since no rebuilt result was
-#: written under them (R1412; v0.10.8's contract line: the reader picks the schema and rules by this value).
-CONTRACT = "0.10.15"
+#: result.json's form or a reading rule (R1417) -- v0.10.16, which lists the four assumptions of assumed.TEXTS, the two
+#: on the log files from a start on.  v0.10.15 listed three closing rules as assumed: outside-returns-outside,
+#: runner-runs-only-sql and driver-talks-only-to-db.  By v0.10.14 a claim read off a followed history stands only where
+#: the map names no write whose history row may be missing or false (status-log-records-commits, its text narrowed);
+#: v0.10.13 listed history-rows-written-by-corpus; v0.10.12 listed filled-part-stays-in-place; v0.10.11 listed
+#: status-log-records-commits and gave the archive facts a start; v0.10.10 added the stops of a claim withheld
+#: (writers-open, premise-not-held, premise-not-listed) with their causes, and listed three more assumed keys and four
+#: stated facts; v0.10.9 named a row by its family's tables and its attributes' values (RowRef and a reading's row), and
+#: added INTAKE's value-not-held, one assumed key and two facts; v0.10.8 listed five assumed keys; v0.10.6 added
+#: Step.premises' stated-fact item (T3 (a)).  A text-only revision does not move it.  A result of an earlier value
+#: ("0.9", "0.10.6", "0.10.8" .. "0.10.15") is that revision's form and reading, read by that revision's reader and its
+#: frozen schema, not this one; v0.10.1 .. v0.10.5 take no value, since no rebuilt result was written under them (R1412;
+#: v0.10.8's contract line: the reader picks the schema and rules by this value).
+CONTRACT = "0.10.16"
 #: ``result.json``'s ``version``.
 VERSION = 5
 #: The case's own question's id (the contract's section 1); a hop's is :func:`question_id`.

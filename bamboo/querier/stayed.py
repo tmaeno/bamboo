@@ -56,8 +56,7 @@ before the call left there.  For a call with one statement S:
   line shows the text S ran, so whether only S can be the last, and how it matched a row, are read again with that text
   alone, and S set the attribute.  Of the pass that made R these are what is said of the call (stays.Made).  Where both
   hold and the value is another than R's, R would hold that one: the pass did not make R and is left out (``by_line``).
-  Were a line lost, two runs could read as one pass, so that rests on LINES_KEPT, which no contract lists yet: a claim
-  on it is withheld;
+  Were a line lost, two runs could read as one pass, so that rests on LINES_KEPT;
 - where S can write no such value, whatever run it is, the call made no R at all (``by_value``): only S can be the last,
   it matched a row, and that row is the one the call hands over, by the same name with the same bindings.
 
