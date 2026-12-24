@@ -35,7 +35,11 @@ in it is one asked: an old processor ignores ``log_names`` and lists all.  An
 ask with a machine asks that machine alone: ``not listed`` when no list has it,
 ``no such log`` when its list is known and lacks the log.  An ask without one
 asks every machine that lists the log, and says which machines' lists are not
-known (``list cut``, ``list failed``).
+known (``list cut``, ``list failed``) and which lack the log (``no such log``),
+so that a log on no machine is told from one nobody was asked for (until
+2026-12-24 such a record named no machine, and the querier read it as
+unanswered).  A list cut at 1 MB lacks a log as well where it is in the order
+of its names and goes on past the log's.
 
 **What a file covers.**  A day's rotated file holds the lines from the previous
 rotation on, and a little past its own: logrotate keeps the mtime it saw
@@ -459,6 +463,8 @@ class Machine:
     error: str | None
     truncated: bool
     entries: list[dict]  # {"name", "size", "mtime"}
+    #: the names asked that its list shows it does not hold
+    lacks: set[str] = field(default_factory=set)
 
     def holds(self, log: str) -> bool:
         return any(
@@ -693,6 +699,21 @@ def stray_names(entries: list[dict], names: list[str]) -> list[str]:
     ]
 
 
+def lacking(entries: list[dict], names: list[str], cut: bool) -> set[str]:
+    """The logs of *names* that a list shows to be on no file of its machine: those with no entry; in a list *cut*
+    at 1 MB, only where the list is in the order of its names and its last entry comes after the log's name (and so
+    after every file rotated from it, whose names begin with it)."""
+    listed = [e["name"] for e in entries]
+    absent = {
+        n for n in names if not any(x == n or x.startswith(n + "-") for x in listed)
+    }
+    if not cut:
+        return absent
+    if not listed or listed != sorted(listed):
+        return set()
+    return {n for n in absent if n < listed[-1]}
+
+
 async def list_machines(
     parts: Parts, names: list[str], answers: Answers
 ) -> tuple[dict[str, Machine], dict[str, str], dict[str, str], datetime.datetime]:
@@ -738,6 +759,8 @@ async def list_machines(
             m = machines.setdefault(name, Machine(service, "listed", None, False, []))
             m.entries.extend(entries)
             m.truncated = m.truncated or bool(a.get("truncated"))
+            if a.get("status") == "done" and not stray:
+                m.lacks |= lacking(entries, chunk, bool(a.get("truncated")))
             if status != "listed" and m.status != "list failed":
                 m.status, m.error = status, error
     return machines, failed, kept, asked_at
@@ -1689,7 +1712,13 @@ async def record_rounds(
                 }
         else:
             for name, m in sorted(machines.items()):
-                if m.status != "listed":
+                if ask["name"] in m.lacks:
+                    plan[name] = {
+                        "status": "no such log",
+                        "error": None,
+                        "service": m.service,
+                    }
+                elif m.status != "listed":
                     plan[name] = {
                         "status": m.status,
                         "error": m.error,
