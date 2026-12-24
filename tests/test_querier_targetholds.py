@@ -97,6 +97,63 @@ def inner(log, rows, more):
         record(tid)
 
 
+def target_binds(log, rows):
+    for one in rows:
+        if one:
+            tid = one
+        else:
+            tid = record(tid)
+        log.info(tid, "after it")
+
+
+def print_binds(log, rows):
+    for one in rows:
+        if one:
+            tid = one
+        else:
+            tid = log.info(tid, "binds")
+        record(tid)
+
+
+def part_way(log, rows):
+    for tid in rows:
+        try:
+            log.info(tid, "before it")
+            tid, (one, two) = rows.pop()
+        except ValueError:
+            record(tid)
+
+
+def walrus(log, rows, tid):
+    while rows:
+        if rows[0] and (tid := rows.pop()):
+            pass
+        log.info(tid, "walrus")
+        record(tid)
+
+
+def in_a_display(log, rows, tid):
+    while rows:
+        any((tid := one) for one in rows)
+        log.info(tid, "display")
+        record(tid)
+
+
+def caught(log, rows):
+    try:
+        rows.pop()
+    except KeyError as tid:
+        log.info(tid, "caught")
+        record(tid)
+
+
+def matched(log, rows):
+    match rows:
+        case [tid]:
+            log.info(tid, "matched")
+            record(tid)
+
+
 def attribute(log, spec, other):
     log.info(spec.tid)
     log.info(spec.name)
@@ -212,6 +269,33 @@ def test_past_a_loop_the_name_holds_its_last_turns_value_alone(view: FlowView) -
         held = T.value_of(want)
         assert held is not None and T.value_of(value) == held and not _holds(view, def_, marker, "tid")
     assert _holds(view, "inner", '"in the inner"', "tid")  # one turn of the loop that binds it holds both
+
+
+def test_a_statement_that_binds_the_name_itself_reads_another_value(view: FlowView) -> None:
+    """Both reads see the two bindings, and what the one that binds reads is what the name held before."""
+    for def_, marker in (("target_binds", '"after it"'), ("print_binds", '"binds"')):
+        value, _ = _call(view, def_, marker, "tid")
+        want, _ = _call(view, def_, "record(", "tid")
+        held = T.value_of(want)
+        assert held is not None and len(held.bindings) == 2 and T.value_of(value) == held
+        assert not _holds(view, def_, marker, "tid")
+
+
+@pytest.mark.xfail(strict=True, reason="the flow does not say that a store may raise with the name bound (todo.md)")
+def test_a_store_that_raises_after_the_name_is_bound_gives_another_value(view: FlowView) -> None:
+    assert not _holds(view, "part_way", '"before it"', "tid")
+
+
+def test_a_name_bound_at_no_statement_is_not_read(view: FlowView) -> None:
+    """Where ``:=`` or ``except .. as`` runs the flow does not say, so whether it runs between is not known."""
+    for def_, marker in (("walrus", '"walrus"'), ("in_a_display", '"display"'), ("caught", '"caught"')):
+        value, _ = _call(view, def_, marker, "tid")
+        want, _ = _call(view, def_, "record(", "tid")
+        held = T.value_of(want)
+        assert held is not None and T.value_of(value) == held
+        assert any(view.statement_of(one.stmt) != one.stmt for one in held.bindings)
+        assert not _holds(view, def_, marker, "tid")
+    assert _holds(view, "matched", '"matched"', "tid")  # a ``case`` is bound by its ``match``, a statement
 
 
 def test_the_value_is_the_same_only_at_a_statement_of_the_targets_def(view: FlowView) -> None:

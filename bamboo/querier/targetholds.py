@@ -178,13 +178,18 @@ class TargetHolds:
     def _one_value(self, read: StmtKey) -> bool:
         """No binding of the name can run between *read* and the target, whichever comes first, in one turn.  A loop that
         binds the name and holds one of the two alone binds it again on a way between them that no statement shows: past
-        the loop the name holds its last turn's value, and inside it any turn's."""
+        the loop the name holds its last turn's value, and inside it any turn's.  A name that ``:=`` or ``except .. as``
+        binds is bound at no statement, and the flow says nothing of where one runs: it is not read.  Nor is a name that
+        one of the two statements binds itself, ``tid = record(tid)``: it reads the name before it binds it."""
+        if any(one.stmt in (read, self.target) or self.view.statement_of(one.stmt) != one.stmt
+               for one in self.value.bindings):  # fmt: skip
+            return False
         mine, its = self._loops(self.target), self._loops(read)
         shared = [loop for loop in mine if loop in its]
         turn = shared[-1] if shared else None
         if any((one.stmt in mine) != (one.stmt in its) for one in self.value.bindings):
             return False
-        bound = [one.stmt for one in self.value.bindings if isinstance(one.stmt, StmtKey) and one.stmt != turn]
+        bound = [one.stmt for one in self.value.bindings if one.stmt != turn]
         return not any(leads(self.view, start, one, turn) and leads(self.view, one, to, turn)
                        for start, to in ((read, self.target), (self.target, read)) for one in bound)  # fmt: skip
 
