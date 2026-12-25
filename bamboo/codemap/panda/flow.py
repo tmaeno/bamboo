@@ -48,7 +48,7 @@ from typing import Iterable, Iterator, NamedTuple, Optional, Sequence
 
 from bamboo.codemap.core import pathcond
 from bamboo.codemap.core.models import SwallowingManager
-from bamboo.codemap.core.reaching import reaching, reaching_each, reaching_end
+from bamboo.codemap.core.reaching import bound_at, reaching, reaching_each, reaching_end
 
 #: The nodes whose body is a scope of its own, as :mod:`~bamboo.codemap.core.reaching` reads them.
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
@@ -312,7 +312,7 @@ def changed_between(first: ast.stmt, then: ast.stmt, sites: Sequence[ast.AST]) -
         return False
     once = turn_loops(first, then)
     last = reaching(then, [first, *others], once=once)
-    return any(site is not first and reaching(site, [first], entered=[first], once=once) for site in last)
+    return any(site is not first and reaching(bound_at(site), [first], entered=[first], once=once) for site in last)
 
 
 def ruled_out_after(first: ast.stmt, then: ast.stmt) -> bool:

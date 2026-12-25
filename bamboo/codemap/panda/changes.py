@@ -119,6 +119,7 @@ from bamboo.codemap.core.models import (
     CHANGE_STORE,
     CHANGE_UNREAD,
 )
+from bamboo.codemap.core.reaching import bound_at
 from bamboo.codemap.panda import flow, specwrites, sql
 
 if TYPE_CHECKING:
@@ -980,7 +981,8 @@ class _Reading:
                 start: ast.stmt = first  # type: ignore[assignment]
                 stops: list[ast.stmt] = killers  # type: ignore[assignment]
                 again = [*stops, start] if isinstance(start, ast.stmt) else stops
-                held = flow.runs_after(start, statement, stops) and (
+                comes: ast.stmt = bound_at(statement)  # type: ignore[assignment]
+                held = flow.runs_after(start, comes, stops) and (
                     last is None or flow.runs_after(statement, last, again)
                 )
             except Exception:  # noqa: BLE001 -- a flow that cannot say keeps the change

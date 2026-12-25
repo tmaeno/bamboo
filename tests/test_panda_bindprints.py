@@ -132,6 +132,8 @@ def test_a_print_of_the_dict_handed_is_given(body: str, where: str) -> None:
     NEW + "def g():\n    varMap[':x'] = b\n" + PRINT + "g()\n" + RUN,
     # a way between the two that a turn of the loop makes
     "varMap = {}\nfor one in keys:\n    if one:\n        " + PRINT + "    varMap[':x'] = one\n" + RUN,
+    # .. whose head binds the name anew, the run not made in that turn
+    "for varMap in keys:\n    if varMap:\n        " + RUN + PRINT,
     # the name is another's at the one place
     NEW + "if given:\n    " + PRINT + "    return\nvarMap[':x'] = b\n" + RUN,
     # a hole that is not the dict whole, or not once

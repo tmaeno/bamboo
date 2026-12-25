@@ -253,9 +253,16 @@ def reaching_from(start: ast.AST, target: ast.AST, sites: Sequence[ast.AST]) -> 
         if site is start:
             if not any(one is start for one in found):
                 found.insert(0, start)
-        elif reaching(site, [start], loops, entered=[start]):
+        elif reaching(bound_at(site), [start], loops, entered=[start]):
             found.append(site)
     return found
+
+
+def bound_at(site: ast.AST) -> ast.AST:
+    """Where a reader asks whether control comes to the binding *site*: a ``for``'s target is bound at the head of each
+    turn, so at its body's first statement, and not where its iterable is read, once; any other site is its own place.
+    :func:`reaching` takes a ``for`` as a target for what it reads: asked from inside its body, nothing reaches it."""
+    return site.body[0] if isinstance(site, (ast.For, ast.AsyncFor)) else site
 
 
 def _ancestors(node: ast.AST) -> Iterator[ast.AST]:

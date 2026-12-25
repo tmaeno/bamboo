@@ -49,7 +49,13 @@ from bamboo.codemap.core.keys import DefKey, KeyFormError, ModuleTable, SiteKey,
 from bamboo.codemap.core.keys import from_json as key_from_json
 from bamboo.codemap.core.keys import to_json as key_json
 from bamboo.codemap.core.models import ThroughEnd
-from bamboo.codemap.core.reaching import catches_all, may_raise, reaching, reaching_end
+from bamboo.codemap.core.reaching import (
+    bound_at,
+    catches_all,
+    may_raise,
+    reaching,
+    reaching_end,
+)
 from bamboo.codemap.panda import flow, moves, rowids, rowsshown, transactions
 
 COMMIT, ROLLBACK = "commit", "rollback"
@@ -355,7 +361,7 @@ class _Ways:
         """Whether a way leaves the def after *end* with no recorder's call: by a return, its end or an exception."""
         return bool(reaching_end(self.func, [end], called, entered=[end], taken=taken, once=once)) or any(
             (isinstance(one, ast.Return) or (may_raise(one) and _escapes(one)))
-            and (one is end or reaching(one, [end], called, entered=[end], taken=taken, once=once))
+            and (one is end or reaching(bound_at(one), [end], called, entered=[end], taken=taken, once=once))
             for one in C.own_nodes(self.func) if isinstance(one, ast.stmt) and one not in called)  # fmt: skip
 
 

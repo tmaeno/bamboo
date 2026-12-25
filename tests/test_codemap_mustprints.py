@@ -955,6 +955,39 @@ def test_a_print_after_an_arm_names_what_it_wrote_where_nothing_between_changes_
     assert unsaid.names[0].why == mustprints.WHY_REBOUND
 
 
+TURNS = """\
+import logging
+
+_logger = logging.getLogger("m")
+
+
+def some(self, specs):
+    tmpLog = LogWrapper(_logger, "some")
+    for taskSpec in specs:
+        if taskSpec.hold:
+            continue
+        taskSpec.status = "done"  # D
+    tmpLog.debug(f"last status={taskSpec.status}")  # L
+
+
+def every(self, specs):
+    tmpLog = LogWrapper(_logger, "every")
+    for taskSpec in specs:
+        taskSpec.status = "ready"  # E
+    tmpLog.debug(f"last status={taskSpec.status}")  # M
+"""
+
+
+def test_a_print_past_a_loop_may_name_another_turn_s_object_where_a_turn_skips_the_arm(tmp_path: Path) -> None:
+    """The next turn binds ``taskSpec`` anew and may leave before the arm.  Where every turn passes the arm, the last
+    one's object is the one it wrote."""
+    fragment = _build(tmp_path, TURNS, ("some", "D"), ("every", "E"), subject="JediTaskSpec.status", declared=TASKS)
+    (last,), (sure,) = (_branch(fragment, one).after_prints or [] for one in "DE")
+    assert (last.line, last.rebound) == (_line(TURNS, "L"), True) and not any(one.row for one in last.names)
+    assert (sure.line, sure.rebound) == (_line(TURNS, "M"), False)
+    assert [one.row for one in sure.names] == [MUST_ROW_WRITTEN]
+
+
 def test_an_sql_arm_s_after_prints_follow_its_run_and_not_what_its_own_way_rules_out(tmp_path: Path) -> None:
     """The ``ready`` arm's row is written at the run X; after it, ``if timeoutFlag:`` is decided by the ``False``
     the turn binds, so only ``action=reactivate`` follows, naming the row by the key the bind is filled with, and

@@ -91,7 +91,7 @@ PREMISE_TEXTS = {
 #: of 0.45.38 does not say whether a recorder is handed the write's own row, that of 0.45.39 leaves out of its writes,
 #: and says nothing of, one on a table the stamped DDL does not create, and that of 0.45.41 reads no end that code with
 #: no call written may make: refused.
-HISTORY_KEYS = ("0.45.42", "0.45.43", "0.45.45", "0.45.46", "0.45.47")
+HISTORY_KEYS = ("0.45.42", "0.45.43", "0.45.45", "0.45.46", "0.45.47", "0.45.48")
 
 
 @dataclass(frozen=True)

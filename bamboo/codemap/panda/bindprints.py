@@ -36,7 +36,7 @@ from bamboo.codemap.core.flowview import (
 )
 from bamboo.codemap.core.keys import DefKey, Scope, SiteKey, Span, from_json
 from bamboo.codemap.core.prints import Part, PrintSite, print_site_from_json
-from bamboo.codemap.core.reaching import reaching
+from bamboo.codemap.core.reaching import bound_at, reaching
 from bamboo.codemap.core.texts import HoleKey, match, sole_holes
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda.bindfills import BindFills
@@ -184,7 +184,7 @@ class BindPrints:
                 site.body[0] if isinstance(site, ast.ExceptHandler) else _statement_holding(site))  # fmt: skip
             if place is None or place is first or (place is last and place is not site):
                 return True
-            if place is not last and reaching(place, [first], [last]) and reaching(last, [site], [first]):
+            if place is not last and reaching(bound_at(place), [first], [last]) and reaching(last, [site], [first]):
                 return True
         return False
 

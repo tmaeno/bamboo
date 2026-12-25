@@ -221,6 +221,7 @@ from bamboo.codemap.core.models import (
     SourceModule,
 )
 from bamboo.codemap.core.reaching import (
+    bound_at,
     reaching,
     reaching_each,
     reaching_end,
@@ -4397,6 +4398,15 @@ def _between(
     alone = [one for one in middles if any(one is killer for killer in killers)]
     together = [one for one in middles if not any(one is held for held in alone)]
 
+    def comes(start: ast.AST, one: ast.AST) -> bool:
+        place = bound_at(one)
+        if place is one:
+            return _flows(start, one, killers)
+        others = [killer for killer in killers if killer is not one]  # come to at its head, it kills nothing yet
+        if place is start:  # the next turn's
+            return bool(pathcond.surviving_writes([start], start, as_run=True, killers=others))
+        return _flows(start, place, others)
+
     def into(start: ast.AST, end: ast.AST) -> list[ast.AST]:
         if isinstance(end, ast.arguments):
             return []
@@ -4408,7 +4418,7 @@ def _between(
             else []
         )
         reached = [*reached, *(one for one in alone if _flows(one, end, killers))]
-        return [one for one in reached if _flows(start, one, killers)]
+        return [one for one in reached if comes(start, one)]
 
     found = into(first, second) + into(second, first)
     return [one for one in middles if any(one is held for held in found)]
@@ -4627,10 +4637,6 @@ def _bound_between(first: ast.stmt, then: ast.stmt, sites: Sequence[ast.AST]) ->
     records the last one only."""
     once = flow.turn_loops(first, then)
     live = reaching(then, list(sites), once=once)
-
-    def bound_at(site: ast.AST) -> ast.AST:
-        # A loop's target is bound as each turn starts: at its body's first statement, not where its iterable is read.
-        return site.body[0] if isinstance(site, (ast.For, ast.AsyncFor)) and site.body else site
 
     return any(
         any(site is one for one in live) and reaching(bound_at(site), [first], entered=[first], once=once)
