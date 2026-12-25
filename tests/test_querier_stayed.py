@@ -768,6 +768,46 @@ def test_the_maker_rests_on_every_line_of_the_two_defs_being_held(pin: Pin, monk
     assert kept.isdisjoint(_of_row(got, none).premises) and none.gaps == []
 
 
+def test_the_recorders_pass_that_made_the_row_is_handed_where_no_line_of_it_may_be_missing(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """3.15.148 (4): whether a caller's pass is shown or not."""
+    got, asked = _only(pin, "straight"), list[Any]()
+
+    def missing(prints: Any, until: Any) -> Sequence[str]:
+        asked.append(({site.span.line for site in prints}, until))
+        return gaps
+
+    gaps: Sequence[str] = ()
+    answer = _of_row(got, _Lines(pin, monkeypatch, *OWN))
+    assert answer.recorded.one is None and answer.match is not None
+    made = got.made_after(answer, missing)
+    assert made is not None and made[0] == answer.match.one and made[0].after == AT
+    kept = {(LINES_KEPT, "assumed"), (ONE_RUN, "assumed"), (stayed.UNCALLED, None)}
+    assert {*answer.premises, *kept} == set(made[1]) and not kept <= set(answer.premises)
+    # of the recorder's prints alone, to the last line or row counted, the clocks' second allowed
+    assert asked == [({pin.line(f'"{word}"') for word in ("R1", "R2")}, AT + datetime.timedelta(seconds=2))]
+    gaps = ["a file not asked"]
+    assert got.made_after(answer, missing) is None
+    gaps = ()
+    twice = _of_row(got, _Lines(pin, monkeypatch, S[0], *OWN, ("R1", 1.2, THIS_ROW), ("R2", 1.4, THIS_ROW), S[1]))
+    assert twice.match is not None and got.made_after(twice, missing) is None
+    none = _of_row(got, _Lines(pin, monkeypatch, *S))
+    assert got.made_after(none, missing) is None and got.made_after(replace(none, match=None), missing) is None
+    # no print of it before the INSERT names the row, be it at one of its calls alone
+    ours = tuple(got.own_targets)
+    for more in ((), ours):
+        got.own_targets = (*more, *(replace(one, before=frozenset()) for one in ours))
+        assert got.made_after(answer, missing) is None
+
+
+def test_a_statement_surely_writes_the_attribute_where_each_of_its_texts_does(pin: Pin) -> None:
+    got = _recorders(pin.views())
+    at = {word: got.pin.flow.statement_of(pin.runs[word][0].site.span) for word in ("STRAIGHT", "MAYBE")}
+    assert got.surely_writes(at["STRAIGHT"])
+    got._sure = {at["MAYBE"]}
+    assert not got.surely_writes(at["STRAIGHT"]) and got.surely_writes(at["MAYBE"])
+
+
 def _unnamed(pin: Pin, *words: str) -> Any:
     """The small pin's views, the prints with *words* showing no id."""
     views: Any = pin.views()

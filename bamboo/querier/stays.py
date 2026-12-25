@@ -167,6 +167,11 @@ def surely_before(one: tuple[datetime.datetime, Optional[Place]], other: tuple[d
     return other[0] - one[0] > 2 * skew
 
 
+def made_by(row: HistoryRow) -> datetime.datetime:
+    """The time by which *row* was made: a time with no fraction is any of its second."""
+    return row.time if row.time.microsecond else row.time + datetime.timedelta(seconds=1)
+
+
 @dataclass(frozen=True)
 class Pass:
     """One pass of *by_def* on the asked row (module docstring).  *by* None: no line shows it past its target."""
@@ -202,8 +207,7 @@ class Pass:
 
     def may_have_written(self, row: HistoryRow, skew: datetime.timedelta) -> bool:
         """Whether its target may have run at *row*'s time, a time with no fraction being any of its second."""
-        until = row.time if row.time.microsecond else row.time + datetime.timedelta(seconds=1)
-        return self.after - skew <= until and (self.by is None or row.time <= self.by + skew)
+        return self.after - skew <= made_by(row) and (self.by is None or row.time <= self.by + skew)
 
 
 @dataclass(frozen=True)

@@ -510,6 +510,26 @@ class Path:
         return self._writes_nothing([one for one in self.sites.calls_from(def_) if (
             at := self._statement(one.site)) not in (stmt, target) and between(stmt, at)], runners)  # fmt: skip
 
+    def next_after(self, target: StmtKey, to: StmtKey, stops: Collection[StmtKey], runners: Collection[DefKey]
+                   ) -> Optional[tuple[str, ...]]:  # fmt: skip
+        """Whether *to* is the next that a run comes to of what matters here once *target* ran (design 3.15.148): some way
+        leads there, and on none that does not run *target* again stands one of *stops*, the def's ends, its other SQL
+        and its other prints, or a call, *to*'s own included, that may reach a def of *runners* or whose target is not
+        known.  Another turn of a loop is a way.  None where not; else the assumptions the calls read rest on."""
+        def_ = self._def_of(target)
+        held = self._def(def_)
+        if target == to or to in stops or not leads(self.view, target, to, None):
+            return None
+
+        def between(one: StmtKey) -> bool:
+            return one not in (target, to) and leads(self.view, target, one, None) and self._comes(
+                held, one, to, None, [target])
+
+        if any(between(one) for one in stops):
+            return None
+        return self._writes_nothing([one for one in self.sites.calls_from(def_) if (
+            at := self._statement(one.site)) == to or between(at)], runners)  # fmt: skip
+
     def only_through(self, target: StmtKey, start: StmtKey, to: StmtKey) -> bool:
         """Whether a run that came to *to* past *start* ran *target* between them (design 3.15.142): *to* may follow
         *target* in the turn of the innermost loop that holds *target*, and every way from *start* to it passes

@@ -70,7 +70,8 @@ class Fixture:
         def of_row(begins: Any, lines: Any, skew: Any, keys: Any, *, ruled_out: Any, missing: Any) -> Any:
             self.handed["of_row"] = begins, lines, skew, keys, ruled_out
             self.gaps = missing({START}, AT)
-            return SimpleNamespace(recorded=recorded, premises=((HISTORY.followed, "assumed"), ("the pass", "assumed")))
+            self.stayed = SimpleNamespace(recorded=recorded, premises=((HISTORY.followed, "assumed"), ("the pass", "assumed")))
+            return self.stayed
 
         def newest_shown(begins: Any, lines: Any, skew: Any, keys: Any, missing: Any, but: Any = None) -> Any:
             self.handed["newest_shown" if but is None else "but"] = begins, lines, skew, keys, missing, but
@@ -107,7 +108,8 @@ class Fixture:
             columns_of=lambda attribute: (STATUS,), writes=SimpleNamespace(writes=[_write(BORN)] if writes is None else writes),
             record_holds=record_holds)  # fmt: skip
         recorders: Any = SimpleNamespace(of_row=of_row, newest_shown=newest_shown,
-                                         looked_for=lambda: ["the recorder's", "a def's"])  # fmt: skip
+                                         looked_for=lambda: ["the recorder's", "a def's"],
+                                         made_after=lambda got, missing: (got, missing({START}, AT + SKEW)))  # fmt: skip
         asides: Any = SimpleNamespace(of=aside_of, looked_for=looked_for)
         bringers: Any = SimpleNamespace(
             of=brought_by, looked_for=lambda never, identity: ("every statement's but", set(never)))  # fmt: skip
@@ -211,7 +213,9 @@ def test_where_no_call_names_a_statement_every_statement_is_asked_about(monkeypa
     # with what was searched for the lines by which the row that it goes from has a maker
     assert got.rests == (*named.rests, ("landed", "holds"), (f"of {{}}, {AT - 5 * HOUR - DAY}", "assumed"))
     assert got.since == AT - 5 * HOUR - DAY and "but" not in fixture.handed
-    row, born, fetched, asked, never = fixture.handed["bringers"]
+    row, born, fetched, asked, never, maker = fixture.handed["bringers"]
+    # the pass that made the stay's row is asked for of the reading of that row, with the same lines missing
+    assert maker() == (fixture.stayed, ("a gap",))
     assert (row, born, fetched, never) == (known, AT - 5 * HOUR, AT + HOUR, NONE)
     assert asked is fixture.handed["aside"][1]
     # one that says the stay's own value is passed over for an older one

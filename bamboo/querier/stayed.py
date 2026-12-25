@@ -245,6 +245,10 @@ class Recorders:
                         if target.holds is not None for site in target.before | target.past}  # fmt: skip
         self.premises = tuple(dict.fromkeys(premises))
 
+    def surely_writes(self, statement: StmtKey) -> bool:
+        """Whether every text that *statement* may run sets the attribute, in the run itself."""
+        return statement in self._sure
+
     def writes_at(self, statement: StmtKey) -> Sequence[Any]:
         """The Writes of the attribute that *statement* may run."""
         return self._writes.get(statement, ())
@@ -453,6 +457,18 @@ class Recorders:
         return Stayed(recorded, match, tuple(dict.fromkeys(
             [*begins.premises, *self.premises, *recorded.rests, *rests])), tuple(by_value),
                       sum(dropped for _call, dropped in told))  # fmt: skip
+
+    def made_after(self, got: Stayed, missing: Missing) -> Optional[tuple[stays.Pass, tuple[PremisePair, ...]]]:
+        """The recorder's own pass that is matched with the row that *got* (:meth:`of_row`) is of, and what that rests on;
+        None where none is, or a line of the recorder's may not be among those held.  Its last line before its INSERT
+        (Pass.after) was printed before the row was made."""
+        match = got.match
+        if match is None or match.one is None or match.until is None or not all(
+                one.named & one.before for one in self.own_targets):  # fmt: skip
+            return None
+        if missing(frozenset().union(*(one.named for one in self.own_targets)), match.until):
+            return None
+        return match.one, tuple(dict.fromkeys((*got.premises, *_MADE_BY)))
 
     def newest_shown(self, begins: stays.Beginning, held: HeldLines, skew: datetime.timedelta,
                      key_premises: Sequence[PremisePair], missing: Missing, but: Any = None

@@ -211,7 +211,7 @@ def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKe
     at = {site: pin.flow.statement_of(site.span) for site in named}
     if locks := _locks(pin, def_, holds, identity):
         every_end = (*ends.commits, *ends.rollbacks, *ends.may_end)
-        runs, runners = _runs(pin, def_)
+        runs, runners = sql_of(pin, def_)
         for site in (one for one in before if one in named):
             quiet = pin.path.past_lock(statement, at[site], locks, every_end, runs, runners)
             found += [telling(LOCKED, site, rests=(*premises_of(quiet), (ONE_RUN, CENSUS_ASSUMED)))] if quiet is not None else []
@@ -286,7 +286,7 @@ def _past(pin: PinLike, statement: StmtKey, at: Mapping[SiteKey, StmtKey], ends:
     return tuple(left)
 
 
-def _runs(pin: PinLike, def_: DefKey) -> tuple[list[StmtKey], set[DefKey]]:
+def sql_of(pin: PinLike, def_: DefKey) -> tuple[list[StmtKey], set[DefKey]]:
     """The statements of *def_* that run SQL, and every def with one that does."""
     own: list[StmtKey] = []
     runners: set[DefKey] = set()

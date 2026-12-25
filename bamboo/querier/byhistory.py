@@ -145,7 +145,8 @@ class ByHistory:
         if got.recorded.one is None:
             other = known if known is None or known[0].value != begins.row.value else self.recorders.newest_shown(
                 begins, lines, self.skew, row.keys, missing, but=begins.row.value)  # fmt: skip
-            brought = self.bringers.of(other, made, row.fetched, asked, never)
+            brought = self.bringers.of(other, made, row.fetched, asked, never,
+                                        lambda: self.recorders.made_after(got, missing))
             if isinstance(brought, Brought) and brought.statement is not None:
                 # the row it goes from has a maker by its lines, and that these are every one was searched as well
                 return Named(got, aside, asks, len(lines.lines), brought.statement, tuple(dict.fromkeys(

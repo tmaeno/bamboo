@@ -425,3 +425,35 @@ def test_one_row_is_changed_at_most_where_every_table_written_has_an_identity() 
     live, old = TableKey("live"), TableKey("old")
     assert said(live) and said(live, live)
     assert not said(old) and not said(live, old) and not said(TableKey("unknown")) and not said(None)
+
+
+@pytest.mark.parametrize(("body", "next_"), [
+    (S + P, True), (COUNT + P, True), (S + "if x:\n    " + P, True), (S + "if x:\n    y = 1\n" + P, True),
+    ("if x:\n    " + S + "    " + P, True), (P + S, False), ("if x:\n    " + S + "else:\n    " + P, False),
+    # an end, other SQL, another print or an open call between: on every way to it, or on one alone
+    *[(S + between + P, False) for between in (
+        "self.commit()\n", "self.rollback()\n", "self.ends(x)\n", "self.cur.execute(T, x)\n", 'log.info("q")\n',
+        "self.runs(x)\n", "self.deeper(x)\n", "g(x)\n", "if x:\n    self.commit()\n", 'if x:\n    log.info("q")\n',
+        "if x:\n    self.runs(x)\n")],
+    (S + "self.still(x)\n" + P, True),
+    # where it leads no further, or stands before or after both
+    (S + "if x:\n    self.commit()\n    return True\n" + P, True), (S + P + "self.commit()\n", True),
+    ("self.cur.execute(T, x)\n" + S + P, True), ("if x:\n    self.cur.execute(T, x)\nelse:\n    " + S + P, True), (S + 'if x:\n    log.info("q")\nelse:\n    ' + P, True),
+    # a call in the line itself runs before it is printed
+    (S + 'log.info("p", self.runs(x))\n', False), (S + 'log.info("p", self.still(x))\n', True),
+    # the next turn of a loop is a way, and one that runs the write again is that run's own
+    ("for one in xs:\n    " + S + "    " + P, True), ("for one in xs:\n    " + P + "    " + S, True),
+    ("for one in xs:\n    " + P + "    self.cur.execute(T, x)\n    " + S, True),
+    ("for one in xs:\n    self.cur.execute(T, x)\n    " + P + "    " + S, False),
+    ("for one in xs:\n    " + S + "    " + P + "    self.commit()\n", True), ("for one in xs:\n    " + S + P, True),
+    ("for one in xs:\n    " + S + "self.commit()\n" + P, False),
+])  # fmt: skip
+def test_a_line_that_is_the_next_thing_of_its_run_after_the_write(tmp_path: FsPath, body: str, next_: bool) -> None:
+    """3.15.148 (1): between the two no end of the transaction, no other SQL and no other print."""
+    made = Def(tmp_path, body)
+    (target,), (to,) = made.at("execute(S"), made.at('"p"')
+    stops = {*made.at("commit()", "rollback()", "ends("), *made.at("execute("), *made.at('"q"')}
+    got = made.path.next_after(target, to, stops, {DefKey(M, "P.runs")})
+    assert got == (("no_runtime_methods",) if next_ else None)  # what the call of the log itself rests on
+    assert made.path.next_after(target, target, (), {DefKey(M, "P.runs")}) is None  # nor is it that of itself
+    assert made.path.next_after(target, to, {*stops, to}, {DefKey(M, "P.runs")}) is None
