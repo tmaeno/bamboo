@@ -140,7 +140,7 @@ def reaching(
     variable and kill nothing, as ``x += y`` does.
 
     Where a site writes is decided by what it is: a ``for`` at the top of
-    each pass, a ``with`` or a handler on entering its body, a ``while`` or
+    each pass, a ``with``, a ``try`` or a handler on entering its body, a ``while`` or
     ``if`` holding ``:=`` at its test, a ``match`` on entering a case, any
     other statement once it has run -- and the function's parameter list
     (its ``args``) on entry, where the call hands the parameters their
@@ -1234,6 +1234,7 @@ class _Flow:
         return _join(self._block(node.orelse, ended), breaks)
 
     def _Try(self, node: ast.Try, state: Optional[int]) -> Optional[int]:
+        state = self._gen(state, node)  # it binds nothing: a reader's start, or a statement passed
         guard = _Finally() if node.finalbody else None
         if guard is not None:
             self._catchers.append(guard)

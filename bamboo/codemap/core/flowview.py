@@ -722,7 +722,7 @@ class FlowView:
         to: Union[StmtKey, Literal["end"]],
         *,
         region: Optional[Union[DefKey, StmtKey]] = None,
-        start: Optional[StmtKey] = None,
+        start: Optional[Union[StmtKey, ArmKey]] = None,
         to_ran: bool = False,
         taken: Sequence[ArmKey] = (),
         entered: bool = False,
@@ -736,7 +736,9 @@ class FlowView:
         start to *to*, the back edge not taken; *to* in the loop's body, not its ``else``.  *start*: the region's
         start by default -- a def's parameters on entry, a loop's top of each pass.  A *start* given as a statement
         is not itself passed: reaching places a simple statement's write after it runs (a compound statement's at
-        its header), so the ways start there.  *to* ``"end"``: where a def's body runs off its end (a def region only).
+        its header), so the ways start there.  One given as a handler's arm: the ways of the exceptions it takes, from
+        before its first statement, which counts as any other.  *to* ``"end"``: where a def's body runs off its end (a
+        def region only).
         *to_ran*: *to* itself counts as passed -- a statement of *through* that is *to* (a simple statement whole; a
         compound statement placed at its header, as reaching places it).  Exception edges as
         :func:`bamboo.codemap.core.reaching.reaching` reads them: a loop that may run zero times, a ``try`` body after
@@ -773,26 +775,31 @@ class FlowView:
         to: Union[StmtKey, Literal["end"]],
         *,
         region: Optional[Union[DefKey, StmtKey]] = None,
-        start: Optional[StmtKey] = None,
+        start: Optional[Union[StmtKey, ArmKey]] = None,
         to_ran: bool = False,
         taken: Sequence[ArmKey] = (),
     ) -> bool:
         """Whether no way from *start* to *to* within *region* passes a statement of *through* (11.3): each is
         either not reached from *start*, or reaches *to* by no way (within one turn, for a loop region).  The
         parameters as :meth:`must_pass`; with *to_ran*, a statement of *through* that is *to* is passed where *to* is
-        reached."""
+        reached.
+
+        A ``for`` is passed at the head of each turn, where its target is bound anew; as *to* it is reached where it
+        begins, once: for the next turn, ask its body's first statement."""
         scope, target, origin = self._placed(to, region, start)
         along = self._along_arms(taken, scope, target)
         if not self._reaches(scope, target, origin, taken=along):
             return True
-        loop = origin if isinstance(origin, _LOOPS) else None
+        loop = origin if start is None and isinstance(origin, _LOOPS) else None  # the region's: one turn of it
         for one in through:
             node = self._stmt(one)
             if target is not None and node is target:
                 if to_ran:
                     return False
                 continue
-            if not reaching(node, [origin], taken=along):
+            # a ``for`` is passed at the head of each turn, come to again from its body: where its first statement is
+            heads = [node, node.body[0]] if isinstance(node, (ast.For, ast.AsyncFor)) and node is not loop else [node]
+            if not any(self._reaches(scope, one, origin, taken=along) for one in heads):
                 continue
             if self._reaches(scope, target, node, [loop] if loop is not None else [], taken=along):
                 return False
@@ -811,6 +818,8 @@ class FlowView:
 
         *region*: a loop whose body holds both, one turn of it alone, as :meth:`must_pass` takes it: no way goes round
         it, or leaves it and comes back.
+
+        An ``except .. as``'s name is given up to its handler's end, where Python deletes it: a read past that raises.
 
         A name that the scope takes from elsewhere (``global``, ``nonlocal``), or that a scope nested in it rebinds by
         ``nonlocal``, is refused (:class:`ViewError`): its bindings are not all here."""
@@ -854,7 +863,7 @@ class FlowView:
         self,
         to: Union[StmtKey, Literal["end"]],
         region: Optional[Union[DefKey, StmtKey]],
-        start: Optional[StmtKey],
+        start: Optional[Union[StmtKey, ArmKey]],
     ) -> tuple[ast.AST, Optional[ast.stmt], ast.AST]:
         """(the scope node, *to*'s node or None for the end, the start node)."""
         target = None if to == END else self._stmt(to)  # type: ignore[arg-type]
@@ -878,8 +887,13 @@ class FlowView:
         body: list[ast.stmt] = getattr(loop, "body", []) if loop is not None else []
         if loop is not None and target is not None and not any(_below(target, one) or target is one for one in body):
             raise ViewError("to is not in the loop's body (its else is no part of a turn)")
-        if start is not None:
-            origin: ast.AST = self._stmt(start)
+        if isinstance(start, ArmKey):
+            handlers = getattr(self._stmt(start.stmt), "handlers", [])
+            if start.part != "handler" or start.index >= len(handlers):
+                raise ViewError("a start at an arm that is no handler")
+            origin: ast.AST = handlers[start.index]
+        elif start is not None:
+            origin = self._stmt(start)
         elif loop is not None:
             origin = loop
         elif isinstance(scope, _FUNCTIONS):
@@ -891,6 +905,8 @@ class FlowView:
     @staticmethod
     def _reaches(scope: ast.AST, target: Optional[ast.stmt], origin: ast.AST, killers: Sequence[ast.AST] = (),
                  taken: _Taken = (), entered: Sequence[ast.AST] = ()) -> bool:  # fmt: skip
+        if isinstance(origin, ast.ExceptHandler):  # to reaching it is the write of its name, gone where it ends
+            return flagways.reaches(scope, target, origin, killers, taken, entered, flags=False)
         if target is None:
             return bool(reaching_end(scope, [origin], killers, taken=taken, entered=entered))
         return bool(reaching(target, [origin], killers, taken=taken, entered=entered))

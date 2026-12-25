@@ -7,7 +7,7 @@ from typing import Optional
 import pytest
 
 from bamboo.codemap.core.corpus import read_modules
-from bamboo.codemap.core.flowview import END, FlowView, StmtKey
+from bamboo.codemap.core.flowview import END, FlowView, StmtKey, ViewError
 from bamboo.codemap.core.keys import ArmKey, Module, Span
 from tests.codemap_roots import FIXTURE
 
@@ -183,3 +183,97 @@ def test_a_module_s_name_is_anyone_s() -> None:
 
 def _def(view: FlowView):  # type: ignore[no-untyped-def]
     return next(key for key in view.index.records if key.qualname == "f")
+
+
+# --- where the ways start: at a try, at a handler, at a loop ---
+
+#: The exception of ``run()`` goes to the handler, {first} its first statement, and below it to ``to()`` or not.
+TAKEN = "ok = True\ntry:\n    ok = False\n    run()\nexcept Exception{name}:\n    {first}\n"
+
+
+def _from_handler(body: str, flags: bool = True, index: int = 0) -> tuple[bool, bool]:
+    """From the first try's handler: whether every way to ``to()`` passes ``mark()``, and whether none comes there."""
+    view, at = _view(body)
+    start, to = ArmKey(at["try:"], "handler", index), at["to()"]
+    return (view.must_pass([at["mark()"]] if "mark()" in at else [], to, start=start, flags=flags),
+            view.cannot_pass([to], to, start=start, to_ran=True))  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["", " as e"])
+def test_the_ways_of_an_exception_start_at_its_handler_and_its_first_statement_counts(name: str) -> None:
+    def body(first: str, below: str = "") -> str:
+        return TAKEN.format(name=name, first=first) + below
+
+    for flags in (False, True):
+        assert _from_handler(body("mark()", "to()\n"), flags=flags) == (True, False)
+    assert _from_handler(body("to()")) == (False, False)
+    assert _from_handler(body("log()", "to()\n")) == (False, False)
+    assert _from_handler(body("mark()\n    to()")) == (True, False)
+    assert _from_handler(body("try:\n        mark()\n    finally:\n        log()", "to()\n"))[0]
+    # past the handler's end too, where Python has deleted its name
+    past = body("log()", "if c:\n    mark()\nto()\n")
+    assert _from_handler(past) == (False, False)
+    view, at = _view(past)
+    assert not view.cannot_pass([at["mark()"]], at["to()"], start=ArmKey(at["try:"], "handler", 0))
+
+
+def test_the_flags_go_into_a_handler_as_they_stood_where_each_statement_raised() -> None:
+    below = "if ok:\n    to()\nelse:\n    mark()\n"
+    assert not _from_handler(TAKEN.format(name="", first="log()") + below)[1]  # by the branches alone it comes to to()
+    for ways, body in ((False, TAKEN), (True, TAKEN.replace("    ok = False\n    run()", "    run()\n    ok = False")),
+                       (True, TAKEN.replace("    ok = False\n", "    other()\n    ok = False\n"))):  # fmt: skip
+        view, at = _view(body.format(name="", first="log()") + below + "last()\n")
+        start, to = ArmKey(at["try:"], "handler", 0), at["to()"]
+        assert view.must_pass([to], to, start=start, to_ran=True, flags=True) is ways
+
+
+def test_each_handler_starts_its_own_ways_and_an_arm_that_is_none_is_refused() -> None:
+    body = "try:\n    run()\nexcept KeyError:\n    mark()\nexcept Exception:\n    log()\nto()\n"
+    assert _from_handler(body) == (True, False) and _from_handler(body, index=1) == (False, False)
+    view, at = _view(body)
+    for arm in (ArmKey(at["try:"], "handler", 2), ArmKey(at["try:"], "body")):
+        with pytest.raises(ViewError):
+            view.must_pass([at["mark()"]], at["to()"], start=arm)
+        with pytest.raises(ViewError):
+            view.cannot_pass([at["mark()"]], at["to()"], start=arm)
+
+
+@pytest.mark.parametrize("end", ["except Exception:\n    log()\n", "finally:\n    log()\n",
+                                 "except Exception:\n    log()\nelse:\n    pass\nfinally:\n    pass\n"])  # fmt: skip
+def test_a_try_is_passed_at_its_header_as_any_statement(end: str) -> None:
+    view, at = _view(f"start()\ntry:\n    run()\n{end}to()\n")
+    head, to = at["try:"], at["to()"]
+    for flags in (False, True):
+        assert view.must_pass([head], to, start=at["start()"], flags=flags)
+        assert view.must_pass([at["run()"]], to, start=head, flags=flags, entered=True)
+        assert not view.must_pass([at["start()"]], to, start=head, flags=flags)
+    assert not view.cannot_pass([to], to, start=head, to_ran=True)
+    assert not view.cannot_pass([at["run()"]], to, start=head)
+    assert not view.cannot_pass([head], to, start=at["start()"])
+
+
+def test_what_a_try_binds_is_bound_after_its_start() -> None:
+    view, at = _view("x = 0\ntry:\n    x = 1\n    run()\nexcept Exception as x:\n    start()\nto()\n")
+    bound = view.bound_between(_def(view), "x", at["try:"], at["to()"])
+    assert [one.stmt.line for one in bound] == [4]  # not the except's name, which its handler's end deletes
+    bound = view.bound_between(_def(view), "x", at["try:"], at["start()"])
+    assert [one.stmt.line for one in bound] == [4, 6]  # run() raised, once x was 1
+
+
+def test_a_way_from_a_loop_goes_round_it_and_a_region_is_one_turn() -> None:
+    view, at = _view("while c:\n    if x:\n        mark()\n        continue\n    run()\nto()\n")
+    loop = at["while c:"]
+    assert not view.cannot_pass([at["mark()"]], at["to()"], start=loop)  # round, and out
+    assert not view.cannot_pass([at["mark()"]], at["run()"], start=loop)
+    assert view.cannot_pass([at["mark()"]], at["run()"], region=loop)  # in one turn it is not
+
+
+def test_a_for_is_passed_again_at_each_turn_s_head() -> None:
+    view, at = _view("for x in xs:\n    start()\n    to()\nlast()\n")
+    head = at["for x in xs:"]
+    assert not view.cannot_pass([head], at["to()"], start=at["start()"])  # the next turn binds x anew
+    assert view.cannot_pass([head], at["to()"], region=head)  # in one turn it is the start
+    assert view.cannot_pass([head], at["last()"], start=at["last()"])
+    # as *to* it is where the loop begins: its next turn is its first statement's
+    assert view.cannot_pass([head], head, start=at["to()"], to_ran=True)
+    assert not view.cannot_pass([at["start()"]], at["start()"], start=at["to()"], to_ran=True)

@@ -40,11 +40,12 @@ _HELD = "_plain_bindings"
 
 def reaches(scope: ast.AST, target: Optional[ast.stmt], origin: ast.AST, killers: Sequence[ast.AST] = (),
             taken: Sequence[tuple[ast.AST, str, int]] = (), entered: Sequence[ast.AST] = (),
-            near: Sequence[ast.AST] = ()) -> bool:  # fmt: skip
+            near: Sequence[ast.AST] = (), flags: bool = True) -> bool:  # fmt: skip
     """Whether a way that the flags of *scope* allow goes from *origin* to *target*, or to the end of its body where
     that is None, past none of *killers*: as ``reaching(target, [origin], killers, ..)`` and ``reaching_end`` ask.
-    *near*: the places whose tests' names are read first."""
-    flow = _FlagFlow(scope, origin, killers, taken, entered, _names(scope, near))
+    *near*: the places whose tests' names are read first.  *flags* False: no name is read, and every branch goes both
+    ways; for an *origin* that is a handler, which :mod:`reaching` reads as the write of its ``as`` name."""
+    flow = _FlagFlow(scope, origin, killers, taken, entered, _names(scope, near) if flags else {})
     state = flow.end if target is None else flow.entry.get(id(target))
     return state is not None and bool(state >> flow.size)
 
