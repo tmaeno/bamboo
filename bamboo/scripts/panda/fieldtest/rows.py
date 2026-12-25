@@ -87,7 +87,10 @@ from typing import Any
 
 from bamboo.codemap.core import store
 from bamboo.scripts.panda.fieldtest.fetch import (
+    ACTIVE_LOG,
+    ACTIVE_ROW,
     FILES,
+    JOB_LOG_COLUMNS,
     JOB_WORKER_KEY,
     JOB_WORKER_ROWS,
     JOB_WORKER_TABLE,
@@ -455,6 +458,51 @@ def bounds_of(response: dict) -> dict[str, str | None]:
     }
 
 
+def at_one_moment(record: dict, laid: Laid, key: str) -> tuple[dict, dict, dict] | None:
+    """The job's row, how it was read, and its status log's section, where one db_read batch answered both whole.
+
+    None where it did not, or jobsActive4 holds no such row: then the endpoints'
+    answers stand, which name no table.  The batch does not say since when the
+    log is kept, so its ``retained_from`` is the later of the window's start and
+    what the history's endpoint said, and None where that said nothing.
+    """
+    found = laid.rows.get(ACTIVE_ROW) or []
+    if not laid.complete(ACTIVE_ROW) or not laid.complete(ACTIVE_LOG):
+        return None
+    if len(found) != 1 or str(found[0][1].get("pandaid")) != str(key):
+        return None
+    ((table, row),) = found
+    (step,) = [s for s in record["steps"] if ACTIVE_LOG in s.get("roles", ())]
+    asked = step["request"]["queries"][step["roles"].index(ACTIVE_LOG)]
+    (window,) = [v for _, op, v in asked["where"] if op == ">="]
+    data = {
+        "as_of": step["response"]["data"]["as_of"],
+        "since": {"__datetime__": window},
+        "retained_from": (
+            bounds.get("data") or bounds
+            if (bounds := laid.responses.get("job_history") or {}).get("success")
+            else {}
+        ).get("retained_from"),
+        "rows": [
+            {c: r[c.lower()] for c in JOB_LOG_COLUMNS} for _, r in laid.rows[ACTIVE_LOG]
+        ],
+    }
+    states, source = states_of({"success": True, "data": data}, "job")
+    assert states is not None  # it succeeded
+    section = {
+        "source": f"{source}, in one transaction with the row",
+        **bounds_of({"data": data}),
+        "states": [{k: v for k, v in s.items() if k != "pandaid"} for s in states],
+    }
+    read = {
+        "source": f"R of {table} as of {laid.as_of[ACTIVE_ROW]}",
+        "as_of": section["as_of"],
+        "clock": DATABASE,
+        "table": table,
+    }
+    return row, read, section
+
+
 def build(record: dict, spellings: dict[str, dict[str, str]], tables: Tables) -> dict:
     q = record["question"]
     cls = record["key_class"]
@@ -492,6 +540,9 @@ def build(record: dict, spellings: dict[str, dict[str, str]], tables: Tables) ->
         }
 
     raw, read, why = key_row(laid, cls, q["key"])
+    moment = at_one_moment(record, laid, q["key"]) if cls == "JobSpec" else None
+    if moment is not None:
+        out["statuslog"] = moment[2]
     if raw is None:
         left_out.append(
             f"rows.{entity}{', files' if cls == 'JobSpec' else ', task_params'}: {tables.key[cls]}={q['key']}: {why}"
@@ -503,6 +554,13 @@ def build(record: dict, spellings: dict[str, dict[str, str]], tables: Tables) ->
             other,
         )
         out["rows"] = {entity: {c: {"value": v, **read} for c, v in row.items()}}
+        if (
+            moment is not None
+        ):  # the row of the one moment, and no value read at another
+            held = columns(moment[0], spellings[cls], other)
+            out["rows"][entity] = {
+                c: {"value": v, **moment[1]} for c, v in held.items()
+            }
 
     if cls == "JobSpec":
         if raw is not None:

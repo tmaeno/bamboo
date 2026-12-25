@@ -27,7 +27,7 @@ from typing import Any, Optional, Union
 
 from bamboo.codemap.core.keys import SiteKey
 from bamboo.codemap.core.view import CENSUS_ASSUMED
-from bamboo.codemap.sql.keys import ColumnKey
+from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier import stays
 from bamboo.querier.aims import landing_of
 from bamboo.querier.aside import DAY, Answer, Asides, ForRow, Stretch
@@ -139,7 +139,7 @@ class ByHistory:
         by = got.recorded.made
         maker = None if got.recorded.one is None or isinstance(by, str) else (by.by, got.premises)
         known = self.recorders.newest_shown(begins, lines, self.skew, row.keys, missing)
-        asked = ForRow(lines, row.keys, covered, begins, self.skew, maker, row.time)
+        asked = ForRow(lines, row.keys, covered, begins, self.skew, maker, row.time, self._table(row, got.recorded.one))
         aside = self.asides.of(Stretch(made, row.fetched, None, made) if known is None else Stretch(
             known[0].time, row.fetched, known[1], made), asked, cannot)  # fmt: skip
         if got.recorded.one is None:
@@ -171,6 +171,15 @@ class ByHistory:
         """When the row was made, or before."""
         clocked = [time for column in self._clocked if (time := row.time(column)) is not None]
         return min([row.history.rows[0].time, *clocked])
+
+    def _table(self, row: Row, one: Any) -> Optional[TableKey]:
+        """The table the row was read from, where *one*, the statement that made the stay's row, writes that table alone and
+        the history was read from before the row was made; None where one of these is not so."""
+        kept = row.history.kept_from
+        if one is None or row.laid.table is None or kept is None or kept > self._made(row):
+            return None
+        table = TableKey(row.laid.table.lower())
+        return table if {write.table for write in self.recorders.writes_at(one)} == {table} else None
 
     def _gaps(self, prints: frozenset[SiteKey], covered: Covered, span: tuple[datetime.datetime, datetime.datetime]
               ) -> tuple[tuple[str, ...], list[PremisePair]]:  # fmt: skip

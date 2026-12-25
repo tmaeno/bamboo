@@ -1064,3 +1064,121 @@ async def test_by_the_endpoint_a_refused_read_leaves_the_rows_and_counts_out_wit
     assert "job_rows, job_statuslog: ['probe_budget']" in out["about"]
     # no job to follow: no job history is asked
     assert [c[0] for c in panda.calls] == ["task", "job_rows", "task_history"]
+
+
+# ------------------------------------------------------------------ a job's row and log as of one moment
+
+
+def _active(
+    rows: list[dict] | None = None, status: str = "holding", **more
+) -> FakePanda:
+    """A job that stands in jobsActive4, read by its key a while before the one moment."""
+    row = {
+        "pandaid": PID,
+        "jobstatus": status,
+        "creationtime": T("2026-10-07T13:06:45"),
+        "modificationtime": T("2026-10-13T09:59:00"),
+    }
+    log = [
+        {k.lower(): v for k, v in state.items()}
+        for state in [
+            _job_state(PID, "early", "2026-10-06T13:06:44"),
+            *JOB_LOG,
+            _job_state(PID, status, "2026-10-13T09:59:00.250000"),
+        ]
+    ]
+    tables = {"jobsActive4": [row] if rows is None else rows, "jobs_StatusLog": log}
+    return FakePanda(
+        tables, JOB_LOG, [], jobs={PID: JOB | {"jobStatus": "running"}}, **more
+    )
+
+
+async def _one_moment(panda: FakePanda) -> dict:
+    return await FE.fetch(JOB_Q, TABLES, panda.parts(), one_moment=True)
+
+
+async def test_a_jobs_row_and_log_are_read_in_one_batch_that_names_the_rows_table():
+    panda = _active()
+    rec = await _one_moment(panda)
+    assert [c[0] for c in panda.calls] == ["jobs", "job_history", "db_read"]
+    row, log = panda.calls[2][1]
+    assert row == {"tables": ["jobsActive4"], "where": [["PandaID", "=", PID]]}
+    # from a day before the job was made
+    assert log["tables"] == ["jobs_StatusLog"] and log["where"] == [
+        ["PandaID", "=", PID],
+        ["modificationTime", ">=", "2026-10-06T13:06:45"],
+    ]
+    out = RB.build(rec, SPELLINGS, TABLES)
+    read = {
+        "source": "R of jobsActive4 as of 2026-10-13 10:00:00",
+        "as_of": "2026-10-13 10:00:00",
+        "clock": "database",
+        "table": "jobsActive4",
+    }
+    job = out["rows"]["job"]
+    assert job["jobStatus"] == {"value": "holding", **read}
+    # no value of the row that was read at another time stands beside it
+    assert set(job) == {"PandaID", "jobStatus", "creationTime", "modificationTime"}
+    held = out["statuslog"]
+    assert [s["status"] for s in held["states"]] == [
+        *(s["jobStatus"] for s in JOB_LOG),
+        "holding",
+    ]
+    assert (held["as_of"], held["retained_from"], held["clock"]) == (
+        "2026-10-13 10:00:00",
+        "2026-10-06 13:06:45",
+        "database",
+    )
+    assert held["states"][-1]["time_extended"] == "2026-10-13 09:59:00.250000"
+    assert held["states"][-1]["host"] == "aipanda093"
+    assert not any("pandaid" in s for s in held["states"])  # said once, by the question
+
+
+async def test_the_one_moment_is_asked_for_only_where_it_is_wanted_and_the_job_was_read():
+    panda = _active()
+    assert "db_read" not in [c[0] for c in panda.calls]
+    await FE.fetch(JOB_Q, TABLES, panda.parts())
+    unread = _job_panda(None)
+    await _one_moment(unread)
+    assert "db_read" not in [c[0] for c in [*panda.calls, *unread.calls]]
+    task = _task_panda()
+    await FE.fetch(TASK_Q, TABLES, task.parts(), one_moment=True)
+    assert all("jobsActive4" not in str(c) for c in task.calls)
+
+
+async def test_a_job_that_left_the_table_or_was_read_in_part_keeps_the_endpoints_answers():
+    for panda in (
+        _active(rows=[]),
+        _active(truncate=["jobs_StatusLog"]),
+        _active(truncate=["jobsActive4"]),
+        _active(rows=[{"pandaid": PID}, {"pandaid": PID}]),
+    ):
+        out = RB.build(await _one_moment(panda), SPELLINGS, TABLES)
+        job = out["rows"]["job"]
+        assert job["jobStatus"]["value"] == "running" and "table" not in job["PandaID"]
+        assert len(out["statuslog"]["states"]) == len(JOB_LOG)
+
+
+async def test_a_row_of_another_job_is_not_taken_for_the_asked_one():
+    rec = await _one_moment(_active())
+    (asked,) = [s for s in rec["steps"] if FE.ACTIVE_ROW in s.get("roles", ())]
+    (table,) = asked["response"]["data"]["answers"][0]["tables"]
+    table["rows"][0]["pandaid"] = PID + 1
+    out = RB.build(rec, SPELLINGS, TABLES)
+    assert out["rows"]["job"]["jobStatus"]["value"] == "running"
+
+
+async def test_the_log_of_the_one_moment_is_kept_from_what_the_endpoint_said():
+    rec = await _one_moment(_active())
+    history = rec["steps"][1]["response"]
+    for kept, said in (
+        (T("2026-10-08T00:00:00"), "2026-10-08 00:00:00"),
+        (None, None),
+    ):
+        history["retained_from"] = kept
+        out = RB.build(rec, SPELLINGS, TABLES)
+        assert out["statuslog"]["retained_from"] == said
+    for refused in ({}, {"retained_from": T("2026-10-08T00:00:00")}):
+        rec["steps"][1]["response"] = {"success": False, **refused}
+        out = RB.build(rec, SPELLINGS, TABLES)
+        assert out["statuslog"]["retained_from"] is None

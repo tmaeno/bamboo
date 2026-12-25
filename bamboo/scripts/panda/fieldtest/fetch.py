@@ -413,6 +413,45 @@ async def _task_history(
         await rec.call("task_history", parts.task_history(key), {"task_id": key})
 
 
+#: the table that holds a job from its activation to its end, its status log, and the columns read of the log
+JOB_ACTIVE_TABLE, JOB_LOG_TABLE = "jobsActive4", "jobs_StatusLog"
+JOB_LOG_COLUMNS = [
+    "PandaID",
+    "modificationTime",
+    "modiftime_extended",
+    "jobStatus",
+    "modificationHost",
+    "prodSourceLabel",
+    "cloud",
+    "computingSite",
+]
+#: the roles of the two answers that one read-only transaction gives (:func:`job_at_one_moment`)
+ACTIVE_ROW, ACTIVE_LOG = "active_row", "active_log"
+
+
+async def job_at_one_moment(
+    key: int, created: datetime.datetime | None, rec: Record, parts: Parts
+) -> None:
+    """The job's row in jobsActive4 and its status log from a day before it was made, both as of one moment.
+
+    A batch of ``db_read`` runs in one read-only transaction and gives its
+    moment, and the answer names the table the row stood in, which
+    job/get_description_incl_archive does not.  A job whose creation is not
+    known is not asked about: the log could not be bounded.
+    """
+    if created is None:
+        return
+    by_key = [["PandaID", "=", key]]
+    log = by_key + [since("modificationTime", created - CLOCK_SLACK)]
+    await rec.read(
+        parts,
+        [
+            (ACTIVE_ROW, query((JOB_ACTIVE_TABLE,), by_key)),
+            (ACTIVE_LOG, query((JOB_LOG_TABLE,), log, columns=JOB_LOG_COLUMNS)),
+        ],
+    )
+
+
 #: the call reading a key's row, by its class: the row (None when there is none) and the response
 KEY_ROW = {"JobSpec": _job_row, "JediTaskSpec": _task_row}
 #: the call reading the rows a link names, by where it leads: the rows found
@@ -474,12 +513,14 @@ async def fetch_key(
     parts: Parts,
     tables: Tables,
     via: str = DEFAULT_VIA,
+    one_moment: bool = False,
 ) -> None:
     """The key's row, the rows its links name one step on, then the histories of the key and of the rows found.
 
     The rows one step on are named by the key's row and the rows its answer
     holds (a job's files); all the values of the links leading to one place
-    are asked in one call, the way *via* names (:data:`VIA`).
+    are asked in one call, the way *via* names (:data:`VIA`).  *one_moment*:
+    a job's row and log are read once more, last (:func:`job_at_one_moment`).
     """
     row, response = await KEY_ROW[cls](key, rec, parts)
     asked = Asked(cls, key, row, response)
@@ -497,6 +538,8 @@ async def fetch_key(
             ids := sorted({int(value_of(r, tables.key[c])) for r in got})
         ):
             await HISTORY[c](ids, made(tables.created[c], got), rec, parts)
+    if one_moment and cls == "JobSpec":
+        await job_at_one_moment(key, made(tables.created[cls], rows[cls]), rec, parts)
 
 
 def key_class(question: dict) -> str:
@@ -509,15 +552,17 @@ async def fetch(
     tables: Tables,
     parts: Parts | None = None,
     via: str = DEFAULT_VIA,
+    one_moment: bool = False,
 ) -> dict:
-    """The record of everything asked for *question*'s key, by the dump's *tables*, a link's rows read *via* (:data:`VIA`)."""
+    """The record of everything asked for *question*'s key, by the dump's *tables*, a link's rows read *via*
+    (:data:`VIA`); *one_moment*: a job's row and log also as of one moment (:func:`job_at_one_moment`)."""
     parts = parts or Parts()
     cls = key_class(question)
     rec = Record(question)
     started = datetime.datetime.now(datetime.timezone.utc)
     if cls not in KEY_ROW:
         raise FieldTestError(f"no plan yet for a key of {cls}")
-    await fetch_key(cls, int(question["key"]), rec, parts, tables, via)
+    await fetch_key(cls, int(question["key"]), rec, parts, tables, via, one_moment)
     return {
         "about": "Every request this fetch made and every response as it came, in order (bamboo.scripts.panda.fieldtest.fetch).",
         "question": question,
@@ -550,9 +595,15 @@ def main(argv: list[str] | None = None) -> int:
         help="how a task's jobs are read: endpoint (task/get_job_rows, every page; the default) or db_read "
         "(the async daemon, for a server without the endpoint)",
     )
+    ap.add_argument(
+        "--one-moment",
+        action="store_true",
+        help="for a job: also read its jobsActive4 row and its status log in one db_read batch, two queries more",
+    )
     a = ap.parse_args(argv)
     case = load_case(Path(a.case))
-    record = asyncio.run(fetch(case["question"], Tables.read(a.dump), via=a.via))
+    tables = Tables.read(a.dump)
+    record = asyncio.run(fetch(case["question"], tables, None, a.via, a.one_moment))
     record["tables_from"] = {"dump": str(a.dump), "sha256": sha256(a.dump)}
     Path(a.out).write_text(json.dumps(record, indent=1) + "\n")
     print(

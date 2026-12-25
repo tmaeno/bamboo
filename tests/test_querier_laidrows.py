@@ -196,3 +196,10 @@ def test_copies_of_one_identity_are_one_object_and_a_differing_pair_is_named():
             {"pandaid": 1, "jobstatus": "finished"}, {"pandaid": 2, "jobstatus": "running"}]
     objects, broken = R.group_by_identity(rows, "pandaid", ["jobstatus"])
     assert sorted(objects) == [1, 2] and broken == ((2, "jobstatus"),)
+
+
+def test_a_laid_value_says_the_table_its_row_was_read_from_where_the_file_does():
+    rows = _rows(jobStatus="running", PandaID=1)
+    rows["rows"]["job"]["jobStatus"]["table"] = "jobsActive4"
+    said = [R.raw_value(rows, "JobSpec", column, 1, "rows.json") for column in ("jobStatus", "PandaID")]
+    assert [one.table for one in said if one is not None] == ["jobsActive4", None]

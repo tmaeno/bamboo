@@ -892,3 +892,50 @@ def test_the_binds_a_statement_takes_its_row_by_are_looked_for_whatever_else_its
     whole = PV.RowsAsked(K.TableKey("t"), ((ROW_ID, ":own"),), True, True)
     got.pin.asked_rows = SimpleNamespace(of=lambda site: whole)
     assert got.looked_for({ROW_ID}).binds == {BEFORE: (":own",)}
+
+
+# --- the table the fetched row stood in (3.15.149, B3 and B4) ---------------------------------------------------------
+
+LIVE, OTHER_TABLE, KEYS = K.TableKey("live"), K.TableKey("other"), (("one row", "holds"),)
+
+
+def _by_table(tables: Sequence[Optional[K.TableKey]], *, table: Optional[K.TableKey] = LIVE, maker: Any = OWN_MAKER,
+              rows: Any = ROWS, fresh: Sequence[K.TableKey] = ()) -> aside.Answer:  # fmt: skip
+    """One excepted write into *tables*; *table*: the one the row was read from; *fresh*: where a sequence gives its id."""
+    got: Any = _asides()
+    got.pin.writes.writes = [SimpleNamespace(site=WRITE, statement="s", table=one, kind="insert") for one in tables] + [
+        SimpleNamespace(site=WRITE, statement=None, table=LIVE), SimpleNamespace(site=BEFORE, statement="s", table=LIVE)]  # fmt: skip
+    got.pin.new_ids = lambda site: frozenset(fresh) if site == WRITE else frozenset()
+    got._by_birth = lambda site, stretch, asked: None
+    answer: aside.Answer = got.of(OVER, replace(_asked(rows=rows, maker=maker), table=table), NEVER)
+    return answer
+
+
+def test_a_write_into_another_table_than_the_fetched_rows_is_away() -> None:
+    away = _by_table([OTHER_TABLE])
+    assert away.open == {} and set(away.rests) == {*KEYS, ("made", "assumed")}
+    for got in (_by_table([OTHER_TABLE], table=None), _by_table([OTHER_TABLE], maker=None), _by_table([OTHER_TABLE, LIVE]),
+                _by_table([OTHER_TABLE, None]), _by_table([])):  # fmt: skip
+        assert _why(got) == (aside.NO_LINE_TELLS,)
+
+
+def test_a_write_into_another_table_is_open_where_the_history_has_the_value_again() -> None:
+    # the row may have left its table after the stay's row, been changed elsewhere, and come back by a recorded INSERT
+    got: Any = _asides()
+    got.pin.writes.writes = [SimpleNamespace(site=WRITE, statement="s", table=OTHER_TABLE, kind="insert")]
+    got.pin.new_ids = lambda site: frozenset()
+    got._by_birth = lambda site, stretch, asked: None
+    once = replace(_asked(rows=ROWS, n=1, maker=MAKER), table=LIVE)
+    last = HistoryRow("done", _at(70), RowsToken(1, "rows.json", "/"), "m1")
+    twice = replace(once, begins=replace(once.begins, rows=(*once.begins.rows, last)))
+    assert (once.written_again, twice.written_again) == (False, True)
+    assert got.of(OVER, once, NEVER).open == {}
+    assert _why(got.of(OVER, twice, NEVER)) == (aside.NO_LINE_TELLS,)
+
+
+def test_an_insert_under_a_new_id_is_of_another_row_where_the_id_is_older_than_the_stay() -> None:
+    away = _by_table([LIVE, OTHER_TABLE], fresh=[LIVE, OTHER_TABLE], maker=None)
+    assert away.open == {} and away.rests == KEYS
+    for got in (_by_table([LIVE, OTHER_TABLE], fresh=[LIVE]), _by_table([LIVE], fresh=[LIVE], rows=[(50, "m1")]),
+                _by_table([LIVE], fresh=[LIVE], table=None)):  # fmt: skip
+        assert _why(got) == (aside.NO_LINE_TELLS,)

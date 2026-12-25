@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Sequence
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -245,3 +246,22 @@ def test_a_print_whose_files_are_not_known_or_not_searched_leaves_a_gap(monkeypa
     fixture = Fixture(monkeypatch)
     fixture.way.of(_row(), {}, NONE)
     assert fixture.handed["newest_shown"][4]({START}, AT + SKEW) == ("a gap",)
+
+
+def test_the_rows_table_is_told_where_its_maker_writes_that_alone_and_the_log_covers_its_birth(
+        monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """3.15.149, B3."""
+    def table(tables: Sequence[Any] = (T,), read: Optional[str] = "T", kept: Optional[datetime.datetime] = AT - HOUR,
+              one: Any = "the statement") -> Any:  # fmt: skip
+        fixture = Fixture(monkeypatch, one=one)
+        recorders: Any = fixture.way.recorders
+        recorders.writes_at = lambda statement: [SimpleNamespace(table=each) for each in tables] if statement == one else []
+        row = _row()
+        row = replace(row, laid=replace(row.laid, table=read), history=replace(row.history, kept_from=kept))
+        fixture.way.of(row, {}, NONE)
+        return fixture.handed["aside"][1].table
+
+    assert table() == T
+    assert table(read=None) is None and table(tables=[T, LOG]) is None and table(tables=[LOG]) is None and table(one=None) is None
+    # the log is not whole from before the row was made
+    assert table(kept=None) is None and table(kept=AT - HOUR + SKEW) is None

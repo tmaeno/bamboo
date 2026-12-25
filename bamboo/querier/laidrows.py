@@ -302,6 +302,8 @@ class RawValue:
     laid: Laid
     as_of: str | None
     clock: str | None
+    #: the one table the row was read from, None where the file does not say
+    table: str | None = None
 
 
 def raw_value(rows: Mapping[str, Any], spec_class: str, column: str, round_: int, file: str) -> RawValue | None:
@@ -316,7 +318,7 @@ def raw_value(rows: Mapping[str, Any], spec_class: str, column: str, round_: int
         entry = columns[name]
         held = entry if isinstance(entry, Mapping) else {"value": entry}
         return RawValue(Laid(held.get("value"), RowsToken(round_, file, _pointer("rows", laid_class, name, "value"))),
-                        held.get("as_of"), held.get("clock"))
+                        held.get("as_of"), held.get("clock"), held.get("table"))
     return None
 
 

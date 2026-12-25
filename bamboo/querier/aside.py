@@ -18,6 +18,9 @@ shown that no run of it that wrote the value committed there:
   it, by the database's clock, and that is before the stretch;
 - each of its runs prints its **own line** before it, with the value it is to write, and none of them can have written the
   value there (:meth:`Asides._by_its_lines`);
+- it writes no row of the table that the fetched row was read from, where the fetch names that table and the maker of the
+  stay's row wrote it there, with no row of the value after it in the history (:meth:`Asides._elsewhere`);
+- it makes a row under an id that a sequence gives there, and this row's id is older (:meth:`Asides._of_a_new_id`);
 - where the recorder prints nothing, each run that changed the row says in its def's own line from what value to what, and
   none of them can have written the value there (:meth:`Asides._by_its_def`).
 
@@ -61,7 +64,7 @@ from typing import Any, Optional, Union
 from bamboo.codemap.core.keys import AttributeKey, SiteKey, StmtKey
 from bamboo.codemap.core.view import CENSUS_ASSUMED, ViewError
 from bamboo.codemap.panda import view as PV
-from bamboo.codemap.sql.keys import ColumnKey
+from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier.aims import (
     EVERY_LINE,
     NO_OTHER_PROCESS,
@@ -130,11 +133,19 @@ class ForRow:
     maker: Optional[tuple[Pass, tuple[PremisePair, ...]]] = None
     #: the fetched row's time in a column, None where it is not laid or is no time
     laid: Callable[[ColumnKey], Optional[datetime.datetime]] = lambda _column: None
+    #: the table the row was read from at the fetch, where the maker's statement writes that one alone (design 3.15.149,
+    #: B3); None where the fetch does not say, or that is not so
+    table: Optional[TableKey] = None
 
     @cached_property
     def whose(self) -> Whose:
         """Whose row each line is."""
         return self.lines.by_class(self.keys)
+
+    @cached_property
+    def written_again(self) -> bool:
+        """Whether the history has a row of the stay's value after the one that begins the stay."""
+        return any(row.value == self.begins.row.value for row in self.begins.rows[self.begins.n + 1:])
 
 
 @dataclass(frozen=True)
@@ -215,7 +226,7 @@ class Asides:
         away: dict[SiteKey, tuple[PremisePair, ...]] = {}
         left: dict[SiteKey, tuple[str, ...]] = {}
         # V was written again after the stay's row: by a write that left a row of it, or, below, by one that left none
-        again = any(row.value == asked.begins.row.value for row in asked.begins.rows[asked.begins.n + 1:])
+        again = asked.written_again
         order = sorted(self.excepted or (), key=lambda one: (one.span.module.path, one.span.line, one.span.col))
         for site in order:
             said = self._of(site, stretch, asked, never)
@@ -246,6 +257,10 @@ class Asides:
             return never[site]
         if site in self.backs:
             return self.backs[site].premises
+        for apart in (self._elsewhere, self._of_a_new_id) if asked.table is not None else ():
+            rests = apart(site, asked)
+            if rests is not None:
+                return rests
         absent = self.no_line(site, stretch, asked)
         if not isinstance(absent, Open):
             return absent
@@ -254,6 +269,30 @@ class Asides:
             if said is not None:
                 return said
         return absent
+
+    # --- another table's row, another id's ---
+
+    def _tables_of(self, site: SiteKey) -> frozenset[Optional[TableKey]]:
+        return frozenset(one.table for one in self.pin.writes.writes if one.statement is not None and one.site == site)
+
+    def _elsewhere(self, site: SiteKey, asked: ForRow) -> Optional[tuple[PremisePair, ...]]:
+        """What it rests on that the write is of no row of the table that the fetched one stood in (B3): the maker wrote the
+        value into that table's row, and that is the row fetched.  Between, it can have left the table only by a DELETE
+        and come back only by an INSERT into it: one that is excepted is asked about by itself, and any other leaves a
+        row in the history.  So None where the history has a row of the value after the stay's: the write may have changed
+        the object while it stood in another table."""
+        tables = self._tables_of(site)
+        if asked.maker is None or asked.written_again or not tables or None in tables or asked.table in tables:
+            return None
+        return tuple(dict.fromkeys((*asked.keys, *asked.maker[1])))
+
+    def _of_a_new_id(self, site: SiteKey, asked: ForRow) -> Optional[tuple[PremisePair, ...]]:
+        """What it rests on that the write made another object's row (B4): an INSERT under an id that a sequence gives there,
+        where a history row before the stay's shows this id to be older than the stay.  One id names one object."""
+        tables = self._tables_of(site)
+        if not asked.begins.n or not tables or not tables <= self.pin.new_ids(site):
+            return None
+        return tuple(asked.keys)
 
     # --- the row's birth ---
 
