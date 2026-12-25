@@ -380,13 +380,13 @@ HOLDS = "SELECT a FROM things WHERE id=:id FOR UPDATE NOWAIT"
 
 
 def _sides(pin: Pin, *named: str, lock: Any = HOLDS, other: bool = False, known: Any = (), own: str = "",
-           aside: bool = False, beside: bool = False, table: str = "jedi_tasks",
+           aside: bool = False, beside: bool = False, table: str = "jedi_tasks", keyed: bool = True,
            files: Any = None) -> dict[str, list[list[int]]]:  # fmt: skip
     """On which sides which prints of ``locked`` tell of its UPDATE: *named*, those that name the row.  *lock*: the text
     or texts of the SELECT before; *other*: another name stands under its bind; *known*: what stands in the statements
     with a call that may end the transaction, None where they are not known; *own*: a print of the UPDATE's own binds;
     *files*: by a print's word, else each has its files; *aside*: the SELECT is put aside to run later; *beside*: on
-    some way a constant stands under its bind."""
+    some way a constant stands under its bind; *keyed*: the UPDATE's table has an identity."""
     at, target = pin.locked
     text = "UPDATE things SET a=:a WHERE id=:id"
     read = [read_statement(SK.StatementKey(site, SK.digest(one)), one, (), lambda column: None)
@@ -395,6 +395,8 @@ def _sides(pin: Pin, *named: str, lock: Any = HOLDS, other: bool = False, known:
         read[0] = replace(read[0], deferred=Deferred("sqls", "job"))
     views: Any = V.opened([pin.dump("sides.json", statements=[statement_json(one) for one in read])], pin.root,
                           keys=HERE)  # fmt: skip
+    views.tables = [SimpleNamespace(name=table.upper(), identity=["ID"] if keyed else []),
+                    SimpleNamespace(name="OTHERS", identity=[] if keyed else ["ID"])]  # fmt: skip
     views.whole_where = lambda one: ()
 
     def fills(statement: Any, bind: str) -> Any:
@@ -520,6 +522,9 @@ def test_the_ways_of_a_run_that_changed_the_row_are_the_maps(pin: Pin, monkeypat
     monkeypatch.setattr(aims, "arms_where_changed", arms)
     assert _sides(pin, "held", "one", "other")[R.AFTER] == [ONE] and _sides(pin, "one") == {R.AFTER: [ONE]}
     assert _sides(pin, "other") == {} and {one_row for _run, one_row in asked} == {True}
+    # a table with no identity may hold the object in several rows
+    asked.clear()
+    assert _sides(pin, "one", keyed=False) == {R.AFTER: [ONE]} and {one_row for _run, one_row in asked} == {False}
     monkeypatch.setattr(aims, "arms_where_changed", lambda *args, **more: None)  # a count that is of many runs
     assert _sides(pin, "one", "other") == {}
 

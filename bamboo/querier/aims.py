@@ -56,7 +56,7 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import DefKey, SiteKey, StmtKey
 from bamboo.codemap.core.view import CENSUS_ASSUMED, FlowView, ViewError
 from bamboo.codemap.panda.view import arms_where_changed
-from bamboo.codemap.sql.keys import ColumnKey
+from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier.assumed import (
     LINES_KEPT,
     MACHINES_LISTED,
@@ -104,6 +104,8 @@ class PinLike(Protocol):
     def logs(self) -> Any: ...
     @property
     def bind_prints(self) -> Any: ...
+    @property
+    def tables(self) -> Sequence[Any]: ...
 
 
 @dataclass(frozen=True)
@@ -213,7 +215,7 @@ def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKe
         for site in (one for one in before if one in named):
             quiet = pin.path.past_lock(statement, at[site], locks, every_end, runs, runners)
             found += [telling(LOCKED, site, rests=(*premises_of(quiet), (ONE_RUN, CENSUS_ASSUMED)))] if quiet is not None else []
-    past = _past(pin, statement, at, ends)
+    past = _past(pin, statement, at, ends, _one_row(pin, candidate))
     if not past:
         return found
     raised = if_raised(pin, statement, candidate.writes, (*ends.commits, *ends.may_end), ends.rollbacks)
@@ -251,15 +253,25 @@ def landing_of(pin: PinLike, site: SiteKey) -> Optional[Landing]:
     return {name: tuple(by_file[one] for one in each) for name, each in files.items()}, tuple(answer.premises)
 
 
-def _past(pin: PinLike, statement: StmtKey, at: Mapping[SiteKey, StmtKey], ends: _Ends) -> tuple[SiteKey, ...]:
-    """The prints that tell together after *statement*, none of them more than it takes; () where not even all do.  The
-    target takes its rows by an identity, so it changes one row at most."""
+def _one_row(pin: PinLike, candidate: Statement) -> bool:
+    """Whether *candidate*, which takes its rows by a column that alone names the asked object (:func:`_taken`), changes one
+    row at most, whichever of its texts runs: where that column is the whole identity of each table it writes.  A table
+    with none by its DDL, an archive's, may hold the object in several rows."""
+    keyed = {TableKey(table.name.lower()) for table in pin.tables if table.identity}
+    return all(write.table in keyed for write in candidate.writes)
+
+
+def _past(pin: PinLike, statement: StmtKey, at: Mapping[SiteKey, StmtKey], ends: _Ends, one_row: bool
+          ) -> tuple[SiteKey, ...]:  # fmt: skip
+    """The prints that tell together after *statement*, none of them more than it takes; () where not even all do.
+    *one_row*: whether the target changes one row at most (:func:`_one_row`), so that a count of rows that is not one is
+    none."""
     assert ends.may_end is not None
     commits = (*ends.commits, *ends.may_end)
 
     def shown(sites: Collection[SiteKey]) -> bool:
         try:
-            taken = arms_where_changed(pin.flow, statement, one_row=True)
+            taken = arms_where_changed(pin.flow, statement, one_row=one_row)
             return taken is not None and pin.path.after(
                 statement, [at[site] for site in sites], commits=commits, rollbacks=ends.rollbacks, taken=taken)
         except ViewError:  # arms no way takes together, or a statement that runs no SQL by itself

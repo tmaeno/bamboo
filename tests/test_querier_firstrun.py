@@ -12,15 +12,16 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import pytest
 
 from bamboo.codemap.core import expr as E
-from bamboo.codemap.core.keys import SiteKey, Span
+from bamboo.codemap.core.keys import AttributeKey, SiteKey, Span
 from bamboo.codemap.core.models import TableRecord
 from bamboo.codemap.core.view import FlowView
 from bamboo.codemap.panda import histories as MH
+from bamboo.codemap.panda import speccolumns
 from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.sql import keys as SK
 from bamboo.querier import aside, byhistory, pinviews, positive, stays
@@ -638,6 +639,10 @@ def test_a_question_is_asked_by_the_history_alone_where_the_run_is_told_so(
     assert row.keys and row.values.value(row.identity[0]).value == 7
     # per value, what can write none of it
     opened: Any = run._opened(_asked(), _rows(), "default")
+    assert opened.alone == F.alone_of(run.pin, "Spec", [SK.ColumnKey(tasks, "id")]) == {SK.ColumnKey(tasks, "id")}
+    with monkeypatch.context() as patched:
+        patched.setattr(F, "alone_of", lambda *given: given[1:])
+        assert cast(Any, run._opened(_asked(), _rows(), "default")).alone == ("Spec", [SK.ColumnKey(tasks, "id")])
     assert opened.nevers("done") == opened.never and opened.nevers("done") is opened.nevers("done")
     assert opened.nevers("no such") is not opened.nevers("done")
     # the row's own times, by the column; one way for all the questions on it
@@ -651,6 +656,34 @@ def test_a_question_is_asked_by_the_history_alone_where_the_run_is_told_so(
     assert len(F.ByHistory.made) == 1  # type: ignore[attr-defined]
     # what stops a question before stops it here
     assert run.of(_asked(key="8")).ended == "INTAKE stops: row-missing" and run.of(_asked("late")).ended == F.ANOTHER_KIND
+
+
+def test_a_table_with_no_key_keeps_the_id_where_the_map_says_it_does() -> None:
+    """The archive of a class's rows has no identity of its own: its column of the same attribute takes one's place."""
+    def table(name: str, identity: list[str], rows_of: str = "Spec") -> TableRecord:
+        return TableRecord(name=name, key=identity, identity=identity, identity_attrs=[f"Spec.{one}" for one in identity],
+                           rows_of=rows_of, schema_names=["S"])  # fmt: skip
+
+    def column(of: str, name: str) -> SK.ColumnKey:
+        return SK.ColumnKey(SK.TableKey(of), name)
+
+    def held(name: str, column: SK.ColumnKey, role: str = "row") -> speccolumns.SpecColumn:
+        return speccolumns.SpecColumn(AttributeKey(STATUS.owner, name), column, role)
+
+    def of(tables: list[TableRecord], identity: list[SK.ColumnKey]) -> frozenset[SK.ColumnKey]:
+        records = [held("id", column("tasks", "id")), held("id", column("old", "taskid")), held("id", column("log", "id"), "key"),
+                   held("id", column("others", "id")), held("status", column("old", "status"))]  # fmt: skip
+        columns = speccolumns.SpecColumns(records)
+        return F.alone_of(cast(Any, SimpleNamespace(tables=tables, columns=columns, columns_of=columns.columns_of)), "Spec",
+                          identity)  # fmt: skip
+
+    live, archive, others = table("Tasks", ["id"]), table("OLD", []), table("others", [], "Other")
+    one = column("tasks", "id")
+    assert of([live, archive, others, table("log", [], "")], [one]) == {one, column("old", "taskid")}
+    # one with an identity of its own is named by that alone; no record of the attribute, nothing beside
+    assert of([live, table("old", ["id", "part"])], [one]) == {one}
+    assert of([live, archive], [column("tasks", "none")]) == {column("tasks", "none")}
+    assert of([live, archive], []) == frozenset()
 
 
 def test_the_asks_are_made_from_the_rows_alone(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:

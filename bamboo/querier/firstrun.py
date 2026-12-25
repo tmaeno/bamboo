@@ -253,6 +253,17 @@ def _name(reason: str) -> str:
     return reason.split(": ", 1)[0]
 
 
+def alone_of(pin: PinViews, spec: str, identity: Iterable[ColumnKey]) -> frozenset[ColumnKey]:
+    """The columns that alone name a row of *spec*: *identity*, those of its tables that have one each; and in a table
+    of its rows that has no identity, the archive's, whose DDL gives no key, the column that keeps the same attribute by
+    the map's records (SpecColumns.columns_of).  A row there that equals the asked id in it is of the asked object,
+    however many copies there are: that a statement changes one row at most is not said by this."""
+    alone = frozenset(identity)
+    keyless = {TableKey(table.name.lower()) for table in pin.tables if table.rows_of == spec and not table.identity}
+    kept = {attribute for column in alone if (attribute := pin.columns.attribute_of(column)) is not None}
+    return alone | {column for attribute in kept for column in pin.columns_of(attribute) if column.table in keyless}
+
+
 class FirstRun:
     """See the module docstring.  *opened* opens the views of the pin; *stands_from* is when the code the histories'
     premise was read from went in (stays.beginning), and *skew* how far a log's time may be from the database's;
@@ -326,8 +337,7 @@ class FirstRun:
             return held[value]
 
         history = next((one for one in pin.histories_of(spec) if one.followed and one.attribute == attribute), None)
-        # one column that alone names the row, of each table that keeps it
-        alone = frozenset(one[0] for one in columns if len(one) == 1)
+        alone = alone_of(pin, spec, [one[0] for one in columns if len(one) == 1])
         return _Opened(question, spec, laid, fetched, values, identity, keys, alone, answer,
                        D.statements(answer, flushed), history, never)  # fmt: skip
 

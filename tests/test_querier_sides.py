@@ -399,3 +399,29 @@ def test_a_later_line_that_every_way_from_an_earlier_one_reaches_through_the_pla
     (place,), (to,), (line,) = made.at("execute(S"), made.at('"p"'), made.at('"q"')
     assert made.path.only_through(place, line, to) == ran
     assert not made.path.only_through(place, line, place) and not made.path.only_through(place, place, to)
+
+
+@pytest.mark.parametrize(("test", "one_row", "several"), [
+    ("n == 1", True, False), ("n > 0", True, True), ("n != 0", True, True), ("n == 2", False, False)])  # fmt: skip
+def test_a_line_where_one_row_changed_tells_only_of_a_target_that_changes_no_more(
+        tmp_path: FsPath, test: str, one_row: bool, several: bool) -> None:  # fmt: skip
+    """The archive's copies of one job are two rows: a count that is not one says nothing there of a run that wrote."""
+    made = Def(tmp_path, _in_try(COUNT + f"if {test}:\n    " + P + COMMIT))
+    (target,), (line,) = made.at("execute(S"), made.at('"p"')
+    ends = aims._Ends(tuple(made.at("commit()")), tuple(made.at("rollback()")), ())
+    pin: Any = SimpleNamespace(flow=made.flow, path=made.path)
+    site = SiteKey(line, "call")  # its print
+    for once, told in ((True, one_row), (False, several)):
+        assert aims._past(pin, target, {site: line}, ends, once) == ((site,) if told else ())
+
+
+def test_one_row_is_changed_at_most_where_every_table_written_has_an_identity() -> None:
+    pin: Any = SimpleNamespace(tables=[SimpleNamespace(name="LIVE", identity=["id"]), SimpleNamespace(name="OLD", identity=[])])
+
+    def said(*tables: Any) -> bool:
+        one: Any = SimpleNamespace(writes=[SimpleNamespace(table=table) for table in tables])
+        return aims._one_row(pin, one)
+
+    live, old = TableKey("live"), TableKey("old")
+    assert said(live) and said(live, live)
+    assert not said(old) and not said(live, old) and not said(TableKey("unknown")) and not said(None)
