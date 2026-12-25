@@ -17,6 +17,7 @@ from bamboo.codemap.sql import keys as SK
 from bamboo.querier import ownrecord, ownwrite, positive, stayed, stays
 from bamboo.querier.assumed import LINES_IN_ORDER, RECORDING_ON
 from bamboo.querier.laidrows import HistoryRow, RowsToken
+from bamboo.querier.ownrecord import OwnRecords
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
 from tests import test_querier_stayed as small
 from tests.test_querier_stayed import LOG, STATUS, TASKS, Pin
@@ -468,3 +469,64 @@ def test_a_call_whose_first_line_is_not_known_may_have_undone_the_write(
     got = _recorders(tmp_path, _put('            log.info(f"measure {job}")\n', "") + '            log.info("measured")\n')
     assert _of_row(got, _Lines(got, monkeypatch, *_run(old="sent"))).recorded.one is None
     assert _of_row(got, _Lines(got, monkeypatch, *_run())).recorded.one is not None
+
+
+# --- each run the def says of (B1) ------------------------------------------------------------------------------------
+
+
+def test_the_def_says_of_every_run_what_it_changed(got: stayed.Recorders, monkeypatch: pytest.MonkeyPatch) -> None:
+    own = _own(got)
+    assert own is not None
+    lines = _Lines(got, monkeypatch, *_run(), *_run(10, "None", "failed", "0", machine="another", file="g"),
+                   *_run(20, row=MAY_BE_THIS_ROW), *_run(30, row="another"),
+                   (S, 40, ("1", "holding", "running"), {"open": (1, 2, 3)}),
+                   (S, 50, ("1", "holding", "running"), {"also": (D,)}))  # fmt: skip
+    found, rests = OwnRecords(got.pin).writes(own, lines, ())  # type: ignore[arg-type]
+    said = [((one.at - AT).total_seconds(), one.host, one.rows, one.old, one.new) for one in found]
+    assert said == [(0.4, "host", "1", "holding", "running"), (10.4, "another", "0", "None", "failed"),
+                    (20.4, "host", None, None, None), (30.4, "host", None, None, None),
+                    (40, "host", None, None, None), (50, "host", None, None, None)]  # fmt: skip
+    assert found[0].place == ("f", 2) and found[1].place == ("g", 2) and ("tied", "assumed") in rests
+    assert [one.recorded for one in found[:2]] == [True, False]
+    assert not ownrecord.Wrote(AT, ("f", 1), "host", "1", "running", "running").recorded
+
+
+def test_the_def_says_it_of_the_statement_that_one_call_records(got: stayed.Recorders) -> None:
+    (one,) = (each for each in got.recordings if each.site in got._says)
+    assert got.says_itself(one.statements[0]) is got._says[one.site]
+    assert got.says_itself(one.target.statement) is None
+    twice = object.__new__(stayed.Recorders)
+    twice.__dict__.update(got.__dict__, recordings=[*got.recordings, one])
+    assert twice.says_itself(one.statements[0]) is None
+
+
+def test_the_run_that_says_it_made_the_row_is_the_rows_maker(got: stayed.Recorders, monkeypatch: pytest.MonkeyPatch) -> None:
+    answer = _of_row(got, _Lines(got, monkeypatch, *_run()))
+    made: Any = answer.recorded.made
+    assert got.made_after(answer, lambda *_asked: ()) == (made.by, answer.premises)
+    gaps = _of_row(got, _Lines(got, monkeypatch, *_run()), missing=lambda *_asked: ("a file is not read",))
+    assert got.made_after(gaps, lambda *_asked: ()) is None
+    assert got.made_after(_of_row(got, _Lines(got, monkeypatch)), lambda *_asked: ()) is None
+
+
+def test_a_recorder_that_prints_gives_its_own_pass_and_not_the_makers() -> None:
+    """The run that made the row is of the def that called it; whether each is seen is asked of their own lines."""
+    recorders: Any = object.__new__(stayed.Recorders)
+    recorders.__dict__["own_targets"] = [SimpleNamespace(named=frozenset({"p"}), before=frozenset({"p"}))]
+    match, made = SimpleNamespace(one="the recorder's", until=AT), SimpleNamespace(by="the maker's")
+    answer: Any = SimpleNamespace(match=match, recorded=SimpleNamespace(made=made, gaps=()), premises=(("p", None),))
+    own, rests = recorders.made_after(answer, lambda *_asked: ())
+    assert own == "the recorder's" and rests[0] == ("p", None)
+    assert recorders.made_after(answer, lambda *_asked: ("a file is not read",)) is None
+
+
+def test_a_changed_row_is_not_committed_without_the_line(tmp_path: Path) -> None:
+    """Else a run that kept the value may have written it, and no line says so."""
+    line = '                    if changed and was is not None and was != state:\n                        log.info'
+    late = _put(SAYS, "").replace("                    if changed and was is not None and was != state:\n", line + SAYS.strip()[len("log.info"):] + "\n")
+    assert SAYS.strip() in late and _own(_recorders(tmp_path, late)) is None
+
+
+def test_the_line_stands_before_the_call_on_every_way(tmp_path: Path) -> None:
+    after = _put(COMMIT, SAYS + COMMIT, _without(SAYS))
+    assert _own(_recorders(tmp_path, after)) is None

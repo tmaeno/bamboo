@@ -486,6 +486,12 @@ class Recorders:
             [*begins.premises, *self.premises, *recorded.rests, *rests])), tuple(by_value),
                       sum(dropped for _call, dropped in told))  # fmt: skip
 
+    def says_itself(self, statement: StmtKey) -> Optional[Own]:
+        """How the def of the one call that records *statement* says by its own lines that it did; None where it does
+        not, or two calls may record it."""
+        calls = [one.site for one in self.recordings if statement in one.statements]
+        return self._says.get(calls[0]) if len(calls) == 1 else None
+
     def _said_itself(self, begins: stays.Beginning, held: HeldLines, skew: datetime.timedelta,
                      key_premises: Sequence[PremisePair], missing: Missing
                      ) -> Optional[tuple[stays.Made, tuple[PremisePair, ...], tuple[str, ...]]]:  # fmt: skip
@@ -498,8 +504,11 @@ class Recorders:
     def made_after(self, got: Stayed, missing: Missing) -> Optional[tuple[stays.Pass, tuple[PremisePair, ...]]]:
         """The recorder's own pass that is matched with the row that *got* (:meth:`of_row`) is of, and what that rests on;
         None where none is, or a line of the recorder's may not be among those held.  Its last line before its INSERT
-        (Pass.after) was printed before the row was made."""
-        match = got.match
+        (Pass.after) was printed before the row was made.  Where the recorder prints nothing, the run that says itself that
+        it made the row (ownrecord)."""
+        match, made = got.match, got.recorded.made
+        if match is None and not isinstance(made, str):
+            return None if got.recorded.gaps else (made.by, got.premises)
         if match is None or match.one is None or match.until is None or not all(
                 one.named & one.before for one in self.own_targets):  # fmt: skip
             return None

@@ -139,6 +139,8 @@ class Aim:
     committed_rests: tuple[PremisePair, ...] = ()
     #: the prints whose missing lines say that no run of the statement passed for the row, or none that changed it
     telling: tuple[Telling, ...] = ()
+    #: the binds that the statement takes its row by, one for each of its texts, whatever else a text asks
+    binds: tuple[str, ...] = ()
 
     @property
     def prints(self) -> frozenset[SiteKey]:
@@ -173,8 +175,10 @@ def aim(pin: PinLike, candidate: Statement, identity: Collection[ColumnKey] = ()
                                          None if may_end is None else (*rollbacks, *may_end))  # fmt: skip
     before = tuple(path.must_show(statement).before)
     ends = _Ends(tuple(commits or ()), tuple(rollbacks), None if may_end is None else tuple(may_end))
+    taken = _taken(pin, candidate, identity) if identity else None
     return Aim(candidate.site, statement, def_, before, path.reached_by(statement), committed, premises_of(rests),
-               tuple(_telling(pin, candidate, statement, def_, before, identity, ends)))  # fmt: skip
+               () if taken is None else tuple(_telling(pin, candidate, statement, def_, before, identity, ends, taken[0])),
+               () if taken is None else taken[1])  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -188,11 +192,8 @@ class _Ends:
 
 
 def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKey, before: Collection[SiteKey],
-             identity: Collection[ColumnKey], ends: _Ends) -> list[Telling]:  # fmt: skip
-    """What tells of *statement* on each side (module docstring)."""
-    taken = _taken(pin, candidate, identity) if identity else None
-    if taken is None:
-        return []
+             identity: Collection[ColumnKey], ends: _Ends, taken: Filled) -> list[Telling]:  # fmt: skip
+    """What tells of *statement*, which takes its row by the value *taken*, on each side (module docstring)."""
     holds = TargetHolds(pin.flow, statement, taken.value, only=taken.only)
     # a print of the target's own binds shows the row it takes, whatever fills them: each of its texts takes it by one
     own = {one.print for one in pin.bind_prints.of(candidate.site) if one.text is not None}
@@ -324,9 +325,12 @@ def _locks(pin: PinLike, def_: DefKey, holds: TargetHolds, identity: Collection[
     return found
 
 
-def _taken(pin: PinLike, candidate: Statement, identity: Collection[ColumnKey]) -> Optional[Filled]:
-    """The value *candidate* takes its rows by, whichever of its texts runs; None where one takes a row by more."""
+def _taken(pin: PinLike, candidate: Statement, identity: Collection[ColumnKey]
+           ) -> Optional[tuple[Filled, tuple[str, ...]]]:  # fmt: skip
+    """The value *candidate* takes its rows by, whichever of its texts runs, and the binds it stands under; None where one
+    takes a row by more."""
     binds: list[tuple[tuple[PremisePair, ...], Any]] = []
+    names: list[str] = []
     for key in dict.fromkeys(write.statement for write in candidate.writes):
         text = pin.writes.statements[key]
         bind: Optional[str] = None
@@ -343,5 +347,7 @@ def _taken(pin: PinLike, candidate: Statement, identity: Collection[ColumnKey]) 
             binds.append((rests, pin.fills_of(text, bind)))
         except ValueError:  # a bind the text has only in a repeated part, or not at all (BindFills.of)
             return None
-    return filled_by(pin.flow, binds)
+        names.append(bind)
+    filled = filled_by(pin.flow, binds)
+    return None if filled is None else (filled, tuple(dict.fromkeys(names)))
 

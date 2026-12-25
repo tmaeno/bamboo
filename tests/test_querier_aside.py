@@ -21,6 +21,7 @@ from bamboo.querier import aims, aside, stayed, targetholds
 from bamboo.querier import ran as R
 from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.ownline import Said
+from bamboo.querier.ownrecord import Wrote
 from bamboo.querier.path import Path as Path_
 from bamboo.querier.stayed import OwnRun
 from bamboo.querier.stays import Beginning, Pass
@@ -105,7 +106,7 @@ def _asides(telling: Sequence[aims.Telling] = (), aim: Any = None, backs: Any = 
     got.aim_of = lambda site: found
     got.pin = SimpleNamespace(flow=SimpleNamespace(statement_of=lambda span: "S"), writes=SimpleNamespace(writes=[]))
     call = SimpleNamespace(statements=("S",), same_row=())
-    got.recorders = SimpleNamespace(recordings=[] if recorded is None else [call])
+    got.recorders = SimpleNamespace(recordings=[] if recorded is None else [call], says_itself=lambda statement: None)
     got._first_line = lambda one, statement: recorded
     got._own_print = lambda site, asked: None
     made: aside.Asides = got
@@ -769,3 +770,125 @@ def test_binds_are_looked_for_where_every_text_asks_the_row_by_its_id(
     whole = PV.RowsAsked(K.TableKey("t"), ((ROW_ID, ":id"),), True, True)
     got = _looked(monkeypatch, {WRITE: []}, {WRITE: LINE}, {WRITE: replace(whole, **rows)}).looked_for(identity)
     assert got.binds == ({} if binds is None else {LINE: binds})
+
+
+# --- what the write's def says itself (3.15.149, B1) ------------------------------------------------------------------
+
+
+def _wrote(at: float, new: Optional[str] = "done", old: Optional[str] = "x", rows: Optional[str] = "1", host: str = "m1",
+           file: str = "a.log") -> Wrote:  # fmt: skip
+    return Wrote(_at(at), (file, int(at)), host, rows, old, new)
+
+
+OWN_MAKER = (replace(MAKER[0], after_place=("a.log", 49)), MAKER[1])
+
+
+def _by_def(monkeypatch: pytest.MonkeyPatch, *runs: Wrote, maker: Any = OWN_MAKER, rows: Any = ROWS, landing: Any = True,
+            raised: Any = (("raised", "assumed"),), others: Any = None, lines: Any = (), **more: Any) -> aside.Answer:  # fmt: skip
+    """One excepted write whose def says by its line what each run changed; *runs* are what the lines show."""
+    got: Any = _asides()
+    own = SimpleNamespace(says=LINE, one=SimpleNamespace(target=SimpleNamespace(def_="def")), rests=(("on", None),))
+    got.recorders.says_itself = {"S": own}.get
+    got.recorders.writes_at = lambda statement: []
+    got.pin.ends_of, got.pin.may_end_of = lambda def_: (["C"], ["R"]), lambda def_: ["E"]
+    monkeypatch.setattr(aside, "landing_of", lambda pin, site: ({"a": (FILE,)}, (("landing", "holds"),)) if landing else None)
+    monkeypatch.setattr(aside, "if_raised", lambda pin, statement, writes, ends, rollbacks: raised if (
+        ends, rollbacks) == (("C", "E"), ["R"]) else None)  # fmt: skip
+    monkeypatch.setattr(aside.OwnRecords, "writes", lambda self, own, held, keys: (list(runs), [("tied", "assumed")]))
+    if others is not None:
+        got.excepted = frozenset({WRITE, BEFORE})
+        plain = got.no_line
+        got.no_line = lambda site, stretch, row: others(stretch) if site == BEFORE else plain(site, stretch, row)
+    answer: aside.Answer = got.of(OVER, _asked(*lines, rows=rows, maker=maker, **more), NEVER)
+    return answer
+
+
+MAKERS = _wrote(49)
+
+
+def test_a_def_that_says_what_it_changed_shows_its_other_runs_away(monkeypatch: pytest.MonkeyPatch) -> None:
+    away = _by_def(monkeypatch, MAKERS)
+    assert away.open == {} and set(away.rests) == {
+        ("landing", "holds"), ("landed", "holds"), ("host-clocks-in-step", "assumed"), ("raised", "assumed"), ("tied", "assumed"),
+        ("made", "assumed"), ("on", None), *aims.NO_OTHER_PROCESS, *aims.EVERY_LINE, (aside.ONE_RUN, "assumed")}  # fmt: skip
+    for more in ({"maker": None}, {"landing": False}, {"raised": None}):
+        assert _why(_by_def(monkeypatch, MAKERS, **more)) == (aside.NO_LINE_TELLS,)  # type: ignore[arg-type]
+    # what no ask searched from the row before the stay's on, and a line that may stand at any print
+    late = Cov(((_at(10), _at(106)),))
+    assert R.NOT_SEARCHED in _why(_by_def(monkeypatch, MAKERS, coverage=[late]))[0]
+    for second, open_ in ((-5.1, False), (-4.9, True), (104.9, True), (105.1, False)):
+        assert _by_def(monkeypatch, MAKERS, lines=[(None, second, "m1", R.THIS_ROW)]).open == (
+            {WRITE: (R.UNPLACED_IN_SPAN,)} if open_ else {})  # fmt: skip
+
+
+@pytest.mark.parametrize(("run", "why"), [
+    (_wrote(20, old="done"), aside.MAY_HAVE_BEGUN), (_wrote(-4.9, old="None"), aside.MAY_HAVE_BEGUN),
+    (_wrote(-5.1, old="done"), None),  # surely before the row before the stay's
+    (_wrote(20), None),  # it left a row where it stood, and there is none
+    (_wrote(70), aside.WENT_AND_CAME), (_wrote(70, old="done"), None),  # V over V, after it
+    # one that wrote V and came to the call, not surely before the maker's line nor surely after its end
+    (_wrote(48), None), (_wrote(50), aside.WENT_AND_CAME), (_wrote(48, host="m2"), aside.WENT_AND_CAME),
+    (_wrote(55, host="m2"), aside.WENT_AND_CAME), (_wrote(38.9, host="m2"), None), (_wrote(39.1, host="m2"), aside.WENT_AND_CAME),
+    (_wrote(50, old="done"), aside.MAY_HAVE_BEGUN), (_wrote(52, old="done"), None),  # by the places in one file
+    (_wrote(60.9, old="done", file="b.log"), aside.MAY_HAVE_BEGUN), (_wrote(61.1, old="done", file="b.log"), None),
+    (_wrote(60.9, old="done", host="m2"), aside.MAY_HAVE_BEGUN), (_wrote(61.1, old="done", host="m2"), None),
+    (_wrote(49, old="done", host="m2"), aside.MAY_HAVE_BEGUN),  # another machine's line at the maker's place
+    (_wrote(20, rows="0", old="done"), None), (_wrote(20, rows=None), aside.UNREAD_LINE),
+    (_wrote(20, rows="2", old="done"), aside.MAY_HAVE_BEGUN),
+    (_wrote(20, old=None), aside.UNREAD_LINE), (_wrote(20, new=None), aside.UNREAD_LINE), (_wrote(-6, new=None), None),
+    (_wrote(70, "other", "other"), None), (_wrote(70, "other"), None),  # with V not written again it is not the row's
+])  # fmt: skip
+def test_each_other_run_the_def_says_of_is_away_or_leaves_the_question_open(
+        monkeypatch: pytest.MonkeyPatch, run: Wrote, why: Optional[str]) -> None:  # fmt: skip
+    assert _by_def(monkeypatch, MAKERS, run).open == ({} if why is None else {WRITE: (why,)})
+
+
+def test_the_first_row_of_the_history_has_no_row_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = [(50, "m1")]
+    for second, why in ((-3600, aside.MAY_HAVE_BEGUN), (-3600 - 86_400, aside.MAY_HAVE_BEGUN), (-3606 - 86_400, None)):
+        got = _by_def(monkeypatch, MAKERS, _wrote(second, old="done"), rows=first)
+        assert got.open == ({} if why is None else {WRITE: (why,)})
+
+
+def test_the_value_written_over_itself_asks_for_the_others_by_the_defs_line_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    again = _wrote(70, old="done")
+    for other, there in ((_wrote(60, "other", "other"), True), (_wrote(60, "other"), False), (_wrote(48, "other", "other"), False),
+                         (_wrote(44, "other", "other", file="b.log"), True), (_wrote(38.9, "other", "other", file="b.log"), False),
+                         (_wrote(60, "other", "None"), True), (_wrote(50, "other", "other"), True),
+                         (_wrote(48, "other", "other", host="m2"), True),
+                         (_wrote(39.5, "other", "other", file="b.log"), True)):  # fmt: skip
+        for runs in ((again, other), (again, _wrote(20), other), (other, again)):
+            assert _by_def(monkeypatch, MAKERS, *runs).open == ({WRITE: (aside.ANOTHER_VALUE,)} if there else {})
+    seen: list[Any] = []
+
+    def line(stretch: aside.Stretch) -> Any:
+        seen.append(stretch.lo)
+        return (("a line", "holds"),)
+
+    assert _by_def(monkeypatch, MAKERS, again, others=line).open == {} and seen == [_at(0), _at(49)]
+    # one before the maker's did not write it again
+    assert _by_def(monkeypatch, MAKERS, _wrote(20), _wrote(60, "other", "other")).open == {}
+    # and another write's again asks for its runs of another value
+    def beside(run: Wrote) -> Any:
+        return _by_def(monkeypatch, MAKERS, run, others=lambda stretch: aside.Again((("a line", "holds"),))).open
+
+    assert beside(_wrote(60, "other", "other")) == {WRITE: (aside.ANOTHER_VALUE,)} and beside(_wrote(60, "other")) == {}
+
+
+# --- the binds of a text that is not read whole (3.15.149, B2) --------------------------------------------------------
+
+
+def test_the_binds_a_statement_takes_its_row_by_are_looked_for_whatever_else_its_text_asks(
+        monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """updateJob's SET is put together at run time, so its rows are not read whole; its WHERE has PandaID=:PandaID."""
+    unread = PV.RowsAsked(None, (), False, None, why="a computed text")
+    got = _looked(monkeypatch, {WRITE: [BEFORE]}, {WRITE: BEFORE}, {WRITE: unread}, none=[BEFORE])
+    plain = got.aim_of
+    assert got.looked_for({ROW_ID}).binds == {}
+    got.aim_of = lambda site: replace(plain(site), binds=(":id", ":key"))
+    assert got.looked_for({ROW_ID}).binds == {BEFORE: (":id", ":key")}
+    assert got.looked_for({ROW_ID, SECOND_ID}).binds == {}  # one bind does not name a row of two columns
+    # what each text asks is taken first, and nothing is where another print names the row
+    whole = PV.RowsAsked(K.TableKey("t"), ((ROW_ID, ":own"),), True, True)
+    got.pin.asked_rows = SimpleNamespace(of=lambda site: whole)
+    assert got.looked_for({ROW_ID}).binds == {BEFORE: (":own",)}

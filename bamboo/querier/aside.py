@@ -17,7 +17,9 @@ shown that no run of it that wrote the value committed there:
 - it makes the row, and the row is older (:meth:`Asides._by_birth`): the fetched row holds the time its own INSERT gave
   it, by the database's clock, and that is before the stretch;
 - each of its runs prints its **own line** before it, with the value it is to write, and none of them can have written the
-  value there (:meth:`Asides._by_its_lines`).
+  value there (:meth:`Asides._by_its_lines`);
+- where the recorder prints nothing, each run that changed the row says in its def's own line from what value to what, and
+  none of them can have written the value there (:meth:`Asides._by_its_def`).
 
 The rest stay open, each with why.  A history is taken at its word for the question where none does.
 
@@ -35,7 +37,18 @@ stands before it holds the row.  With R the row that begins V's stay and r1 the 
   its process may have been stopped between the two, as JEDI's is several times a day.
 
 V is written again too where the history has another row of V after R, or another excepted write than the one that wrote
-the other value wrote V over V: that one is open then as well (:class:`Other`)."""
+the other value wrote V over V: that one is open then as well (:class:`Other`).
+
+**By what its def says it changed**, updateJobStatus (ownrecord; design 3.15.149, B1).  The line stands between the write
+and the commit, while the row is held, with how many rows were changed, the value the run had read before (which may be
+stale) and the one it wrote.  A run comes to the recorder's call where the two differ:
+
+- one that wrote V and came to the call left a row where it stood: before R there is none, so it did not stand; where it
+  is not surely before R's maker, V may have gone;
+- one that wrote V and did not come to it may have brought V, where it is not surely past the end of R's maker; past
+  that it wrote V over V (*again*);
+- one that wrote another value and came to the call is of no matter: after R it did not stand, for no row says it;
+- one that wrote another value and did not come to it is of no matter before R's maker, and after it as above."""
 
 from __future__ import annotations
 
@@ -46,7 +59,7 @@ from functools import cached_property
 from typing import Any, Optional, Union
 
 from bamboo.codemap.core.keys import AttributeKey, SiteKey, StmtKey
-from bamboo.codemap.core.view import ViewError
+from bamboo.codemap.core.view import CENSUS_ASSUMED, ViewError
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey
 from bamboo.querier.aims import (
@@ -57,7 +70,9 @@ from bamboo.querier.aims import (
     if_raised,
     landing_of,
 )
+from bamboo.querier.assumed import ONE_RUN
 from bamboo.querier.heldlines import HeldLines, Whose
+from bamboo.querier.ownrecord import OwnRecords
 from bamboo.querier.pinviews import PinViews
 from bamboo.querier.place import printed_text
 from bamboo.querier.ran import (
@@ -187,7 +202,10 @@ class Asides:
             for print_, held in named:
                 holds[print_] = tuple(dict.fromkeys((*holds.get(print_, ()), held)))
             by = tuple(bind for column, bind in rows.columns if column in identity) if rows.whole and rows.unique else ()
-            for shown in self.pin.bind_prints.of(site) if not named and by and len(by) == len(set(identity)) else ():
+            asked = bool(by) and len(by) == len(set(identity))
+            if not asked and len(set(identity)) == 1 and not isinstance(aim, NoAim):
+                by, asked = aim.binds, bool(aim.binds)  # a text that is not read whole, but for how it takes the row
+            for shown in self.pin.bind_prints.of(site) if not named and asked else ():
                 binds[shown.print] = tuple(dict.fromkeys((*binds.get(shown.print, ()), *by)))
         return Wanted(holds, binds)
 
@@ -231,7 +249,7 @@ class Asides:
         absent = self.no_line(site, stretch, asked)
         if not isinstance(absent, Open):
             return absent
-        for reading in (self._by_birth, self._by_its_lines, self._recorded):
+        for reading in (self._by_birth, self._by_its_lines, self._by_its_def, self._recorded):
             said = reading(site, stretch, asked)
             if said is not None:
                 return said
@@ -342,6 +360,56 @@ class Asides:
         if not all(run.rows == 0 for run in others):
             return Open((ANOTHER_VALUE,)) if again else Other(rests)
         return Again(rests) if again else rests
+
+    def _by_its_def(self, site: SiteKey, stretch: Stretch, asked: ForRow
+                    ) -> Union[tuple[PremisePair, ...], Open, Again, Other, None]:  # fmt: skip
+        """The same by the line in which the write's def says what it changed, where the recorder prints nothing
+        (ownrecord; design 3.15.149, B1); None where it says no such thing, or the maker of the stay's row is not known."""
+        statement = self.pin.flow.statement_of(site.span)
+        own = self.recorders.says_itself(statement)
+        if own is None or asked.maker is None:
+            return None
+        landing = landing_of(self.pin, own.says)
+        commits, rollbacks = self.pin.ends_of(own.one.target.def_)
+        ends = (*(commits or ()), *(self.pin.may_end_of(own.one.target.def_) or ()))
+        raised = if_raised(self.pin, statement, self.recorders.writes_at(statement), ends, rollbacks)
+        if landing is None or raised is None:
+            return None
+        begins, skew, maker = asked.begins, asked.skew, asked.maker[0]
+        assert maker.by is not None  # a run that says itself that it recorded is seen to its end
+        since = begins.rows[begins.n - 1].time if begins.n else stretch.born - DAY
+        span = since - skew, stretch.hi + skew
+        gaps, on = Expected.of_print(own.says, landing[0], asked.covered, (
+            *landing[1], *NO_OTHER_PROCESS, *EVERY_LINE, (ONE_RUN, CENSUS_ASSUMED), *raised)).left_none(span)  # fmt: skip
+        _placed, unplaced = asked.lines.for_ran((), asked.whose)
+        if gaps or any(span[0] <= one.at <= span[1] for one in unplaced):
+            return Open(gaps or (UNPLACED_IN_SPAN,))
+        runs, its = OwnRecords(self.pin).writes(own, asked.lines, asked.keys)
+        value, again, others = printed_text(begins.row.value), False, False
+        rests = [*on, *its, *asked.maker[1], *own.rests]
+        for run in runs:
+            if run.at < span[0] or run.rows == "0":
+                continue
+            if run.rows is None or run.old is None or run.new is None:
+                return Open((UNREAD_LINE,))
+            # each holds the row from its write to its commit, and prints its line between the two: so a line before the
+            # maker's is of a write before the maker's, and one past the maker's end is of a write past its commit
+            here, at = run.host == begins.row.host, (run.at, run.place)
+            if here and run.place in maker.places:
+                continue
+            before = surely_before(at, (maker.after, maker.after_place if here else None), skew)
+            after = surely_before((maker.by, maker.by_place if here else None), at, skew)
+            if run.new == value:
+                if run.recorded and not before:
+                    return Open((WENT_AND_CAME,))
+                if not run.recorded and not after:
+                    return Open((MAY_HAVE_BEGUN,))
+                again = again or after
+            elif not run.recorded and not before:
+                others = True
+        if others:
+            return Open((ANOTHER_VALUE,)) if again else Other(tuple(dict.fromkeys(rests)))
+        return Again(tuple(dict.fromkeys(rests))) if again else tuple(dict.fromkeys(rests))
 
     @staticmethod
     def _past_the_maker(run: OwnRun, asked: ForRow) -> bool:

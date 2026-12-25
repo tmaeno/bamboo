@@ -122,6 +122,24 @@ class Own:
                 **{one.first: (one.holds,) for one in self.undoes if one.first is not None and one.holds is not None}}
 
 
+@dataclass(frozen=True)
+class Wrote:
+    """What a line of the def says of one run of its statement: how many rows it changed, from what value to what, each as
+    printed and None where it is not read; when, where and on which *host*."""
+
+    at: datetime.datetime
+    place: stays.Place
+    host: str
+    rows: Optional[str] = None
+    old: Optional[str] = None
+    new: Optional[str] = None
+
+    @property
+    def recorded(self) -> bool:
+        """Whether the run came to the recorder's call, if it went on: it changed the value to another."""
+        return self.old not in (self.new, _NONE)
+
+
 class OwnRecords:
     """See the module docstring; one per pin."""
 
@@ -157,7 +175,7 @@ class OwnRecords:
         at, old = guard
         prints = [(site, flow.statement_of(site.span)) for site in path.stand_in.prints_of(one.target.def_)]
         says = [(site, stmt) for site, stmt in prints
-                if stmt != write and flow.must_pass([stmt], to=call, start=write, taken=arms)
+                if stmt != write and all(flow.must_pass([stmt], to=one, start=write, taken=arms) for one in (call, *commits))
                 and TargetHolds(flow, at, old, only=True).same_at(stmt)
                 and self._shows(site, write, old, new)]  # fmt: skip
         if not says:
@@ -448,6 +466,24 @@ class OwnRecords:
         made = stays.Made(own.one.site, span, own.one.statements, (), ownwrite.COUNTED, row)
         return made, tuple(dict.fromkeys((*rests, *stays.IN_ORDER, *own.rests))), tuple(
             missing(frozenset(own.prints), _time(last) + skew))  # fmt: skip
+
+    def writes(self, own: Own, held: HeldLines, key_premises: Sequence[PremisePair]
+               ) -> tuple[list[Wrote], list[PremisePair]]:  # fmt: skip
+        """Every run of the statement on the asked row that its def's line shows, on any host, with whose the lines are
+        rests on.  A line that may be such a one and is not surely gives a :class:`Wrote` that shows nothing."""
+        assert own.one.target.holds is not None
+        (write,), found, rests = own.one.statements, [], list[PremisePair]()
+        for line in held.at({own.says}):
+            row, tied = row_said(line.record, line.placed, {own.says}, held.identity, held.laid, own.one.target.holds,
+                                 narrowed=line.removed, key_premises=key_premises)  # fmt: skip
+            at, place, host = _time(line), _place(line), line.record.machine
+            if row != THIS_ROW or len(line.sites) != 1:
+                found.append(Wrote(at, place, host))
+                continue
+            rests += pairs_of(tied)
+            found.append(Wrote(at, place, host, self._shown(line, lambda value: self._is_count(write, value)),
+                               self._shown(line, lambda value: value_of(value) == own.old), self._new(own, line)))  # fmt: skip
+        return found, rests
 
     def _lines(self, own: Own, held: HeldLines, host: Optional[str], key_premises: Sequence[PremisePair]
                ) -> tuple[dict[str, list[tuple[SiteKey, Held]]], list[Held], list[PremisePair]]:  # fmt: skip

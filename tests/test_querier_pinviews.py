@@ -312,11 +312,14 @@ FILES = LogFiles((LogFile("panda-x.log", "followed", ("x", "y"), (("log-level-de
                   LogFile("panda-y.log", "followed", ("y",), ())), (("handler-settings-read", "holds"),))  # fmt: skip
 
 
-def _telling(pin: Pin, text: str = "UPDATE things SET a=:a WHERE id=:id AND a=:b", *, files: Any = FILES,
-             printed: str = "v", kind: str = "update", identity: Any = frozenset({ROW}),
-             columns: tuple[SK.ColumnKey, ...] = (),
-             beside: tuple[str, ...] = ()) -> tuple[aims.Telling, ...]:  # fmt: skip
-    """The telling prints of the statement *text* at ``straight``, whose identity bind the code fills with ``v``, or on
+def _telling(pin: Pin, text: str = "UPDATE things SET a=:a WHERE id=:id AND a=:b", **more: Any) -> tuple[aims.Telling, ...]:
+    return _aim(pin, text, **more).telling
+
+
+def _aim(pin: Pin, text: str = "UPDATE things SET a=:a WHERE id=:id AND a=:b", *, files: Any = FILES,
+         printed: str = "v", kind: str = "update", identity: Any = frozenset({ROW}),
+         columns: tuple[SK.ColumnKey, ...] = (), beside: tuple[str, ...] = ()) -> aims.Aim:  # fmt: skip
+    """What to look for of the statement *text* at ``straight``, whose identity bind the code fills with ``v``, or on
     some way with one of *beside*; its print "start" writes ``v``, or another name, to *files*."""
     site = pin.runs["straight"]
     read = read_statement(SK.StatementKey(site, SK.digest(text)), text, (), lambda column: None)
@@ -336,7 +339,7 @@ def _telling(pin: Pin, text: str = "UPDATE things SET a=:a WHERE id=:id AND a=:b
     views.writes = SimpleNamespace(statements={read.key: read}, writes=[made])
     got = aims.aim(views, driver.Statement(site, (made,), driver.OPEN), identity)
     assert isinstance(got, aims.Aim) and got.before == (start,)
-    return got.telling
+    return got
 
 
 def _place(site: SiteKey, text: str) -> Span:
@@ -374,6 +377,25 @@ def test_a_print_does_not_tell_where_a_run_could_pass_and_leave_no_line_of_the_r
     for files in (None, LogFiles((), (), ("unknown record",)), replace(FILES, unfiled=("z",)),
                   replace(FILES, files=(FILES.files[0], replace(FILES.files[1], names=("z",), landing=None)))):
         assert _telling(pin, files=files) == ()
+
+
+def test_an_aim_names_the_bind_that_a_run_takes_its_row_by(pin: Pin) -> None:
+    """3.15.149, B2: whatever else the text asks, and whether or not a print of the def names the row."""
+    assert _aim(pin).binds == (":id",) == _aim(pin, printed="other").binds
+    assert _aim(pin, "INSERT INTO things (id,a) VALUES (:id,:a)", kind="insert", columns=(ROW,)).binds == (":id",)
+    for where in ("id=:id OR a=:b", "a=:b", "id<:id"):
+        assert _aim(pin, "UPDATE things SET a=:a WHERE " + where).binds == ()
+    assert _aim(pin, identity=frozenset()).binds == ()
+
+
+def test_an_aim_names_the_bind_of_each_text_that_may_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    binds = {"a": ":id", "b": ":key", "c": ":id"}
+    monkeypatch.setattr(aims, "takes_by", lambda text, identity, whole: SimpleNamespace(bind=binds[text.name], rests=()))
+    monkeypatch.setattr(aims, "filled_by", lambda flow, held: tuple(fill for _rests, fill in held))
+    views: Any = SimpleNamespace(writes=SimpleNamespace(statements={one: SimpleNamespace(op="update", name=one) for one in binds}),
+                                 whole_where=None, fills_of=lambda text, bind: f"{text.name}{bind}", flow=None)  # fmt: skip
+    candidate: Any = SimpleNamespace(writes=[SimpleNamespace(statement=one) for one in "abca"])
+    assert aims._taken(views, candidate, {ROW}) == (("a:id", "b:key", "c:id"), (":id", ":key"))
 
 
 HOLDS = "SELECT a FROM things WHERE id=:id FOR UPDATE NOWAIT"
