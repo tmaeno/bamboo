@@ -453,7 +453,7 @@ def test_a_value_written_over_itself_asks_for_every_other_value_from_the_stays_r
     got = _by_lines(MADE_IT, again, others=line)
     assert got.open == {} and set(got.away) == {WRITE, BEFORE}
     assert got.away[BEFORE] == (("a line", "holds"), ("another", "holds"))
-    assert seen == [(_at(0), _at(100), FREE), (_at(50), _at(100), MAKER[1])]
+    assert seen == [(_at(0), _at(100), FREE), (_at(49), _at(100), MAKER[1])]  # since its line: the maker too may write again
     assert _by_lines(MADE_IT, again, others=line).open == {BEFORE: ("a run",)}
     left = _by_lines(MADE_IT, again, others=lambda stretch: (("a line", "holds"),) if stretch.lo == _at(0) else aside.Open(("a run",)))
     assert left.open == {BEFORE: ("a run",)} and set(left.away) == {WRITE}
@@ -467,6 +467,44 @@ def test_a_value_written_over_itself_asks_for_every_other_value_from_the_stays_r
     assert len(seen) == 1  # not where V is not written again
     seen.clear()
     assert _by_lines(MADE_IT, again, others=line, maker=(MAKER[0], ())).open == {} and [free for *_, free in seen] == [FREE, ()]
+
+
+@pytest.mark.parametrize(("other", "there"), [
+    (_run(60, "other"), True), (_run(60, "other", rows=0), False), (_run(44, "other"), False)])  # fmt: skip
+def test_one_write_of_another_value_stays_open_where_another_write_wrote_the_value_after(other: OwnRun, there: bool) -> None:
+    """Each is a write whose own lines are read: that of the one says nothing of the value the other found there."""
+    def of(*runs: OwnRun) -> aside.Answer:
+        got: Any = _asides()
+        got.excepted = frozenset({WRITE, BEFORE})
+        got._own_print = lambda site, asked: (site, LINE, {"a": (FILE,)}, (("the id", "holds"),))
+        own = {WRITE: [MADE_IT, *runs], BEFORE: [other]}
+        got.recorders.own_runs = lambda site, lines, keys, _skew: (own[site], (*keys, ("the ties", "assumed")))
+        answer: aside.Answer = got.of(OVER, _asked(rows=ROWS, maker=MAKER), NEVER)
+        return answer
+
+    assert of(_run(70)).open == ({BEFORE: (aside.ANOTHER_VALUE,)} if there else {})
+    alone = of()
+    assert alone.open == {} and ("the ties", "assumed") in alone.away[BEFORE]  # with V not written again it is not the row's
+
+
+def test_a_second_row_of_the_value_says_that_it_was_written_again() -> None:
+    """The write that left it is one the history has, so no excepted write's lines say so."""
+    def of(run: Optional[OwnRun], *later: str, never: bool = False) -> aside.Answer:
+        got: Any = _asides()
+        got._own_print = lambda site, asked: ("the call", LINE, {"a": (FILE,)}, (("the id", "holds"),))
+        got.recorders.own_runs = lambda call, lines, keys, _skew: ([] if run is None else [run], keys)
+        asked = _asked(rows=ROWS, maker=MAKER)
+        one = asked.begins.row
+        rows = (*asked.begins.rows, *(replace(one, value=value, time=_at(70 + n)) for n, value in enumerate(later)))
+        known = {WRITE: (("its value", "holds"),)} if never else NEVER
+        answer: aside.Answer = got.of(OVER, replace(asked, begins=replace(asked.begins, rows=rows)), known)
+        return answer
+
+    other = _run(60, "other")
+    for never in (False, True):
+        assert of(other, "done", never=never).open == {WRITE: (aside.ANOTHER_VALUE,)}
+        assert of(other, never=never).open == {} == of(_run(60, "other", rows=0), "done", never=never).open
+        assert of(None, "done", never=never).open == {} == of(_run(44, "other"), "done", never=never).open
 
 
 # --- by the code ------------------------------------------------------------------------------------------------------

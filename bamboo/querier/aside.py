@@ -32,7 +32,10 @@ stands before it holds the row.  With R the row that begins V's stay and r1 the 
   gone and come back by it, and every excepted write of any other value is asked about too, from R on (*again*);
 - a run that was to write another value is of no matter before R.  After R, with V written again, it is such a write: away
   where its line past the commit says that it changed no row.  One with no such line may have committed all the same:
-  its process may have been stopped between the two, as JEDI's is several times a day."""
+  its process may have been stopped between the two, as JEDI's is several times a day.
+
+V is written again too where the history has another row of V after R, or another excepted write than the one that wrote
+the other value wrote V over V: that one is open then as well (:class:`Other`)."""
 
 from __future__ import annotations
 
@@ -145,6 +148,14 @@ class Again:
     rests: tuple[PremisePair, ...]
 
 
+@dataclass(frozen=True)
+class Other:
+    """The same, and one was to write another value, which the history does not have: away only where no write, this one or
+    another, wrote the asked value after the stay's row."""
+
+    rests: tuple[PremisePair, ...]
+
+
 class Asides:
     """See the module docstring; one per attribute and pin.  *recorders*: the attribute's (stayed.Recorders), whose history
     is the one; *aim_of*: what to look for of the statement at a site (aims.aim)."""
@@ -185,7 +196,8 @@ class Asides:
         each with what that rests on."""
         away: dict[SiteKey, tuple[PremisePair, ...]] = {}
         left: dict[SiteKey, tuple[str, ...]] = {}
-        again = False
+        # V was written again after the stay's row: by a write that left a row of it, or, below, by one that left none
+        again = any(row.value == asked.begins.row.value for row in asked.begins.rows[asked.begins.n + 1:])
         order = sorted(self.excepted or (), key=lambda one: (one.span.module.path, one.span.line, one.span.col))
         for site in order:
             said = self._of(site, stretch, asked, never)
@@ -193,11 +205,15 @@ class Asides:
             if isinstance(said, Open):
                 left[site] = said.why
             else:
-                away[site] = tuple(dict.fromkeys(said.rests if isinstance(said, Again) else said))
-        if again:  # V was written over V: any other value may have stood between, since the stay's row
-            since = Stretch(asked.begins.row.time, stretch.hi, asked.maker[1] if asked.maker else None, stretch.born)
+                away[site] = tuple(dict.fromkeys(said.rests if isinstance(said, (Again, Other)) else said))
+        if again:  # any other value may have stood between, since the stay's row
+            # and since the maker's line before it, for the maker itself may have written one after the statement named
+            start = min(asked.begins.row.time, *([asked.maker[0].after] if asked.maker else []))
+            since = Stretch(start, stretch.hi, asked.maker[1] if asked.maker else None, stretch.born)
             for site in [one for one in order if one in away]:
                 also = self._of(site, since, asked, {})
+                if isinstance(also, Other):
+                    also = Open((ANOTHER_VALUE,))
                 if isinstance(also, Open):
                     del away[site]
                     left[site] = also.why
@@ -207,7 +223,7 @@ class Asides:
         return Answer(away, left)
 
     def _of(self, site: SiteKey, stretch: Stretch, asked: ForRow, never: Mapping[SiteKey, Sequence[PremisePair]]
-            ) -> Union[Sequence[PremisePair], Open, Again]:  # fmt: skip
+            ) -> Union[Sequence[PremisePair], Open, Again, Other]:  # fmt: skip
         if site in never:
             return never[site]
         if site in self.backs:
@@ -296,7 +312,7 @@ class Asides:
         return runs, (*on, *more)
 
     def _by_its_lines(self, site: SiteKey, stretch: Stretch, asked: ForRow
-                      ) -> Union[tuple[PremisePair, ...], Open, Again, None]:  # fmt: skip
+                      ) -> Union[tuple[PremisePair, ...], Open, Again, Other, None]:  # fmt: skip
         """What its own lines say of the write (module docstring); None where not every run of it prints one that names
         the row."""
         got = self.own_runs(site, stretch, asked)
@@ -323,8 +339,8 @@ class Asides:
                 if run.at <= row + skew and not self._past_the_maker(run, asked):
                     return Open((MAY_HAVE_BEGUN,))
                 again = True
-        if again and not all(run.rows == 0 for run in others):
-            return Open((ANOTHER_VALUE,))
+        if not all(run.rows == 0 for run in others):
+            return Open((ANOTHER_VALUE,)) if again else Other(rests)
         return Again(rests) if again else rests
 
     @staticmethod
