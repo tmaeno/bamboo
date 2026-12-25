@@ -42,6 +42,7 @@ from bamboo.querier.assumed import (
     LINES_KEPT,
     MACHINES_LISTED,
     ONE_RUN,
+    RAISED_DID_NOTHING,
 )
 from bamboo.querier.contract import (
     CONTRACT,
@@ -199,6 +200,21 @@ LISTED: Mapping[str, Listed] = {
                                  "history-rows-written-by-corpus", "outside-returns-outside",
                                  "runner-runs-only-sql", "driver-talks-only-to-db", LINES_KEPT, MACHINES_LISTED,
                                  ID_DIGITS, ONE_RUN, LINES_IN_ORDER}),
+                      frozenset({"mcp-dated", *_ARCHIVE_FACTS, *_LOG_FACTS}),
+                      {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
+                       **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
+                       "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20),
+                       **dict.fromkeys((LINES_KEPT, MACHINES_LISTED, LINES_IN_ORDER), _FILES_START)}),
+    # v0.10.18 (tmaeno's answer 2026-12-25 08:46:17Z): the sixth assumption of assumed.TEXTS, with no start: it speaks
+    # of the database, of its driver and of the connections' settings, and neither the text nor the answer names a day
+    "0.10.18": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                 "schema-is-stamped-ddl", "identity-names-one-object",
+                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
+                                 "bind-runner-reads-only", "rows-written-by-corpus", "store-object-as-typed",
+                                 "host-clocks-in-step", "status-log-records-commits", "filled-part-stays-in-place",
+                                 "history-rows-written-by-corpus", "outside-returns-outside",
+                                 "runner-runs-only-sql", "driver-talks-only-to-db", LINES_KEPT, MACHINES_LISTED,
+                                 ID_DIGITS, ONE_RUN, LINES_IN_ORDER, RAISED_DID_NOTHING}),
                       frozenset({"mcp-dated", *_ARCHIVE_FACTS, *_LOG_FACTS}),
                       {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
                        **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),

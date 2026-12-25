@@ -1,8 +1,8 @@
 """The assumptions of the querier's own that its readings rest on, each in whole sentences.
 
 A claim that rests on one stands only where the output contract lists its key (positive.LISTED; design 3.15.144): from
-v0.10.16 on the first four, and from v0.10.17 on the fifth; the three on the log files for what is read from a day on.
-The sixth is not listed yet.
+v0.10.16 on the first four, from v0.10.17 on the fifth and from v0.10.18 on the sixth; the three on the log files for
+what is read from a day on.
 The sentences are what is asked of the one who can say whether they hold, and an answer is given for the very words:
 so a text that changes needs a new answer, and a test holds each to its hash.
 

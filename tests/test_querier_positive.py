@@ -42,7 +42,7 @@ def _stand(*premises: tuple[str, Optional[str]], facts: Optional[dict] = None, s
 def test_the_declared_version_has_an_entry_and_an_unknown_version_is_refused() -> None:
     """DECLARED is result.json's contract itself (R1429 2): the listed keys are a reading rule, so the two move
     together."""
-    assert POS.DECLARED is CT.CONTRACT == "0.10.17" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.17"]
+    assert POS.DECLARED is CT.CONTRACT == "0.10.18" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.18"]
     with pytest.raises(POS.UnknownVersion):
         POS.listed("0.10.4")
 
@@ -76,7 +76,8 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
         "cpython311-frame-form", "frame-code-on-disk", "handler-settings-read", "sqlplus-db-is-service-db",
         "status-log-records-commits"}  # fmt: skip
     assert {version for version, one in POS.LISTED.items() if one.starts} == {
-        "0.10.10", "0.10.11", "0.10.12", "0.10.13", "0.10.14", "0.10.15", "0.10.16", "0.10.17"}  # fmt: skip
+        "0.10.10", "0.10.11", "0.10.12", "0.10.13", "0.10.14", "0.10.15", "0.10.16", "0.10.17",
+        "0.10.18"}  # fmt: skip
     # v0.10.11 (R1753): the status log's key, and a start for it and for the archive facts
     last, log = POS.LISTED["0.10.11"], "status-log-records-commits"
     assert (last.assumed, last.facts) == (newest.assumed | {log}, newest.facts)
@@ -99,8 +100,12 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
     assert owned == POS.Listed(closed.assumed | own, closed.facts, {**closed.starts, **files})
     # v0.10.17: the order of a file's lines, from the same day on; no other key or start moves
     order = "log-lines-in-order"
-    assert POS.LISTED["0.10.17"] == POS.Listed(owned.assumed | {order}, owned.facts, {
+    ordered = POS.LISTED["0.10.17"]
+    assert ordered == POS.Listed(owned.assumed | {order}, owned.facts, {
         **owned.starts, order: datetime.datetime(2026, 12, 14)})  # fmt: skip
+    # v0.10.18: a write that raised, with no start; no other key and no start moves
+    assert POS.LISTED["0.10.18"] == POS.Listed(
+        ordered.assumed | {"failed-statement-changes-nothing"}, ordered.facts, ordered.starts)
     assert PV.FILLED_STAYS == "filled-part-stays-in-place" and stayed.HISTORY_ROWS == "history-rows-written-by-corpus"
 
 
