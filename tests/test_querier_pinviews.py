@@ -312,19 +312,13 @@ FILES = LogFiles((LogFile("panda-x.log", "followed", ("x", "y"), (("log-level-de
                   LogFile("panda-y.log", "followed", ("y",), ())), (("handler-settings-read", "holds"),))  # fmt: skip
 
 
-def _telling(pin: Pin, *args: Any, **more: Any) -> tuple[aims.Telling, ...]:
-    got = _aimed(pin, *args, **more)
-    assert all(one.holds is got.holds and set(got.holds_rests) <= set(one.rests) for one in got.telling)
-    return got.telling
-
-
-def _aimed(pin: Pin, text: str = "UPDATE things SET a=:a WHERE id=:id AND a=:b", *, files: Any = FILES,
-           printed: str = "v", kind: str = "update", identity: Any = frozenset({ROW}),
-           columns: tuple[SK.ColumnKey, ...] = (), beside: tuple[str, ...] = (),
-           word: str = "straight") -> aims.Aim:  # fmt: skip
-    """What to look for of the statement *text* in the def *word*, whose identity bind the code fills with ``v``, or on
-    some way with one of *beside*; its print before it, where it has one, writes ``v``, or another name, to *files*."""
-    site = pin.runs[word]
+def _telling(pin: Pin, text: str = "UPDATE things SET a=:a WHERE id=:id AND a=:b", *, files: Any = FILES,
+             printed: str = "v", kind: str = "update", identity: Any = frozenset({ROW}),
+             columns: tuple[SK.ColumnKey, ...] = (),
+             beside: tuple[str, ...] = ()) -> tuple[aims.Telling, ...]:  # fmt: skip
+    """The telling prints of the statement *text* at ``straight``, whose identity bind the code fills with ``v``, or on
+    some way with one of *beside*; its print "start" writes ``v``, or another name, to *files*."""
+    site = pin.runs["straight"]
     read = read_statement(SK.StatementKey(site, SK.digest(text)), text, (), lambda column: None)
     views: Any = V.opened([pin.dump("tells.json", statements=[statement_json(read)])], pin.root, keys=HERE)
     views.whole_where = lambda one: () if one.key == read.key else None
@@ -332,18 +326,17 @@ def _aimed(pin: Pin, text: str = "UPDATE things SET a=:a WHERE id=:id AND a=:b",
     views.fills_of = lambda _text, bind: SimpleNamespace(
         whole=bind == ":id", premises=(("a fill", "holds"),),
         fills=[SimpleNamespace(value=one) for one in (value[0], *(_place(site, one) for one in beside))])  # fmt: skip
-    before = views.path.must_show(views.flow.statement_of(site.span)).before
+    (start,) = views.path.must_show(views.flow.statement_of(site.span)).before
     hole = value[1] if printed == "v" else E.Name(printed, value[1].bindings)
     views.files_of = lambda _site: files
-    views.logs = SimpleNamespace(records={one: [SimpleNamespace(
-        key=SimpleNamespace(site=one, logger=None), template=E.Template("fstring", (E.Hole(hole),)))]
-        for one in before})  # fmt: skip
+    views.logs = SimpleNamespace(records={start: [SimpleNamespace(
+        key=SimpleNamespace(site=start, logger=None), template=E.Template("fstring", (E.Hole(hole),)))]})  # fmt: skip
     made = MW.Write(site, MW.ModuleBody(site.span.module), None, None, kind, MW.WriteValue("runtime", bind=":id"),
                     statement=read.key, columns=columns)  # fmt: skip
     views.writes = SimpleNamespace(statements={read.key: read}, writes=[made])
     got = aims.aim(views, driver.Statement(site, (made,), driver.OPEN), identity)
-    assert isinstance(got, aims.Aim) and got.before == before and len(before) == (word == "straight")
-    return got
+    assert isinstance(got, aims.Aim) and got.before == (start,)
+    return got.telling
 
 
 def _place(site: SiteKey, text: str) -> Span:
@@ -383,22 +376,11 @@ def test_a_print_does_not_tell_where_a_run_could_pass_and_leave_no_line_of_the_r
         assert _telling(pin, files=files) == ()
 
 
-def test_an_aim_says_by_what_value_its_statement_takes_the_row_whatever_the_prints_show(pin: Pin) -> None:
-    """A line past the write is read by it too, where no missing line tells (3.15.146, the run)."""
-    for got in (_aimed(pin), _aimed(pin, printed="other"), _aimed(pin, files=None), _aimed(pin, word="silent")):
-        assert got.holds is not None and got.holds.sure and got.holds.value.name == "v"
-        assert got.holds_rests == (("a fill", "holds"),)
-    loose = _aimed(pin, beside=('"UPDATE straight"',)).holds  # it may take a row by a constant
-    assert loose is not None and not loose.sure
-    for got in (_aimed(pin, "UPDATE things SET a=:a WHERE a=:b"), _aimed(pin, identity=frozenset())):
-        assert got.holds is None and got.holds_rests == () == got.telling
-
-
 HOLDS = "SELECT a FROM things WHERE id=:id FOR UPDATE NOWAIT"
 
 
 def _sides(pin: Pin, *named: str, lock: Any = HOLDS, other: bool = False, known: Any = (), own: str = "",
-           aside: bool = False, beside: bool = False,
+           aside: bool = False, beside: bool = False, table: str = "jedi_tasks",
            files: Any = None) -> dict[str, list[list[int]]]:  # fmt: skip
     """On which sides which prints of ``locked`` tell of its UPDATE: *named*, those that name the row.  *lock*: the text
     or texts of the SELECT before; *other*: another name stands under its bind; *known*: what stands in the statements
@@ -440,7 +422,7 @@ def _sides(pin: Pin, *named: str, lock: Any = HOLDS, other: bool = False, known:
     views.may_end_of = lambda def_: None if known is None else [
         one.key for one in views.flow.stmts_of(def_) if any(word in lines[one.key.line - 1] for word in known)]
     made = MW.Write(target, MW.ModuleBody(target.span.module), None, None, "update",
-                    MW.WriteValue("runtime", bind=":a"), statement=read[-1].key)  # fmt: skip
+                    MW.WriteValue("runtime", bind=":a"), statement=read[-1].key, table=SK.TableKey(table))  # fmt: skip
     views.writes = SimpleNamespace(statements={one.key: one for one in read}, writes=[made])
     got = aims.aim(views, driver.Statement(target, (made,), driver.OPEN), frozenset({ROW}))
     assert isinstance(got, aims.Aim) and all(one.sites <= got.prints for one in got.telling)
@@ -464,6 +446,32 @@ def test_a_print_tells_past_the_rows_lock_and_after_the_write(pin: Pin) -> None:
     # nor past one of them, between the lock and the write or between the write and the line
     assert _sides(pin, "held", "one", "other", known=('"held"',)) == {R.BEFORE: [HELD], R.AFTER: [[*ONE, *OTHER]]}
     assert _sides(pin, "held", "one", "other", known=("if x:",)) == {R.BEFORE: [HELD], R.LOCKED: [HELD]}
+
+
+def test_a_line_past_a_write_that_may_stand_though_it_raised_rests_on_its_having_done_nothing(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """3.15.147: a run whose write raised printed no line after it; one before it, it did."""
+    asked: list[Any] = []
+    made: list[aims.Telling] = []
+    real = aims.Telling
+
+    def raised(path: Any, target: Any, commits: Any, rollbacks: Any) -> bool:
+        asked.append(([one.line for one in commits], [one.line for one in rollbacks]))
+        return True
+
+    def telling(*args: Any) -> aims.Telling:
+        made.append(real(*args))
+        return made[-1]
+
+    monkeypatch.setattr(aims.Path, "may_stand_raised", raised)
+    monkeypatch.setattr(aims, "Telling", telling)
+    assert _sides(pin, "held", "one", "other")[R.AFTER] and _sides(pin, "held", "one", "other", known=('"held"',))
+    assert {(one.side, set(aims.RAISED) <= set(one.rests)) for one in made} == {
+        (R.BEFORE, False), (R.LOCKED, False), (R.AFTER, True)}  # fmt: skip
+    (rollback,) = _lines("            self._rollback()")
+    assert asked == [([], [rollback]), (_lines('"held"'), [rollback])]  # a call that may end it counts as a commit
+    # a write that the premise does not speak of has no line that tells after it
+    assert _sides(pin, "held", "one", "other", table="things") == {R.BEFORE: [HELD], R.LOCKED: [HELD]}
 
 
 @pytest.mark.parametrize("said", [None, ("outside_calls_back_only_handed",)])
@@ -495,6 +503,8 @@ def test_no_other_sql_runs_past_a_line_that_tells_past_the_lock(
     _sides(pin, "one", "other")
     assert [(one.side, (assumed.ONE_RUN, "assumed") in one.rests) for one in made] == [(R.AFTER, True)]
     assert (assumed.ONE_RUN, "assumed") not in before.rests
+    assert aims.RAISED == ((assumed.RAISED_DID_NOTHING, "assumed"), ("runner-runs-only-sql", "assumed"))
+    assert not any(aims.RAISED[0] in one.rests for one in (before, *locked, *made))  # its handler rolls back
     assert asked == [(_lines('"SELECT locked"') + _lines('"UPDATE locked"'), ["Proxy.locked"])]
 
 

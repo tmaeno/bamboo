@@ -23,11 +23,14 @@ So every statement that writes the column is asked: may a run of it have written
 The rest are **left**, each with why; one nobody asked for the lines of is left.  Where one is left it wrote V.  Where
 none is, one of the premises is false: that is said, and is no "not known".
 
-**Which run** brought V to the row at R is a line's to say, of the one left: one that stands past its write (reached_by,
-or what tells after it), on the machine that wrote R, between the row before R and R by the clocks, and does not say
-that no row was changed.  It has to name the row by the very value the statement takes its row by (targetholds.row_said,
-as the history's own reading asks it): an id of the row's class may be that of another row than the run wrote.  Two that
-may be such a line leave it open."""
+**Which run** brought V to the row at R is a line's to say, of the one left, S (design 3.15.147).  S is not excepted
+from the history's word, so a run of it that wrote V left a row that says so before its commit; and after every commit
+the status a row holds is the one its last history row records.  So R is the row of the run that brought V, which ran
+on R's machine.  Every run of S that changed the row prints one of its lines past the write before that can stand (the
+aim's telling AFTER), and this one did so from K to the fetch.  Where the asks searched these files over that stretch,
+its line is among those held: **the one line there that names the row by the very value S takes it by
+(targetholds.row_said) and does not say that no row was changed is its own**.  Two leave it open, or one that may be
+such a line, or one that stands at no one print."""
 
 from __future__ import annotations
 
@@ -41,13 +44,20 @@ from bamboo.codemap.core.keys import SiteKey
 from bamboo.codemap.core.view import CENSUS_ASSUMED
 from bamboo.codemap.sql.keys import ColumnKey
 from bamboo.querier.aims import NoAim
-from bamboo.querier.aside import UNREAD_LINE, Asides, ForRow, Open, Stretch
+from bamboo.querier.aside import (
+    UNREAD_LINE,
+    Asides,
+    ForRow,
+    Open,
+    Stretch,
+    span_of,
+)
 from bamboo.querier.laidrows import HistoryRow
 from bamboo.querier.logrecords import HOST_CLOCKS
 from bamboo.querier.ownwrite import takes_by
 from bamboo.querier.pinviews import PinViews
 from bamboo.querier.place import PremisePair, pairs_of, printed_text
-from bamboo.querier.ran import AFTER, MAY_BE_THIS_ROW, THIS_ROW
+from bamboo.querier.ran import AFTER, MAY_BE_THIS_ROW, THIS_ROW, Expected
 from bamboo.querier.stayask import LOG_CLOCK
 from bamboo.querier.stayed import Recorders
 from bamboo.querier.targetholds import Wanted, row_said
@@ -143,7 +153,7 @@ class Bringers:
         if len(left) == 1:
             (site,) = left
             statement = self.pin.flow.statement_of(site.span)
-            run = self._run(site, statement, plain)
+            run = self._run(site, statement, stretch, plain)
         return Brought(statement, run, left, len(self.sites) - len(left), tuple(dict.fromkeys(rests)))
 
     # --- one statement, one value ---
@@ -238,28 +248,34 @@ class Bringers:
 
     # --- the run ---
 
-    def _run(self, site: SiteKey, statement: Any, asked: ForRow) -> Optional[Seen]:
-        """The run of the statement by its one line past its write beside the stay's row (module docstring)."""
-        aim, begins, skew = self.asides.aim_of(site), asked.begins, asked.skew
-        if isinstance(aim, NoAim) or aim.holds is None or not begins.n:
+    def _run(self, site: SiteKey, statement: Any, stretch: Stretch, asked: ForRow) -> Optional[Seen]:
+        """The run of the statement that brought the value to the stay's row (module docstring)."""
+        aim, excepted = self.asides.aim_of(site), self.asides.excepted
+        told = None if isinstance(aim, NoAim) else next((one for one in aim.telling if one.side == AFTER), None)
+        if told is None or excepted is None or site in excepted:
             return None
-        past = {*aim.reached_by, *(one for told in aim.telling if told.side == AFTER for one in told.sites)}
-        lo, hi = begins.rows[begins.n - 1].time - skew, begins.row.time + skew
+        span = span_of(stretch, asked.skew)
+        gaps, on = Expected.of(told, asked.covered).left_none(span)
+        _placed, unplaced = asked.lines.for_ran(told.sites, asked.whose)
+        if gaps or any(span[0] <= one.at <= span[1] for one in unplaced):
+            return None
         found = []
-        for one in asked.lines.at(past):
+        for one in asked.lines.at(told.sites):
             at = one.record.time
-            if at is None or not lo <= at <= hi or one.record.machine != begins.row.host \
+            if at is None or not span[0] <= at <= span[1] or one.record.machine != asked.begins.row.host \
                     or self.recorders.count_said(statement, one) == 0:  # fmt: skip
                 continue
-            whose, tied = row_said(one.record, one.placed, past, asked.lines.identity, asked.lines.laid, aim.holds,
-                                   narrowed=one.removed, key_premises=asked.keys)  # fmt: skip
+            whose, tied = row_said(one.record, one.placed, told.sites, asked.lines.identity, asked.lines.laid,
+                                   told.holds, narrowed=one.removed, key_premises=asked.keys)  # fmt: skip
             if whose in (THIS_ROW, MAY_BE_THIS_ROW):
-                found.append((whose == THIS_ROW and one.sites <= past, at, one.record.token, tied))
-        if len(found) != 1 or not found[0][0]:
+                found.append((whose, at, one.record.token, tied))
+        if [whose for whose, *_ in found] != [THIS_ROW]:
             return None
-        ((_sure, at, evidence, tied),) = found
+        ((_whose, at, evidence, tied),) = found
+        history = self.recorders.history
+        its_row = (str(history.followed), CENSUS_ASSUMED)
         return Seen(at, evidence, tuple(dict.fromkeys(
-            (*aim.holds_rests, *pairs_of(tied), *self.recorders.premises, *BESIDE))))  # fmt: skip
+            (*on, *pairs_of(tied), *self.recorders.premises, its_row, *BESIDE))))  # fmt: skip
 
 
 def deletes_of(pin: PinViews, columns: Collection[ColumnKey]) -> Optional[dict[SiteKey, tuple[Any, ...]]]:

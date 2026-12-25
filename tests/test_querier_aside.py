@@ -21,6 +21,7 @@ from bamboo.querier import aims, aside, stayed, targetholds
 from bamboo.querier import ran as R
 from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.ownline import Said
+from bamboo.querier.path import Path as Path_
 from bamboo.querier.stayed import OwnRun
 from bamboo.querier.stays import Beginning, Pass
 from tests.codemap_roots import FIXTURE
@@ -75,7 +76,8 @@ class Lines:
 
     def for_ran(self, sites: Any, whose: Any) -> tuple[list[R.Placement], list[R.Unplaced]]:
         return ([R.Placement(next(iter(one.sites)), one.record.time, whose(one)[0]) for one in self.at(sites)],
-                [R.Unplaced(one.record.time) for one in self.held if not one.sites])  # fmt: skip
+                [R.Unplaced(one.record.time) for one in self.held
+                 if not one.sites or len(one.sites) > 1 and one.sites & set(sites)])  # fmt: skip
 
 
 def _asked(*lines: Any, rows: Sequence[tuple[float, str]] = (), coverage: Any = (SEARCHED,), n: int = -1,
@@ -519,8 +521,10 @@ TWO = """\
 
 
 def _next(at: Path, monkeypatch: pytest.MonkeyPatch, record: str = RECORDER, callers: str = CALLERS + "\n" + MORE,
-          files: bool = True, named: bool = True, **parts: Any) -> dict[str, bool]:  # fmt: skip
-    """Per calling def whose call may record one statement, whether that statement's next step is the recorder's call."""
+          files: bool = True, named: bool = True, raised: Optional[set[str]] = None,
+          **parts: Any) -> dict[str, bool]:  # fmt: skip
+    """Per calling def whose call may record one statement, whether that statement's next step is the recorder's call.
+    *raised*: takes the defs for which that rests on it that a statement that raised did nothing."""
     views: Any = Pin(at, record, callers).views(**parts)
     views.fragment.write_backs = []
     monkeypatch.setattr(PV, "write_backs_of", lambda fragment: {})
@@ -539,13 +543,21 @@ def _next(at: Path, monkeypatch: pytest.MonkeyPatch, record: str = RECORDER, cal
             if said is not None:
                 assert said[2][:2] == (("same", "assumed"), ("landing", "holds"))
                 assert {*aims.EVERY_LINE, *aims.NO_OTHER_PROCESS} <= set(said[2])
+                if raised is not None and set(aims.RAISED) <= set(said[2]):
+                    raised.add(one.target.def_.qualname.split(".")[-1])
     return found
 
 
 def test_the_next_step_of_a_write_is_the_recorders_call_where_no_way_stands_without_it(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
-    got = _next(tmp_path / "a", monkeypatch)
+    # of a table that the premise does not speak of, a write that may stand though it raised is not read (R2307)
+    assert not any(_next(tmp_path / "h", monkeypatch).values())
+    monkeypatch.setattr(aims, "RAISED_TABLES", {TASKS.name})
+    raised: set[str] = set()
+    got = _next(tmp_path / "a", monkeypatch, raised=raised)
     assert got["straight"] and got["swallows"]  # what the call raises, it had printed its first line before
+    # where the write itself raised, its def's caller or a handler may go on (3.15.147): said where it is rested on
+    assert {"straight", "swallows"} <= raised
     # something else may raise before it, or end the write
     assert not got["between"] and not got["counted"] and not got["nested"]
     assert not got["other"]  # the row it hands over is not the one it wrote
@@ -553,7 +565,21 @@ def test_the_next_step_of_a_write_is_the_recorders_call_where_no_way_stands_with
     line = next(number for number, text in enumerate(Pin(tmp_path / "d", RECORDER, CALLERS + "\n" + MORE).lines, 1)
                 if "self.conn.rollback()" in text)  # fmt: skip
     ends = FunctionTransactions(owner="pkg/m.py::Proxy.tested", rollbacks=[line], through=[])
-    assert not got["tested"] and _next(tmp_path / "e", monkeypatch, through=[ends])["tested"]
+    rolled: set[str] = set()
+    assert not got["tested"] and _next(tmp_path / "e", monkeypatch, through=[ends], raised=rolled)["tested"]
+    assert "tested" not in raised | rolled and rolled == raised
+    # a commit of the def's own, wherever it stands, is an end that both are asked with
+    asked: list[Any] = []
+    may = Path_.may_stand_raised
+
+    def told(self: Any, *args: Any) -> bool:
+        asked.append(args)
+        return may(self, *args)
+
+    monkeypatch.setattr(Path_, "may_stand_raised", told)
+    _next(tmp_path / "g", monkeypatch, through=[ends.model_copy(update={"commits": [line - 2]})])
+    assert {(tuple(one.line for one in commits), tuple(one.line for one in rollbacks)) for _, commits, rollbacks in asked
+            if rollbacks} == {((line - 2,), (line,))}  # fmt: skip
     # by the lines of the recorder it calls, and no other's
     assert not any(_next(tmp_path / "f", monkeypatch, record=TWO).values())
     # nor where it is not known which calls of its def may end the transaction

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import textwrap
 from pathlib import Path as FsPath
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,6 +16,8 @@ from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.keys import ArmKey, DefKey, Module, SiteKey, StmtKey
 from bamboo.codemap.core.view import FlowView
 from bamboo.codemap.panda.view import StandIn, arms_where_changed
+from bamboo.codemap.sql.keys import TableKey
+from bamboo.querier import aims
 from bamboo.querier.path import Path
 from tests.codemap_roots import FIXTURE, fixture_roots
 
@@ -65,6 +68,10 @@ class Def:
         return self.path.after(target, self.at(*prints), commits=self.at("commit()", "ends("),
                                rollbacks=self.at("rollback()"),
                                taken=arms_where_changed(self.flow, target, True) or ())  # fmt: skip
+
+    def may_stand_raised(self) -> bool:
+        (target,) = self.at("execute(S")
+        return self.path.may_stand_raised(target, self.at("commit()", "ends("), self.at("rollback()"))
 
     def locked(self, target: StmtKey, stmt: StmtKey, locks: list[StmtKey], ends: list[StmtKey]) -> bool:
         got = self.path.past_lock(target, stmt, locks, ends, self.at("execute("), {DefKey(M, "P.runs")})
@@ -161,6 +168,91 @@ def test_of_two_prints_only_both_together_may_show_every_write(tmp_path: FsPath)
 def test_what_an_exception_past_the_write_leaves_standing_has_no_line(
         tmp_path: FsPath, body: str, shown: bool) -> None:  # fmt: skip
     assert Def(tmp_path, body).after('"p"') == shown
+
+
+#: getTasksToRefine_JEDI's DELETE: whether the transaction is committed is told by a flag of the def's own, given before
+FLAGGED = """\
+for one in xs:
+    ok = {}
+    try:
+        self.cur.execute(S, x)
+        log.info("p")
+        if x:
+            self.commit()
+            continue
+    except Exception:
+        log.info(x)
+    if ok:
+        self.commit()
+    else:
+        self.rollback()
+"""
+
+
+@pytest.mark.parametrize("body", [
+    # _check_task_with_unprocessed_inputs: no try of its own, and what its caller does is not read here
+    S + P, S + P + COMMIT, "try:\n    " + S + "    " + P + "except ValueError:\n    self.rollback()\n    return False\n",
+    # killChildTasks_JEDI: the handler rolls back only where the def began the transaction
+    "try:\n    for one in xs:\n        " + S + "        " + P + "        g(one)\n"
+    "except Exception:\n    if x:\n        self.rollback()\n    return False\n",
+    # it goes on: to the end, to a commit, to the next turn, or raises again
+    "try:\n    " + S + "    " + P + "except Exception:\n    pass\n",
+    "try:\n    " + S + "    " + P + "except Exception:\n    self.commit()\n    return False\n",
+    "for one in xs:\n    try:\n        " + S + "        " + P + "    except Exception:\n        continue\n" + COMMIT,
+    _in_try(FLAGGED.format("True")), _in_try(FLAGGED.format("x")),
+    # it raises again, or what it runs before it rolls back may
+    "try:\n    " + S + "    " + P + "except Exception:\n    raise\n",
+    "try:\n    " + S + "    " + P + "except Exception:\n    if x:\n        raise RuntimeError(x)\n    self.rollback()\n",
+    "try:\n    " + S + "    " + P + "except Exception:\n    log.info(x)\n    self.rollback()\n    return False\n",
+    FLAGGED.format("False"),
+    # a rollback that raised itself is none
+    "try:\n    " + S + "    " + P + "except Exception:\n    try:\n        self.rollback()\n    finally:\n        pass\n",
+    # what is rolled back past the commit was no longer the write
+    "try:\n    " + S + "    " + P + "except Exception:\n    self.commit()\n    self.rollback()\n    return False\n",
+    _in_try("try:\n    " + S + "    " + P + "except Exception:\n    self.commit()\n    self.rollback()\n    return False\n"),
+    # an inner one that goes on, whatever the outer does
+    _in_try("try:\n    " + S + "    " + P + "except Exception:\n    pass\n"),
+])  # fmt: skip
+def test_a_write_that_raises_itself_may_stand_with_no_line_after_it(tmp_path: FsPath, body: str) -> None:
+    """3.15.147: PATH's ways begin once the write ran, so its own exception is asked for by itself."""
+    assert Def(tmp_path, body).may_stand_raised()
+
+
+@pytest.mark.parametrize("body", [
+    "try:\n    " + S + "    " + P + "except ValueError:\n    self.rollback()\n    return False\n"
+    "except Exception:\n    self.rollback()\n",
+    _in_try("try:\n    " + S + "    " + P + "except Exception:\n    log.info(x)\n    self.rollback()\n    return False\n"),
+    _in_try("try:\n    " + S + "    " + P + "except Exception:\n    raise\n"),
+    _in_try("try:\n    " + S + "    " + P + "except Exception:\n    log.info(x)\n    return self.rollback()\n"),
+    "for one in xs:\n    try:\n        " + S + "        " + P + "    except Exception:\n        self.rollback()\n",
+    _in_try(FLAGGED.format("False")),
+])  # fmt: skip
+def test_a_write_whose_own_exception_ends_in_a_rollback_cannot_stand(tmp_path: FsPath, body: str) -> None:
+    assert not Def(tmp_path, body).may_stand_raised()
+
+
+@pytest.mark.parametrize(("run", "table", "rests"), [
+    ("execute", "jedi_tasks", aims.RAISED), ("execute", "jobs_statuslog", aims.RAISED),
+    # the rows before the one that failed may stand; and a table that the words do not name
+    ("executemany", "jedi_tasks", None), ("execute", "jedi_datasets", None), ("execute", "", None),
+])  # fmt: skip
+def test_that_a_write_which_raised_did_nothing_is_said_of_an_execute_on_the_named_tables_alone(
+        tmp_path: FsPath, run: str, table: str, rests: Any) -> None:  # fmt: skip
+    write = S.replace("execute", run)
+
+    def said(body: str, *more: Any, alone: bool = False) -> Any:
+        made = Def(tmp_path, body)
+        (target,) = made.at("(S, x)")
+        pin: Any = type("Pin", (), {"path": made.path, "flow": made.flow})()
+        own = SimpleNamespace(site=SiteKey(target, "call"), statement="a text", table=TableKey(table) if table else None)
+        return aims.if_raised(pin, target, more if alone else [own, *more], made.at("commit()"), made.at("rollback()"))
+
+    assert said(write + P) == rests and said(_in_try(write + P)) == ()  # rolled back, nothing is rested on
+    other = SimpleNamespace(site=None, statement=None, table=None)
+    assert said(write + P, other) == rests  # a store beside it is no statement
+    assert said(write + P, other, alone=True) is None  # and of what is no text nothing is known
+    beside = SimpleNamespace(site=_call(Def(tmp_path, write + P), "(S, x)"), statement="b", table=TableKey("jedi_files"))
+    assert said(write + P, beside) is None  # nor where one of its texts writes another table
 
 
 LOCK = "self.cur.execute(LOCK, x)\n"

@@ -350,7 +350,8 @@ class Path:
         that holds *target*, whose next turn is another row's: before the turn ends as well, and what an exception leads
         to past the loop is the def's as before.  A statement counts as the run comes to it, before it can raise: that a
         print come to wrote its line is for the reader to rest on.  A *target* that a ``finally`` holds is not read: what
-        brought the run there, an exception or a return, goes on when it ends, and no statement shows it."""
+        brought the run there, an exception or a return, goes on when it ends, and no statement shows it.  The ways begin
+        once *target* ran, so nothing is said of a run in which it raised itself (:meth:`may_stand_raised`)."""
         def_ = self._def_of(target)
         held = self._def(def_)
         around = held.loops.get(target) or []
@@ -384,6 +385,23 @@ class Path:
         # past the loop too: an exception may lead there, and what runs there may raise again
         return not any(reached(one.key, gone, inside) for one in held.refs
                        if one.key != target and one.key not in gone and self._may_leave(held, one.key))  # fmt: skip
+
+    def may_stand_raised(self, target: StmtKey, commits: Collection[StmtKey], rollbacks: Collection[StmtKey]) -> bool:
+        """Whether what *target* did may be committed where it raised itself (design 3.15.147): the exception may leave the
+        def, whose caller is not read here, or it is caught, and a way from there that the def's own flags allow comes
+        with no rollback to a commit, to an end of the def, out of a loop's turn, or to what may raise out of the def.
+        A reader that takes :meth:`after`'s word for such a one rests on it that a statement that raised did nothing."""
+        held = self._def(self._def_of(target))
+        ends = [*commits, *(way.at for way in self.ways_out(held.def_)), *(
+            one.key for one in held.refs if one.stmt_type in _LEAVES or self._may_leave(held, one.key))]  # fmt: skip
+
+        def comes(start: StmtKey, end: StmtKey) -> bool:  # a way does not count the statement it starts at
+            return start == end or self.view.must_pass([end], to=end, start=start, to_ran=True, flags=True) \
+                and not self.view.must_pass([*rollbacks], to=end, start=start, flags=True)  # fmt: skip
+
+        return self._may_leave(held, target) or any(
+            comes(one, end) for one in self._raised_to(held, target) if one not in rollbacks
+            for end in ends if end not in rollbacks)
 
     def _may_leave(self, held: _Def, stmt: StmtKey) -> bool:
         """Whether an exception *stmt* raises may leave its def: no ``try`` whose body holds it catches every one."""
@@ -449,7 +467,7 @@ class Path:
 
     def _raises_nothing(self, one: StmtRef, names: Sequence[str]) -> bool:
         """Whether *one*, which binds *names*, is one of those that cannot fail (:meth:`comes_first`)."""
-        if one.stmt_type == "Pass":
+        if one.stmt_type == "Pass" or one.stmt_type in _TRIES:  # a ``try`` does nothing by itself: its body is asked about
             return True
         if one.stmt_type == "Expr":
             try:

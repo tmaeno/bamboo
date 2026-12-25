@@ -33,19 +33,37 @@ else the WHERE asks (ownwrite.takes_by), or an INSERT gives it one, and one name
 (targetholds.filled_by).  What such an absence rests on besides goes with it: that no process outside the services the
 landing speaks of runs the target, by hand (rows-written-by-corpus) or as MCP (mcp-dated); that a line written is still
 there, and that the machines asked are every one (assumed.LINES_KEPT and MACHINES_LISTED, which the contract lists from
-a day on).  On the last two sides also that no other run uses the run's connection meanwhile (ONE_RUN)."""
+a day on).  On the last two sides also that no other run uses the run's connection meanwhile (ONE_RUN).  On the side
+``AFTER``, where a run in which the target itself raised may go on to a commit, that such a statement did nothing
+(RAISED_DID_NOTHING): it passed no print.  Where those words do not speak of the target, no print tells there."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
-from typing import Any, Collection, Mapping, Optional, Protocol, Sequence, Union
+from dataclasses import dataclass
+from typing import (
+    Any,
+    Collection,
+    Iterable,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    Union,
+)
 
+from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import DefKey, SiteKey, StmtKey
 from bamboo.codemap.core.view import CENSUS_ASSUMED, FlowView, ViewError
 from bamboo.codemap.panda.view import arms_where_changed
 from bamboo.codemap.sql.keys import ColumnKey
-from bamboo.querier.assumed import LINES_KEPT, MACHINES_LISTED, ONE_RUN
+from bamboo.querier.assumed import (
+    LINES_KEPT,
+    MACHINES_LISTED,
+    ONE_RUN,
+    RAISED_DID_NOTHING,
+    RAISED_TABLES,
+)
 from bamboo.querier.driver import Statement
 from bamboo.querier.ownwrite import takes_by
 from bamboo.querier.path import Path, premises_of
@@ -61,6 +79,9 @@ _SKIPS = re.compile(r"\bskip\s+locked\b", re.IGNORECASE)
 #: what every absence of a line of a print that tells rests on, beside the print's own naming and landing
 NO_OTHER_PROCESS: tuple[PremisePair, ...] = (("rows-written-by-corpus", CENSUS_ASSUMED), ("mcp-dated", None))
 EVERY_LINE: tuple[PremisePair, ...] = ((LINES_KEPT, CENSUS_ASSUMED), (MACHINES_LISTED, CENSUS_ASSUMED))
+#: that a run whose write raised left no change: PATH.after says nothing of it (Path.may_stand_raised); and that an
+#: execute does no more than hand its statement to the database, so that nothing of the corpus raises after it
+RAISED: tuple[PremisePair, ...] = ((RAISED_DID_NOTHING, CENSUS_ASSUMED), *premises_of(("runner_runs_only_sql",)))
 
 
 class PinLike(Protocol):
@@ -116,10 +137,6 @@ class Aim:
     committed_rests: tuple[PremisePair, ...] = ()
     #: the prints whose missing lines say that no run of the statement passed for the row, or none that changed it
     telling: tuple[Telling, ...] = ()
-    #: whether a line names the row the statement takes, by the value it takes it by, and what that value rests on;
-    #: None where it takes its rows by no one value
-    holds: Optional[TargetHolds] = None
-    holds_rests: tuple[PremisePair, ...] = ()
 
     @property
     def prints(self) -> frozenset[SiteKey]:
@@ -154,13 +171,8 @@ def aim(pin: PinLike, candidate: Statement, identity: Collection[ColumnKey] = ()
                                          None if may_end is None else (*rollbacks, *may_end))  # fmt: skip
     before = tuple(path.must_show(statement).before)
     ends = _Ends(tuple(commits or ()), tuple(rollbacks), None if may_end is None else tuple(may_end))
-    made = Aim(candidate.site, statement, def_, before, path.reached_by(statement), committed, premises_of(rests))
-    taken = _taken(pin, candidate, identity) if identity else None
-    if taken is None:
-        return made
-    holds = TargetHolds(pin.flow, statement, taken.value, only=taken.only)
-    return replace(made, telling=tuple(_telling(pin, candidate, statement, def_, before, identity, ends, taken, holds)),
-                   holds=holds, holds_rests=taken.rests)  # fmt: skip
+    return Aim(candidate.site, statement, def_, before, path.reached_by(statement), committed, premises_of(rests),
+               tuple(_telling(pin, candidate, statement, def_, before, identity, ends)))  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -174,9 +186,12 @@ class _Ends:
 
 
 def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKey, before: Collection[SiteKey],
-             identity: Collection[ColumnKey], ends: _Ends, taken: Filled, holds: TargetHolds
-             ) -> list[Telling]:  # fmt: skip
-    """What tells of *statement*, which takes its row by *taken*, on each side (module docstring)."""
+             identity: Collection[ColumnKey], ends: _Ends) -> list[Telling]:  # fmt: skip
+    """What tells of *statement* on each side (module docstring)."""
+    taken = _taken(pin, candidate, identity) if identity else None
+    if taken is None:
+        return []
+    holds = TargetHolds(pin.flow, statement, taken.value, only=taken.only)
     # a print of the target's own binds shows the row it takes, whatever fills them: each of its texts takes it by one
     own = {one.print for one in pin.bind_prints.of(candidate.site) if one.text is not None}
     named = {site: landing for site in dict.fromkeys((*before, *pin.path.stand_in.prints_of(def_)))
@@ -199,7 +214,27 @@ def _telling(pin: PinLike, candidate: Statement, statement: StmtKey, def_: DefKe
             quiet = pin.path.past_lock(statement, at[site], locks, every_end, runs, runners)
             found += [telling(LOCKED, site, rests=(*premises_of(quiet), (ONE_RUN, CENSUS_ASSUMED)))] if quiet is not None else []
     past = _past(pin, statement, at, ends)
-    return [*found, *([telling(AFTER, *past, rests=((ONE_RUN, CENSUS_ASSUMED),))] if past else [])]
+    if not past:
+        return found
+    raised = if_raised(pin, statement, candidate.writes, (*ends.commits, *ends.may_end), ends.rollbacks)
+    return found if raised is None else [*found, telling(AFTER, *past, rests=((ONE_RUN, CENSUS_ASSUMED), *raised))]
+
+
+def if_raised(pin: PinLike, statement: StmtKey, writes: Iterable[Any], commits: Collection[StmtKey],
+              rollbacks: Collection[StmtKey]) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
+    """What PATH.after's word on *statement* rests on for a run in which it raised itself (design 3.15.147): nothing where
+    its change is rolled back then; else that it did nothing, where its *writes* are what that speaks of, those of an
+    ``execute`` on the tables named there; None for any other, of which nothing is said."""
+    if not pin.path.may_stand_raised(statement, commits, rollbacks):
+        return ()
+    runs = {(one.site, one.table) for one in writes if one.statement is not None}
+    covered = all(_is_execute(pin, site) and table is not None and table.name in RAISED_TABLES for site, table in runs)
+    return RAISED if runs and covered else None
+
+
+def _is_execute(pin: PinLike, site: Any) -> bool:
+    call = pin.flow.expr_of(getattr(site, "span", site))
+    return isinstance(call, E.Call) and isinstance(call.func, E.Attribute) and call.func.attr == "execute"
 
 
 Landing = tuple[Mapping[str, tuple[Any, ...]], tuple[PremisePair, ...]]

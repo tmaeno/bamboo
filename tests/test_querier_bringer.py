@@ -14,14 +14,14 @@ from bamboo.codemap.core.keys import SiteKey
 from bamboo.codemap.core.texts import HoleKey
 from bamboo.codemap.core.view import FlowView
 from bamboo.codemap.sql import keys as K
-from bamboo.querier import bringer
+from bamboo.querier import aims, bringer
 from bamboo.querier import place as P
 from bamboo.querier import ran as R
 from bamboo.querier import targetholds as T
 from bamboo.querier.aside import UNREAD_LINE, ForRow, Open
 from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.stays import Beginning
-from tests.test_querier_aside import SKEW, Lines, _at, _run, _site
+from tests.test_querier_aside import FILE, SEARCHED, SKEW, Lines, _at, _run, _site
 from tests.test_querier_targetholds import COLUMN as ID
 from tests.test_querier_targetholds import (  # noqa: F401  # view: a fixture
     _call,
@@ -60,6 +60,7 @@ class World:
         self.lines: list[Any] = []
         self.placed: Sequence[Any] = ()  # where each line may stand
         self.also: frozenset[SiteKey] = frozenset()  # prints that each line may be of as well
+        self.coverage: Any = (SEARCHED,)  # what was searched of the file of any print
         self.tied: list[tuple[Any, ...]] = []  # what was asked of each line, whose row it is
         self.known: Any = self.row(0), (("the maker", "assumed"),)
         writes = [SimpleNamespace(site=site, statement="s", kind="insert" if site == NEW else "update", table=TABLE)
@@ -83,10 +84,7 @@ class World:
             texts_at=lambda site: [SimpleNamespace(op="update", at=site)] if site in self.binds else [],
             count_said=lambda statement, line: self.counts.get((line.record.time - _at(0)).total_seconds()),
             premises=(("the recorder", "holds"),))
-        sides = [SimpleNamespace(side=side, sites=frozenset({site}))
-                 for side, site in ((R.AFTER, BESIDE), (R.BEFORE, TWO))]  # fmt: skip
-        self.aim: Any = SimpleNamespace(reached_by=(PAST,), telling=sides, holds="the value it takes the row by",
-                                        holds_rests=(("the value", "holds"),))  # fmt: skip
+        self.aim: Any = self.telling()
 
         def row_said(record: Any, *args: Any, **more: Any) -> tuple[str, Any]:
             self.tied.append((*args, more))
@@ -95,6 +93,14 @@ class World:
         monkeypatch.setattr(bringer, "row_said", row_said)
         monkeypatch.setattr(bringer, "takes_by", lambda text, columns, whole: SimpleNamespace(
             bind=":b", rests=(("the where", "assumed"),)) if text.at in self.binds else None)  # fmt: skip
+
+    @staticmethod
+    def telling(holds: Any = "the value it takes the row by", *sites: SiteKey) -> Any:
+        """An aim with a print before the write, and one of *sites* that every run which changed the row passes after."""
+        rests = (("the value", "holds"),)
+        sides = ((R.BEFORE, (TWO,)), (R.AFTER, sites or (PAST, BESIDE)))
+        return SimpleNamespace(telling=[aims.Telling({one: {"a": (FILE,)} for one in at}, holds, rests, side)
+                                        for side, at in sides])  # fmt: skip
 
     @staticmethod
     def row(n: int, rows: Sequence[tuple[str, float]] = ROWS, host: Optional[str] = "m1") -> HistoryRow:
@@ -132,7 +138,8 @@ class World:
             one.record.token, one.record.row, one.sites = "the evidence", one.row, one.sites | self.also
             one.placed, one.removed = (self.placed[number],) if self.placed else ("placed",), (("less", "holds"),)
         maker: Any = ("the maker", ())
-        asked = ForRow(found, (("one row", "holds"),), {}, Beginning(laid[n], n, laid, ()), SKEW, maker)
+        covered: Any = SimpleNamespace(get=lambda site, none: none if self.coverage is None else {"a.log": self.coverage})
+        asked = ForRow(found, (("one row", "holds"),), covered, Beginning(laid[n], n, laid, ()), SKEW, maker)
         self.made = bringer.Bringers(self.pin, self.recorders, self)  # type: ignore[arg-type]
         return self.made.of(self.known, _at(-3600), _at(100), asked, lambda value: self.never.get(value, {}))
 
@@ -256,20 +263,29 @@ def test_the_value_may_have_come_by_a_write_that_leaves_no_row(world: World) -> 
     assert set(world.left()) == {ONE}
 
 
+OURS = (PAST, 48, "m1", R.THIS_ROW)
+
+
 @pytest.mark.parametrize(("lines", "seen"), [
-    ([(PAST, 48, "m1", R.THIS_ROW)], 48), ([(BESIDE, 48, "m1", R.THIS_ROW)], 48),
-    ([(PAST, 54.9, "m1", R.THIS_ROW)], 54.9), ([(PAST, 35.1, "m1", R.THIS_ROW)], 35.1),
-    ([], None), ([(TWO, 48, "m1", R.THIS_ROW)], None),  # a line before the write
-    ([(PAST, 48, "m2", R.THIS_ROW)], None), ([(PAST, 48, "m1", R.OTHER_ROW)], None),
-    ([(PAST, 48, "m1", R.NO_ID_HOLE)], None),
-    ([(PAST, 34.9, "m1", R.THIS_ROW)], None), ([(PAST, 55.1, "m1", R.THIS_ROW)], None),
-    ([(PAST, 48, "m1", R.THIS_ROW), (BESIDE, 49, "m1", R.THIS_ROW)], None),
-    ([(PAST, 48, "m1", R.THIS_ROW), (PAST, 47, "m1", R.THIS_ROW)], 48),  # that one says it changed no row
-    ([(PAST, 48, "m1", R.MAY_BE_THIS_ROW)], None),
-    ([(PAST, 48, "m1", R.THIS_ROW), (PAST, 49, "m1", R.MAY_BE_THIS_ROW)], None),  # either may be the run
-    ([(PAST, 48, "m1", R.THIS_ROW), (PAST, 49, "m1", R.NO_ID_HOLE)], 48),
+    ([OURS], 48), ([(BESIDE, 48, "m1", R.THIS_ROW)], 48), ([], None),
+    # from K to the fetch, a clock's 5 s allowed at both ends: the line is there, however far from R
+    ([(PAST, -4.9, "m1", R.THIS_ROW)], -4.9), ([(PAST, 56, "m1", R.THIS_ROW)], 56),
+    ([(PAST, 104.9, "m1", R.THIS_ROW)], 104.9),
+    ([(PAST, -5.1, "m1", R.THIS_ROW)], None), ([(PAST, 105.1, "m1", R.THIS_ROW)], None),
+    ([OURS, (PAST, -5.1, "m1", R.THIS_ROW)], 48),
+    ([(TWO, 48, "m1", R.THIS_ROW)], None),  # a line before the write
+    ([(PAST, 48, "m2", R.THIS_ROW)], None), ([OURS, (PAST, 49, "m2", R.THIS_ROW)], 48),  # another machine's
+    ([(PAST, 48, "m1", R.OTHER_ROW)], None), ([(PAST, 48, "m1", R.NO_ID_HOLE)], None),
+    # the line of the run before, past its own row at 40 s, and ours 6 s past R: either may be ours
+    ([(PAST, 40.1, "m1", R.THIS_ROW), (PAST, 56, "m1", R.THIS_ROW)], None),
+    ([OURS, (BESIDE, 49, "m1", R.THIS_ROW)], None), ([OURS, (PAST, 90, "m1", R.THIS_ROW)], None),
+    ([OURS, (PAST, 47, "m1", R.THIS_ROW)], 48),  # that one says it changed no row
+    ([(PAST, 48, "m1", R.MAY_BE_THIS_ROW)], None), ([OURS, (PAST, 49, "m1", R.MAY_BE_THIS_ROW)], None),
+    ([OURS, (PAST, 49, "m1", R.NO_ID_HOLE)], 48),
+    # a line that stands at no print may be ours
+    ([OURS, (None, 70, "m1", R.THIS_ROW)], None), ([OURS, (None, 106, "m1", R.THIS_ROW)], 48),
 ])  # fmt: skip
-def test_the_run_is_that_of_the_one_line_past_the_write_beside_the_row(
+def test_the_run_is_that_of_the_one_line_that_every_run_prints_from_k_to_the_fetch(
         world: World, lines: Any, seen: Optional[float]) -> None:  # fmt: skip
     world.left_by_line(ONE)
     world.lines, world.counts = lines, {47: 0, 48: 1}
@@ -277,28 +293,42 @@ def test_the_run_is_that_of_the_one_line_past_the_write_beside_the_row(
     assert got.statement is not None and (got.run is None) == (seen is None)
     if got.run is not None and seen is not None:
         assert (got.run.at, got.run.evidence) == (_at(seen), "the evidence")
-    world.also = frozenset({TWO})  # a line that may be another print's, before the write
+    world.also = frozenset({TWO})  # a line that may be another print's
     assert world.of().run is None
 
 
+def test_no_run_is_told_where_its_line_or_its_row_may_not_be_there(world: World) -> None:
+    world.lines = [OURS]
+    assert world.left_by_line(ONE).of().run is not None
+    # the statement may leave no row of the history: R need not be the row of the run that wrote the value
+    for excepted, told in ((frozenset({TWO}), True), (frozenset({ONE}), False), (None, False)):
+        world.excepted = excepted
+        assert world.of().statement is not None and (world.of().run is not None) == told
+    world.excepted = frozenset()
+    # its files not asked, no machine that answered, or searched for a part of the time alone
+    for coverage in (None, (), (replace(SEARCHED, searched=((_at(-90_100), _at(60)),)),)):
+        world.coverage = coverage
+        assert world.of().statement is not None and world.of().run is None
+    world.coverage = (SEARCHED,)
+    # updateTaskModTimeJEDI: no print that every run which changed the row passes before its write stands
+    world.aim = SimpleNamespace(reached_by=(PAST,), telling=world.aim.telling[:1])
+    assert world.of().statement is not None and world.of().run is None
+    world.aim = aims.NoAim(ONE, aims.ELSEWHERE)
+    assert world.of().statement is not None and world.of().run is None
+
+
 def test_a_line_is_the_rows_by_what_the_historys_reading_asks_and_the_run_rests_on_that(world: World) -> None:
-    world.lines, world.also = [(PAST, 48, "m1", R.THIS_ROW)], frozenset({BESIDE})
+    world.lines = [OURS]
     got = world.left_by_line(ONE).of()
     ((placed, own, identity, laid, holds, more),) = world.tied
-    assert (placed, own, identity, holds) == (("placed",), {PAST, BESIDE}, (ID,), world.aim.holds)
+    assert (placed, own, identity, holds) == (("placed",), {PAST, BESIDE}, (ID,), world.aim.telling[1].holds)
     assert laid.value(ID).value == 7
     assert more == {"narrowed": (("less", "holds"),), "key_premises": (("one row", "holds"),)}
-    assert got.run.rests == (("the value", "holds"), ("a tie", None), ("by", "assumed"), ("the recorder", "holds"),
-                             ("log-times-utc", "assumed"), ("host-clocks-in-step", "assumed"))  # fmt: skip
+    # what the line is there by, whose it is, and that R is the row of its run (R2278 1)
+    assert got.run.rests == (("the value", "holds"), ("landed", "holds"), ("host-clocks-in-step", "assumed"),
+                             ("a tie", None), ("by", "assumed"), ("the recorder", "holds"), ("the history", "assumed"),
+                             ("log-times-utc", "assumed"))  # fmt: skip
     assert not set(got.run.rests) & set(got.rests)  # the name stands without them
-    world.aim.holds = None  # it takes its rows by no one value
-    assert world.of().run is None and world.of().statement is not None
-
-
-def test_no_run_is_read_where_no_row_stands_before_the_stays(world: World) -> None:
-    world.lines = [(PAST, 0, "m1", R.THIS_ROW)]
-    got = world.left_by_line(ONE).of(rows=(("done", 0),))
-    assert got.statement is not None and got.run is None
 
 
 def test_a_line_that_shows_another_value_than_the_statement_takes_its_row_by_gives_no_run(
@@ -311,7 +341,7 @@ def test_a_line_that_shows_another_value_than_the_statement_takes_its_row_by_giv
     hole = HoleKey(None, False, 0, False)
 
     def run(*shown: tuple[str, str], text: str = "7", only: bool = True) -> Any:
-        world.aim.holds = T.TargetHolds(view, where, value, only=only)
+        world.aim = world.telling(T.TargetHolds(view, where, value, only=only))
         made = [_placed(*_call(view, "plain", marker, name)) for marker, name in shown]
         world.placed = [P.Placed(one.print, None, {hole: text}, 0, "as built", None, None, one.template,
                                  frozenset({hole}), ("a print",)) for one in made]  # fmt: skip

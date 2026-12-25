@@ -51,6 +51,7 @@ from bamboo.querier.aims import (
     NO_OTHER_PROCESS,
     Aim,
     NoAim,
+    if_raised,
     landing_of,
 )
 from bamboo.querier.heldlines import HeldLines, Whose
@@ -376,7 +377,7 @@ class Asides:
         if not aim.telling:
             return Open((NO_LINE_TELLS,))
         placed, unplaced = asked.lines.for_ran(aim.prints, asked.whose)
-        span, first = _span(stretch, asked.skew), _since(stretch)
+        span, first = span_of(stretch, asked.skew), _since(stretch)
         # a run that makes the row begins before it is there, and is looked for from a day before
         got = ran(span, since=Since(first, stretch.born), may_create=False, before=aim.before,
                   reached_by=aim.reached_by, placed=placed, unplaced=unplaced, free=stretch.free,
@@ -405,7 +406,7 @@ class Asides:
         passes, its = held
         for host, found in passes.items():
             rows = [one for one in asked.begins.rows if one.host == host and one.time <= stretch.hi]
-            if not each_left_a_row(rows, found, asked.skew, _span(stretch, asked.skew)):
+            if not each_left_a_row(rows, found, asked.skew, span_of(stretch, asked.skew)):
                 return Open((A_PASS_WITH_NO_ROW,))
         return tuple(dict.fromkeys((*on, *its, *self.recorders.premises)))
 
@@ -421,13 +422,16 @@ class Asides:
         may_end = self.pin.may_end_of(call.target.def_)
         if may_end is None:  # as aims reads them: a def with no record of ends has none that is known
             return None
+        ends = (*(commits or ()), *may_end)
         try:
             taken = PV.arms_where_changed(self.pin.flow, statement, one_row=True)
-            if taken is None or not self.pin.path.after(statement, [call.target.statement], taken=taken,
-                                                        commits=(*(commits or ()), *may_end),
+            if taken is None or not self.pin.path.after(statement, [call.target.statement], taken=taken, commits=ends,
                                                         rollbacks=rollbacks):  # fmt: skip
                 return None
         except ViewError:  # arms no way takes together
+            return None
+        raised = if_raised(self.pin, statement, self.recorders.writes_at(statement), ends, rollbacks)
+        if raised is None:
             return None
         for own in self.recorders.own_targets:
             if own.statement not in {one.at for one in call.inserts} or own.holds is None:
@@ -436,11 +440,12 @@ class Asides:
                 landing = landing_of(self.pin, site)
                 if landing is not None and names_the_row(self.pin.logs.records.get(site, ()), own.holds, None) \
                         and self.pin.path.comes_first(site):  # fmt: skip
-                    return site, landing[0], (*call.same_row, *landing[1], *NO_OTHER_PROCESS, *EVERY_LINE)
+                    return site, landing[0], (*call.same_row, *landing[1], *NO_OTHER_PROCESS, *EVERY_LINE, *raised)
         return None
 
 
-def _span(stretch: Stretch, skew: datetime.timedelta) -> tuple[datetime.datetime, datetime.datetime]:
+def span_of(stretch: Stretch, skew: datetime.timedelta) -> tuple[datetime.datetime, datetime.datetime]:
+    """*stretch* by a host's clock."""
     return stretch.lo - skew, stretch.hi + skew
 
 

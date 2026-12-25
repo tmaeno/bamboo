@@ -208,9 +208,11 @@ class Recorders:
         self._own = own
         self._leads: dict[tuple[StmtKey, StmtKey, StmtKey], bool] = {}
         self._runs: dict[StmtKey, set[SiteKey]] = {}
+        self._writes: dict[StmtKey, list[Any]] = {}
         for write in writers.writes:
             if write.statement is not None and isinstance(write.site, SiteKey):
                 self._runs.setdefault(self._statement(write.site), set()).add(write.site)
+                self._writes.setdefault(self._statement(write.site), []).append(write)
         self._columns = frozenset(pin.columns_of(attribute))
         self._sure = {self._statement(site) for site in ownwrite.surely_set(writers.writes, pin.writes.statements,
                                                                             pin.columns_of(attribute))}  # fmt: skip
@@ -242,6 +244,10 @@ class Recorders:
         self._prints = {site for target in (*self.own_targets, *(one.target for one in self.recordings))
                         if target.holds is not None for site in target.before | target.past}  # fmt: skip
         self.premises = tuple(dict.fromkeys(premises))
+
+    def writes_at(self, statement: StmtKey) -> Sequence[Any]:
+        """The Writes of the attribute that *statement* may run."""
+        return self._writes.get(statement, ())
 
     def texts_at(self, site: Any) -> Sequence[Any]:
         """The texts that the statement at *site*, one that writes the attribute, may run."""
