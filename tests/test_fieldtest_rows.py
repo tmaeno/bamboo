@@ -1078,6 +1078,7 @@ def _active(
         "jobstatus": status,
         "creationtime": T("2026-10-07T13:06:45"),
         "modificationtime": T("2026-10-13T09:59:00"),
+        "produsername": "a name",
     }
     log = [
         {k.lower(): v for k, v in state.items()}
@@ -1102,7 +1103,12 @@ async def test_a_jobs_row_and_log_are_read_in_one_batch_that_names_the_rows_tabl
     rec = await _one_moment(panda)
     assert [c[0] for c in panda.calls] == ["jobs", "job_history", "db_read"]
     row, log = panda.calls[2][1]
-    assert row == {"tables": ["jobsActive4"], "where": [["PandaID", "=", PID]]}
+    # no name, parameter or message that the row also holds is asked for
+    assert row == {
+        "tables": ["jobsActive4"],
+        "where": [["PandaID", "=", PID]],
+        "columns": ["PandaID", "jobStatus", "creationTime", "modificationTime"],
+    }
     # from a day before the job was made
     assert log["tables"] == ["jobs_StatusLog"] and log["where"] == [
         ["PandaID", "=", PID],

@@ -413,8 +413,11 @@ async def _task_history(
         await rec.call("task_history", parts.task_history(key), {"task_id": key})
 
 
-#: the table that holds a job from its activation to its end, its status log, and the columns read of the log
+#: the table that holds a job from its activation to its end, its status log, and the columns read of each.  Of the
+#: row: the key and the status, which the querier reads, and the row's two times, to hold beside the log's.  No other,
+#: for the row also holds names, parameters and messages.
 JOB_ACTIVE_TABLE, JOB_LOG_TABLE = "jobsActive4", "jobs_StatusLog"
+JOB_ACTIVE_COLUMNS = ["PandaID", "jobStatus", "creationTime", "modificationTime"]
 JOB_LOG_COLUMNS = [
     "PandaID",
     "modificationTime",
@@ -446,7 +449,10 @@ async def job_at_one_moment(
     await rec.read(
         parts,
         [
-            (ACTIVE_ROW, query((JOB_ACTIVE_TABLE,), by_key)),
+            (
+                ACTIVE_ROW,
+                query((JOB_ACTIVE_TABLE,), by_key, columns=JOB_ACTIVE_COLUMNS),
+            ),
             (ACTIVE_LOG, query((JOB_LOG_TABLE,), log, columns=JOB_LOG_COLUMNS)),
         ],
     )
