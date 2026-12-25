@@ -6456,6 +6456,41 @@ def test_a_dump_holds_each_put_s_value_once_and_reads_back_as_built():
     assert store.resolve_puts(json.loads(factored)) == json.loads(plain)
 
 
+def test_a_dump_written_in_pieces_is_the_whole_text(monkeypatch, tmp_path):
+    """The dump is written some records at a time, never as one text beside the map: whatever a piece holds, what is
+    written is the text pydantic writes of the whole fragment, with the puts after it.  All of it is written in the
+    dump's own folder; and a dump that could not be written leaves the one before it at its path."""
+    import pytest
+
+    from bamboo.codemap.core import models, store
+    from bamboo.codemap.core.models import MapFragment
+    from bamboo.scripts.build_map import write_dump
+
+    built = _br_fragment()
+    built.call_sites = [{"n": n, "text": "\u00e9\u2028\n"} for n in range(5)]
+    token = models._PUTS_OUT.set({})
+    try:
+        records, puts = built.model_dump_json(), models._PUTS_OUT.get()
+    finally:
+        models._PUTS_OUT.reset(token)
+    whole = '{"dump_format":2,"fragment":' + records + ',"puts":'
+    whole += json.dumps(puts, ensure_ascii=False, separators=(",", ":")) + "}"
+    bare = MapFragment(map_id="m", derived_from="v", call_sites=built.call_sites)
+
+    for size in (1, 2, 5, 200):
+        monkeypatch.setattr(store, "RECORDS_A_PIECE", size)
+        assert store.factored_json(built) == whole
+        assert store.factored_json(bare) == bare.model_dump_json()
+    path = tmp_path / "map.json"
+    # nothing of it goes where the system keeps its temporary files
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "missing"))
+    write_dump(built, path)
+    assert path.read_bytes() == whole.encode()
+    with pytest.raises(ValueError, match="B1"):
+        write_dump(MapFragment(map_id="x" * store.DERIVED_FROM_HEAD, derived_from="v"), path)
+    assert path.read_bytes() == whole.encode() and [one.name for one in tmp_path.iterdir()] == ["map.json"]
+
+
 def test_a_put_s_id_holds_while_its_value_does():
     """A put's id is its site and its value's content: a second value put at the same site does not move the first
     one's id, so two builds' dumps name an unchanged value alike."""

@@ -22,6 +22,7 @@ Usage::
 
 from __future__ import annotations
 
+import gc
 import logging
 from collections import Counter
 from pathlib import Path
@@ -675,10 +676,18 @@ def write_dump(fragment: MapFragment, path: Path) -> None:
     The whole fragment, not a summary of it: a baseline is only worth having
     if the comparison it feeds is the same one two live builds would get, and
     a field left out here reads afterwards as a difference the round made.
-    Each put's value is written once (:func:`~bamboo.codemap.core.store.factored_json`);
-    read back, the fragment is the one built.
+    Each put's value is written once (:func:`~bamboo.codemap.core.store.write_factored`);
+    read back, the fragment is the one built.  A dump that could not be written whole
+    is not left at *path*: it is written beside it, and put there once it is.  So *path*
+    is a plain file's: a link there is replaced, not followed, and a device is not written to.
     """
-    path.write_text(store.factored_json(fragment))
+    part = path.with_name(path.name + ".part")
+    try:
+        with part.open("w", encoding="utf-8", newline="") as out:
+            store.write_factored(fragment, out, path.parent)
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 #: Why reading a statement's terms stopped -- see :func:`sqltext.terms`.
@@ -985,6 +994,10 @@ def main(
     if dump_to is None:
         click.echo("\nnothing written: pass --dump PATH to keep the map.")
     else:
+        # The report above was the plugin's last reader.  What it read the corpus with is some 2 GB beside a whole
+        # map, which the writing has use for.
+        del plugin
+        gc.collect()
         write_dump(fragment, dump_to)
         click.echo(f"\nwrote {dump_to}")
 

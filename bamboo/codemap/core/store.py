@@ -9,10 +9,13 @@ lookup by label and property; a dump is read as it is.
 
 from __future__ import annotations
 
+import io
 import json
-from collections.abc import Mapping
+import shutil
+import tempfile
+from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any, Optional
+from typing import IO, Any, Optional
 
 from bamboo.codemap.core import models
 from bamboo.codemap.core.models import MapFragment
@@ -46,33 +49,86 @@ def derived_from_offset(text: str) -> int:
     return head_offset(text, "derived_from")
 
 
-def factored_json(fragment: MapFragment) -> str:
-    """*fragment* as a dump: ``{"dump_format": 2, "fragment": {records}, "puts": {id: value}}``
+#: How many of a list's records one piece of a dump holds (:func:`_dump_pieces`): the fragment is as large in memory
+#: as its records make it, so what a dump adds to that is a piece, not the whole text.
+RECORDS_A_PIECE = 200
+
+
+def _field_json(fragment: MapFragment, name: str, part: Any) -> str:
+    """The text of field *name* holding *part*, as the whole fragment's dump writes it; empty where it leaves the
+    field out."""
+    return fragment.model_copy(update={name: part}).model_dump_json(include={name})[1:-1]
+
+
+def _dump_pieces(fragment: MapFragment) -> Iterator[str]:
+    """``fragment.model_dump_json()`` in pieces: field by field, a list :data:`RECORDS_A_PIECE` records at a time."""
+    before = "{"
+    for name in MapFragment.model_fields:
+        value = getattr(fragment, name)
+        if not isinstance(value, list) or len(value) <= RECORDS_A_PIECE:
+            if text := _field_json(fragment, name, value):
+                yield before + text
+                before = ","
+            continue
+        opening = f'"{name}":['
+        for at in range(0, len(value), RECORDS_A_PIECE):
+            text = _field_json(fragment, name, value[at : at + RECORDS_A_PIECE])
+            if not (text.startswith(opening) and text.endswith("]")):
+                raise ValueError(f"{name} is not written as a list of records")
+            yield (before + opening if at == 0 else ",") + text[len(opening) : -1]
+        yield "]"
+        before = ","
+    yield "}" if before == "," else "{}"
+
+
+def _check_head(fragment: MapFragment, head: str) -> None:
+    """B1: a reader takes the stamp from the head -- derived_from, and the keys-schema version where the build wrote
+    one (R888: a dump-reading check reads it there, not through a whole parse)."""
+    for key in ("derived_from", "keys_schema") if fragment.keys_schema else ("derived_from",):
+        if f'"{key}"' not in head or head_offset(head, key) >= DERIVED_FROM_HEAD:
+            raise ValueError(f"{key} begins past the dump's first {DERIVED_FROM_HEAD} bytes (B1)")
+
+
+def write_factored(fragment: MapFragment, out: IO[str], folder: Optional[Path] = None) -> None:
+    """Write *fragment* to *out* as a dump: ``{"dump_format": 2, "fragment": {records}, "puts": {id: value}}``
     (:data:`models.DUMP_FORMAT_PUTS`) -- each put's value written once, under an id of its site and its content
     (:func:`models.put_id`), and each change naming its value's id (``value_ref``) where it held a copy.  On pin s a
     value is held on 33 ways in the mean, by 1,630 at most (JediTaskSpec 920's ``errorDialog`` store).  Read through
     :class:`MapFragment` the dump is the fragment again; a reader without that reading fails on it.  A fragment no
-    change of which holds a value is written as its records alone."""
-    token = models._PUTS_OUT.set({})
-    try:
-        written = fragment.model_dump_json()
-        puts = models._PUTS_OUT.get() or {}
-    finally:
-        models._PUTS_OUT.reset(token)
-    out = written if not puts else (
-        f'{{"dump_format":{models.DUMP_FORMAT_PUTS},"fragment":'
-        + written
-        + ',"puts":'
-        + json.dumps(puts, ensure_ascii=False, separators=(",", ":"))
-        + "}"
-    )
-    # B1: a reader takes the stamp from the head -- derived_from, and the keys-schema version where the build wrote
-    # one (R888: a dump-reading check reads it there, not through a whole parse).
-    for key in ("derived_from", "keys_schema") if fragment.keys_schema else ("derived_from",):
-        at = head_offset(out, key)
-        if at >= DERIVED_FROM_HEAD:
-            raise ValueError(f"{key} begins at byte {at}, past the first {DERIVED_FROM_HEAD} (B1)")
-    return out
+    change of which holds a value is written as its records alone.
+
+    Written in pieces: the text of a whole map is some gigabytes, more than a build has left beside the map.  Whether
+    any change holds a value is known only once the records are read, so they go to a temporary file first: one in
+    *folder*, or where the system keeps them -- in memory on some machines, which a large map should not go to."""
+    with tempfile.TemporaryFile("w+", encoding="utf-8", newline="", dir=folder) as records:
+        token = models._PUTS_OUT.set({})
+        try:
+            for piece in _dump_pieces(fragment):
+                records.write(piece)
+            puts = models._PUTS_OUT.get() or {}
+        finally:
+            models._PUTS_OUT.reset(token)
+        opening = f'{{"dump_format":{models.DUMP_FORMAT_PUTS},"fragment":' if puts else ""
+        records.seek(0)
+        # a character is a byte or more: a key past as many characters is past the head's bytes
+        _check_head(fragment, opening + records.read(DERIVED_FROM_HEAD + len('"derived_from"')))
+        records.seek(0)
+        out.write(opening)
+        shutil.copyfileobj(records, out, 1 << 20)
+    if puts:
+        before = ',"puts":{'
+        for ref, value in puts.items():
+            out.write(before + json.dumps(ref, ensure_ascii=False) + ":")
+            out.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+            before = ","
+        out.write("}}")
+
+
+def factored_json(fragment: MapFragment) -> str:
+    """The text :func:`write_factored` writes."""
+    out = io.StringIO()
+    write_factored(fragment, out)
+    return out.getvalue()
 
 
 def resolve_puts(raw: dict[str, Any]) -> dict[str, Any]:
