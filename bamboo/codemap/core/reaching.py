@@ -243,11 +243,8 @@ def reaching_from(start: ast.AST, target: ast.AST, sites: Sequence[ast.AST]) -> 
     each loop holding both -- *start* first where such a way runs none of them: :func:`reaching` with *start* read as
     a write too, kept where *start* reaches it with the loops' heads ending the turn.  A count read after the run it
     counts (:func:`bamboo.codemap.panda.rowcounts.tests_from`); a value an arm binds, read at a test after it."""
-    loops = [
-        one
-        for one in _ancestors(start)
-        if isinstance(one, (ast.For, ast.AsyncFor, ast.While)) and any(up is one for up in _ancestors(target))
-    ]
+    held = {id(one) for one in _turning(target)}
+    loops = [one for one in _turning(start) if id(one) in held]
     found: list[ast.AST] = []
     for site in reaching(target, [start, *sites], loops):
         if site is start:
@@ -263,6 +260,16 @@ def bound_at(site: ast.AST) -> ast.AST:
     turn, so at its body's first statement, and not where its iterable is read, once; any other site is its own place.
     :func:`reaching` takes a ``for`` as a target for what it reads: asked from inside its body, nothing reaches it."""
     return site.body[0] if isinstance(site, (ast.For, ast.AsyncFor)) else site
+
+
+def _turning(node: ast.AST) -> Iterator[ast.AST]:
+    """The loops around *node*, inside out, but those in whose ``else`` it stands: the ``else`` runs past the last
+    turn.  A ``while``'s test and a ``for``'s target and iterable count as in the loop."""
+    child = node
+    for up in _ancestors(node):
+        if isinstance(up, (ast.For, ast.AsyncFor, ast.While)) and not any(one is child for one in up.orelse):
+            yield up
+        child = up
 
 
 def _ancestors(node: ast.AST) -> Iterator[ast.AST]:
