@@ -6,12 +6,17 @@ whose logger's mark is ``str(pandaID)``, kept in ``self.pandaID`` (:mod:`bamboo.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import reach, trace, view
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.models import (
+    CHANGE_METHOD,
     KEY_CALL,
     KEY_CONSTANT,
     KEY_OBJECT,
@@ -25,6 +30,8 @@ from bamboo.codemap.core.models import (
     Anchor,
     Branch,
     FunctionPrintsNode,
+    HeldChange,
+    HeldSource,
     JunctionNode,
     KeyFrom,
     MapFragment,
@@ -762,3 +769,29 @@ def test_a_route_key_holds_the_ways_of_its_value_where_a_call_of_the_route_write
     ]
     assert [(one.kind, one.name, one.route) for one in dataset.sources] == [(KEY_PARAMETER, "dataset", [last])]
     assert any(field.field == "blocks" for field in fragment.field_froms if field.owner.endswith("::Closer"))
+
+
+def test_a_put_s_row_ties_are_on_the_change_they_were_read_for_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The changes of one put share the sources of its value.  The ties read for the change on a parameter's way are
+    not on the other changes of the put: one on a print's way, which no one reads ties for, keeps none."""
+    tie = RowKeyTie(column="JobSpec.PandaID", expression="ids", element=True, at="pkg/watcher.py:2")
+
+    def row_keys(sources, stops, file, func, terms, handing, calls, nodes):
+        nodes[tie.column] = (ast.Name("ids"), ast.Call(ast.Name("peekJobs"), [], []))
+        return [tie]
+
+    monkeypatch.setattr(heldfrom, "_row_keys", row_keys)
+    reader = SimpleNamespace(
+        puts_said=heldfrom._PutsSaid(), _safely=lambda *_: [], queue=lambda *_: None, settle=lambda: None
+    )
+    put = HeldSource(kind=KEY_OBJECT, name="JobSpec")
+    handed, again, printed = (
+        HeldChange(at="pkg/watcher.py:2", kind=CHANGE_METHOD, key="*", what="append", value=[put]) for _ in range(3)
+    )
+    assert handed.value[0] is again.value[0] is printed.value[0]
+    way = HeldSource(kind=KEY_PARAMETER, name="jobs")
+    way.changes = [handed, again]
+    trees = {"pkg/watcher.py": ast.parse("def run(ids):\n    jobs.append(job)\n")}
+    heldfrom._put_ties([SimpleNamespace(sources=[way])], trees, {}, {}, None, reader)  # type: ignore[arg-type]
+    assert [one.value[0].row_keys for one in (handed, again, printed)] == [[tie], [tie], []]
+    assert handed.value[0].row_keys[0] is not again.value[0].row_keys[0]

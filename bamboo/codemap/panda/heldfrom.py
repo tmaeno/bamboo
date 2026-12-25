@@ -2315,6 +2315,8 @@ class _Reader:
         self._column_selects: dict[tuple[str, str], bool] = {}
         #: :meth:`_process_field` by file.
         self._process_fields: dict[str, dict[int, tuple[str, str, int]]] = {}
+        #: The puts' values as this reader's records say them.
+        self.puts_said = _PutsSaid()
         #: :meth:`said`'s cap.
         self.cap = cap
         #: panda.columnmethods.ColumnMethods, where the build hands it in: a field end reads the made class's
@@ -3656,7 +3658,7 @@ class _Reader:
         way is made through -- so a printed line still leads to the f-string that made it, and that to its values'
         ends.  Past :attr:`cap` still, none, and a stop ``sources_capped`` saying how many: a set that big tells a
         reader no value it can use; the stop says it is big, not empty."""
-        sources, stops = _said(ways)
+        sources, stops = _said(ways, self.puts_said)
         if len(sources) <= self.cap:
             return sources, stops
         merged = _merged(sources)
@@ -4973,7 +4975,7 @@ class _Reader:
         """Read the ParameterFrom of *func*'s parameter *name*: one a way of another reader ends at (a
         :class:`KeyFrom`'s source, :func:`sqlwrite.parameter_ends`).  The way as this reader spells it, its
         *site_owner* and *site_line* the ParameterFrom's."""
-        (source,), _stops = _said([self._parameter(file, func, name)])
+        (source,), _stops = _said([self._parameter(file, func, name)], self.puts_said)
         self.queue([source])
         return source
 
@@ -5283,7 +5285,7 @@ class _Reader:
             mark = (change.at, change.kind, change.key, change.what, change.via)
             if mark not in seen:
                 seen.add(mark)
-                said.append(_change_said(change))
+                said.append(_change_said(change, self.puts_said))
         unique_stops: dict[tuple, KeyStop] = {}
         for stop in stops:
             unique_stops.setdefault((stop.kind, stop.name, stop.what, tuple(stop.at)), stop)
@@ -5703,9 +5705,10 @@ def _kept_first(source: HeldSource) -> tuple:
     )
 
 
-def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
+def _said(ways: list[_Way], put: Optional[_PutsSaid] = None) -> tuple[list[HeldSource], list[KeyStop]]:
     """*ways* as the record keeps them, each once; *route* and *through* in the order the value went.  A literal a
-    call on the way raises on is a stop there."""
+    call on the way raises on is a stop there.  *put*: the puts' values said before (:class:`_PutsSaid`)."""
+    put = put if put is not None else _PutsSaid()
     sources: dict[tuple, HeldSource] = {}
     stops: dict[tuple, KeyStop] = {}
     for one in ways:
@@ -5744,7 +5747,7 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
             ),
             tuple(route),
         )
-        elements, elements_stops = _said(list(one.elements)) if one.elements else ([], [])
+        elements, elements_stops = _said(list(one.elements), put) if one.elements else ([], [])
         held = sources.setdefault(
             key,
             HeldSource(
@@ -5769,7 +5772,7 @@ def _said(ways: list[_Way]) -> tuple[list[HeldSource], list[KeyStop]]:
                     for call in through
                 ],
                 route=route,
-                changes=[_change_said(change) for change in one.changes],
+                changes=[_change_said(change, put) for change in one.changes],
                 transforms=list(one.transforms),
                 transforms_unknown=one.transforms_unknown,
                 made_empty=one.made_empty,
@@ -5979,13 +5982,33 @@ def _annotation(func: ast.AST, name: str) -> Optional[ast.expr]:
     return None
 
 
-def _change_said(change: _Change) -> HeldChange:
+class _PutsSaid:
+    """What each put's value is as the records say it, said once: a container's put is on every way holding the
+    container (33 in the mean on pin s, 1,630 at most), and a copy of its value's sources on each is most of a map in
+    memory.  The changes share the value's sources, as those of a dump read back do."""
+
+    def __init__(self) -> None:
+        #: By the identity of the ways (or of what reads them); each kept beside, so that no other takes its id.
+        self._held: dict[int, tuple[object, list[HeldSource], list[KeyStop]]] = {}
+
+    def value(self, change: _Change) -> tuple[list[HeldSource], list[KeyStop]]:
+        """The sources and stops of what *change* puts (:func:`_put_value_of`)."""
+        of: object = change.value or change.pending
+        if not of:
+            return [], []
+        held = self._held.get(id(of))
+        if held is None:
+            held = self._held[id(of)] = (of, *_said(list(_put_value_of(change)), self))
+        return held[1], held[2]
+
+
+def _change_said(change: _Change, put: _PutsSaid) -> HeldChange:
     """*change* as a record says it.  What a change inside a part of the value puts (``weightMap[w].append(x)``) is
     said where an element is taken -- the part's own put there (:func:`_on_element`), the way through it read on --,
     not on the container: there it says only which part changed and how.  Every logger object's ``msgBuffer`` append
     of each message, and a broker's map of candidate tuples on every way left at the map, would otherwise copy each
     put's value into every record holding the container."""
-    value, stops = _said(list(_put_value_of(change))) if change.kind != CHANGE_INNER else ([], [])
+    value, stops = put.value(change) if change.kind != CHANGE_INNER else ([], [])
     if change.uncarried:
         stops = [KeyStop(kind="uncarried", name=change.uncarried, what=change.at)]
     return HeldChange(
@@ -6367,7 +6390,7 @@ def _tied_keys(
         ((column, element, at),) = common
         file, func, nodes = tie_nodes[id(mine[0])]
         value, call = nodes[column]
-        ways, stops = _said(reader._safely(value, call, file, func))
+        ways, stops = _said(reader._safely(value, call, file, func), reader.puts_said)
         if stops:
             continue
         reader.queue(ways, ("[*]",) if element else ())
@@ -6415,7 +6438,7 @@ def _put_ties(
                 func = holding[change.at]
                 if func is None:
                     continue
-                for put in change.value:
+                for index, put in enumerate(change.value):
                     if put.kind != KEY_OBJECT or put.row_keys:
                         continue
                     key = (
@@ -6429,13 +6452,13 @@ def _put_ties(
                         tuple((one.kind, one.at) for one in put.changes),
                     )
                     if key in done:
-                        put.row_keys = [tie.model_copy(deep=True) for tie in done[key]]
+                        change.value[index] = _tied(put, done[key])
                         continue
                     nodes: dict[str, tuple[ast.expr, ast.Call]] = {}
                     ties = _row_keys([put], [], file, func, terms, handing, calls, nodes)
                     for tie in ties:
                         value, call = nodes[tie.column]
-                        ways, stops = _said(reader._safely(value, call, file, func))
+                        ways, stops = _said(reader._safely(value, call, file, func), reader.puts_said)
                         if stops:
                             continue
                         rest: tuple[str, ...] = ("[*]",) if tie.element else ()
@@ -6449,7 +6472,13 @@ def _put_ties(
                                 tie.sources.append(made)
                             tie.through += [name for name in fields if name not in tie.through]
                     done[key] = ties
-                    put.row_keys = [tie.model_copy(deep=True) for tie in ties]
+                    change.value[index] = _tied(put, ties)
+
+
+def _tied(put: HeldSource, ties: list[RowKeyTie]) -> HeldSource:
+    """*put* with its own copy of *ties*, on this change alone: the changes of a put share its value's sources
+    (:class:`_PutsSaid`), those of records :func:`_put_ties` does not read among them."""
+    return put.model_copy(update={"row_keys": [tie.model_copy(deep=True) for tie in ties]})
 
 
 #: The kinds a :class:`KeyFrom`'s source may end at, a reader taking it from there.
@@ -8306,7 +8335,7 @@ def _put(
         ):
             break
     else:
-        said = _change_said(change)
+        said = _change_said(change, reader.puts_said)
         one = AfterChange(
             name=name,
             **{field: getattr(said, field) for field in HeldChange.model_fields},
