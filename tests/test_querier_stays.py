@@ -77,6 +77,7 @@ def test_the_last_row_is_the_one_at_the_rows_own_read_time():
     """The log is read after the row: a row written between the two reads says nothing against the laid value."""
     log = [*LOG, ("done", "2026-12-05 12:00:07.000000", "m9")]
     assert _begins(log, log_read="2026-12-05 12:00:10").n == 4
+    assert _begins(log, log_read="2026-12-05 12:00:10").read_at == datetime.datetime(2026, 12, 5, 12, 0, 10)
     assert _begins(log, laid="done", log_read="2026-12-05 12:00:10") == S.DISAGREES
 
 

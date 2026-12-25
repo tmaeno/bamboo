@@ -125,9 +125,11 @@ def test_every_reader_that_cuts_a_file_s_lines_into_passes_names_what_their_orde
     assert {module: found for module, found in cuts.items() if found} == {
         "firstrun": {"stays.passes"}, "stayed": {"stays.passes", "stays.surely_before"}, "stays": {"surely_before"},
         "aside": {"surely_before"},  # the maker's line and a run's, each with what its own cut rests on
-        "bringer": {"stays.surely_before"}}  # a line of its own before the maker's
+        "bringer": {"stays.surely_before"},  # a line of its own before the maker's
+        "ownrecord": {"stays.surely_before"}}  # the three lines of a run, and the others' beside them
     # once each: where the lines are cut, or set in order
-    assert {module: n for module, n in names.items() if n} == {"firstrun": 1, "stayed": 1, "bringer": 1}
+    assert {module: n for module, n in names.items() if n} == {
+        "firstrun": 1, "stayed": 1, "bringer": 1, "ownrecord": 1}
     # the assumption, and beside it the map's checked one, whose verdict is the stamp's
     assert stays.IN_ORDER == ((assumed.LINES_IN_ORDER, "assumed"), (C.LOG_HANDLERS_APPEND, None))
     assert C.LOG_HANDLERS_APPEND in PV.CENSUS_PREMISE_KEYS

@@ -83,6 +83,7 @@ from bamboo.querier.assumed import LINES_KEPT, ONE_RUN
 from bamboo.querier.heldlines import Held, HeldLines
 from bamboo.querier.laidrows import HistoryRow
 from bamboo.querier.ownline import Said
+from bamboo.querier.ownrecord import Own, OwnRecords
 from bamboo.querier.owntime import shown_at
 from bamboo.querier.path import premises_of
 from bamboo.querier.pinviews import PinViews
@@ -240,10 +241,31 @@ class Recorders:
             places = dict.fromkeys(one.at for one in inserts if not one.aside)
             self.own_targets += [self._target(def_, at, value, only) for at in places]
             self.recordings += [self._recording(caller, def_, inserts, value) for caller in callers.calls]
+        #: how a call's def says itself that it recorded, asked only where no recorder prints around its INSERT
+        self._says = self._own_says(found) if not any(one.before | one.past for one in self.own_targets) else {}
         #: the prints a line is looked for at: a target whose row is not named reads none
         self._prints = {site for target in (*self.own_targets, *(one.target for one in self.recordings))
                         if target.holds is not None for site in target.before | target.past}  # fmt: skip
         self.premises = tuple(dict.fromkeys(premises))
+
+    def _own_says(self, found: Mapping[DefKey, Sequence[Insert]]) -> dict[SiteKey, Own]:
+        """By the call: how its def says by its own lines that it recorded (ownrecord)."""
+        reads, out = OwnRecords(self.pin), {}
+        for recorder, inserts in found.items():
+            at_once = {one.text.key: one.text for one in inserts if not one.aside}
+            given = filled_by(self.pin.flow, [
+                ((), self.pin.fills_of(at_once[write.statement], write.value.bind))
+                for write in self.pin.writes.writes if write.scope == recorder and write.statement in at_once
+                and getattr(self.history, "value", None) in write.columns and write.value.bind is not None])  # fmt: skip
+            calls = {caller.site.site for caller in self.pin.sites.callers_of(recorder).calls}
+            for one in self.recordings:
+                if given is None or one.site not in calls or len(one.statements) != 1:
+                    continue
+                said = reads.of(one, recorder, given.value, self.writes_at(one.statements[0]), self._texts.get(
+                    one.statements[0], ()))  # fmt: skip
+                if said is not None:
+                    out[one.site] = said
+        return out
 
     def surely_writes(self, statement: StmtKey) -> bool:
         """Whether every text that *statement* may run sets the attribute, in the run itself."""
@@ -317,7 +339,8 @@ class Recorders:
             return Wanted(dict.fromkeys(sorted(target.named, key=str), holds), {}, needed)
 
         return [*(wanted(one, True) for one in self.own_targets),
-                *(wanted(one.target, False) for one in self.recordings if self._may_show(one))]  # fmt: skip
+                *(wanted(one.target, False) for one in self.recordings if self._may_show(one)),
+                *(Wanted(one.prints, {}, False) for one in self._says.values())]  # fmt: skip
 
     def _may_show(self, one: Recording) -> bool:
         """Whether two lines of a pass that name the row, or its own line, can show that it ran the call *one*."""
@@ -444,7 +467,12 @@ class Recorders:
 
         found = stays.made(kept, own, [one for one in (*sure, *may, *(stays.Pass(None, at, at) for at in loose))
                                        if one != own], skew, lambda call, one: called(call, one) is not None)  # fmt: skip
-        if isinstance(found, str):
+        said = self._said_itself(begins, held, skew, key_premises, missing) if isinstance(found, str) and match is None \
+            else None
+        if said is not None:
+            recorded = stays.Recorded(kept, self.listed, said[0], said[2])
+            rests += [*said[1], *_MADE_BY]
+        elif isinstance(found, str):
             recorded = stays.Recorded(kept, self.listed, found, ())
         else:
             assert match is not None and match.until is not None and found[1].by is not None  # one holds the matched
@@ -457,6 +485,15 @@ class Recorders:
         return Stayed(recorded, match, tuple(dict.fromkeys(
             [*begins.premises, *self.premises, *recorded.rests, *rests])), tuple(by_value),
                       sum(dropped for _call, dropped in told))  # fmt: skip
+
+    def _said_itself(self, begins: stays.Beginning, held: HeldLines, skew: datetime.timedelta,
+                     key_premises: Sequence[PremisePair], missing: Missing
+                     ) -> Optional[tuple[stays.Made, tuple[PremisePair, ...], tuple[str, ...]]]:  # fmt: skip
+        """The one run that says itself that it made the row (ownrecord); None where none does, or two."""
+        reads = OwnRecords(self.pin)
+        found = [got for one in self._says.values() if not isinstance(got := reads.made(
+            one, begins, held, skew, key_premises, self._texts.get(one.one.statements[0], ()), missing), str)]  # fmt: skip
+        return found[0] if len(found) == 1 else None
 
     def made_after(self, got: Stayed, missing: Missing) -> Optional[tuple[stays.Pass, tuple[PremisePair, ...]]]:
         """The recorder's own pass that is matched with the row that *got* (:meth:`of_row`) is of, and what that rests on;
@@ -481,7 +518,7 @@ class Recorders:
             row = begins.rows[n]
             if row.value == but or n and begins.rows[n - 1].value == row.value:
                 continue  # the second does not show that its run changed the value
-            got = self.of_row(stays.Beginning(row, n, begins.rows, ()), held, skew, key_premises, ruled_out={},
+            got = self.of_row(stays.Beginning(row, n, begins.rows, (), begins.read_at), held, skew, key_premises, ruled_out={},
                               missing=missing)  # fmt: skip
             made = got.recorded.made
             if got.recorded.one is not None and not isinstance(made, str) and made.matched == ownwrite.COUNTED:

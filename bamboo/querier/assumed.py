@@ -27,6 +27,9 @@ ONE_RUN = "one-run-a-connection"
 LINES_IN_ORDER = "log-lines-in-order"
 #: a run whose write raised printed no line past it, and its def may go on to a commit (design 3.15.147)
 RAISED_DID_NOTHING = "failed-statement-changes-nothing"
+#: a process may be started with the recording of a job's status switched off (design 3.15.149).  Its words name a time and
+#: nobody has answered for them yet: no text stands in TEXTS, so what rests on it is withheld
+RECORDING_ON = "job-status-recording-on"
 #: the tables that its words name
 RAISED_TABLES = frozenset({"jedi_tasks", "jobsdefined4", "jobsactive4", "jobsarchived4", "jobsarchived",
                            "tasks_statuslog", "jobs_statuslog"})  # fmt: skip

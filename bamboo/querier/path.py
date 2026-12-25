@@ -435,6 +435,15 @@ class Path:
                     break
         return found
 
+    def comes(self, stmt: StmtKey, to: StmtKey) -> bool:
+        """Whether a run that came to *stmt* may come on to *to*, once *stmt* ran or where it raised part way."""
+        return self._comes(self._def(self._def_of(stmt)), stmt, to, None)
+
+    def comes_raised(self, stmt: StmtKey, to: StmtKey) -> bool:
+        """Whether a run in which *stmt* raised may come on to *to* in its def."""
+        return any(one == to or _way(self.view, one, to, ())
+                   for one in self._raised_to(self._def(self._def_of(stmt)), stmt))  # fmt: skip
+
     def _comes(self, held: _Def, stmt: StmtKey, to: StmtKey, turn: Optional[StmtKey], avoiding: Sequence[StmtKey] = ()
                ) -> bool:  # fmt: skip
         """Whether a run that came to *stmt* may come on to *to* by a way that passes none of *avoiding*, as

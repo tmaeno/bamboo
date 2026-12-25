@@ -328,6 +328,15 @@ class PinViews:
             return None
         return self._at_lines(def_, dict.fromkeys(one.line for one in found))
 
+    def ends_none(self, def_: DefKey) -> bool:
+        """Whether no run of *def_* ends a transaction, by itself or below it: the map's records are read, and it has none
+        (a def that begins, ends or locks nothing) or one that names no end."""
+        owner = self._owner_of(def_)
+        if owner is None or PV.through_of(self.fragment, owner) != ():
+            return False
+        record = self.transactions_of(owner)
+        return record is None or not (record.commits or record.rollbacks)
+
     def _owner_of(self, def_: DefKey) -> Optional[str]:
         """The name a transactions record has for *def_*; None where another def of its module bears it too."""
         shared = self._defs_named[def_.module, def_.qualname] > 1

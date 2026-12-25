@@ -112,6 +112,8 @@ class Beginning:
     n: int
     rows: tuple[HistoryRow, ...]
     premises: tuple[tuple[str, Optional[str]], ...]
+    #: when the history was read; None where that is not said
+    read_at: Optional[datetime.datetime] = None
 
 
 def beginning(question: Question, history: HistoryLike, laid: RawValue, read: HistoryRows, *, holds: str,
@@ -150,7 +152,7 @@ def beginning(question: Question, history: HistoryLike, laid: RawValue, read: Hi
         return BEFORE_THE_LOG
     if rows[n].host is None:
         return NO_HOST
-    return Beginning(rows[n], n, rows, ((str(history.followed), holds),))
+    return Beginning(rows[n], n, rows, ((str(history.followed), holds),), read.read_at)
 
 
 Place = tuple[str, int]
