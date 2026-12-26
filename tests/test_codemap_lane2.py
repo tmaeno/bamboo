@@ -957,7 +957,7 @@ def test_a_numbered_in_list_s_loop_and_join_are_read_only_where_they_agree():
     """The join's range is the loop's list or a container the loop fills once per pass; a placeholder used alone is
     not an IN list.  A loop unpacking each row (``for (r,) in rows``) fills the list with the name it unpacks: the
     values are that fill's value, read where the loop binds it -- not the rows, whose elements are tuples."""
-    from bamboo.codemap.panda import sql as sql_mod
+    from bamboo.codemap.panda import inlists
 
     tree = ast.parse(
         "def f(xs, rows, leaves):\n"
@@ -976,7 +976,7 @@ def test_a_numbered_in_list_s_loop_and_join_are_read_only_where_they_agree():
         "    c = ','.join(f':y{i}' for i in range(len(leaves)))\n"
     )
     attach_parents(tree)
-    found = sql_mod._numbered_lists(tree.body[0])
+    found = inlists.numbered_lists(tree.body[0])
 
     assert [(held.names, held.bind, ast.unparse(held.values)) for held in found] == [
         ("a", ":x__in", "xs"),
@@ -987,12 +987,12 @@ def test_a_numbered_in_list_s_loop_and_join_are_read_only_where_they_agree():
 def test_a_numbered_in_list_s_join_names_only_placeholders_its_loop_bound():
     """The container the join measures is made empty before the loop and filled only there; the counter starts at
     0 and is added to after the bind -- else the join may name a placeholder no pass bound."""
-    from bamboo.codemap.panda import sql as sql_mod
+    from bamboo.codemap.panda import inlists
 
     def read(body: str) -> list[str]:
         tree = ast.parse("def f(xs, ys):\n    m = {}\n" + body)
         attach_parents(tree)
-        return sorted(held.names for held in sql_mod._numbered_lists(tree.body[0]))
+        return sorted(held.names for held in inlists.numbered_lists(tree.body[0]))
 
     fill = "    for t in xs:\n        m[f':t{i}'] = t\n        i += 1\n        seen.add(t)\n"
     join = "    a = ','.join(f':t{i}' for i in range(len(seen)))\n"

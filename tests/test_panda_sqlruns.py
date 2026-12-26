@@ -16,6 +16,7 @@ from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.handed import Handed
 from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span
 from bamboo.codemap.core.view import Callers, Sites
+from bamboo.codemap.panda.inlists import Listed
 from bamboo.codemap.panda.renderedtexts import Built
 from bamboo.codemap.panda.settle import point_settle
 from bamboo.codemap.panda.sqlruns import (
@@ -28,7 +29,6 @@ from bamboo.codemap.panda.sqlruns import (
     run_statements,
     statement_records,
 )
-from bamboo.codemap.panda.standin_sql import Listed
 from bamboo.codemap.sql import keys as sql_keys
 from tests.codemap_roots import FIXTURE
 
@@ -226,12 +226,11 @@ def query(cur, statuses):
 
 
 def test_the_in_list_hand_in_says_the_helpers_map_holds_its_placeholder(tmp_path):
-    """InLists.maps, FlowView's mapping_keys hook (spec v0.28): the helper's map holds the placeholder today's
-    sql.in_lists reads, filled by the list; any other mapping, nothing said -- the same answer when asked again, and
+    """InLists.maps, FlowView's mapping_keys hook (spec v0.28): the helper's map holds the placeholder
+    in_lists reads, filled by the list; any other mapping, nothing said -- the same answer when asked again, and
     the function's placeholders (InLists.spans) name the same list."""
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.panda import sql
-    from bamboo.codemap.panda.standin_sql import InLists
+    from bamboo.codemap.panda.inlists import InLists
     from tests.codemap_roots import fixture_roots
 
     root = tmp_path / "pkg"
@@ -245,17 +244,17 @@ def test_the_in_list_hand_in_says_the_helpers_map_holds_its_placeholder(tmp_path
         if isinstance(one, ast.Call) and isinstance(one.func, ast.Attribute) and one.func.attr == "update"
     ]  # fmt: skip
     statement = view.statement_of(span_of(M, update))
-    with sql.across_calls(calls):
-        in_lists = InLists(calls.types, calls.index)
-        said = in_lists.maps(statement, span_of(M, update.args[0]))
-        other = in_lists.maps(statement, span_of(M, update.func.value))
-        again = in_lists.maps(statement, span_of(M, update.args[0]))
-        spans = in_lists.spans(statement)
+    in_lists = InLists(calls.types, calls.index)
+    said = in_lists.maps(statement, span_of(M, update.args[0]))
+    other = in_lists.maps(statement, span_of(M, update.func.value))
+    again = in_lists.maps(statement, span_of(M, update.args[0]))
+    spans = in_lists.spans(statement)
     assert said is not None and list(said) == [":stat__in"]
     assert view._expr(said[":stat__in"]).id == "statuses"
     assert other is None
     assert again == said and list(spans) == [":stat__in"] and spans[":stat__in"].values == said[":stat__in"]
     assert spans[":stat__in"].site.line == 3
+    assert spans[":stat__in"].site == span_of(M, view.index.trees[M].body[0].body[1])  # the call's statement
 
 
 _SPEC_LISTS = """\
@@ -276,11 +275,10 @@ def query(cur, task):
 
 def test_the_in_list_hand_in_names_only_the_lists_its_function_reads(tmp_path):
     """Two imported lists one prefix spells alike keep one spelling (``:type___in``) in a function that reads only one
-    of them (today's _told_apart respells them only where both are read): the hand-in names the list read, not the
+    of them (told_apart respells them only where both are read): the hand-in names the list read, not the
     other one the module also imports."""
     from bamboo.codemap.core import calls as calls_mod
-    from bamboo.codemap.panda import sql
-    from bamboo.codemap.panda.standin_sql import InLists
+    from bamboo.codemap.panda.inlists import InLists
     from tests.codemap_roots import fixture_roots
 
     root = tmp_path / "pkg"
@@ -294,8 +292,8 @@ def test_the_in_list_hand_in_names_only_the_lists_its_function_reads(tmp_path):
         one for one in ast.walk(view.index.trees[M])
         if isinstance(one, ast.Call) and isinstance(one.func, ast.Attribute) and one.func.attr == "execute"
     ]  # fmt: skip
-    with sql.across_calls(calls):
-        spans = InLists(calls.types, calls.index).spans(view.statement_of(span_of(M, run)))
+    in_lists = InLists(calls.types, calls.index)  # its own types: no build's calls are in force (sql.across_calls)
+    spans = in_lists.spans(view.statement_of(span_of(M, run)))
     assert list(spans) == [":type___in"]
     listed = spans[":type___in"]
     assert [one.value for one in view._expr(listed.values).elts] == ["input", "pseudo_input"]

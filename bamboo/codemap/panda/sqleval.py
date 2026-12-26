@@ -4801,7 +4801,7 @@ class Ref:
     def in_list(self, node: ast.Call):
         """``get_sql_IN_bind_variables(values, prefix=P)`` as the map reads it (sql.in_lists): one placeholder bind
         ``P__in`` standing for the list, and a map of binds whose keys are not known -- or the placeholder the
-        conventions give this call (``in_list_binds``: a list the function tells apart from another, sql._told_apart).
+        conventions give this call (``in_list_binds``: a list the function tells apart from another, inlists.told_apart).
         """
         told = self.conventions.get("in_list_binds", {}).get(id(node))
         if told is not None and told[0] is node:

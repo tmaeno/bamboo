@@ -41,7 +41,7 @@ from bamboo.codemap.core.keys import (
     StmtKey,
 )
 from bamboo.codemap.core.view import Caller, Callers
-from bamboo.codemap.panda.standin_sql import Listed
+from bamboo.codemap.panda.inlists import Listed
 from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql.statement import Piece, Statement, TextSpan, read_statement
 from bamboo.codemap.sql.view import Bound
@@ -132,7 +132,7 @@ class BindReader:
         self.settle = settle
         #: The calls into a definition and whether they are every one: ``Sites.callers_of`` (the shared parts' 2.1).
         self.callers = callers
-        #: The IN-list placeholders panda hands in (today's sql.in_lists: the bind a helper call makes and the list
+        #: The IN-list placeholders panda hands in (panda.inlists.InLists: the bind a helper call makes and the list
         #: expression filling it, by its Span), for the function holding a call (by the call's statement).
         self.in_lists = in_lists
         #: The constants a route of calls hands and the statements they rule out (core.handed, the shared parts'
