@@ -56,6 +56,7 @@ class World:
         self.asked: list[tuple[SiteKey, Any, Any]] = []
         self.own: dict[SiteKey, Any] = {}
         self.backs: dict[SiteKey, Any] = {}
+        self.own_values: dict[Any, Any] = {}  # (statement, value): what its being shut out by a test of it rests on
         self.excepted: Optional[frozenset[SiteKey]] = frozenset()
         self.binds: dict[SiteKey, Sequence[Any]] = {}  # what is stored under the bind that the WHERE asks the column by
         self.counts: dict[float, int] = {}
@@ -101,7 +102,8 @@ class World:
                 premises=(("the fills", "holds"),)), record_holds=record_holds)
         self.recorders: Any = SimpleNamespace(
             history=SimpleNamespace(attribute="state", followed="the history"), listed=listed,
-            texts_at=lambda site: [SimpleNamespace(op="update", at=site)] if site in self.binds else [],
+            texts_at=lambda site: [SimpleNamespace(op="update", at=site)] if site in self.binds or any(
+                site == one for one, _value in self.own_values) else [],
             count_said=lambda statement, line: self.counts.get((line.record.time - _at(0)).total_seconds()),
             surely_writes=lambda statement: statement not in self.unsure, premises=(("the recorder", "holds"),))
         self.aim: Any = self.telling()
@@ -111,6 +113,9 @@ class World:
             return record.row, SimpleNamespace(premises=("a tie", "by"), verdicts=(("by", "assumed"),))
 
         monkeypatch.setattr(bringer, "row_said", row_said)
+        monkeypatch.setattr(bringer, "OwnValues", lambda pin, columns: SimpleNamespace(
+            cannot=lambda texts, value: self.own_values.get(
+                (texts[0].at, value)) if texts and columns == {COLUMN} else None))  # fmt: skip
         monkeypatch.setattr(bringer, "sql_of", lambda pin, def_: ([_place(_site(94))], {"a def that runs SQL"}))
         monkeypatch.setattr(bringer, "premises_of", lambda keys: tuple((key, "read") for key in keys))
         monkeypatch.setattr(bringer, "takes_by", lambda text, columns, whole: SimpleNamespace(
@@ -278,6 +283,17 @@ def test_a_statement_that_runs_on_a_value_the_row_never_held_is_away(world: Worl
         assert world.left() == {ONE: ("a line of it is there",)}
     world.binds[ONE], world.whole_fills = [_constant("running")], False
     assert world.left() == {ONE: ("a line of it is there",)}
+
+
+def test_a_statement_whose_own_value_a_test_shuts_out_is_away(world: World) -> None:
+    world.left_by_line(ONE, TWO)
+    world.own_values[ONE, "done"] = [("the test", "assumed")]
+    got = world.of()
+    assert set(got.left) == {TWO} and ("the test", "assumed") in got.rests
+    world.excepted = frozenset({ONE})  # it is of the code alone, so the history's word is not needed
+    assert set(world.left()) == {TWO}
+    world.own_values = {(ONE, "held"): [("the test", "assumed")]}
+    assert set(world.left()) == {ONE, TWO}
 
 
 def test_the_value_may_have_come_by_a_write_that_leaves_no_row(world: World) -> None:

@@ -544,6 +544,44 @@ def al_between(cur):
     reaches()
     sql("OWN between second")
     note("between")
+
+
+def stretch(c):
+    via()
+    plain()
+    if c:
+        plain()
+        via()
+        return
+    plain()
+    plain()
+
+
+def arms(c):
+    if c:
+        plain()
+    else:
+        via()
+    plain()
+
+
+def rounds(them, c):
+    for each in them:
+        plain()
+        if c():
+            plain()
+        plain()
+        plain()
+
+
+def raising(c):
+    plain()
+    try:
+        write()
+        return
+    except ValueError:
+        plain()
+    plain()
 """
 
 
@@ -1058,3 +1096,38 @@ def test_committed_by_reads_its_commits_through_the_maps_transactions_reader(pat
     commits = [_stmt(path, n) for n in got.commits]
     assert [site.span.line for site in path.committed_by(target, commits, ())[0]] == [_line('"committed done"')]
     assert PV.transactions_of(fragment, f"{FILE}::straight") is None
+
+
+def _numbered(path, name: str, first: int, then: int) -> list[int]:
+    """The lines of PATH.between, from the first of the def *name*, 0, its two ends given so."""
+    start = _line(f"def {name}(")
+    return sorted(one.line - start for one in path.between(_stmt(path, start + first), _stmt(path, start + then)))
+
+
+def test_between_holds_what_may_run_on_a_way_that_does_not_begin_again(path):
+    """3.15.150: a statement before the first, past the second or on another arm is on no such way."""
+    assert _numbered(path, "stretch", 2, 7) == [2, 3, 7]
+    assert _numbered(path, "stretch", 7, 8) == [7, 8]
+    assert _numbered(path, "arms", 2, 5) == [2, 5]
+
+
+def test_between_goes_round_a_loop_by_its_header_where_the_next_turn_may_leave_the_first_out(path):
+    assert _numbered(path, "rounds", 4, 6) == [1, 2, 3, 4, 5, 6]  # the turn that ran 4 may be an earlier one
+    assert _numbered(path, "rounds", 2, 6) == [2, 3, 4, 5, 6]  # every turn runs 2 again
+    assert _numbered(path, "rounds", 5, 6) == [5, 6]
+
+
+def test_between_holds_a_statement_that_may_raise_on_the_way(path):
+    assert _numbered(path, "raising", 1, 7) == [1, 2, 3, 4, 6, 7]
+
+
+def test_reached_from_reads_the_calls_of_the_statements_alone_and_those_of_the_defs(path):
+    start = _line("def stretch(")
+    at = {n: _stmt(path, start + n) for n in (4, 5, 7)}
+
+    def reached(*lines: int) -> tuple[set[str], list[int]]:
+        defs, calls = path.reached_from([at[n] for n in lines])
+        return {one.qualname for one in defs}, sorted(one.site.span.line for one in calls)
+
+    assert reached(4, 7) == ({"plain"}, [start + 4, start + 7])
+    assert reached(5) == ({"via", "write"}, [_line("def via(") + 1, start + 5])  # write's by the def called

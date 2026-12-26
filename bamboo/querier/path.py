@@ -643,6 +643,31 @@ class Path:
         return tuple(sorted({outcome.closed.name for outcome in outcomes
                              if outcome.closed is not None and outcome.closed.by != _PREMISE}))  # fmt: skip
 
+    def between(self, start: StmtKey, to: StmtKey) -> frozenset[StmtKey]:
+        """The statements of the def that may run, whole or part way, on a way from *start*, once it ran, to *to* that does
+        not come to *start* again; the two themselves are among them (design 3.15.150).  Round a loop too: its header is
+        passed again on the way to its body's first statement."""
+        def_ = self._def_of(start)
+        held = self._def(def_)
+
+        def on_the_way(one: StmtKey) -> bool:
+            return leads(self.view, start, one, None) and (one == to or self._comes(held, one, to, None, [start]))
+
+        found = {start}
+        for one in held.refs:
+            first = held.blocks[one.key, "body", 0][0] if one.stmt_type in _LOOPS else None
+            if one.key not in found and (on_the_way(one.key) or first is not None and first != start and on_the_way(first)):
+                found.add(one.key)
+        return frozenset(found)
+
+    def reached_from(self, statements: Collection[StmtKey]) -> tuple[frozenset[DefKey], tuple[CallSite, ...]]:
+        """The defs that a call of one of *statements*, all of one def, may reach, and every call that may run there: the
+        statements' own and those of the defs."""
+        own = [call for def_ in {self._def_of(one) for one in statements} for call in self.sites.calls_from(def_)
+               if self._statement(call.site) in statements]  # fmt: skip
+        reached = self.sites.closure({to.def_ for one in own for outcome in one.outcomes for to in outcome.targets})
+        return frozenset(reached), (*own, *(one for key in reached for one in self.sites.calls_from(key)))
+
     def past(self, target: StmtKey) -> tuple[SiteKey, ...]:
         """The print sites of *target*'s def after which *target* cannot run any more in the pass (design 3.15.123): no
         way leads from the print to it, within the turn of its innermost loop where the print is in that turn too.

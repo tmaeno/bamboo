@@ -12,6 +12,8 @@ So every statement that writes the column is asked: may a run of it have written
 - by its value: it can write no V;
 - where it puts back what its row held (the map's write_backs);
 - where it runs on V alone, by the constants under the bind by which its WHERE asks the column;
+- where a test on its way asks the very value that it writes, and with V there the run goes another way
+  (querier.ownvalue, design 3.15.150);
 - as an INSERT: a row of this id was there at K, and another goes in only past a DELETE of it.  Every DELETE of the
   column's tables, by the map's records, is away too, by a line of its runs that is not there;
 - by a line that every run of it prints, and that is not there (Asides.no_line);
@@ -77,6 +79,7 @@ from bamboo.querier.aside import (
 from bamboo.querier.assumed import ONE_RUN
 from bamboo.querier.laidrows import HistoryRow
 from bamboo.querier.logrecords import HOST_CLOCKS
+from bamboo.querier.ownvalue import OwnValues
 from bamboo.querier.ownwrite import takes_by
 from bamboo.querier.path import premises_of
 from bamboo.querier.pinviews import PinViews
@@ -149,6 +152,7 @@ class Bringers:
         self.sites = tuple(sorted(kinds, key=lambda one: (one.span.module.path, one.span.line, one.span.col)))
         self._inserts = frozenset(site for site, held in kinds.items() if held == {"insert"})
         self._deletes = deletes_of(pin, self.columns)
+        self._own_values = OwnValues(pin, self.columns)
         self._next: dict[SiteKey, dict[SiteKey, tuple[PremisePair, ...]]] = {}
 
     def looked_for(self, never: Collection[SiteKey], identity: Collection[ColumnKey]) -> Wanted:
@@ -175,6 +179,8 @@ class Bringers:
             said = self._of(site, value, stretch, plain, never(value))
             if isinstance(said, Open) and (alone := self._on_the_value_alone(site, value)) is not None:
                 said = alone
+            if isinstance(said, Open) and (own := self._own_values.cannot(self.recorders.texts_at(site), value)) is not None:
+                said = own
             if isinstance(said, Open) and site not in (self.asides.excepted or frozenset()):
                 said = self._by_what_was_held(site, known[0].time, stretch, plain, never) or said
             if isinstance(said, Open):
