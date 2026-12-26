@@ -17,7 +17,7 @@ from bamboo.codemap.core.view import FlowView
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier import place as P
 from bamboo.querier import targetholds as T
-from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
+from bamboo.querier.ran import MAY_BE_THIS_ROW, OTHER_ROW, THIS_ROW
 from tests.codemap_roots import FIXTURE, fixture_roots
 
 FILE = "pkg/m.py"
@@ -444,3 +444,68 @@ def test_a_line_another_print_may_have_written_may_be_the_rows(view: FlowView) -
     assert held is not None
     holds = T.TargetHolds(view, where, held, only=True)
     assert said(line(value, at)) == MAY_BE_THIS_ROW  # every print names it, and x.a is never sure
+
+
+TAKEN = (("the bind's fill", "holds"), ("the key", None))
+
+
+@dataclass(frozen=True)
+class OwnLine:
+    """A line of the target's own print, of the given texts in its hole, one for each placement.  *beside*: the text of a
+    second hole, which holds another value; *another*: one placement more, which shows that value alone."""
+
+    view: FlowView
+
+    def said(self, *texts: str, mine: Any = 7, cut: bool = False, sure: bool = True, columns: int = 1,
+             name: str = "tid", sole: bool = True, beside: Optional[str] = None, another: bool = False
+             ) -> Optional[tuple[str, P.Tie]]:  # fmt: skip
+        want, where = _call(self.view, "plain", "record(", "tid")
+        held = T.value_of(want)
+        assert held is not None
+        holds, hole = T.TargetHolds(self.view, where, held, only=sure), HoleKey(None, False, 0, False)
+        made, other = (_placed(*_call(self.view, "plain", f"log.info({one})", one)) for one in (name, "other"))
+        two, next_ = E.Template("fstring", (*made.template.parts, *other.template.parts), None, ()), HoleKey(None, False, 1, False)
+
+        def placed(text: str, print_: Any = made, template: Any = None) -> Any:
+            shown = {hole: text} if beside is None else {next_: beside, hole: text}
+            template = template or (made.template if beside is None else two)
+            return P.Placed(print_.print, None, shown, 0, "as built", None, None, template,
+                            frozenset(shown if sole else ()), ("the file",), (("the file", "holds"),))  # fmt: skip
+
+        found = [*map(placed, texts), *([placed(texts[0], other, other.template)] if another else [])]
+        laid = SimpleNamespace(value=lambda column: None if mine is None else SimpleNamespace(value=mine))
+        rec: Any = SimpleNamespace(token=None, cut=cut)
+        return T.row_taken(rec, found, [COLUMN] * columns, laid, holds, taken=TAKEN, narrowed=(("narrowed", "holds"),),
+                           key_premises=(("one row", "assumed"),))  # fmt: skip
+
+
+def test_a_line_is_of_the_row_whose_id_the_target_takes_it_by(view: FlowView) -> None:
+    line = OwnLine(view)
+    for text, row in (("7", THIS_ROW), ("8", OTHER_ROW), ("8" * 5000, OTHER_ROW)):
+        got = line.said(text)
+        assert got is not None and got[0] == row and got[1].tied
+        # the target's taking its row by the value, where the line stands, what else it might be, and the row's key
+        assert dict(P.pairs_of(got[1])) == {**dict(TAKEN), "the file": "holds", "narrowed": "holds", "one row": "assumed"}
+    both = line.said("8", "8")
+    assert both is not None and both[0] == OTHER_ROW
+    # by the value's own hole, whatever another holds
+    for text, row in (("7", THIS_ROW), ("8", OTHER_ROW)):
+        beside = line.said(text, beside="7" if text == "8" else "8")
+        assert beside is not None and beside[0] == row
+
+
+def test_a_line_that_does_not_surely_name_one_row_is_of_none(view: FlowView) -> None:
+    line = OwnLine(view)
+    for text in ("17", "70", "None", "", "08", "8.0", " 8", "-8", "\u0668", "'8'"):
+        assert line.said(text) is None, text
+    assert line.said("7", "8") is None is line.said()
+    assert line.said("7", another=True) is None is line.said("8", another=True)  # it may stand where the value is not shown
+    # cut, a line may name this row whole, and not another
+    whole, part = line.said("7", cut=True), line.said("8", cut=True)
+    assert whole is not None and whole[0] == THIS_ROW and part is None
+    for kept in ("7", "8"):
+        assert line.said(kept, sure=False) is None is line.said(kept, columns=2)
+        assert line.said(kept, name="other") is None is line.said(kept, sole=False)
+        assert line.said(kept, mine=None) is None is line.said(kept, mine=True)
+    by_text = line.said("7", mine="7")  # an id of letters has no form by which another is told
+    assert by_text is not None and by_text[0] == THIS_ROW and line.said("8", mine="7") is None

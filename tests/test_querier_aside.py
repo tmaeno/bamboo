@@ -18,6 +18,7 @@ from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql import keys as K
 from bamboo.codemap.sql.statement import read_statement
 from bamboo.querier import aims, aside, stayed, targetholds
+from bamboo.querier import place as P
 from bamboo.querier import ran as R
 from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.ownline import Said
@@ -160,6 +161,51 @@ def test_a_line_before_the_write_is_looked_for_from_a_day_before_the_row_was_the
     assert _why(got.of(OVER, _asked((BEFORE, 50, "m1", R.THIS_ROW)), NEVER)) == (R.CAME,)
     late = Cov(((_at(born - 86_000), _at(105)),))
     assert R.NOT_SEARCHED in _why(got.of(OVER, _asked(coverage=[late]), NEVER))[0]
+
+
+@pytest.mark.parametrize("side", [R.BEFORE, R.LOCKED, R.AFTER])
+def test_a_line_whose_class_does_not_tell_the_id_is_read_by_the_value_the_write_takes_its_row_by(
+        monkeypatch: pytest.MonkeyPatch, side: str) -> None:  # fmt: skip
+    site = BEFORE if side == R.BEFORE else TELLS
+    tells = _telling(side, site)
+    said: dict[str, Any] = {}
+
+    def row_taken(record: Any, placed: Any, identity: Any, laid: Any, holds: Any, **rests: Any) -> Any:
+        assert (identity, laid, holds) == ("the columns", "the values", tells.holds)
+        assert rests == {"taken": (("by the bind", "holds"),), "narrowed": ("dropped",), "key_premises": (("one row", "holds"),)}
+        return said["row"] and (said["row"], P.Tie(
+            record, True, None, (), premises=("read past",), verdicts=(("read past", "holds"),)))
+
+    monkeypatch.setattr(aside, "row_taken", row_taken)
+    aim = aims.Aim(WRITE, None, None, (BEFORE,), (REACHED,), (), (), (tells,), (), (("by the bind", "holds"),))  # type: ignore[arg-type]
+
+    def of(row: Optional[str], at: float = 50, print_: SiteKey = site, by_class: str = P.NOT_COVERED) -> aside.Answer:
+        said["row"] = row
+        asked = _asked((print_, at, "m1", by_class))
+        held: Any = asked.lines
+        held.identity, held.laid = "the columns", "the values"
+        for one in held.held:
+            one.placed, one.removed = (), ("dropped",)
+        return _asides(aim=aim).of(OVER, asked, NEVER)
+
+    past = of(R.OTHER_ROW)
+    assert past.open == {} and ("read past", "holds") in past.rests and past.rests.count(("tells", "assumed")) == 1
+    assert _why(of(R.THIS_ROW)) == ((R.CAME,) if side == R.BEFORE else (R.NOT_TELLING,))
+    # neither: as the class left it; and what the class says stands
+    assert _why(of(None)) == ((P.NOT_COVERED,) if side == R.BEFORE else (R.NOT_TELLING,))
+    assert of(R.OTHER_ROW, by_class=P.NOT_LAID).open != {} != of(R.OTHER_ROW, by_class=R.THIS_ROW).open
+    # a line of a print that does not tell of the write is not read so
+    if side == R.BEFORE:
+        assert _why(of(R.OTHER_ROW, print_=REACHED)) == (P.NOT_COVERED,)
+    # a run that began before the stretch may write in it: its line too is read past
+    begun = of(R.OTHER_ROW, at=-100)
+    assert begun.open == {} and ("read past", "holds") in begun.rests
+    if side != R.BEFORE:  # and one of this row's own, whose write was before it, is no line read past
+        own = of(R.THIS_ROW, at=-100)
+        assert own.open == {} and ("read past", "holds") not in own.rests
+    # out of the time looked in, nothing rests on whose it is
+    early = of(R.OTHER_ROW, at=-3600 - 86_500)
+    assert early.open == {} and ("read past", "holds") not in early.rests
 
 
 def test_a_run_that_reached_the_write_is_no_absence() -> None:

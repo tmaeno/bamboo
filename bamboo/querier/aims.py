@@ -141,6 +141,8 @@ class Aim:
     telling: tuple[Telling, ...] = ()
     #: the binds that the statement takes its row by, one for each of its texts, whatever else a text asks
     binds: tuple[str, ...] = ()
+    #: what it rests on that the statement takes its row by the value that the *telling* prints' holds look for
+    taken_rests: tuple[PremisePair, ...] = ()
 
     @property
     def prints(self) -> frozenset[SiteKey]:
@@ -178,7 +180,7 @@ def aim(pin: PinLike, candidate: Statement, identity: Collection[ColumnKey] = ()
     taken = _taken(pin, candidate, identity) if identity else None
     return Aim(candidate.site, statement, def_, before, path.reached_by(statement), committed, premises_of(rests),
                () if taken is None else tuple(_telling(pin, candidate, statement, def_, before, identity, ends, taken[0])),
-               () if taken is None else taken[1])  # fmt: skip
+               *(((), ()) if taken is None else (taken[1], taken[0].rests)))  # fmt: skip
 
 
 @dataclass(frozen=True)

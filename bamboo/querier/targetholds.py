@@ -19,6 +19,9 @@ where its print stands.
 
 ``row_said`` is whose row a line is for the target (ran.Placement.row): this one's where every print it may come from
 surely names it, and may be this one's where one of the target's own prints names it and either is not sure.
+
+``row_taken`` says more of a line of one of the target's own prints (design 3.15.151, A): whether it is
+of a run on this row or on another, by the value the target takes its row by, with what that value's being it rests on.
 """
 
 from __future__ import annotations
@@ -31,8 +34,8 @@ from bamboo.codemap.core.keys import StmtKey
 from bamboo.codemap.core.view import FlowView, ViewError
 from bamboo.querier.logrecords import Record
 from bamboo.querier.path import leads
-from bamboo.querier.place import Placed, PremisePair, Tie, tie
-from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
+from bamboo.querier.place import Placed, PremisePair, Tie, printed_text, tie
+from bamboo.querier.ran import MAY_BE_THIS_ROW, OTHER_ROW, THIS_ROW
 from bamboo.querier.tieholds import hole_expr
 
 _LOOP_BODIES = frozenset({"for-body", "while-body"})
@@ -209,3 +212,55 @@ def row_said(rec: Record, placements: Sequence[Placed], own: Collection[Any], id
             if alone.tied:
                 return MAY_BE_THIS_ROW, alone
     return str(every.why), every
+
+
+@dataclass(frozen=True)
+class _Read:
+    """The text of the id that a line shows, in the place of a laid value (laidrows.Laid)."""
+
+    value: Any
+
+
+class _ReadRow:
+    """The row that a line names, as :func:`place.tie` asks a laid one (laidrows.KeyValues)."""
+
+    def __init__(self, id_: str) -> None:
+        self._id = _Read(id_)
+
+    def value(self, _column: Any) -> _Read:
+        return self._id
+
+
+def row_taken(rec: Record, placements: Sequence[Placed], identity: Sequence[Any], laid: Any, holds: TargetHolds, *,
+              taken: Sequence[PremisePair], narrowed: Sequence[PremisePair],
+              key_premises: Sequence[PremisePair]) -> Optional[tuple[str, Tie]]:  # fmt: skip
+    """Whose row a line of one of the target's own prints is, by the value the target takes its row by: THIS_ROW or
+    OTHER_ROW, with the tie that says so, which rests on *taken* besides (Filled.rests: that this value stands under the
+    target's bind, and that the target takes its row by that bind).  None where it is neither for sure: the value is not
+    the target's at every run or on every way (TargetHolds.sure), the row has more than one identity column, or not every
+    placement shows the value, in one same text.
+
+    Another row's is a whole number that is not this one's.  A text of another form is not read, nor one that holds this
+    row's id as a part of it, nor a line that was cut: its number may go on past the cut."""
+    if not holds.sure or len(identity) != 1 or not placements:
+        return None
+    (column,) = identity
+
+    def held(placed: Placed, hole: Any, asked: Any, /) -> Optional[tuple[PremisePair, ...]]:
+        return None if holds(placed, hole, asked) is None else tuple(taken)
+
+    shown = {text for one in placements for hole, text in one.captures.items()
+             if hole in one.sole and holds(one, hole, column) is not None}  # fmt: skip
+    got = laid.value(column)
+    mine = None if got is None else printed_text(got.value)
+    if len(shown) != 1 or mine is None:
+        return None
+    (text,) = shown
+    row: Any = laid
+    if text != mine:
+        whole = text.isascii() and text.isdigit() and not text.startswith("0")  # as an int's text is
+        if rec.cut or mine in text or not isinstance(got.value, int) or not whole:
+            return None
+        row = _ReadRow(text)
+    said = tie(rec, placements, identity, row, held, narrowed=narrowed, key_premises=key_premises)
+    return (THIS_ROW if text == mine else OTHER_ROW, said) if said.tied else None

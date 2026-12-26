@@ -9,7 +9,8 @@ shown that no run of it that wrote the value committed there:
 - it puts back the value its row held, read in the same transaction under the row's lock (the map's write_backs): a run
   of it changes nothing;
 - a line that every such run prints is not there: RAN's not-seen over the stretch, by what tells of the write
-  (aims.Telling), on any side;
+  (aims.Telling), on any side; a line whose id the class of its value does not tell is this row's or another's by the
+  very value the write takes its row by (:meth:`Asides._whose`);
 - the next thing it does is to call the history's one recorder, whose first line names the row: every pass of the recorder
   that began in the stretch left a history row of its own, so no run of the write left none.  A pass and its row hang
   together by their times (stays.each_left_a_row), so there have to be as many passes as rows.  A row whose own pass is
@@ -74,12 +75,13 @@ from bamboo.querier.aims import (
     landing_of,
 )
 from bamboo.querier.assumed import ONE_RUN
-from bamboo.querier.heldlines import HeldLines, Whose
+from bamboo.querier.heldlines import Held, HeldLines, Whose
 from bamboo.querier.ownrecord import OwnRecords
 from bamboo.querier.pinviews import PinViews
-from bamboo.querier.place import printed_text
+from bamboo.querier.place import NOT_COVERED, Tie, pairs_of, printed_text
 from bamboo.querier.ran import (
     NOT_SEEN,
+    OTHER_ROW,
     UNPLACED_IN_SPAN,
     Covered,
     Expected,
@@ -89,7 +91,12 @@ from bamboo.querier.ran import (
 )
 from bamboo.querier.stayed import OwnRun, Recorders, Recording
 from bamboo.querier.stays import Beginning, Pass, each_left_a_row, surely_before
-from bamboo.querier.targetholds import TargetHolds, Wanted, names_the_row
+from bamboo.querier.targetholds import (
+    TargetHolds,
+    Wanted,
+    names_the_row,
+    row_taken,
+)
 
 DAY, SECOND = datetime.timedelta(days=1), datetime.timedelta(seconds=1)
 #: a write's own print: the recorder's call for it, the print, its files by the logger's name, and what it rests on that
@@ -499,13 +506,43 @@ class Asides:
             return Open((aim.why,))
         if not aim.telling:
             return Open((NO_LINE_TELLS,))
-        placed, unplaced = asked.lines.for_ran(aim.prints, asked.whose)
         span, first = span_of(stretch, asked.skew), _since(stretch)
+        others: list[PremisePair] = []
+        placed, unplaced = asked.lines.for_ran(aim.prints, self._whose(aim, asked, (first, span[1]), others))
         # a run that makes the row begins before it is there, and is looked for from a day before
         got = ran(span, since=Since(first, stretch.born), may_create=False, before=aim.before,
                   reached_by=aim.reached_by, placed=placed, unplaced=unplaced, free=stretch.free,
                   expected=[Expected.of(one, asked.covered) for one in aim.telling])  # fmt: skip
-        return got.premises if got.answer == NOT_SEEN else Open(got.reasons or (got.answer,))
+        if got.answer != NOT_SEEN:
+            return Open(got.reasons or (got.answer,))
+        return tuple(dict.fromkeys((*got.premises, *others)))
+
+    @staticmethod
+    def _whose(aim: Aim, asked: ForRow, span: tuple[datetime.datetime, datetime.datetime],
+               others: list[PremisePair]) -> Whose:  # fmt: skip
+        """Whose row each line is for the write of *aim*: by the class of the value it prints, and where that finds no hole
+        that holds the id, by the value the write takes its row by, at a print that tells of it (targetholds.row_taken).
+        A line read as another row's within *span* is one that an absence is read past: what that rests on goes to
+        *others*."""
+        holds = {print_: one.holds for one in aim.telling for print_ in one.sites}
+
+        def whose(line: Held) -> tuple[str, Tie]:
+            said = asked.whose(line)
+            if said[0] != NOT_COVERED or len(line.sites) != 1:
+                return said
+            (site,) = line.sites
+            if site not in holds:
+                return said
+            got = row_taken(line.record, line.placed, asked.lines.identity, asked.lines.laid, holds[site], taken=aim.taken_rests,
+                            narrowed=line.removed, key_premises=asked.keys)  # fmt: skip
+            if got is None:
+                return said
+            assert line.record.time is not None  # HeldLines holds no other
+            if got[0] == OTHER_ROW and span[0] <= line.record.time <= span[1]:
+                others.extend(pairs_of(got[1]))
+            return got
+
+        return whose
 
     # --- each of its runs is recorded ---
 

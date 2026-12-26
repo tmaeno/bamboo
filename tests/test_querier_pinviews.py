@@ -389,6 +389,16 @@ def test_an_aim_names_the_bind_that_a_run_takes_its_row_by(pin: Pin) -> None:
     assert _aim(pin, identity=frozenset()).binds == ()
 
 
+def test_an_aim_carries_what_taking_its_row_by_the_value_rests_on(pin: Pin) -> None:
+    """3.15.151, A: apart from what a print's not being there rests on, which holds it too."""
+    got = _aim(pin)
+    (one, *_) = got.telling
+    assert got.taken_rests and set(got.taken_rests) < set(one.rests)
+    assert not set(got.taken_rests) & {*aims.EVERY_LINE, *aims.NO_OTHER_PROCESS}
+    assert _aim(pin, printed="other").taken_rests == got.taken_rests  # a print that names the row or none
+    assert _aim(pin, identity=frozenset()).taken_rests == () == _aim(pin, "UPDATE things SET a=:a WHERE a=:b").taken_rests
+
+
 def test_an_aim_names_the_bind_of_each_text_that_may_run(monkeypatch: pytest.MonkeyPatch) -> None:
     binds = {"a": ":id", "b": ":key", "c": ":id"}
     monkeypatch.setattr(aims, "takes_by", lambda text, identity, whole: SimpleNamespace(bind=binds[text.name], rests=()))
