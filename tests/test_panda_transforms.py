@@ -193,9 +193,9 @@ def test_the_dump_s_records_name_their_schema_version():
     # instance-stores-seen's, 0.45.18 the arms', 0.45.15 line_names', 0.45.14 step 6's spec with the keys unmoved,
     # 0.45.13 the line form's, 0.45.12 the persisted_by wiring's, 0.45.11 the bulk tie's, 0.45.10 the hand-ins',
     # 0.45.9 the dated MCP premise's, 0.45.8 R851's, 0.45.7 never committed).
-    assert KEYS_SCHEMA == "0.45.48"
+    assert KEYS_SCHEMA == "0.45.49"
     stamped = MapFragment(map_id="m", derived_from="v", keys_schema=KEYS_SCHEMA)
-    assert stamped.model_dump()["keys_schema"] == "0.45.48"
+    assert stamped.model_dump()["keys_schema"] == "0.45.49"
     bare = MapFragment(map_id="m", derived_from="v")
     assert "keys_schema" not in bare.model_dump() and MapFragment.model_validate(bare.model_dump()).keys_schema == ""
 

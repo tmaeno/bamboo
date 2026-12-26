@@ -40,7 +40,7 @@ COPY, DICT = "copy.copy", "__dict__"
 #: The keys-schema versions whose fragments carry the records in this meaning.
 CHANGED_SET_KEYS = ("0.45.31", "0.45.32", "0.45.33", "0.45.34", "0.45.35", "0.45.36", "0.45.37", "0.45.38",
                     "0.45.39", "0.45.41", "0.45.42", "0.45.43", "0.45.45", "0.45.46",
-                    "0.45.47", "0.45.48")  # fmt: skip
+                    "0.45.47", "0.45.48", "0.45.49")  # fmt: skip
 
 _HOOKS = frozenset({"__copy__", "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "__getnewargs__",
                     "__getnewargs_ex__"})  # fmt: skip

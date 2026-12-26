@@ -963,7 +963,7 @@ def test_a_run_on_a_table_named_at_run_time_holds_every_table_one_of_them_per_ru
 # --- life_of --------------------------------------------------------------------------------------------------------
 
 
-def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.48",
+def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.49",
               stamped: Optional[dict[str, Any]] = None, extra: tuple[dict[str, Any], ...] = ()) -> Any:  # fmt: skip
     found, strays = _build(source, keys=keys)
     return SimpleNamespace(

@@ -5621,7 +5621,11 @@ DUMP_FORMAT_PUTS = 2
 #: 0.45.48: a ``for`` binds its target anew at the head of each turn for every reader that asks whether a name kept its
 #: value on a way (core.reaching.bound_at): AfterPrint.rebound is true of a print past a loop whose later turn may bind
 #: the arm's object again and not come to the arm.  No form moves.
-KEYS_SCHEMA = "0.45.48"
+#: 0.45.49: a Write's bind_values are read off the stores into its run's dict (panda.bindvalues; *by* "fills"), and every
+#: bind of a set has them.  *kept*: the values of an open list that only the SetFroms say.  *premises*: what a closed
+#: list rests on beside bind-runner-reads-only: missing-bind-refused, a new assumed key.  A key a dict is given without
+#: its colon is the bind's (panda.bindfills, and so write_backs).
+KEYS_SCHEMA = "0.45.49"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

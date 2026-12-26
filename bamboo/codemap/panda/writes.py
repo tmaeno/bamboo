@@ -89,14 +89,24 @@ class BindValues:
     """What a bind may hold, as a reading other than the map's own says (spec 7.3 v0.45.4; M2 step 3b, R773): typed
     constants, *closed* where they are every value (a V outside is no value of the Write), else open (a V outside is
     unknown); *by* names the reading, "set_froms" (the old map's SetFrom sources, the stand-in until the map reads
-    binds itself).  A value not wrapped in its Constant is refused: a reader of :attr:`plain` would take one for the
-    other."""
+    binds itself), or "fills" (the stores into the run's dict, panda.bindvalues; keys v0.45.49).  A value not wrapped in
+    its Constant is refused: a reader of :attr:`plain` would take one for the other.
+
+    *kept*: the values of *values* that the fills do not say and the SetFroms do: an open list may write them, and
+    nothing is closed, or ruled out, by them.  *premises*: the assumed keys a closed list rests on beside
+    ``movers.RUNNER_READS_ONLY``."""
 
     values: tuple[E.Constant, ...] = ()
     closed: bool = False
     by: str = "set_froms"
+    kept: tuple[E.Constant, ...] = ()
+    premises: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if self.kept and (self.closed or not set(self.kept) <= set(self.values)):
+            raise ValueError(f"kept values are some of an open list's: {self.kept!r}")
+        if self.premises and not self.closed:
+            raise ValueError(f"an open list rests on nothing: {self.premises!r}")
         if not all(isinstance(one, E.Constant) for one in self.values):
             raise TypeError(f"a bind's values are Constants: {self.values!r}")
 
@@ -1063,6 +1073,10 @@ def write_json(write: Write, table: Optional[Any] = None) -> dict[str, Any]:
         if value.bind_values is not None:
             found["bind_values"] = {"values": [E.to_json(one) for one in value.bind_values.values],
                                     "closed": value.bind_values.closed, "by": value.bind_values.by}  # fmt: skip
+            if value.bind_values.kept:
+                found["bind_values"]["kept"] = [E.to_json(one) for one in value.bind_values.kept]
+            if value.bind_values.premises:
+                found["bind_values"]["premises"] = list(value.bind_values.premises)
         return found
 
     def entry_json(one: Any) -> Any:
@@ -1154,11 +1168,14 @@ def write_from_json(value: Mapping[str, Any], table: Optional[Any] = None) -> Wr
     def write_value(held: Mapping[str, Any]) -> WriteValue:
         known(held, frozenset({"kind"}), _VALUE_FIELDS, "value")
         listed = held.get("bind_values")
+        if listed is not None:
+            known(listed, frozenset({"values", "closed", "by"}), frozenset({"kept", "premises"}), "bind_values")
         return WriteValue(
             held["kind"], E.from_json(held["value"]) if "value" in held else None,
             attribute(held["attr"]) if "attr" in held else None, held.get("bind"), held.get("clock"),
             E.from_json(held["offset"]) if "offset" in held else None,
-            BindValues(tuple(constant(one) for one in listed["values"]), listed["closed"], listed["by"])
+            BindValues(tuple(constant(one) for one in listed["values"]), listed["closed"], listed["by"],
+                       tuple(constant(one) for one in listed.get("kept", ())), tuple(listed.get("premises", ())))
             if listed is not None else None,
         )  # fmt: skip
 

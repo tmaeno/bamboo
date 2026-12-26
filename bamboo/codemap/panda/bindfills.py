@@ -14,6 +14,8 @@ the stores into the dict handed to the run, as its second argument, that may be 
   gives a new one (:meth:`BindFills._gives_new`: ``varMap = job.valuesMap(..)``).  What such a call put under the key
   is not read, so a key no later write surely puts in stays open.
 - Every way to the run counts, not only those of the statement's own text.
+- A key is the bind's with its colon or without: the driver takes ``varMap["status"]`` for ``:status`` as well.  It
+  takes ``:Status`` for it too, so a dict with such a key leaves the list open: which of the two is the last is not read.
 
 :attr:`Fills.whole` says the list is every expression that may stand there; :attr:`Fills.why` names what leaves it open.
 """
@@ -26,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from bamboo.codemap.core.calls import own_nodes
+from bamboo.codemap.core.callsites import CallSite
 from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.declared import bound_in
 from bamboo.codemap.core.flowview import (
@@ -48,6 +51,7 @@ from bamboo.codemap.core.keys import (
 from bamboo.codemap.core.reaching import is_the_builtin
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda.movers import RUNNER_READS_ONLY
+from bamboo.codemap.sql.keys import StatementKey
 from bamboo.codemap.sql.statement import SetItem, Statement, statement_from_json
 from bamboo.codemap.sql.view import keys_changed
 
@@ -61,7 +65,8 @@ NO_EXPRESSION = "a write of no one expression"
 CALL = "a call may have changed the dict"
 HELD = "the dict is held otherwise"
 NOT_NEW = "the dict is not made here"
-WHY = (PUT_ASIDE, NO_DICT, NO_NAME, NO_WRITE, HOLE, NO_EXPRESSION, CALL, HELD, NOT_NEW)
+OTHER_CASE = "a key that differs from the bind in case alone"
+WHY = (PUT_ASIDE, NO_DICT, NO_NAME, NO_WRITE, HOLE, NO_EXPRESSION, CALL, HELD, NOT_NEW, OTHER_CASE)
 _NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 _SCOPES = (*_NESTED, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
@@ -101,6 +106,8 @@ class BindFills:
         placed = [one for scope in sites.scopes() for one in sites.calls_from(scope)]
         self._changed = keys_changed(placed, lambda site: statements.get(site) if site in whole_runs else None)
         self.flow = FlowView(sites.index, keys_changed=self._changed)
+        self.sites = sites
+        self.whole_runs = whole_runs
         self._runs = frozenset(statements)
         self._statements = statements
         self._placed = {one.site.span: one for one in placed}
@@ -123,6 +130,14 @@ class BindFills:
     def statements_at(self, site: SiteKey) -> tuple[Statement, ...]:
         """The statements the fragment holds of the run at *site*."""
         return tuple(self._statements.get(site, ()))
+
+    def statement(self, key: StatementKey) -> Optional[Statement]:
+        """The statement of *key*, where the fragment holds it."""
+        return next((one for one in self._statements.get(key.site, ()) if one.key == key), None)
+
+    def site_at(self, call: Span) -> Optional[CallSite]:
+        """The record of the call at *call*."""
+        return self._placed.get(call)
 
     @staticmethod
     def binds_of(statement: Statement) -> frozenset[str]:
@@ -153,8 +168,10 @@ class BindFills:
         why = {NO_WRITE}
         for key, value in zip(given.keys, given.values, strict=True):
             if isinstance(key, ast.Constant):
-                if key.value == bind:
-                    found, why = [Fill(self.flow._span(value), at)], set()
+                if key.value in _keys_of(bind):
+                    found, why = [Fill(self.flow._span(value), at)], why & {OTHER_CASE}
+                elif _in_other_case(key.value, bind):
+                    why = why | {OTHER_CASE}
             elif key is None:
                 why = why | {NO_EXPRESSION}
             else:
@@ -168,11 +185,14 @@ class BindFills:
             except (ViewError, ArmsInconsistent):
                 self._along[at] = {}
         reached: list[Reached] = [one for key, ones in self._along[at].items() if not isinstance(key, str)
-                                  and key[0].name == given.id and key[1] == (bind,) for one in ones]  # fmt: skip
+                                  and key[0].name == given.id and key[1] in _paths_of(bind) for one in ones]  # fmt: skip
         if (at, given.id) not in self._held:
             self._held[at, given.id] = self._apart(given, at)
         held, ran = self._held[at, given.id]
         why = set(held)
+        if any(not isinstance(key, str) and key[0].name == given.id and len(key[1]) == 1
+               and _in_other_case(key[1][0], bind) for key in self._along[at]):  # fmt: skip
+            why.add(OTHER_CASE)
         found: dict[Fill, None] = {}
         plain: list[StmtKey] = []
         for one in reached:
@@ -187,17 +207,18 @@ class BindFills:
                 plain.append(stmt)
         if not plain:
             why.add(NO_WRITE)
-        elif self._has_hole(given, at, list(dict.fromkeys(plain))):
+        elif self.holes(given, at, list(dict.fromkeys(plain))):
             why.add(HOLE)
         order = sorted(found, key=lambda one: (one.at.line, one.at.col, one.value.line, one.value.col))
         return Fills(tuple(order), _in_order(why), ((RUNNER_READS_ONLY, ASSUMED),) if ran else ())
 
-    def _has_hole(self, given: ast.Name, at: StmtKey, plain: list[StmtKey]) -> bool:
-        """Whether a way to the run at *at* comes with a dict of *given* that no write of *plain* put the key in: from
-        a binding of the name that does not show the key itself, past no write."""
+    def holes(self, given: ast.Name, at: StmtKey, plain: list[StmtKey]) -> list[StmtKey]:
+        """The bindings of *given* from which a way comes to the run at *at* with no write of *plain* having put the key
+        in: each binding of the name that does not show the key itself, past no write; the run's own where none reaches
+        it."""
         bindings = [one.binding.stmt for one in self._mine(given, at)]
-        return not bindings or any(
-            one not in plain and not self.flow.must_pass(plain, at, start=one) for one in bindings)
+        return [one for one in bindings if one not in plain and not self.flow.must_pass(plain, at, start=one)] if (
+            bindings) else [at]  # fmt: skip
 
     def _mine(self, given: ast.Name, at: StmtKey) -> list[BindingRef]:
         """The bindings of the name *given*, read at *at*, that reach it."""
@@ -293,6 +314,20 @@ class BindFills:
             node, up = up, getattr(up, "parent", None)
         tested = isinstance(up, (ast.If, ast.While, ast.Assert, ast.IfExp)) and up.test is node
         return False if tested or isinstance(up, (ast.Compare, ast.UnaryOp, ast.FormattedValue)) else None
+
+
+def _keys_of(bind: str) -> tuple[str, str]:
+    """The keys the driver takes for *bind* (``:status``): with its colon and without."""
+    return bind, bind.removeprefix(":")
+
+
+def _in_other_case(key: object, bind: str) -> bool:
+    return isinstance(key, str) and key not in _keys_of(bind) and key.lower() in _keys_of(bind.lower())
+
+
+def _paths_of(bind: str) -> tuple[tuple[str], tuple[str]]:
+    with_colon, without = _keys_of(bind)
+    return (with_colon,), (without,)
 
 
 def _name(text: str, one: SetItem) -> Optional[str]:

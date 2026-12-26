@@ -36,10 +36,11 @@ RUN = "self.cur.execute(S, varMap)\n"
 def _build(body: str, text: str = TEXT, first: str = "SELECT b FROM u WHERE x=:x",
            complete: bool = True, maker: str = "", ways: Optional[tuple[Outcome, ...]] = None
            ) -> tuple[BindFills, list, list[str]]:  # fmt: skip
-    """The answers over one method with *body*: its ``self.cur.execute(S, ..)`` runs *text*, an ``execute(T, ..)``
-    before it *first*, every text of it where *complete*; ``str`` and ``print`` run no corpus code.  *maker*: the body
+    """The answers over one method with *body*: its ``self.cur.execute(S, ..)`` (or ``S + ..``) runs *text*, an
+    ``execute(T, ..)`` before it *first*, every text of it where *complete*; ``str`` and ``print`` run no corpus code.  *maker*: the body
     of a method ``make`` that ``self.make(..)`` calls, or ends as *ways* say."""
     source = "class P:\n    def f(self, a, b, given, keys, held):\n" + textwrap.indent(textwrap.dedent(body), " " * 8)
+    made = source.count("\n") + 1
     if maker:
         source += "\n" + textwrap.indent(textwrap.dedent(maker), " " * 4)
     index = read_modules([(M, source.encode())])
@@ -48,15 +49,16 @@ def _build(body: str, text: str = TEXT, first: str = "SELECT b FROM u WHERE x=:x
         if not isinstance(node, ast.Call):
             continue
         key, said = SiteKey(span_of(M, node), "call"), ast.unparse(node.func)
-        runner = said == "self.cur.execute"
+        scope = DefKey(M, "P.make" if maker and node.lineno > made else "P.f")
+        runner = said in ("self.cur.execute", "held.cur.execute")
         callee = {"node": "Attribute", "attr": "execute"} if runner else {"node": "Name", "id": said}
         if runner or said in ("str", "print"):
-            sites.append(CallSite(key, DefKey(M, "P.f"), (_OWN,), callee))
+            sites.append(CallSite(key, scope, (_OWN,), callee))
         if said == "self.make" and maker:
             target = Outcome(targets=(Target(DefKey(M, "P.make")),))
-            sites.append(CallSite(key, DefKey(M, "P.f"), ways or (target,), {"node": "Attribute", "attr": "make"}))
+            sites.append(CallSite(key, scope, ways or (target,), {"node": "Attribute", "attr": "make"}))
         if runner:
-            what = text if ast.unparse(node.args[0]) == "S" else first
+            what = text if ast.unparse(node.args[0]).split()[0] == "S" else first
             one = read_statement(K.StatementKey(key, K.digest(what)), what, (), lambda column: None)
             statements.append(one)
             runs.append({"site": to_json(key), "complete": complete or what == text})

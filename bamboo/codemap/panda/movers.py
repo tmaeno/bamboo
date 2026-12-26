@@ -44,7 +44,16 @@ IDENTITY_NAMES_ONE_OBJECT = "identity-names-one-object"
 #: The premise what is said of a statement's rows rests on where the code fills a part of its text (R1799, R1806): an
 #: assumed key, carried by what :func:`chain_truth` decides, and by a reader of panda.view.whole_where's True.
 FILLED_STAYS = "filled-part-stays-in-place"
+#: The premise a bind's values rest on where a way to the run puts none under its key, and another statement ran on the
+#: cursor since the text last did (panda.bindvalues; keys v0.45.49): an assumed key.
+MISSING_BIND_REFUSED = "missing-bind-refused"
 PREMISE_TEXTS = {
+    MISSING_BIND_REFUSED: "the driver refuses a run whose dict lacks a bind of its text, where the cursor's last run "
+                          "was of another text: it then holds no value of the bind from before (assumed; read in "
+                          "oracledb 26.2.0's Python source; the deployed version is not known, and neither is what the "
+                          "client library below it does in thick mode, which PanDA runs in, its statement cache "
+                          "included).  A cursor that runs one text "
+                          "twice in a row does keep the last run's value, and no answer rests on this there",
     RUNNER_READS_ONLY: "the driver, handed the bind dict, reads it and changes none of its values (assumed).  PanDA's "
                        "own runners pass it on unchanged on Oracle and build a new list on Postgres (read); on MySQL a "
                        "RETURNING INTO run rewrites the returned column's key and the INTO keys, so a closed list on "
@@ -182,7 +191,8 @@ def values_of(write: W.Write, table: Optional[str] = None,
             return WriteValues(tuple(one for one in listed if isinstance(one, FIVE_TYPES)), False,
                                ("a value outside the five types",))  # fmt: skip
         if value.bind_values.closed:
-            return WriteValues(listed, True, (), ((RUNNER_READS_ONLY, ASSUMED),))
+            rests = (RUNNER_READS_ONLY, *value.bind_values.premises)
+            return WriteValues(listed, True, (), tuple((one, ASSUMED) for one in rests))
         return WriteValues(listed, False, ("an open bind list",))
     return WriteValues((), False, (f"value {value.kind}",))
 
@@ -309,7 +319,7 @@ def chain_truth(statement: Any, env: Mapping[Any, object], binds: Optional[Mappi
                 held_values = [one for one in known.plain if isinstance(one, FIVE_TYPES)]
                 read = read and len(held_values) == len(known.plain)
                 listed.extend(held_values)
-                term_premises.append((RUNNER_READS_ONLY, ASSUMED))
+                term_premises.extend((one, ASSUMED) for one in (RUNNER_READS_ONLY, *known.premises))
             elif pair.value is not None:
                 ok, made = _literal(statement.text[pair.value.start : pair.value.end])
                 if not ok:

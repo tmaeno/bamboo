@@ -323,15 +323,19 @@ def test_the_lists_read_for_one_types_are_not_handed_to_another_at_its_address()
     compared as an object: a second Types made where the first one lay reads its own modules."""
     from bamboo.codemap.panda.inlists import in_lists
 
-    func = ast.parse("def query(cur):\n    cur.execute(IN_str, IN_map)\n").body[0]
-    first = _OneImport("input")
-    assert in_lists(func, first)["IN_str"].values.elts[0].value == "input"
-    address = id(first)
-    del first
-    held = []
-    while id(second := _OneImport("output")) != address:
-        held.append(second)
-        assert len(held) < 10_000, "no object came to lie at the first one's address: nothing is tried"
+    text = "def query(cur):\n    cur.execute(IN_str, IN_map)\n"
+    for _ in range(200):  # what else takes the place first is the allocator's to say: tried until none does
+        func = ast.parse(text).body[0]
+        first = _OneImport("input")
+        assert in_lists(func, first)["IN_str"].values.elts[0].value == "input"
+        address = id(first)
+        del first
+        held = [_OneImport("output") for _ in range(20)]
+        second = next((one for one in held if id(one) == address), None)
+        if second is not None:
+            break
+    else:
+        pytest.fail("no object came to lie at the first one's address: nothing is tried")
     assert in_lists(func, second)["IN_str"].values.elts[0].value == "output"
     assert in_lists(func, None) == {}
 

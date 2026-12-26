@@ -1348,7 +1348,24 @@
        "type": "boolean"
       },
       "by": {
-       "const": "set_froms"
+       "enum": [
+        "set_froms",
+        "fills"
+       ]
+      },
+      "kept": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "$ref": "#/$defs/Constant"
+       }
+      },
+      "premises": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "const": "missing-bind-refused"
+       }
       }
      },
      "additionalProperties": false,
@@ -1366,7 +1383,7 @@
        }
       }
      },
-     "description": "v0.45.4: the values a bind may hold, as a reading other than the map's own says (by); closed: a V outside is no value of the Write; open: a V outside is unknown, the constants carried"
+     "description": "v0.45.4: the values a bind may hold, as a reading other than the map's own says (by); closed: a V outside is no value of the Write; open: a V outside is unknown, the constants carried; v0.45.49: by \"fills\", the stores into the run's dict; kept, the values of an open list that only the SetFroms say; premises, the assumed keys a closed list rests on beside bind-runner-reads-only"
     }
    },
    "additionalProperties": false,
