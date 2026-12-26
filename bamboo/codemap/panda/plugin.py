@@ -124,6 +124,7 @@ from bamboo.codemap.panda import (
     messages,
     moves,
     mustprints,
+    newrows,
     objects,
     offrow,
     orderdraw,
@@ -872,9 +873,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 {cls: attributor.declared_attributes(cls) for cls in sorted(attributor.declared_classes())},
                 class_defs, self._schema or {}, attributor.tables_of, sqltext.table_identity, overridden,
             ))  # fmt: skip
+            hole_whys: dict[Any, Any] = {}
             statements, statement_runs, statement_counts = sqlruns.statement_records(
                 flow_view, iter(run_list), rendered.records_texts, self._spec_columns.attribute_of,
-                lambda column: self._spec_columns.attribute_of(column, written=True),
+                lambda column: self._spec_columns.attribute_of(column, written=True), hole_whys,
             )  # fmt: skip
             # the bulk tie (M2 step 5, panda.bulktie): each deferred put's run, the keys each run runs, and the puts
             # whose binds may differ at their run (the positive list: mypy's receivers for a fresh answer, a forward
@@ -940,6 +942,10 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.statement_runs.extend(sqlruns.run_json(one) for one in statement_runs)
             logger.info("PandaCodeMapPlugin: %d statement(s) over %d runner call(s); %s", len(statements),
                         len(statement_runs), statement_counts)  # fmt: skip
+            rows_made = newrows.new_rows(statements, hole_whys, sqltext.table_identity)
+            fragment.new_rows = [newrows.new_row_json(one) for one in rows_made]
+            logger.info("PandaCodeMapPlugin: new rows: %d INSERT(s); %s", len(rows_made),
+                        newrows.counts_of(rows_made))  # fmt: skip
             # the runs a fill's row may come from and their rendered texts, as the statements leave them (the fills are
             # built after the stamp's censuses below)
             read_at = fillrecords.selects(statement_runs, statements)

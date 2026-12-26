@@ -661,12 +661,22 @@ def one_literal(view: FlowView, site: SiteKey, call: ast.Call) -> Optional[list[
     return found or None
 
 
+def _tell_whys(whys: dict[sql_keys.StatementKey, dict[TextSpan, str]], key: sql_keys.StatementKey,
+               pieces: Sequence[Piece], said: Sequence[str]) -> None:  # fmt: skip
+    """Add to *whys* why each hole of *key*'s text is one, by one build of it: *said*, in the holes' order."""
+    at = [one.at for one in pieces if one.kind == "hole"]
+    mine = dict(zip(at, said, strict=True)) if len(at) == len(said) else {}
+    held = whys.setdefault(key, mine)
+    whys[key] = {place: why for place, why in held.items() if mine.get(place) == why}
+
+
 def statement_records(
     view: FlowView,
     runs: Iterable[tuple[ast.AST, ast.Call, Module]],
     texts_at: Callable[[ast.AST, ast.Call, Module], tuple[list[Any], bool, str]],
     subject_of: Callable[[sql_keys.ColumnKey], Any],
     written_of: Callable[[sql_keys.ColumnKey], Any],
+    whys: Optional[dict[sql_keys.StatementKey, dict[TextSpan, str]]] = None,
 ) -> tuple[list[Statement], list[StatementRun], dict[str, int]]:
     """Every statement each call of *runs* runs, read off its texts, and each call's run record.  *texts_at* gives a
     call's rendered texts (panda.renderedtexts' Built: each stretch ``(start, end, kind, span)``, its kind a literal
@@ -675,7 +685,9 @@ def statement_records(
     are each one literal is read by :func:`one_literal` instead.  The counts say how many calls went each way (the
     design's 36 of 751 on pin s, read syntactically).  *subject_of* / *written_of*: the attribute a column holds where a
     condition tests it / where a write sets it (:func:`bamboo.codemap.sql.statement.read_statement`); both are asked
-    for, so no caller reads a side table's key as a written attribute by leaving one out (R1635)."""
+    for, so no caller reads a side table's key as a written attribute by leaving one out (R1635).  *whys*, where given,
+    is filled with why the code fills each hole of a text (Built.holes), by the hole's place; a hole that two builds of
+    one text give two whys, and a text with a hole in a part a loop repeats, say none."""
     digests = sql_keys.Digests()
     statements: dict[sql_keys.StatementKey, Statement] = {}
     records: list[StatementRun] = []
@@ -695,6 +707,8 @@ def statement_records(
                     Piece(_moved(one.reading, start, end), kind, span) for start, end, kind, span in one.pieces
                 )
                 builds.append((one.reading, pieces, one.via))
+                if whys is not None:
+                    _tell_whys(whys, digests.key(site, one.reading), pieces, getattr(one, "holes", ()))
         counts[source] += 1
         keys: list[sql_keys.StatementKey] = []
         via: dict[sql_keys.StatementKey, tuple[StmtKey, ...]] = {}

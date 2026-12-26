@@ -146,6 +146,9 @@ from bamboo.codemap.panda.movers import identity_unique as identity_unique
 from bamboo.codemap.panda.movers import identity_unique_answer as identity_unique_answer
 from bamboo.codemap.panda.movers import moving_off as moving_off
 from bamboo.codemap.panda.movers import values_of as values_of
+from bamboo.codemap.panda.newrows import NewRow as NewRow
+from bamboo.codemap.panda.newrows import NewRowsMissing as NewRowsMissing
+from bamboo.codemap.panda.newrows import new_rows_of as new_rows_of
 from bamboo.codemap.panda.readback import WriteBack as WriteBack
 from bamboo.codemap.panda.readback import WriteBacksMissing as WriteBacksMissing
 from bamboo.codemap.panda.readback import write_backs_of as write_backs_of

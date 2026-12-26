@@ -5627,7 +5627,9 @@ DUMP_FORMAT_PUTS = 2
 #: its colon is the bind's (panda.bindfills, and so write_backs).
 #: 0.45.50: a fill's ``read`` is the call that runs a SELECT and nothing else, by its Statements (panda.fillrecords), where
 #: it was a call on the line of an old read site.  A row fetched from a sequence has one now.
-KEYS_SCHEMA = "0.45.50"
+#: 0.45.51: MapFragment.new_rows, what gives the row that each INSERT makes its id: a sequence, or why none is said
+#: (panda.newrows; new_rows_of refuses the older versions).
+KEYS_SCHEMA = "0.45.51"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7951,6 +7953,9 @@ class MapFragment(BaseModel):
     #: The runs that give a column the value its row held, read in the same transaction under the row's lock
     #: (design_v45 D), as JSON; read through bamboo.codemap.panda.readback (write_backs_of).
     write_backs: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What gives the row that each INSERT makes its id (M9 stage 1c), as JSON; read through
+    #: bamboo.codemap.panda.newrows (new_rows_of).
+    new_rows: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The candidate moves (M2b step 10, design_life d2, R1559 / R1564; panda.moves): per family INSERT run, the
     #: family DELETE runs of its function matched to it, closed by M1 - M3 with their premises or open with each rule
     #: failed; ``sources`` / ``targets`` of more than one table mean one of them per run, never all.  As JSON

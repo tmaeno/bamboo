@@ -420,6 +420,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "the runs that leave a column as its row held it, keyed by the run and the column: compared across pins with "
         "the other records once step 9 gives them keys (read through panda.readback)"
     ),
+    "new_rows": (
+        "what gives the row an INSERT makes its id, keyed by the INSERT: compared across pins with the other records once "
+        "step 9 gives them keys (read through panda.newrows)"
+    ),
     "moves": (
         "the candidate moves (M2b step 10), keyed by the INSERT run's site: compared across pins with the other "
         "records once step 9 gives them keys (read through panda.moves / panda.view.life_of)"

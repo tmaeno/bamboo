@@ -50,7 +50,7 @@ from bamboo.codemap.panda.transactions import through_of, transactions_of
 #: 0.45.36 close a move by its function's own transaction ends alone, not a call that may end it, those of 0.45.37
 #: name one kind of end where both are open, and those of 0.45.38 - 0.45.41 read none that code with no call written may
 #: make: refused.
-LIFE_KEYS = ("0.45.42", "0.45.43", "0.45.45", "0.45.46", "0.45.47", "0.45.48", "0.45.49", "0.45.50")
+LIFE_KEYS = ("0.45.42", "0.45.43", "0.45.45", "0.45.46", "0.45.47", "0.45.48", "0.45.49", "0.45.50", "0.45.51")
 #: What births and deletions rest on: the DDL's tables, the runs read on them.
 RUN_PREMISES = ((SCHEMA_IS_STAMPED_DDL, ASSUMED),)
 #: What the archive part rests on: the copy and drop as the DDL defines them, and a copy being the same object.
