@@ -3186,6 +3186,72 @@ def call_sites_are_well_formed(fragment: MapFragment) -> GateResult:
     )
 
 
+#: The records whose references :func:`record_references_resolve` follows, each never empty in a map of PanDA; and those
+#: that may be: no DELETE strays where a candidate move holds every one.
+REFERRING_RECORDS = ("call_sites", "defs", "statements", "statement_runs", "writes", "write_backs", "new_rows", "fills",
+                     "moves", "histories", "spec_columns", "class_families", "changed_sets", "copies_unread", "def_ends",
+                     "loggers", "print_sites", "handed_loggers", "unread_writers")  # fmt: skip
+MAY_BE_EMPTY_RECORDS = ("move_strays",)
+#: The records that may stand in a file the build walks past, whose calls the map does not hold.
+WALKING_PAST_RECORDS = ("copies_unread",)
+
+
+def _refers(value: object, found: dict[str, set[str]]) -> None:
+    """The keys *value*, a record's JSON, spells at any depth: the definitions', the call sites' and the Statements'."""
+    if isinstance(value, list):
+        for one in value:
+            _refers(one, found)
+    elif isinstance(value, dict):
+        names = value.keys()
+        if names == {"module", "qualname", "ordinal"}:
+            found["definition"].add(_canon(value))
+        elif names == {"site", "text"} and isinstance(value["site"], dict):
+            found["statement"].add(_canon(value))
+        elif names == {"span", "kind"} and value["kind"] == "call":
+            found["call site"].add(_canon(value))
+        else:
+            for one in value.values():
+                _refers(one, found)
+
+
+def _canon(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def record_references_resolve(fragment: MapFragment) -> GateResult:
+    """Every definition, Statement and call that a record names is one the map holds, and no kind of record is missing
+    whole (M9 stage 4b).  A statement put aside to run later is at the place it is put, which may be no call: its run
+    holds that place, and how many do is said."""
+    runs = {_canon(one["site"]) for one in fragment.statement_runs}
+    calls = {_canon(one["site"]) for one in fragment.call_sites}
+    files = {one["key"]["module"]["path"] for one in fragment.defs}
+    files |= {one["site"]["span"]["module"]["path"] for one in fragment.call_sites}
+    held = {
+        "definition": {_canon(one["key"]) for one in fragment.defs},
+        "statement": {_canon(one["key"]) for one in fragment.statements},
+        "call site": calls | runs,
+    }
+    failures = [f"no {name} recorded" for name in REFERRING_RECORDS if not getattr(fragment, name)]
+    checked = 0
+    for name in (*REFERRING_RECORDS, *MAY_BE_EMPTY_RECORDS):
+        found: dict[str, set[str]] = {kind: set() for kind in held}
+        _refers(getattr(fragment, name) or [], found)
+        if name in WALKING_PAST_RECORDS:
+            found["call site"] = {one for one in found["call site"] if json.loads(one)["span"]["module"]["path"] in files}
+        for kind, keys in found.items():
+            checked += len(keys)
+            failures += [f"{name}: a {kind} the map does not hold: {one}" for one in sorted(keys - held[kind])]
+    return GateResult(
+        gate="record-references-resolve",
+        passed=not failures,
+        checked=checked,
+        unit=f"references ({len(runs - calls)} run(s) at a place that is no call)",
+        question="Does every definition, statement and call that a record names stand in the map?",
+        finding="a record names what the map does not hold, or a kind of record is missing whole",
+        failures=failures[:50],
+    )
+
+
 def types_read_every_corpus_module(fragment: MapFragment) -> GateResult:
     """mypy read every module the corpus reads as its own (``calls.Calls.missed_corpus_modules``): one it found
     nowhere is a defect of the join, and with one the build reads mypy's ``missing-import`` as outside nowhere (tmaeno
@@ -3258,6 +3324,8 @@ def run_all(fragment: MapFragment) -> list[GateResult]:
         results.append(history_pairs_resolve(fragment))
     if fragment.call_sites or fragment.defs or fragment.reach_graph:
         results.append(call_sites_are_well_formed(fragment))
+    if fragment.keys_schema or fragment.writes or fragment.statements:
+        results.append(record_references_resolve(fragment))
     if fragment.types_from:
         results.append(types_read_every_corpus_module(fragment))
     if fragment.reach_graph:

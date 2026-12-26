@@ -55,7 +55,9 @@ class RowWays:
                 return None
             route = tuple(f"{hop.site.file}:{hop.site.call.lineno}" for hop in one.route)
             files = [*(hop.site.file for hop in one.route[1:]), one.file]
-            chosen = tuple(f"{at}:{given.lineno}" for at, given in zip(files, one.returns, strict=False))
+            # a call between them that hands no row on has its return here and no file: which return is whose is not told
+            paired = zip(files, one.returns, strict=True) if len(files) == len(one.returns) else ()
+            chosen = tuple(f"{at}:{given.lineno}" for at, given in paired)
             owner = heldfrom.owner_of(one.file, pathcond.enclosing_function(one.fetch))
             for line, column in columns:
                 ways[f"{owner}@{line}", column, route, chosen] = HeldSource(

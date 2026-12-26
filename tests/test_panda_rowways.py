@@ -204,3 +204,29 @@ def test_an_object_of_an_object_is_not_read(tmp_path: Path) -> None:
     assert _asked(tmp_path, "run", "spec.a.status", proxy=changed)[1] is None
     changed = PROXY.replace("    def take(self, spec):\n        USE(spec.status)", "    def take(self, spec):\n        USE(spec.a.status)")
     assert _asked(tmp_path, "take", "spec.a.status", proxy=changed)[1] is None
+
+
+def test_a_call_whose_list_holds_the_object_leaves_no_return_told(tmp_path: Path) -> None:
+    proxy = PROXY + '''
+    def one(self, key):
+        self.cur.execute("SELECT ID,status FROM t WHERE ID=:ID", {":ID": key})
+        res = self.cur.fetchone()
+        spec = Spec()
+        spec.pack(res)
+        return spec
+
+    def many(self, keys):
+        found = []
+        for key in keys:
+            found.append(self.one(key))
+        return found
+
+    def each(self, keys):
+        for spec in self.many(keys):
+            USE(spec.status)
+'''
+    held, ways = _asked(tmp_path, "each", proxy=proxy)
+    (fill,) = held.fills
+    assert held.others == () and len(fill.route) == 2 and len(fill.returns) == 1
+    (way,) = ways
+    assert len(way.route) == 2 and way.chosen == []

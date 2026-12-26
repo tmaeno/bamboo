@@ -15548,11 +15548,13 @@ def test_every_field_of_a_branch_and_an_entry_is_compared_or_says_why_not():
 
 def test_every_part_of_a_fragment_is_stored_and_compared_or_says_why_not():
     """The reader and ``diff`` read one tuple of the parts holding nodes, and
-    every other part of a fragment is named with the reason it is not compared."""
+    every other part of a fragment is compared by its records' places or named with the reason it is not compared."""
     from bamboo.codemap.core.models import MAP_NODE_GROUPS
+    from bamboo.codemap.core.recorddiff import RECORDS
 
     assert not set(MAP_NODE_GROUPS) & set(diff.NOT_COMPARED_PARTS)
-    assert set(MAP_NODE_GROUPS) | set(diff.NOT_COMPARED_PARTS) == set(MapFragment.model_fields)
+    assert not set(RECORDS) & (set(MAP_NODE_GROUPS) | set(diff.NOT_COMPARED_PARTS))
+    assert set(MAP_NODE_GROUPS) | set(diff.NOT_COMPARED_PARTS) | set(RECORDS) == set(MapFragment.model_fields)
 
 
 def test_extending_a_fragment_merges_every_part():

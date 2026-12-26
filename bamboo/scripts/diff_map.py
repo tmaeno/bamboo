@@ -141,8 +141,32 @@ def _report(result: diff.MapDiff, top: int) -> None:
         if len(result.moved) > 3:
             click.echo(f"  … {len(result.moved) - 3} more")
 
+    _report_parts(result, top)
+
     if result.identical:
         click.echo("\nThe two builds describe the same map.")
+
+
+def _report_parts(result: diff.MapDiff, top: int) -> None:
+    """The records keyed by places in the source, each part with its counts and the first of what differs."""
+    differing = [one for one in result.parts if not one.identical]
+    if result.parts:
+        same = sum(one.unchanged for one in result.parts)
+        click.echo(f"\nrecords: unchanged {same}, in {len(result.parts)} part(s), {len(differing)} of which differ")
+    for one in differing:
+        click.echo(f"\n{one.part}: unchanged {one.unchanged}, changed {len(one.changed)}, added {len(one.added)}, "
+                   f"removed {len(one.removed)}")  # fmt: skip
+        for change in one.changed[:top]:
+            click.echo(f"  ~ {_short(change.record)}")
+            for name, (before, after) in change.fields.items():
+                click.echo(f"      {name}: {_short(before)} → {_short(after)}")
+        for sign, records in (("-", one.removed), ("+", one.added)):
+            for record in records[:top]:
+                click.echo(f"  {sign} {_short(record)}")
+
+
+def _short(text: str, width: int = 200) -> str:
+    return text if len(text) <= width else f"{text[:width]}…"
 
 
 @click.command("diff-map")
