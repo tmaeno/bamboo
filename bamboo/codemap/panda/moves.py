@@ -6,7 +6,7 @@ The family of a class is the tables whose TableRecord names it (``rows_of``) and
 names is not read.  For each family INSERT (or copy) run *I* of a function, *R(I)* is the DELETE runs of that function
 on *I*'s family with a path to *I*, or from *I* to them, passing no other INSERT run on it
 (:func:`bamboo.codemap.panda.flow.runs_after`, no turn restriction).  A *candidate* is *I* with the DELETEs of *R(I)*
-whose local identity origins equal *I*'s (non-empty); where none does and *R(I)* is not empty, *I* with all of *R(I)*,
+whose identity comes from *I*'s own origins; where none does and *R(I)* is not empty, *I* with all of *R(I)*,
 open on ``identity``.  A DELETE in some *R(I)* but in no candidate is a *stray*: on a path to or from a family INSERT
 whose identity M3 did not match -- a deletion of another row, or the same object moved where M3 did not see it -- so a
 reader takes it as open, not as a deletion (R1559 1).  A DELETE matched by two INSERTs opens both candidates
@@ -44,14 +44,13 @@ panda.hiddenends, R1867).
   a handler that rolls back on every path, or on to the caller's callers, to MAX_DEPTH levels; a handler committing
   or leaving first, a list not whole, or a level beyond opens it (R1572 2).  A positional argument is read past
   ``self`` / ``cls`` only for a method (R1572 3);
-- ``identity`` (M3): the DELETEs' and the INSERT's identity terms have equal local origins (KeyFrom sources of the
-  function itself, a ``rows`` source followed through its read's own identity term, two hops); where a ``rows`` origin
-  remains -- a row set -- the binds of every run take one name, a target of a ``for`` holding both runs, not bound
-  again between them (a bind read off a dict display or ``<dict>[":<column>"] = <name>`` after the dict's last
-  binding, or, for a run binding an object's values, off its rows source's read); and between the pair's first and
-  last runs, in either order (R1572 4), no store that may set the identity on the INSERT's object: an attribute store
-  of an identity attribute, a ``setattr`` / ``__setattr__`` / ``pack`` call, a binding of the object's name, or a call
-  handed the object whose callees are not all placed or one of which stores on a parameter so.
+- ``identity`` (M3): the DELETEs and the INSERT come by each identity column from one and the same origin of the
+  function (panda.keyorigins); where that is a binding, it is the target of a ``for`` holding every run, not bound
+  again between them; and no store that may set the identity runs between the first statement that reads a value on
+  the way to a run and the last run, whatever the order of the lines (:meth:`_Candidate._store_between`): an attribute
+  store of an identity attribute, a ``setattr`` / ``__setattr__`` / ``pack`` call but one that is itself on the way, or
+  a call handed an object that a value is read off, whose callees are not all placed or one of which stores on a
+  parameter so.
 
 A closed candidate rests on schema-is-stamped-ddl and identity-names-one-object (the INSERT's row is the DELETE's
 object), as (key, "assumed") pairs; an open one, and a stray, carry none.
@@ -60,7 +59,6 @@ object), as (key, "assumed") pairs; an open one, and a stray, carry none.
 from __future__ import annotations
 
 import ast
-import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -72,12 +70,13 @@ from bamboo.codemap.core.census import ASSUMED
 from bamboo.codemap.core.keys import SiteKey
 from bamboo.codemap.core.reaching import reaching, reaching_end
 from bamboo.codemap.panda import flow, transactions
+from bamboo.codemap.panda.keyorigins import BOUND, Chain, Origin
 from bamboo.codemap.panda.movers import (
     IDENTITY_NAMES_ONE_OBJECT,
     SCHEMA_IS_STAMPED_DDL,
     identity_unique,
 )
-from bamboo.codemap.sql.statement import where_is_filled
+from bamboo.codemap.sql.statement import Statement, statement_json, where_is_filled
 
 TRANSACTION, ALL_OR_NOTHING, CALLER_OWNED, IDENTITY = "transaction", "all-or-nothing", "caller-owned", "identity"
 PAIRED_TWICE = "paired-twice"
@@ -89,7 +88,6 @@ DELETE_KINDS = ("delete",)
 INSERT_KINDS = ("insert", "copy")
 _ZERO_TESTS = ("{}==0", "not{}", "{}<1")
 _ONE_TEST = "{}!=1"
-_TERM = re.compile(r"^\s*(?:\w+\.)?(\w+)\s*(?:=|in\b)", re.IGNORECASE)
 _EXECUTES = ("execute", "executemany")
 _STORING_CALLS = ("setattr", "__setattr__", "pack")
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
@@ -283,14 +281,14 @@ def one_row_reader(records: Iterable[Any], ctx: Context) -> Callable[[Mapping[st
 
 @dataclass(frozen=True)
 class Context:
-    """What the rules read beyond a function's own text: the KeyFrom records (models or their JSON), the calls into a
-    definition (module path, qualname, ordinal) -- (path, line, col) each; None where not every one is known --, the
+    """What the rules read beyond a function's own text: how a run comes by the value of a column (panda.keyorigins;
+    None where not read), the calls into a definition (module path, qualname, ordinal) -- (path, line, col) each; None where not every one is known --, the
     definitions a call at (path, line, col) may run -- (path, qualname) each; None where not every one is placed --,
     each module's text by path, its calls that may end their function's transaction (:class:`Through`), and the WHERE of
     each text a run may run (Statement.where; None: it has none, or the code fills a part of it, which may be an ``OR``:
     ``AND`` binds tighter); empty where not every text is read."""
 
-    key_froms: Sequence[Any]
+    chain: Callable[[SiteKey, str], Optional[Chain]]
     callers: Callable[[str, str, int], Optional[list[tuple[str, int, int]]]]
     callees: Callable[[str, int, int], Optional[list[tuple[str, str]]]]
     text_of: Callable[[str], Optional[str]]
@@ -322,6 +320,15 @@ def bound_to(where: Optional[Mapping[str, Any]], column: str, tables: Iterable[s
     return next(iter(found)) if len(found) == 1 else None
 
 
+def held_by(statement: Statement, column: str, table: Optional[str]) -> Optional[str]:
+    """The one bind that *statement*'s WHERE holds *column* to, of *table* or, where none is given, of any table the
+    statement names (:func:`bound_to`); None too where the code fills a part of the WHERE."""
+    if where_is_filled(statement.text):
+        return None
+    tables = {one.table.name.lower() for one in statement.tables} if table is None else {table}
+    return bound_to(statement_json(statement)["where"], column, tables)
+
+
 def _held_to_one(where: Optional[Mapping[str, Any]], tables: Iterable[str]) -> list[tuple[str, Mapping[str, Any]]]:
     """Each column of *tables* that *where* compares by ``=`` with a bind or a constant, under no OR, and that value."""
     held, met = [where] if where is not None else [], []
@@ -341,14 +348,11 @@ def _get(obj: Any, name: str, default: Any = None) -> Any:
 
 
 class _Reader:
-    """The shared reads of one build: KeyFroms by (owner, statement line), each class's identity (columns and
+    """The shared reads of one build: each class's identity (columns and
     attributes), the TableRecords by table, and each module parsed once, read only, for callers and callees."""
 
     def __init__(self, ctx: Context, records: Mapping[str, Any], table_class: Mapping[str, str]) -> None:
         self.ctx, self.records, self.table_class = ctx, records, table_class
-        self.keys: dict[tuple[str, int], list[Any]] = {}
-        for key in ctx.key_froms:
-            self.keys.setdefault((str(_get(key, "owner", "")), int(_get(key, "statement", 0) or 0)), []).append(key)
         self.identity: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
         for name, cls in sorted(table_class.items()):
             record = records.get(name)
@@ -368,14 +372,6 @@ class _Reader:
             self._trees[path] = tree
         return self._trees[path]
 
-    def _terms(self, run: Run, line: int, column: str) -> list[Any]:
-        out = []
-        for key in self.keys.get((f"{run.path}::{run.bare}", line), ()):
-            held = _TERM.match(str(_get(key, "term", "")))
-            if held is not None and held.group(1).lower() == column:
-                out.append(key)
-        return out
-
     def one_row(self, run: Run) -> bool:
         """Whether *run* changes one row at most: every text it runs holds the whole identity of its class to one value
         (:func:`names_one_row`), and the DDL makes the identity unique in each table it may write."""
@@ -384,38 +380,16 @@ class _Reader:
         return bool(columns) and bool(texts) and all(names_one_row(one, columns, run.tables) for one in texts) and all(
             identity_unique(self.records.get(one)) is True for one in run.tables)  # fmt: skip
 
-    def origins(self, run: Run, line: int, column: str, hops: int = 2) -> frozenset[tuple[str, Any]]:
-        """The local origins of *column*'s term at *line* of *run*'s function (module docstring, M3)."""
-        out: set[tuple[str, Any]] = set()
-        for key in self._terms(run, line, column):
-            for src in _get(key, "sources", ()) or ():
-                if not str(_get(src, "site_owner", "")).endswith(f"::{run.bare}"):
-                    continue
-                kind = str(_get(src, "kind", ""))
-                if kind == "rows":
-                    at = _get(src, "site_line") or _get(src, "line")
-                    up = self.origins(run, int(at), column, hops - 1) if at and hops > 0 else frozenset()
-                    out |= up if up else {("rows", at)}
-                else:
-                    out.add((kind, str(_get(src, "name", ""))))
-        return frozenset(out)
+    def chains(self, run: Run) -> Optional[tuple[Chain, ...]]:
+        """How *run* comes by each identity column of its class; None where one is not read, or it has none."""
+        held = [self.ctx.chain(run.site, column) for column in self.identity.get(run.cls, ((), ()))[0]]
+        read = tuple(one for one in held if one is not None)
+        return read if read and len(read) == len(held) else None
 
-    def identity_of(self, run: Run) -> Optional[tuple[frozenset[tuple[str, Any]], ...]]:
-        """*run*'s local identity origins, one set per identity column of its class; None where one is empty."""
-        columns = self.identity.get(run.cls, ((), ()))[0]
-        held = tuple(self.origins(run, run.line, column) for column in columns)
-        return held if held and all(held) else None
-
-    def rows_lines(self, run: Run, column: str) -> list[int]:
-        """The lines of *run*'s function whose rows fill *column*'s term at its statement (its local rows sources)."""
-        found: list[int] = []
-        for key in self._terms(run, run.line, column):
-            for src in _get(key, "sources", ()) or ():
-                at = _get(src, "site_line") or _get(src, "line")
-                local = str(_get(src, "site_owner", "")).endswith(f"::{run.bare}")
-                if local and _get(src, "kind") == "rows" and at and int(at) not in found:
-                    found.append(int(at))
-        return found
+    def identity_of(self, run: Run) -> Optional[tuple[Origin, ...]]:
+        """The origin of each identity column at *run*; None as :meth:`chains` gives it."""
+        held = self.chains(run)
+        return tuple(one.origin for one in held) if held is not None else None
 
 
 # --- reading one function ------------------------------------------------------------------------------------------
@@ -436,6 +410,12 @@ def _statement_at(func: ast.AST, line: int, col: int) -> Optional[ast.stmt]:
     if call is None:
         return None
     return next((one for one in pathcond.ancestors(call) if isinstance(one, ast.stmt)), None)
+
+
+def _starting_at(func: ast.AST, key: core_keys.StmtKey) -> Optional[ast.stmt]:
+    """The statement of *func* that stands at *key*; one laid in (:func:`lay_through`) is none of the module's."""
+    return next((one for one in walk(func) if isinstance(one, ast.stmt)
+                 and (one.lineno, one.col_offset) == (key.line, key.col)), None)  # fmt: skip
 
 
 def _sequence_of(stmt: ast.stmt) -> Optional[tuple[list[ast.stmt], int]]:
@@ -753,43 +733,6 @@ def _called_name(call: ast.Call) -> str:
     return ast.unparse(call.func).rsplit(".", 1)[-1]
 
 
-def _bind_value(func: ast.AST, stmt: ast.stmt, column: str) -> Optional[ast.expr]:
-    """The expression *stmt*'s run binds ``:<column>`` to, read off its dict (module docstring, M3); None where not
-    read so."""
-    call = _execute_of(stmt)
-    if call is None or len(call.args) < 2:
-        return None
-    wanted, arg = f":{column}", call.args[1]
-
-    def in_display(display: ast.expr) -> Optional[ast.expr]:
-        if not isinstance(display, ast.Dict):
-            return None
-        return next((value for key, value in zip(display.keys, display.values, strict=True)
-                     if isinstance(key, ast.Constant) and str(key.value).lower() == wanted), None)  # fmt: skip
-
-    if isinstance(arg, ast.Dict):
-        return in_display(arg)
-    if not isinstance(arg, ast.Name):
-        return None
-    name = arg.id
-    bindings = sorted((one for one in walk(func) if isinstance(one, ast.Assign) and one.lineno < stmt.lineno
-                       and any(isinstance(t, ast.Name) and t.id == name for t in one.targets)),
-                      key=lambda one: one.lineno)  # fmt: skip
-    if not bindings:
-        return None
-    fresh = bindings[-1]
-
-    def stores(one: ast.AST) -> bool:
-        if not (isinstance(one, ast.Assign) and fresh.lineno < one.lineno < stmt.lineno and len(one.targets) == 1):
-            return False
-        target = one.targets[0]
-        return (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id == name
-                and isinstance(target.slice, ast.Constant) and str(target.slice.value).lower() == wanted)  # fmt: skip
-
-    later = sorted((one for one in walk(func) if stores(one)), key=lambda one: getattr(one, "lineno", 0))
-    return later[-1].value if later and isinstance(later[-1], ast.Assign) else in_display(fresh.value)
-
-
 def _stores_on_parameters(func: _Function, attrs: Iterable[str]) -> bool:
     params, wanted = _params(func), set(attrs)
     for one in walk(func):
@@ -974,72 +917,73 @@ class _Candidate:
     def _identity(self, func: _Function, ds: list[ast.stmt], i_stmt: ast.stmt, columns: Sequence[str],
                   attrs: Sequence[str]) -> None:  # fmt: skip
         reader, insert = self.reader, self.insert
-        wanted = reader.identity_of(insert)
-        if not columns or wanted is None or any(reader.identity_of(one) != wanted for one in self.deletes):
+        held = [reader.chains(one) for one in (insert, *self.deletes)]
+        chains = [one for each in held for one in each or ()]
+        origins = {tuple(one.origin for one in each or ()) for each in held}
+        steps = [_starting_at(func, one) for chain in chains for one in chain.steps]
+        if None in held or len(origins) != 1 or None in steps:
             self.open(IDENTITY, insert.line)
             return
-        low = min(one.lineno for one in (*ds, i_stmt))
-        high = max(one.lineno for one in (*ds, i_stmt))
-        if any(kind == "rows" for held in wanted for kind, _ in held):
-            loops = [one for one in flow.turn_loops(ds[0], i_stmt) if isinstance(one, (ast.For, ast.AsyncFor))]
-            bound = {one.id for loop in loops for one in walk(loop.target) if isinstance(one, ast.Name)}
-            for column in columns:
-                names = {self._bind_name(func, run, stmt, column)
-                         for run, stmt in zip([*self.deletes, insert], [*ds, i_stmt], strict=True)}  # fmt: skip
-                name = next(iter(names)) if len(names) == 1 else None
-                again = name is not None and any(
-                    isinstance(one, ast.Name) and one.id == name and isinstance(one.ctx, ast.Store)
-                    and low < one.lineno < high for one in walk(func)
-                )  # fmt: skip
-                if name is None or name not in bound or again:
-                    self.open(IDENTITY, insert.line)
-                    break
-        obj = next((one.func.value.id for one in walk(i_stmt) if isinstance(one, ast.Call)
-                    and isinstance(one.func, ast.Attribute) and one.func.attr == "valuesMap"
-                    and isinstance(one.func.value, ast.Name)), None)  # fmt: skip
-        hit = self._identity_store(func, obj, {*attrs, *columns}, low, high)
+        for origin in next(iter(origins)):
+            if origin.kind == BOUND and not self._one_turn(func, origin, [*ds, i_stmt]):
+                self.open(IDENTITY, insert.line)
+                break
+        objects = {name for chain in chains for name in chain.objects}
+        hit = self._store_between(func, objects, {*attrs, *columns}, [one for one in steps if one is not None])
         if hit is not None:
             self.open(IDENTITY, hit)
 
-    def _bind_name(self, func: ast.AST, run: Run, stmt: ast.stmt, column: str) -> Optional[str]:
-        value = _bind_value(func, stmt, column)
-        if value is None:
-            lines = self.reader.rows_lines(run, column)
-            if len(lines) != 1:
-                return None
-            read = next((one for one in walk(func) if isinstance(one, ast.stmt) and one.lineno == lines[0]
-                         and _execute_of(one) is not None), None)  # fmt: skip
-            value = _bind_value(func, read, column) if read is not None else None
-        return value.id if isinstance(value, ast.Name) else None
+    @staticmethod
+    def _one_turn(func: _Function, origin: Origin, runs: Sequence[ast.stmt]) -> bool:
+        """Whether *origin* is the target of a ``for`` holding every one of *runs*, not bound again between them."""
+        assert origin.at is not None
+        low, high = min(one.lineno for one in runs), max(one.lineno for one in runs)
+        again = any(isinstance(one, ast.Name) and one.id == origin.name and isinstance(one.ctx, ast.Store)
+                    and low < one.lineno < high for one in walk(func))  # fmt: skip
+        loop = _starting_at(func, origin.at)
+        return not again and all(
+            loop in flow.turn_loops(one, runs[-1]) for one in runs)  # fmt: skip
 
-    def _identity_store(self, func: ast.AST, obj: Optional[str], attrs: set[str], low: int, high: int) -> Optional[int]:
-        """The first line in (low, high) holding a store that may set the identity on the INSERT's object."""
-        reader = self.reader
-        between = [one for one in walk(func) if low < getattr(one, "lineno", 0) < high]
-        for one in sorted(between, key=lambda one: (getattr(one, "lineno", 0), getattr(one, "col_offset", 0))):
-            if isinstance(one, ast.Attribute) and isinstance(one.ctx, ast.Store) and one.attr.lower() in attrs:
-                return one.lineno
-            if obj is not None and isinstance(one, ast.Name) and isinstance(one.ctx, ast.Store) and one.id == obj:
-                return one.lineno
-            if not isinstance(one, ast.Call):
+    def _store_between(self, func: _Function, objects: set[str], attrs: set[str], steps: Sequence[ast.stmt]
+                       ) -> Optional[int]:  # fmt: skip
+        """The first line holding a store that may set the identity between two of *steps*, the statements that read the
+        value on the way to the runs: one that runs before any of them with the first not run between.  The first is the
+        one that every way to any other passes; where there is none, every store before any of them counts."""
+        first = next((one for one in steps if not any(
+            two is not one and reaching(two, [func.args], [one]) for two in steps)), None)  # fmt: skip
+        for one in sorted(walk(func), key=lambda one: (getattr(one, "lineno", 0), getattr(one, "col_offset", 0))):
+            if not self._may_set(one, objects, attrs):
                 continue
-            if _called_name(one) in _STORING_CALLS:
-                return one.lineno
-            handed = obj is not None and any(isinstance(arg, ast.Name) and arg.id == obj
-                                             for arg in (*one.args, *(k.value for k in one.keywords)))  # fmt: skip
-            if not handed:
+            stmt = next(up for up in (one, *pathcond.ancestors(one)) if isinstance(up, ast.stmt))
+            if any(stmt is step for step in steps):
                 continue
-            defs = reader.ctx.callees(self.insert.path, one.lineno, one.col_offset)
-            if defs is None:
-                return one.lineno
-            for path, qualname in defs:
-                tree = reader.tree_of(path)
-                name = qualname.rsplit(".", 1)[-1]
-                held = [x for x in walk(tree) if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and x.name == name] if tree is not None else []  # fmt: skip
-                if len(held) != 1 or _stores_on_parameters(held[0], attrs):
-                    return one.lineno
+            if any(flow.runs_after(stmt, step, [first] if first is not None and step is not first else [])
+                   for step in steps if step is not first):  # fmt: skip
+                return stmt.lineno
         return None
+
+    def _may_set(self, one: ast.AST, objects: set[str], attrs: set[str]) -> bool:
+        """Whether *one* may set one of *attrs* on an object that a name of *objects* holds."""
+        if isinstance(one, ast.Attribute):
+            return isinstance(one.ctx, ast.Store) and one.attr.lower() in attrs
+        if not isinstance(one, ast.Call):
+            return False
+        if _called_name(one) in _STORING_CALLS:
+            return True
+        if not any(isinstance(arg, ast.Name) and arg.id in objects
+                   for arg in (*one.args, *(k.value for k in one.keywords))):  # fmt: skip
+            return False
+        defs = self.reader.ctx.callees(self.insert.path, one.lineno, one.col_offset)
+        if defs is None:
+            return True
+        for path, qualname in defs:
+            tree = self.reader.tree_of(path)
+            name = qualname.rsplit(".", 1)[-1]
+            held = [x for x in walk(tree) if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and x.name == name] if tree is not None else []  # fmt: skip
+            if len(held) != 1 or _stores_on_parameters(held[0], attrs):
+                return True
+        return False
 
 
 def _reached(reader: _Reader, text: Optional[str], deletes: Sequence[Run],

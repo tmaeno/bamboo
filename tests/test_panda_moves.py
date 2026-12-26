@@ -1,6 +1,6 @@
 """The candidate moves and life_of (M2b step 10; design_life d2, the auditor's R1546 - R1564): panda.moves.build over
-fixture sources -- each run a marked ``execute`` -- with the KeyFrom records a build would hand it, and panda.life's
-parts read off the records it writes."""
+fixture sources -- each run a marked ``execute`` -- its identities read by the real panda.keyorigins
+(tests/key_origins_of.py) --, and panda.life's parts read off the records it writes."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from bamboo.codemap.panda import archive, life, moves
 from bamboo.codemap.panda.movers import IDENTITY_NAMES_ONE_OBJECT, SCHEMA_IS_STAMPED_DDL
 from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql.statement import read_statement, statement_json
+from tests.key_origins_of import chains_of
 
 PATH = "pkg/proxy.py"
 _MODULE = {"corpus": {"system": "panda", "distribution": "panda-server"}, "path": PATH}
@@ -137,36 +138,12 @@ def _through(source: str) -> list[moves.Through]:
     return out
 
 
-def _param(bare: str, name: str = "job") -> dict[str, Any]:
-    return {"kind": "parameter", "name": name, "line": 1, "site_owner": f"{PATH}::{bare}", "site_line": 1}
-
-
-def _rows(bare: str, line: int) -> dict[str, Any]:
-    return {"kind": "rows", "name": f"rows@{line}", "line": line, "site_owner": f"{PATH}::{bare}", "site_line": line}
-
-
-def _keys(source: str, overrides: dict[int, list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    """A KeyFrom per marked run on ``PandaID``, its source the parameter ``job`` unless *overrides* gives the line's;
-    and one per overridden line that is no run (a read's own key)."""
-    out = []
-    lines = sorted({write["site"]["span"]["line"] for write in _writes(source)} | set(overrides))
-    tree = ast.parse(source)
-    pathcond.attach_parents(tree)
-    for line in lines:
-        func = min((one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef)
-                    and one.lineno <= line <= (one.end_lineno or one.lineno)),
-                   key=lambda one: (one.end_lineno or one.lineno) - one.lineno)  # fmt: skip
-        sources = overrides.get(line, [_param(func.name)])
-        out.append({"owner": f"{PATH}::{func.name}", "statement": line, "term": "PandaID=:PandaID", "sources": sources})
-    return out
-
-
-def _build(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None,
+def _build(source: str,
            callers: Optional[Callable[[str, str, int], Optional[list[tuple[str, int, int]]]]] = None,
            callees: Optional[Callable[[str, int, int], Optional[list[tuple[str, str]]]]] = None,
            texts: Optional[dict[str, str]] = None) -> tuple[list[moves.Move], list[moves.Stray]]:  # fmt: skip
     held = {PATH: source, **(texts or {})}
-    ctx = moves.Context(_keys(source, keys or {}), callers or (lambda path, qualname, ordinal: []),
+    ctx = moves.Context(chains_of(source, PATH), callers or (lambda path, qualname, ordinal: []),
                         callees or (lambda path, line, col: []),
                         held.get, lambda path: _through(held[path]), _texts(_KEYED))  # fmt: skip
     return moves.build(_writes(source), TABLES, ctx)
@@ -322,7 +299,7 @@ _KEYED = "UPDATE jobsactive4 SET jobStatus=:s WHERE PandaID=:PandaID"
 def test_a_statement_changes_one_row_where_every_text_holds_the_whole_identity_to_one_value(sqls, table, one):
     """What a count that is not one means rests on it, here and in panda.recorded (R1922, R1930)."""
     write = {**_writes(_OWNED)[0], "table": {"name": table}}
-    ctx = moves.Context([], lambda *_: [], lambda *_: [], lambda _path: None, lambda _path: [], _texts(*sqls))
+    ctx = moves.Context(lambda *_: None, lambda *_: [], lambda *_: [], lambda _path: None, lambda _path: [], _texts(*sqls))
     tables = [*TABLES, TableRecord(name="keyless", rows_of="JobSpec", identity=["pandaid"]),
               TableRecord(name="nameless", rows_of="Other")]  # fmt: skip
     assert moves.one_row_reader(tables, ctx)(write) is one
@@ -330,12 +307,12 @@ def test_a_statement_changes_one_row_where_every_text_holds_the_whole_identity_t
     guarded = _OWNED.replace("if n == 0:", "if n != 1:")
     if table == "jobsactive4":  # the moves' own guard asks the same
         held = moves.build(_writes(guarded), TABLES, moves.Context(
-            _keys(guarded, {}), lambda *_: [], lambda *_: [], {PATH: guarded}.get, lambda _path: [], _texts(*sqls)))[0]
+            chains_of(guarded, PATH), lambda *_: [], lambda *_: [], {PATH: guarded}.get, lambda _path: [], _texts(*sqls)))[0]
         assert (moves.ALL_OR_NOTHING not in _rules(held[0])) is one  # fmt: skip
 
 
 def test_a_class_with_no_identity_names_no_row():
-    ctx = moves.Context([], lambda *_: [], lambda *_: [], lambda _path: None, lambda _path: [], _texts(_KEYED))
+    ctx = moves.Context(lambda *_: None, lambda *_: [], lambda *_: [], lambda _path: None, lambda _path: [], _texts(_KEYED))
     reader = moves._Reader(ctx, {one.name: one for one in TABLES}, moves.families(TABLES))
     run = moves.runs_of(_writes(_OWNED), moves.families(TABLES))[0]
     assert run.tables == ("jobsactive4",) and reader.one_row(run)
@@ -871,18 +848,24 @@ class Proxy:
 
 
 def test_a_row_set_closes_only_where_both_binds_take_the_loop_s_one_name():
-    for delete_name, insert_name, closed in (("pandaID", "pandaID", True), ("pandaID", "other", False)):
-        source = _loop(delete_name, insert_name)
-        read = _line(source, '"SELECT"')
-        keys = {_line(source, "# DELETE"): [_rows("kill", read)], _line(source, "# INSERT"): [_rows("kill", read)]}
-        move = _one(source, keys=keys)
-        assert move.closed is closed, (delete_name, insert_name, move.open)
+    assert _one(_loop("pandaID", "pandaID")).closed
+    # a copy made in the turn holds the turn's value; one made after the runs holds the turn before's
+    assert _one(_loop("pandaID", "other")).closed
+    copy = "            other = pandaID\n"
+    late = _loop("other", "pandaID").replace(copy, "").replace("        self._commit()\n", copy + "        self._commit()\n")
+    assert (moves.IDENTITY, _line(late, "# INSERT")) in _one(late).open
+    # bound again between the runs; and a name no loop binds
+    again = _loop("pandaID", "pandaID").replace("            n = self", "            pandaID = other\n            n = self")
+    assert (moves.IDENTITY, _line(again, "# INSERT")) in _one(again).open
+    plain = _loop("pandaID", "pandaID").replace("        for (pandaID,) in rows:\n", "        for one in rows:\n"
+                                                "            pandaID = one[0]\n")  # fmt: skip
+    assert (moves.IDENTITY, _line(plain, "# INSERT")) in _one(plain).open
 
 
 def test_binds_from_different_origins_are_one_candidate_open_on_identity():
-    keys = {_line(_OWNED, "# INSERT"): [_param("move", "other")]}
-    move = _one(_OWNED, keys=keys)
-    assert (moves.IDENTITY, _line(_OWNED, "# INSERT")) in move.open
+    source = _OWNED.replace("job.valuesMap()", '{":PandaID": other}')
+    move = _one(source)
+    assert (moves.IDENTITY, _line(source, "# INSERT")) in move.open
     assert move.premises == ()
 
 
@@ -910,14 +893,8 @@ class Proxy:
 '''
 
 
-def _two_moves_keys() -> dict[int, list[dict[str, Any]]]:
-    source = _TWO_MOVES
-    first_delete, first_insert = _line(source, "# DELETE jobsdefined4"), _line(source, "# INSERT", "jobsdefined4")
-    return {first_delete: [_rows("archive", 4)], first_insert: [_rows("archive", 4)]}
-
-
 def test_each_insert_takes_the_deletes_whose_identity_matches_its_own():
-    found, strays = _build(_TWO_MOVES, keys=_two_moves_keys())
+    found, strays = _build(_TWO_MOVES)
     by_insert = {one.insert.span.line: one for one in found}
     downstream = by_insert[_line(_TWO_MOVES, "# INSERT", "jobsdefined4")]
     own = by_insert[_line(_TWO_MOVES, "# INSERT", "jobsactive4")]
@@ -933,8 +910,7 @@ def test_a_delete_on_a_path_to_an_insert_whose_identity_it_does_not_match_is_a_s
         '            self.cur.execute("DELETE", {":PandaID": other})  # DELETE jobsdefined4\n'
         '            varMap = {":PandaID": job.PandaID}\n',
     )  # fmt: skip
-    keys = {_line(source, "# DELETE jobsdefined4"): [_param("move", "other")]}
-    found, strays = _build(source, keys=keys)
+    found, strays = _build(source)
     assert len(found) == 1 and [one.span.line for one in found[0].deletes] == [_line(source, "# DELETE jobsactive4")]
     assert [one.delete.span.line for one in strays] == [_line(source, "# DELETE jobsdefined4")]
     assert [one.span.line for one in strays[0].inserts] == [_line(source, "# INSERT")]
@@ -963,9 +939,9 @@ def test_a_run_on_a_table_named_at_run_time_holds_every_table_one_of_them_per_ru
 # --- life_of --------------------------------------------------------------------------------------------------------
 
 
-def _fragment(source: str, keys: Optional[dict[int, list[dict[str, Any]]]] = None, stamp: str = "0.45.51",
+def _fragment(source: str, stamp: str = "0.45.51",
               stamped: Optional[dict[str, Any]] = None, extra: tuple[dict[str, Any], ...] = ()) -> Any:  # fmt: skip
-    found, strays = _build(source, keys=keys)
+    found, strays = _build(source)
     return SimpleNamespace(
         keys_schema=stamp, tables=TABLES, writes=[*_writes(source), *extra],
         moves=[moves.move_json(one) for one in found], move_strays=[moves.stray_json(one) for one in strays],
@@ -998,8 +974,7 @@ def test_an_open_move_s_insert_is_no_birth_and_a_stray_is_no_deletion():
         '            varMap = {":PandaID": job.PandaID}\n',
     ).replace('            self.cur.execute("INSERT"',
               '            self._commit()\n            self.cur.execute("INSERT"')  # fmt: skip
-    keys = {_line(source, "# DELETE jobsdefined4"): [_param("move", "other")]}
-    answer = life.life_of(_fragment(source, keys=keys), "JobSpec")
+    answer = life.life_of(_fragment(source), "JobSpec")
     assert answer.moves == () and answer.births == () and answer.deletions == ()
     reasons = sorted(one.reason for one in answer.open)
     assert reasons == sorted(["rules", life.STRAY])

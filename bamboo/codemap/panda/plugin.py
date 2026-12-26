@@ -21,6 +21,7 @@ import hashlib
 import logging
 import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional, cast
 
@@ -55,7 +56,7 @@ from bamboo.codemap.core.excluded import Excluder
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.gitsource import blob_sha
 from bamboo.codemap.core.gitsource import describe as _git_describe
-from bamboo.codemap.core.keys import DefKey, Module
+from bamboo.codemap.core.keys import DefKey, Module, SiteKey
 from bamboo.codemap.core.models import (
     KEYS_SCHEMA,
     LOG_FILES_OF_MODULE,
@@ -115,6 +116,7 @@ from bamboo.codemap.panda import (
     jobfiles,
     keptrecorders,
     keptsorts,
+    keyorigins,
     leads,
     lift,
     logfiles,
@@ -2285,7 +2287,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         return view.built_view(builder, found, index, self._spell)
 
     def _moves_context(self, fragment: MapFragment) -> moves.Context:
-        """What panda.moves reads beyond a function's text: the KeyFroms, the calls into a definition (callers_of; None
+        """What panda.moves reads beyond a function's text: how a run comes by a column's value (panda.keyorigins), the
+        calls into a definition (callers_of; None
         where not every one is known), the definitions a call may run (None where an outcome is open or has no target),
         and each module's text."""
         sites_view = view.of(fragment).sites
@@ -2325,8 +2328,30 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                                   end.kind == hiddenends.COMMIT, one.leaves)
                     for call, one in hidden.in_module(path) for end in one.ends]  # fmt: skip
 
-        return moves.Context(fragment.key_froms, callers, callees, texts.get, through,
+        return moves.Context(self._key_origins(fragment), callers, callees, texts.get, through,
                              moves.wheres_of(fragment.statements, fragment.statement_runs))  # fmt: skip
+
+    def _key_origins(self, fragment: MapFragment) -> Callable[[SiteKey, str], Optional[keyorigins.Chain]]:
+        """How a run comes by a column's value, read over the fragment at the first question."""
+        columns = self._columns
+        made: list[keyorigins.KeyOrigins] = []
+
+        def carried(method: DefKey) -> dict[str, str]:
+            """The attributes that the valuesMap *method* gives of its object, none that it sets itself, by their
+            lowered names."""
+            read = columns.values_map(DefKey(method.module, method.qualname.rpartition(".")[0], 0))
+            if read is None or not (read.stores_given and read.gets_given):
+                return {}
+            return {one.lower(): one for one in read.columns - read.overridden}
+
+        def chain(run: SiteKey, column: str) -> Optional[keyorigins.Chain]:
+            if not made:
+                fills = bindfills.BindFills.of_fragment(fragment, view.of(fragment).sites)
+                packed = [fillrecords.fill_from_json(one) for one in fragment.fills]
+                made.append(keyorigins.KeyOrigins(fills, packed, moves.held_by, carried))
+            return made[0].of(run, column)
+
+        return chain
 
     def _histories_context(self, fragment: MapFragment) -> histories.Context:
         """What panda.histories reads beyond the records: a definition's node, the calls of it with the function each is
