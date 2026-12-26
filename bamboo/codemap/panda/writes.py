@@ -92,8 +92,8 @@ class BindValues:
     binds itself), or "fills" (the stores into the run's dict, panda.bindvalues; keys v0.45.49).  A value not wrapped in
     its Constant is refused: a reader of :attr:`plain` would take one for the other.
 
-    *kept*: the values of *values* that the fills do not say and the SetFroms do: an open list may write them, and
-    nothing is closed, or ruled out, by them.  *premises*: the assumed keys a closed list rests on beside
+    *kept*, in a dump of KEYS_SCHEMA 0.45.49 to 0.45.54 alone: the values of *values* that the fills do not say and the
+    SetFroms do: an open list may write them, and nothing is closed, or ruled out, by them.  *premises*: the assumed keys a closed list rests on beside
     ``movers.RUNNER_READS_ONLY``."""
 
     values: tuple[E.Constant, ...] = ()

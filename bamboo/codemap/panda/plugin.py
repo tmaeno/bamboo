@@ -1556,21 +1556,25 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         ", ".join(f"{k} {v}" for k, v in set_counts.items()))  # fmt: skip
         # The Writes (spec 11.1), written once the old map's SetFroms are read: a bind's values stand in from them,
         # closed only where every way ends at a constant and the run's dict is let out nowhere in its function (M2
-        # step 3b, R773 / R775; sqlwrites.with_bind_values), the input of what the stores say.  Nothing reads fragment.writes before the dump.
+        # step 3b, R773 / R775; sqlwrites.with_bind_values), which the stores' own values are logged against.  Nothing reads fragment.writes before the dump.
         if self._calls is not None:
             # a put whose vars change before its run: the SetFroms at it stop, so its binds read open (R1067 2)
             rewritten = bulktie.with_rewrite_stops(fragment.set_froms, getattr(self, "_bulk", None))
             logger.info("PandaCodeMapPlugin: bulk tie: %d SetFrom(s) at a rewritten put stopped", rewritten)
             store_list, bind_counts, unheld_binds = sqlwrites.with_bind_values(store_list, fragment.set_froms,
                                                                               flow_view)  # fmt: skip
-            # Then as the stores into each run's dict say them, off the new records (M9 stage 1a, panda.bindvalues): a
-            # value only the SetFroms say is kept, marked.
-            store_list, said_counts, against = bindvalues.with_fill_values(
+            # The record is what the stores into each run's dict say, off the new records (panda.bindvalues).  What the
+            # SetFroms say beside it is logged alone.
+            store_list, said_counts, unsaid = bindvalues.with_fill_values(
                 store_list, bindvalues.BindConstants(bindfills.BindFills.of_fragment(fragment, view.of(fragment).sites)))
             logger.info("PandaCodeMapPlugin: bind values (fills): %s", said_counts)
+            for one in unsaid:
+                logger.info("PandaCodeMapPlugin: values only the SetFroms say: %s:%d %s %s", one.path, one.line, one.bind,
+                            [value.value for value in one.values])  # fmt: skip
+            against = [(one.path, one.line, one.bind) for one in unsaid if one.closed]
             if against:
                 logger.warning("PandaCodeMapPlugin: %d bind(s) whose stores are all read and lack a value the SetFroms "
-                               "give; left open, to be read by hand: %s", len(against), against)  # fmt: skip
+                               "give, to be read by hand: %s", len(against), against)  # fmt: skip
             fragment.writes.extend(store_writes.write_json(one) for one in store_list)
             # The class families writers_of asks (M3 row 2, panda.writesreader): the orders and the classes below as
             # core.bases reads them, for every class that owns a Write's attribute, every spec class with a column, and

@@ -5636,7 +5636,9 @@ DUMP_FORMAT_PUTS = 2
 #: 0.45.54: a Write's bind_values read an entry of the constant dict a call gives by a key of the run's, and off a local
 #: that holds the dict, in an open list; and a name in the body of an ``if`` that asks it to differ from a constant is not
 #: that constant (panda.bindvalues).  *kept* is shorter by those.  No form moves.
-KEYS_SCHEMA = "0.45.54"
+#: 0.45.55: a Write's bind_values are what the stores say alone: no value of the SetFroms is added, and no list has *kept*
+#: (panda.bindvalues.with_fill_values).
+KEYS_SCHEMA = "0.45.55"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

@@ -67,6 +67,17 @@ class Said:
     premises: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Unsaid:
+    """The constants the SetFroms gave a bind and its stores do not say; *closed* where the stores' list is whole."""
+
+    path: str
+    line: int
+    bind: str
+    values: tuple[E.Constant, ...]
+    closed: bool
+
+
 class BindConstants:
     """The answers over one fragment's :class:`BindFills`."""
 
@@ -379,16 +390,15 @@ class BindConstants:
 
 
 def with_fill_values(writes: Iterable[Write], read: BindConstants
-                     ) -> tuple[list[Write], dict[str, int], list[tuple[str, int, str]]]:  # fmt: skip
-    """*writes* with each SQL Write's bind values as the stores into its run's dict say them (*by* "fills"), in place of
-    the SetFroms' (sqlwrites.with_bind_values).
+                     ) -> tuple[list[Write], dict[str, int], list[Unsaid]]:  # fmt: skip
+    """*writes* with each SQL Write's bind values as the stores into its run's dict say them (*by* "fills"), and
+    nothing else: what the SetFroms said (sqlwrites.with_bind_values) is no part of the record.
 
-    A value the SetFroms gave and the stores do not say is kept, marked (:attr:`BindValues.kept`), in an open list
-    alone: a reader that asks whether the Write may write it says yes as before, and it closes nothing.  Where the
-    stores' own list is whole and lacks such a value, one of the two is wrong: the list is left open, and its place
-    given for a reader of the source.  Also the counts."""
+    Also the counts, and each value the SetFroms gave that the stores do not say, for the build's log.  In an open list
+    that is a value the Write is no longer known to write, never one ruled out.  Where the stores' own list is whole one
+    of the two is wrong."""
     counts: Counter[str] = Counter()
-    against: list[tuple[str, int, str]] = []
+    unsaid: dict[Unsaid, None] = {}
     out: list[Write] = []
     for one in writes:
         bind = one.value.bind
@@ -398,17 +408,16 @@ def with_fill_values(writes: Iterable[Write], read: BindConstants
             out.append(one)
             continue
         said, before = read.of(statement, bind), one.value.bind_values
-        kept = tuple(value for value in (before.values if before is not None else ()) if value not in said.values)
-        if said.closed and kept:
+        left = tuple(value for value in (before.values if before is not None else ()) if value not in said.values)
+        if left:
             span = statement.key.site.span
-            against.append((span.module.path, span.line, bind))
-        closed = said.closed and not kept
-        counts["closed" if closed else "open"] += 1
-        counts["open with a value kept"] += bool(kept)
-        counts["values kept"] += len(kept)
+            unsaid[Unsaid(span.module.path, span.line, bind, left, said.closed)] = None
+        counts["closed" if said.closed else "open"] += 1
+        counts["open with a value of the SetFroms not said"] += bool(left) and not said.closed
+        counts["values of the SetFroms not said"] += len(left)
         out.append(replace(one, value=replace(one.value, bind_values=BindValues(
-            (*said.values, *kept), closed, "fills", kept, said.premises if closed else ()))))  # fmt: skip
-    return out, dict(sorted(counts.items())), sorted(set(against))
+            said.values, said.closed, "fills", (), said.premises))))  # fmt: skip
+    return out, dict(sorted(counts.items())), sorted(unsaid, key=lambda one: (one.path, one.line, one.bind))
 
 
 def _constant(node: ast.AST) -> Optional[E.Constant]:
