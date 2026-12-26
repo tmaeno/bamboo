@@ -120,6 +120,7 @@ from bamboo.codemap.panda.defends import def_ends_of as def_ends_of
 from bamboo.codemap.panda.histories import COPIED as COPIED
 from bamboo.codemap.panda.histories import Histories as Histories
 from bamboo.codemap.panda.histories import HistoryOf as HistoryOf
+from bamboo.codemap.panda.holders import Holders as Holders
 from bamboo.codemap.panda.life import Life as Life
 from bamboo.codemap.panda.life import LifeRecordsMissing as LifeRecordsMissing
 from bamboo.codemap.panda.life import life_of as life_of
