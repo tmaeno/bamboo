@@ -424,6 +424,10 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "what gives the row an INSERT makes its id, keyed by the INSERT: compared across pins with the other records once "
         "step 9 gives them keys (read through panda.newrows)"
     ),
+    "def_ends": (
+        "where each def begins and ends its transactions, by its key: compared across pins as ``transactions``, which says "
+        "the same by spellings (read through panda.defends)"
+    ),
     "moves": (
         "the candidate moves (M2b step 10), keyed by the INSERT run's site: compared across pins with the other "
         "records once step 9 gives them keys (read through panda.moves / panda.view.life_of)"

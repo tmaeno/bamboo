@@ -5631,7 +5631,9 @@ DUMP_FORMAT_PUTS = 2
 #: (panda.newrows; new_rows_of refuses the older versions).
 #: 0.45.52: ``tables`` holds every table a Statement names (five more on each pin), and ``DUAL`` is in no family
 #: (panda.recognizers.tables).
-KEYS_SCHEMA = "0.45.52"
+#: 0.45.53: MapFragment.def_ends, where each def begins and ends its transactions, by its key and the statements'
+#: (panda.defends; def_ends_of refuses the older versions).
+KEYS_SCHEMA = "0.45.53"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -7958,6 +7960,9 @@ class MapFragment(BaseModel):
     #: What gives the row that each INSERT makes its id (M9 stage 1c), as JSON; read through
     #: bamboo.codemap.panda.newrows (new_rows_of).
     new_rows: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: Where each def begins and ends its transactions (M9 stage 2), as JSON; read through bamboo.codemap.panda.defends
+    #: (def_ends_of).  Beside ``transactions``, which says it by spellings and lines.
+    def_ends: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The candidate moves (M2b step 10, design_life d2, R1559 / R1564; panda.moves): per family INSERT run, the
     #: family DELETE runs of its function matched to it, closed by M1 - M3 with their premises or open with each rule
     #: failed; ``sources`` / ``targets`` of more than one table mean one of them per run, never all.  As JSON

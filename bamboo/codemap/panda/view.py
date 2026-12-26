@@ -113,6 +113,10 @@ from bamboo.codemap.panda.ddlwriters import (
     HISTORY_ROWS_WRITTEN_BY_CORPUS as HISTORY_ROWS_WRITTEN_BY_CORPUS,
 )
 from bamboo.codemap.panda.ddlwriters import Window as Window
+from bamboo.codemap.panda.defends import DefEnds as DefEnds
+from bamboo.codemap.panda.defends import DefEndsMissing as DefEndsMissing
+from bamboo.codemap.panda.defends import EndBelow as EndBelow
+from bamboo.codemap.panda.defends import def_ends_of as def_ends_of
 from bamboo.codemap.panda.histories import COPIED as COPIED
 from bamboo.codemap.panda.histories import Histories as Histories
 from bamboo.codemap.panda.histories import HistoryOf as HistoryOf

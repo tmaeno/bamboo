@@ -95,6 +95,7 @@ from bamboo.codemap.panda import (
     corpora,
     ddl,
     ddlwriters,
+    defends,
     deploy,
     deployfacts,
     dispatch,
@@ -1499,6 +1500,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._modules, reach._Names(self._calls.types).of if self._calls is not None else None,
             self._hidden.through if self._hidden is not None else None,
         )  # fmt: skip
+        if self._hidden is not None:
+            fragment.def_ends = [defends.def_ends_json(one) for one in defends.read(self._hidden.index, self._hidden.at)]
         through = [one for held in fragment.transactions for one in held.through or ()]
         logger.info("PandaCodeMapPlugin: calls that may end their caller's transaction: %d by a commit, %d by a "
                     "rollback alone, %d as a with is left, in %d function(s)",
