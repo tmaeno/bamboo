@@ -14,7 +14,7 @@ from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import view as core_view
 from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.view import FlowView
-from bamboo.codemap.panda.view import StandIn
+from bamboo.codemap.panda.view import Holders
 from bamboo.codemap.sql import keys as K
 from bamboo.querier import ownvalue
 from bamboo.querier.path import Path
@@ -492,7 +492,7 @@ class World:
         index = calls.index
         sites = core_view.Sites(Builder(calls, index).build(), index, unheld={})
         self.flow = FlowView(index)
-        self.path = Path(self.flow, StandIn(self.flow, [], arm_holders=[], table_writers=[]), sites)
+        self.path = Path(self.flow, Holders([], []), sites)
         self.sites = sites
         self.defs = {key.qualname: key for key, one in index.records.items() if one.kind == "function"}
         self.reached_from = self.path.reached_from

@@ -23,12 +23,10 @@ from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.keys import ArmKey, DefKey, Module, SiteKey, Span, to_json
 from bamboo.codemap.core.models import (
     KEYS_SCHEMA,
-    Anchor,
     DistributionStamp,
-    FunctionPrintsNode,
     MapFragment,
-    PrintStatement,
 )
+from bamboo.codemap.core.prints import PrintKey, PrintSite, print_site_json
 from bamboo.codemap.panda import newrows
 from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.panda.logfiles import LogFile, LogFiles
@@ -127,19 +125,14 @@ class Pin:
         self.texts = {word: read_statement(SK.StatementKey(site, SK.digest(word)), f"UPDATE {word} SET a=:a", (),
                                            lambda column: None) for word, site in self.runs.items()}  # fmt: skip
         self.texts["later"] = replace(self.texts["later"], deferred=Deferred("sqls", "job"))
-        prints = [FunctionPrintsNode(name=f"panda:{OWNER}{name}", description="", map_id="panda", derived_from="x",
-                                     owner=OWNER + name, function=name, count=len(at),
-                                     statements=[PrintStatement(line=line, level="info") for line in at],
-                                     anchor=Anchor(package="pkg", file="pkg/m.py",
-                                                   line_start=_lines(f"def {name}(")[0]))
-                  for name, at in (("straight", _lines("log.info(")[:3]), ("later", _lines('"queued"')),
-                                   ("locked", _lines("log.info(")[4:]))]  # fmt: skip
+        prints = [print_site_json(PrintSite(PrintKey(one.site, None, 0), one.scope, "INFO", E.Template("concat", (E.Literal("a line"),))))
+                  for one in built if (one.callee or {}).get("attr") == "info"]  # fmt: skip
         self.fields: dict[str, Any] = {
             "map_id": "panda", "derived_from": f"source-root:{self.root}", "keys_schema": KEYS_SCHEMA,
             "distributions": [DistributionStamp(system="test", distribution="fixture", packages=["pkg"])],
             "call_sites": [site_json(one) for one in built],
             "defs": [def_json(one) for one in defs_in_order(calls.index)], "censuses": [C.census_json(census)],
-            "hand_ins": view.hand_ins_json(view.Sites(built, calls.index, unheld={}), {}), "function_prints": prints,
+            "hand_ins": view.hand_ins_json(view.Sites(built, calls.index, unheld={}), {}), "print_sites": prints,
             "statements": [statement_json(one) for one in self.texts.values()],
             "def_ends": [_ends("straight", _lines("not self._commit()")),
                          _ends("locked", [], _lines("self._rollback()"))]}  # fmt: skip

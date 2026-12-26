@@ -15,9 +15,9 @@ import pytest
 from bamboo.codemap.core import calls as calls_mod
 from bamboo.codemap.core import closing, view
 from bamboo.codemap.core.callsites import Builder
-from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span, StmtKey
+from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span, StmtKey, to_json
 from bamboo.codemap.core.view import FlowView, ViewError
-from bamboo.codemap.panda.view import StandIn
+from bamboo.codemap.panda.view import Holders
 from bamboo.querier import path as path_mod
 from bamboo.querier.path import FALL_OFF, Path, Shown, Way
 from tests.codemap_roots import FIXTURE, fixture_roots
@@ -606,22 +606,11 @@ def path(tmp_path_factory) -> Path:
     (root / "m.py").write_text(textwrap.dedent(_SOURCE))
     calls = calls_mod.Calls(calls_mod.Types(fixture_roots({PACKAGE: FsPath(root)}), {}))
     index = calls.index
-    sites = view.Sites(Builder(calls, index).build(), index, unheld={})
-    flow = FlowView(index)
-    prints = []
-    for _key, record in index.records.items():
-        if record.kind != "function":
-            continue
-        lines = [
-            number
-            for number, text in enumerate(_SOURCE.splitlines(), 1)
-            if "log.info(" in text
-            and record.span.line <= number <= record.span.end_line
-        ]
-        if lines:
-            prints.append((FILE, record.span.line, lines))
-    stand_in = StandIn(flow, prints, arm_holders=[], table_writers=[f"{FILE}::write"])
-    return Path(flow, stand_in, sites)
+    built = Builder(calls, index).build()
+    sites = view.Sites(built, index, unheld={})
+    prints = [{"site": to_json(one.site), "scope": to_json(one.scope)} for one in built
+              if (one.callee or {}).get("attr") == "info"]  # fmt: skip
+    return Path(FlowView(index), Holders(prints, [{"scope": to_json(_key("write"))}]), sites)
 
 
 def _ats(ways: list[Way]) -> list[int]:

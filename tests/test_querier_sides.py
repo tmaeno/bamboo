@@ -15,7 +15,7 @@ from bamboo.codemap.core import view
 from bamboo.codemap.core.callsites import Builder
 from bamboo.codemap.core.keys import ArmKey, DefKey, Module, SiteKey, StmtKey
 from bamboo.codemap.core.view import FlowView
-from bamboo.codemap.panda.view import StandIn, arms_where_changed
+from bamboo.codemap.panda.view import Holders, arms_where_changed
 from bamboo.codemap.sql.keys import TableKey
 from bamboo.querier import aims
 from bamboo.querier.path import Path
@@ -55,7 +55,7 @@ class Def:
         calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": package}), {}))
         self.flow, self.def_ = FlowView(calls.index), DefKey(M, "P.f")
         sites = view.Sites(Builder(calls, calls.index).build(), calls.index, unheld={})
-        self.path = Path(self.flow, StandIn(self.flow, [], arm_holders=[], table_writers=[]), sites)
+        self.path = Path(self.flow, Holders([], []), sites)
         self.stmts = [one.key for one in self.flow.stmts_of(self.def_)]
 
     def at(self, *words: str) -> list[StmtKey]:

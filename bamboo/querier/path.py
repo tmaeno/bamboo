@@ -19,7 +19,7 @@ arm's statement has on every way to the runs of the statements it feeds, today's
 
 Callees (B.18.1 and the map's stand-ins, map_design.md 2b): the 8.3 views and 11.3's must_pass / cannot_pass
 (:class:`~bamboo.codemap.core.view.FlowView`), 2.3's calls_from and closure (:class:`~bamboo.codemap.core.view.Sites`),
-and :class:`~bamboo.codemap.panda.view.StandIn`'s prints_of and write_holders; for must_prints, the sql
+and the panda layer's prints_of and write_holders (:class:`~bamboo.codemap.panda.view.Holders`); for must_prints, the sql
 layer's ``runs_fed_by`` (B.18.1's sql line, draft 3.11) and the panda layer's ``runner_names`` (the map's design
 1b, read at read time); imported from the published modules only (spec 0.7).  No source is read here (B.15
 rule 6): every statement's kind, block and arm comes from the views, and whether a ``while``'s header falls through
@@ -41,7 +41,7 @@ each handler, or its ``finally``, a ``with``'s body, a loop's own ``break`` stat
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Collection, Literal, Mapping, Optional, Sequence, Union
+from typing import Collection, Literal, Mapping, Optional, Protocol, Sequence, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import (
@@ -64,7 +64,7 @@ from bamboo.codemap.core.view import (
     is_assumption,
     premise_key,
 )
-from bamboo.codemap.panda.view import StandIn, runner_names
+from bamboo.codemap.panda.view import runner_names
 from bamboo.codemap.sql.view import runs_fed_by
 from bamboo.querier.place import PremisePair
 
@@ -199,11 +199,19 @@ def _inside(key: Span, outer: Span) -> bool:
     )
 
 
+class Holds(Protocol):
+    """Which def holds a print, and which a write (the map's :class:`~bamboo.codemap.panda.view.Holders`)."""
+
+    def prints_of(self, def_: DefKey) -> list[SiteKey]: ...
+
+    def write_holders(self) -> set[DefKey]: ...
+
+
 class Path:
     """PATH's Outs of increment (i) over one reader's views (a FlowView and the Sites of the same index, and the
     stand-ins over the same view)."""
 
-    def __init__(self, view: FlowView, stand_in: StandIn, sites: Sites) -> None:
+    def __init__(self, view: FlowView, stand_in: Holds, sites: Sites) -> None:
         self.view = view
         self.stand_in = stand_in
         self.sites = sites

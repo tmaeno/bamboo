@@ -31,13 +31,11 @@ from bamboo.codemap.core.keys import (
 )
 from bamboo.codemap.core.models import (
     KEYS_SCHEMA,
-    Anchor,
     DistributionStamp,
-    FunctionPrintsNode,
     MapFragment,
-    PrintStatement,
     TableRecord,
 )
+from bamboo.codemap.core.prints import PrintKey, PrintSite, print_site_json
 from bamboo.codemap.core.texts import HoleKey
 from bamboo.codemap.panda import archive, defends
 from bamboo.codemap.panda import histories as HM
@@ -184,20 +182,9 @@ class Pin:
             DefKey(M, f"Proxy.{one.name}"), (), tuple(map(at, one.commits)), tuple(map(at, one.rollbacks)),
             None if one.below is None else tuple(defends.EndBelow(at(line), kinds, leaves) for line, kinds, leaves in one.below)))
 
-    def _prints(self) -> list[FunctionPrintsNode]:
-        held = []
-        for key, record in self.calls.index.records.items():
-            end = record.span.end_line
-            lines = [number for number in range(record.span.line, end + 1) if "log.info" in self.lines[number - 1]]
-            if record.kind != "class" and lines:
-                owner = f"pkg/m.py::{key.qualname}"
-                held.append(FunctionPrintsNode(
-                    name=FunctionPrintsNode.make_name("panda", owner), map_id="panda", derived_from="x", owner=owner,
-                    function=key.qualname.split(".")[-1], count=len(lines),
-                    statements=[PrintStatement(line=one, level="info") for one in lines],
-                    anchor=Anchor(package="pkg", file="pkg/m.py", line_start=record.span.line,
-                                  line_end=end)))  # fmt: skip
-        return held
+    def _prints(self) -> list[dict[str, Any]]:
+        return [print_site_json(PrintSite(PrintKey(one.site, None, 0), one.scope, "INFO", E.Template("concat", (E.Literal("a line"),))))
+                for one in self.built if (one.callee or {}).get("attr") == "info"]  # fmt: skip
 
     def views(self, *, aside: str = "", if_changed: str = "", copy: str = COPY, born: str = TEXTS["BORN"][0],
               runs_at: str = "", queued: str = "", filled: str = "", scope: Any = None, more: Sequence[str] = (),
@@ -244,7 +231,7 @@ class Pin:
             map_id="panda", derived_from=f"source-root:{self.root}", keys_schema=KEYS_SCHEMA,
             distributions=[DistributionStamp(system="test", distribution="fixture", packages=["pkg"])],
             call_sites=[site_json(one) for one in self.built], defs=[def_json(one) for one in defs_in_order(index)],
-            censuses=[C.census_json(census)], statements=statements, writes=writes, function_prints=self._prints(),
+            censuses=[C.census_json(census)], statements=statements, writes=writes, print_sites=self._prints(),
             hand_ins=view.hand_ins_json(view.Sites(self.built, index, unheld={}), status or {}),
             def_ends=[self._ends(one) for one in (Ends("ended", commits), *through)
                       if f"def {one.name}(" in "\n".join(self.lines)],  # fmt: skip
