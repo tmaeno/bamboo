@@ -179,7 +179,8 @@ _Read = Callable[[ast.expr, _Point, Optional[ast.AST]], Optional[list[HeldSource
 class _Judge:
     def __init__(self, fragment: MapFragment, trees: dict[str, ast.AST], calls: Any, reader: Any, record: Any) -> None:
         self.trees, self.calls, self.reader, self.record = trees, calls, reader, record
-        self.parameters = {(one.owner, one.parameter): one for one in fragment.parameter_froms}
+        #: The ParameterFrom records, which the arms' reading alone asks.
+        self.parameters = {(one.owner, one.parameter): one for one in (() if reader is None else fragment.parameter_froms)}
         #: Each run whose text is every one it may have, by its place.
         self.whole_runs = {_at(site.span): site for one in fragment.statement_runs if one["complete"]
                            and isinstance(site := from_json(one["site"], "SiteKey"), SiteKey)}  # fmt: skip
@@ -365,9 +366,10 @@ class _Judge:
         with no step: no object is asked for, but a parameter's rests on the calls being every one all the same."""
         if isinstance(value, ast.Name) and not calls:
             return set()
-        if not isinstance(value, ast.Name) and not (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)):
+        root = value.value if isinstance(value, ast.Attribute) else value
+        if not isinstance(root, ast.Name):
             return None  # an object of an object, an element: whose it is is not read
-        name, flow = value.id if isinstance(value, ast.Name) else value.value.id, owned.flow
+        name, flow = root.id, owned.flow
         modules = [module for module in flow.index.trees if module.path == point.file]
         same = (_same_statement(flow, module, point.statement) for module in modules)
         statement = next((one for one in same if one is not None), None)

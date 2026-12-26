@@ -186,7 +186,7 @@ def attach_column_values(
             closed=record.inserted and not any(write.open for write in held),
             writes=held,
         )
-        record.column_values.append(values)
+        record.column_values = [*(record.column_values or ()), values]
         folded.append((record, values))
     if excluder is not None:
         # The candidates of an attribute: every text value any write of it puts, on any of its tables.
@@ -204,7 +204,7 @@ def attach_column_values(
                     one for one in asked if all(not write.open or one in write.excludes for write in values.writes)
                 ]
     for record in by_table.values():
-        record.column_values.sort(key=lambda one: one.column)
+        record.column_values = sorted(record.column_values or (), key=lambda one: one.column)
 
 
 def _texts(values: ColumnValues) -> set[str]:

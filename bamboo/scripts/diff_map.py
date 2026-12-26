@@ -47,6 +47,7 @@ from bamboo.scripts.build_map import (
     deploy_facts_option,
     instance_record_option,
     lift_premises_option,
+    older_records_option,
     premise_facts_option,
     schema_commit_option,
     schema_root_option,
@@ -63,12 +64,14 @@ def _build(
     instance_record: Optional[Path],
     deployment: tuple[Optional[Path], Optional[str], Optional[Path]] = (None, None, None),
     premises: tuple[Optional[Path], bool] = (None, False),
+    older_records: bool = True,
 ) -> MapFragment:
     plugin = get_code_map_plugin(map_id)
     deploy_facts, schema_commit, common_clone = deployment
     premise_facts, lift_premises = premises
     plugin.prepare(source_root, schema_root, instance_record, deploy_facts=deploy_facts, schema_commit=schema_commit,
-                   common_clone=common_clone, premise_facts=premise_facts, lift_premises=lift_premises)  # fmt: skip
+                   common_clone=common_clone, premise_facts=premise_facts, lift_premises=lift_premises,
+                   older_records=older_records)  # fmt: skip
     return plugin.run()
 
 
@@ -97,11 +100,12 @@ def _report(result: diff.MapDiff, top: int) -> None:
     # and a reader comparing "changed" with "unchanged" needs both numbers to
     # be about nodes.
     touched = {change.node.split(" → ")[0] for change in result.changes}
-    click.echo(
-        f"\nnodes: unchanged {result.unchanged}, moved {len(result.moved)}, "
-        f"changed {len(touched)}, added {len(result.added)}, "
-        f"removed {len(result.removed)}"
-    )
+    if result.nodes_compared:
+        click.echo(
+            f"\nnodes: unchanged {result.unchanged}, moved {len(result.moved)}, "
+            f"changed {len(touched)}, added {len(result.added)}, "
+            f"removed {len(result.removed)}"
+        )
     if result.changes:
         click.echo(f"       {len(result.changes)} difference(s) across those {len(touched)}")
 
@@ -144,7 +148,8 @@ def _report(result: diff.MapDiff, top: int) -> None:
     _report_parts(result, top)
 
     if result.identical:
-        click.echo("\nThe two builds describe the same map.")
+        click.echo("\nThe two builds describe the same map." if result.nodes_compared else
+                   "\nThe two builds hold the same newer records.")  # fmt: skip
 
 
 def _report_parts(result: diff.MapDiff, top: int) -> None:
@@ -188,6 +193,7 @@ def _short(text: str, width: int = 200) -> str:
 @common_clone_option
 @premise_facts_option
 @lift_premises_option
+@older_records_option
 @click.option(
     "--against",
     default=None,
@@ -231,6 +237,7 @@ def main(
     common_clone: Optional[Path],
     premise_facts: Optional[Path],
     lift_premises: bool,
+    older_records: bool,
     against: Optional[Path],
     baseline: Optional[Path],
     dump_to: Optional[Path],
@@ -264,10 +271,10 @@ def main(
         deployment = (deploy_facts, schema_commit, common_clone)
         premises = (premise_facts, lift_premises)
         new = _build(map_id, against if against is not None else source_root, schema_root, instance_record, deployment,
-                     premises)  # fmt: skip
+                     premises, older_records)  # fmt: skip
         old = _load(baseline) if baseline is not None else (
-            _build(map_id, source_root, schema_root, instance_record, deployment, premises) if against is not None
-            else None
+            _build(map_id, source_root, schema_root, instance_record, deployment, premises, older_records)
+            if against is not None else None
         )
     except (FileNotFoundError, ValueError) as exc:  # ValueError: a deployment input refused (deployfacts)
         raise click.ClickException(str(exc)) from exc

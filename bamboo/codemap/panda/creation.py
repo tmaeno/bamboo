@@ -83,7 +83,7 @@ def _sets_now(write: Write, fills: BindFills) -> Optional[bool]:
         return value.offset is None
     if value.kind == "literal":
         return False
-    statement = fills.statement(write.statement) if value.bind is not None else None
+    statement = fills.statement(write.statement) if value.bind is not None and write.statement is not None else None
     if statement is None or value.bind is None:
         return None
     stores = fills.of(statement, value.bind).fills

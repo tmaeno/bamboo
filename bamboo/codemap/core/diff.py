@@ -347,6 +347,7 @@ ENTRY_FIELDS: tuple[str, ...] = ("arg_binding", "sites")
 #: stored map claims; these are the build's report on itself, which it prints.
 _REPORT = "not stored: the build's report on itself, printed by the build"
 NOT_COMPARED_PARTS: dict[str, str] = {
+    "not_made": "the parts the build left out (models.OLDER_PARTS), a stamp like keys_schema: compare says it in a note",
     "map_id": _IDENTITY,
     "derived_from": _PROVENANCE,
     "instance_record": (
@@ -659,6 +660,8 @@ class MapDiff(BaseModel):
     notes: list[str] = Field(default_factory=list)
     #: The records keyed by places in the source, part by part (:mod:`bamboo.codemap.core.recorddiff`).
     parts: list[recorddiff.PartDiff] = Field(default_factory=list)
+    #: Whether the nodes were held to each other: not where a build made none.
+    nodes_compared: bool = True
 
     def drift(self) -> list[Change]:
         """Changes to the reasoning behind a decision."""
@@ -669,6 +672,7 @@ class MapDiff(BaseModel):
 
     @property
     def identical(self) -> bool:
+        """Whether nothing that was compared differs (:attr:`nodes_compared`)."""
         return not (self.added or self.removed or self.changes) and all(one.identical for one in self.parts)
 
 
@@ -932,11 +936,19 @@ def compare(old: MapFragment, new: MapFragment) -> MapDiff:
     differs here is a difference in the code -- which is what makes the result
     readable as "the release changed this" rather than "the extractor is
     unstable".
+
+    Where either was built without its older records, the nodes, which are of
+    them, are not held to each other, and that is said.
     """
+    diff = MapDiff(old_version=old.derived_from, new_version=new.derived_from, notes=_stamp_notes(old, new),
+                   parts=recorddiff.compare(old, new), nodes_compared=not (old.not_made or new.not_made))
+    if not diff.nodes_compared:
+        sides = [side for side, one in (("old", old), ("new", new)) if one.not_made]
+        diff.notes.append(f"the {' and the '.join(sides)} build was made without its older records: no node is "
+                          "compared, only the records keyed by places in the source")  # fmt: skip
+        return diff
     before = _index(old)
     after = _index(new)
-    diff = MapDiff(old_version=old.derived_from, new_version=new.derived_from, notes=_stamp_notes(old, new),
-                   parts=recorddiff.compare(old, new))
 
     gone = sorted(set(before) - set(after))
     arrived = sorted(set(after) - set(before))

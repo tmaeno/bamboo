@@ -43,6 +43,7 @@ import contextvars
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from typing import Any, Literal, Optional
 
 from pydantic import (
@@ -6394,12 +6395,13 @@ class TableRecord(BaseModel):
             "the corpus writes."
         ),
     )
-    column_values: list["ColumnValues"] = Field(
+    column_values: Optional[list["ColumnValues"]] = Field(
         default_factory=list,
         description=(
             "For each column of *rows_of* the map reads writes of (:attr:`MapFragment.set_froms`), the values those "
             "writes put and whether they are all (:class:`ColumnValues`): which statuses a row of this table can be "
-            "in, by column.  Empty where the table holds no spec class's rows."
+            "in, by column.  Empty where the table holds no spec class's rows; ``None`` where a build without the older "
+            "records (:data:`OLDER_PARTS`) did not make them."
         ),
     )
 
@@ -7842,6 +7844,30 @@ class DistributionStamp(BaseModel):
     reason: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
 
 
+#: The parts of a :class:`MapFragment` that a build may leave out (M9 stage 4c): the records made before the CallSite
+#: records, which the newer ones, keyed by places in the source, say again.  Not among them, though as old:
+#: ``declaration_yields``, ``managers_read`` and ``swallowing_managers``, by which the gates check what the newer records
+#: rest on too -- the columns of each class, and the flow the moves and the transactions are read on.
+OLDER_PARTS: tuple[str, ...] = (
+    "subjects", "entities", "junctions", "boundaries", "value_enums", "filter_stages", "loop_cuts", "log_sites",
+    "log_file_services", "plugin_factories", "plugin_choices", "process_items", "read_sites", "function_prints",
+    "reach_graph", "print_calls", "diagnostics", "enumeration_writes", "coverage", "reading_stops",
+    "process_starts", "module_dispatches", "process_kills", "signal_handlers",
+    "field_states", "process_ends", "run_ends", "service_processes", "log_rotations", "whole_writes", "handler_marks",
+    "row_key_sources", "key_froms", "guard_froms", "parameter_froms", "set_froms", "runnables", "entered_froms",
+    "write_froms", "field_froms", "endpoints", "handlers", "message_edges", "message_receivers", "exit_keeps",
+    "function_arms", "exit_keeps_stops", "write_prints", "print_loops", "fall_offs", "loop_targets", "order_draws",
+    "put_writes", "job_files", "call_returns", "change_points", "spread_sets", "fields_given", "file_channels",
+    "annotation_readings", "spec_annotation_forms",
+)  # fmt: skip
+
+
+class NotMade(Exception):
+    """A part asked of a map that was built without it: no answer, where an empty one would say that nothing is there.
+    Of no kind that a reader catches for another reason: a ``getattr`` with a default takes an ``AttributeError`` for a
+    part of another version, and many a reader a ``LookupError`` for a thing not found."""
+
+
 class MapFragment(BaseModel):
     """What one recognizer contributes to a build.
 
@@ -7873,6 +7899,31 @@ class MapFragment(BaseModel):
             _PUTS_IN.reset(token)
 
 
+    @model_validator(mode="after")
+    def _not_made_left_out(self) -> "MapFragment":
+        """A dump that says a part was not made holds none of it."""
+        if self.not_made:
+            if held := sorted(set(self.not_made) & self.model_fields_set):
+                raise ValueError(f"the map says it was built without {', '.join(held)}, and holds them")
+            self.leave_out(self.not_made)
+        return self
+
+    def leave_out(self, parts: Iterable[str]) -> None:
+        """Hold none of *parts*, of :data:`OLDER_PARTS`, and refuse each from here on."""
+        asked = set(parts)
+        if unknown := sorted(asked - set(OLDER_PARTS)):
+            raise ValueError(f"no part a build may leave out: {', '.join(unknown)}")
+        self.not_made = [one for one in OLDER_PARTS if one in asked or one in self.not_made]
+        for one in self.not_made:
+            self.__dict__.pop(one, None)
+
+    def __getattr__(self, name: str) -> Any:
+        # reached only for a name the instance does not hold
+        if name in self.__dict__.get("not_made", ()):
+            raise NotMade(f"this map was built without its older records, {name} among them: a reader of {name} needs "
+                          "a map built with them")  # fmt: skip
+        return super().__getattr__(name)  # type: ignore[misc]
+
     map_id: str
     derived_from: str
     #: The instance record the calls were read with -- ``<path>: <instance>, <n> value(s), <digest>``
@@ -7886,6 +7937,9 @@ class MapFragment(BaseModel):
     #: stamp (spec 1.5) as the repo's own writer writes it, so a dump the repo writes carries it with no driver; empty
     #: in a dump built before it -- a reader refuses a version it does not declare, an empty one included.
     keys_schema: str = Field(default="", exclude_if=lambda value: not value)
+    #: The parts of :data:`OLDER_PARTS` the build made none of, part of the dump's stamp; asked for, each is refused
+    #: (:class:`NotMade`).  Empty where every one was made.
+    not_made: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The modules the corpus reads as its own that mypy found nowhere (``calls.Calls.missed_corpus_modules``): a
     #: defect of the join, failing the gate ``types-read-every-corpus-module``; empty in a good build.
     types_missed: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
@@ -8283,7 +8337,7 @@ class MapFragment(BaseModel):
     def extend(self, other: "MapFragment") -> None:
         """Merge *other* into this fragment in place.
 
-        Every part but the nine that name the build and its inputs, and the
+        Every part but those that name the build and its inputs, and the
         build's hand-ins to its view (hand_ins: one build's, as no merged view
         is read back), read off the model rather than listed here: a list of
         fields written out by hand
@@ -8297,9 +8351,11 @@ class MapFragment(BaseModel):
                 f"fragments of keys schema {(self.keys_schema or 'none')!r} and {(other.keys_schema or 'none')!r} "
                 "do not merge (R893)"
             )
+        if self.not_made != other.not_made:
+            raise ValueError("a fragment with the older records and one without them do not merge")
         for part in type(self).model_fields:
             if part in ("map_id", "derived_from", "instance_record", "types_from", "keys_schema", "distributions",
-                        "censuses", "deployment", "premise_facts", "hand_ins"):
+                        "censuses", "deployment", "premise_facts", "hand_ins", "not_made", *self.not_made):
                 continue
             held = getattr(self, part)
             if type(self).model_fields[part].default is None and (held is None or getattr(other, part) is None):

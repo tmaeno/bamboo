@@ -58,7 +58,10 @@ class RowWays:
             # a call between them that hands no row on has its return here and no file: which return is whose is not told
             paired = zip(files, one.returns, strict=True) if len(files) == len(one.returns) else ()
             chosen = tuple(f"{at}:{given.lineno}" for at, given in paired)
-            owner = heldfrom.owner_of(one.file, pathcond.enclosing_function(one.fetch))
+            fetching = pathcond.enclosing_function(one.fetch)
+            if fetching is None:
+                return None
+            owner = heldfrom.owner_of(one.file, fetching)
             for line, column in columns:
                 ways[f"{owner}@{line}", column, route, chosen] = HeldSource(
                     kind=KEY_ROWS, name=f"rows:{owner}@{line}", column=column, route=list(route), chosen=list(chosen)
@@ -108,6 +111,8 @@ class RowWays:
                 and isinstance(call.func.value, ast.Name)):  # fmt: skip
             return None
         func = pathcond.enclosing_function(call)
+        if func is None:
+            return None
         found, how = fillrecords._class_of(self.calls, fill.file, func, call.func.value, call.lineno)
         if found is None:
             return None

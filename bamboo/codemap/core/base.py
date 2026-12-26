@@ -47,6 +47,7 @@ class CodeMapPlugin(ABC):
         common_clone: Path | None = None,
         premise_facts: Path | None = None,
         lift_premises: bool = False,
+        older_records: bool = True,
     ) -> str:
         """Resolve the source snapshot and return its version stamp.
 

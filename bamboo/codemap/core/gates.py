@@ -3154,10 +3154,11 @@ def call_sites_are_well_formed(fragment: MapFragment) -> GateResult:
     failures: list[str] = []
     # From step 5 the CallSite records are every reader's calls: a map with definitions or rows and no site is one
     # whose readers would follow nothing, and pass every gate on calls (auditor A41 S6).
-    if not fragment.call_sites and (fragment.defs or fragment.reach_graph):
+    rows = () if "reach_graph" in fragment.not_made else fragment.reach_graph
+    if not fragment.call_sites and (fragment.defs or rows):
         failures.append(
             f"no call site recorded, though the map holds {len(fragment.defs)} definition(s) and"
-            f" {len(fragment.reach_graph)} row(s)"
+            f" {len(rows)} row(s)"
         )
     for site in fragment.call_sites:
         span = site["site"]["span"]
@@ -3291,7 +3292,10 @@ def run_production(fragment: MapFragment, ev: "evidence.Evidence") -> list[GateR
 
 
 def run_all(fragment: MapFragment) -> list[GateResult]:
-    """Run every code-internal gate that applies to *fragment*."""
+    """Run every code-internal gate that applies to *fragment*: of a map built without its older records, those that
+    ask nothing of them (:func:`run_newer`)."""
+    if fragment.not_made:
+        return run_newer(fragment)
     results: list[GateResult] = []
     if fragment.value_enums:
         results.append(value_enum_referenced(fragment))
@@ -3349,6 +3353,14 @@ def run_all(fragment: MapFragment) -> list[GateResult]:
         results.append(runnable_fields_are_read(fragment))
     results.append(map_identities_are_distinct(fragment))
     return results
+
+
+def run_newer(fragment: MapFragment) -> list[GateResult]:
+    """The gates that read none of ``models.OLDER_PARTS``, every one of them: nothing is skipped for being empty."""
+    return [
+        spec_declarations_are_read(fragment), call_sites_are_well_formed(fragment), record_references_resolve(fragment),
+        types_read_every_corpus_module(fragment), with_exits_are_read(fragment),
+    ]  # fmt: skip
 
 
 def slice_totals(fragment: MapFragment) -> dict[str, Counter]:
