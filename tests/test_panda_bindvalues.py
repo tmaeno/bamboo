@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from dataclasses import replace
 from typing import Any
@@ -193,7 +194,13 @@ MAP = "def make(self):\n    'what a command does'\n    return {'kill': {'doing':
     ("['kill']['doing']", MAP, ["aborting"], True), ("['stop']", MAP, [1], True),
     ("['kill']['doing']", MAP.replace("'stop': 1", "'kill': {'doing': 'late'}"), ["late"], True),  # the last one is it
     ("['kill']['n']", MAP, [], False), ("['kill']", MAP, [], False), ("['none']", MAP, [], False),
-    ("[given]['doing']", MAP, [], False), ("[given]['stop']", MAP, [], False), ("['kill'][given]", MAP, [], False),
+    # a key of the run's: any of its depth, and never a whole list
+    ("[given]['doing']", MAP, ["aborting"], False), ("[given]['stop']", MAP, [], False),
+    ("['kill'][given]", MAP, ["aborting"], False), ("[given]", MAP, [1], False), ("[given][a]", MAP, ["aborting"], False),
+    ("[given]['doing']", MAP.replace("'stop': 1", "'stop': {'doing': 'late'}"), ["aborting", "late"], False),
+    ("[given]['doing']", MAP.replace("'stop': 1", "'kill': {'doing': 'late'}"), ["late"], False),
+    ("[given]['doing']", MAP.replace("'stop': 1", "given: {'doing': 'late'}"), [], False),
+    ("[given]['doing']", MAP.replace("return", "m =") + "    return m\n", [], False),
     ("['kill']['doing']", MAP.replace("'stop': 1", "given: {}"), [], False),
     ("['kill']['doing']", MAP.replace("'stop': 1", "**a"), [], False),
     ("['kill']['doing']", MAP.replace("return", "m =") + "    return m\n", [], False),
@@ -212,8 +219,60 @@ def test_an_entry_of_what_a_call_may_give_otherwise_is_not_read() -> None:
     assert _said(body, maker=MAP, ways=(into,)) == ([1], True, ())
     assert _said(body, maker=MAP, ways=(into, Outcome(open="local-called"))) == ([], False, ())
     assert _said(body, maker=MAP, ways=(into, OWN)) == ([], False, ())
-    assert _said(body, maker=MAP, ways=(into, Outcome(targets=(Target(DefKey(M, "P.f")),)))) == ([], False, ())
+    assert _said(body, maker=MAP, ways=(into, Outcome(targets=(Target(DefKey(M, "P.f")),)))) == ([1], False, ())
     assert _said(NEW + "varMap[':x'] = given['stop']\n" + RUN) == ([], False, ())
+
+
+@pytest.mark.parametrize(("body", "values"), [
+    ("m = self.make()\n", ["aborting"]), ("m = self.make()\nm['kill']['doing'] = b\n", ["aborting"]),
+    ("m = self.make()\nif a:\n    m = b\n", []), ("m = b\n", []), ("m, r = self.make(), 1\n", []),
+    ("for m in self.make():\n    pass\n", []), ("m = self.make\n", []),
+])  # fmt: skip
+@pytest.mark.parametrize("key", ["given", "'kill'"])
+def test_an_entry_of_a_dict_held_in_a_local_is_one_it_may_be(body, values, key) -> None:  # type: ignore[no-untyped-def]
+    """``commandStatusMap[commandStr]["doing"]`` (task_complex_module.py:4511 on pin b): the dict may have been changed
+    since, so the list is open by a constant key as well."""
+    assert _said(body + NEW + f"varMap[':x'] = m[{key}]['doing']\n" + RUN, maker=MAP) == (values, False, ())
+
+
+PICK = "s = 'done'\nif a:\n    s = 'dummy'\n" + NEW + "varMap[':x'] = 'none'\n"
+ASKED = PICK + "if s != 'dummy':\n    varMap[':x'] = s\n" + RUN
+
+
+@pytest.mark.parametrize(("body", "values"), [
+    # task_complex_module.py:4523 on pin b
+    (ASKED, ["none", "done"]), (ASKED.replace("s != 'dummy'", "s != 'done'"), ["none", "dummy"]),
+    (ASKED.replace("    varMap[':x'] = s", "    if b:\n        varMap[':x'] = s"), ["none", "done"]),
+    (ASKED.replace("    varMap[':x'] = s", "    r = s\n    varMap[':x'] = r"), ["none", "done"]),
+    (ASKED.replace("    varMap[':x'] = s", "    if s != 'done':\n        varMap[':x'] = s"), ["none"]),
+    # a test that is not that one
+    *((ASKED.replace("s != 'dummy'", test), ["none", "done", "dummy"]) for test in (
+        "s == 'dummy'", "b != 'dummy'", "s != b", "s != 'dummy' or b", "not s != 'dummy'", "s", "s != 'dummy' != b",
+        "'dummy' != s.x", "s is not 'dummy'")),
+    # the other arm, and past the if
+    (ASKED.replace("    varMap[':x'] = s", "    pass\nelse:\n    varMap[':x'] = s"), ["none", "done", "dummy"]),
+    (ASKED.replace("    varMap[':x'] = s", "    pass\nvarMap[':x'] = s"), ["done", "dummy"]),
+    # bound again in the body, before the read or after it on an earlier turn
+    (ASKED.replace("    varMap", "    s = 'dummy'\n    varMap"), ["none", "dummy"]),
+    (ASKED.replace("    varMap[':x'] = s", "    for k in keys:\n        varMap[':x'] = s\n        s = 'dummy'"),
+     ["none", "done", "dummy"]),
+])  # fmt: skip
+def test_a_name_asked_to_differ_from_a_constant_is_not_it(body, values) -> None:  # type: ignore[no-untyped-def]
+    assert _said(body) == (values, True, ())
+
+
+def test_an_if_around_a_nested_def_says_nothing_of_the_defs_own_name() -> None:
+    body = "s = a\nif s != 'dummy':\n    def g():\n        s = 'dummy'\n        return s\n" + NEW + RUN
+    fills, _, _ = _build(body)
+    read = BindConstants(fills)
+    returns = [one for one in ast.walk(read.flow.node_of(DefKey(M, "P.f"))) if isinstance(one, ast.Return)]
+    (name,) = [one.value for one in returns if isinstance(one.value, ast.Name)]
+    assert read._ruled_out(name) == []
+
+
+def test_what_is_ruled_out_is_what_python_says_is_equal() -> None:
+    pick = "s = 1\nif a:\n    s = '1'\nif b:\n    s = True\n" + NEW + "varMap[':x'] = None\n"
+    assert _said(pick + "if s != 1:\n    varMap[':x'] = s\n" + RUN) == ([None, "1"], True, ())
 
 
 def test_a_key_of_another_case_leaves_the_list_open() -> None:
