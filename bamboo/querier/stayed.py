@@ -379,7 +379,7 @@ class Recorders:
     def _around(self, def_: DefKey) -> tuple[list[StmtKey], list[StmtKey]]:
         """The statements of *def_* that write the attribute, and its own commits and rollbacks."""
         commits, rollbacks = self.pin.ends_of(def_)
-        return sorted(self._own.get(def_, ()), key=lambda one: one.line), [*(commits or ()), *rollbacks]
+        return sorted(self._own.get(def_, ()), key=lambda one: one.line), [*commits, *rollbacks]
 
     def _matched(self, statement: StmtKey, call: StmtKey, texts: Sequence[Any],
                  by: Optional[ColumnKey]) -> Optional[ownwrite.Matched]:  # fmt: skip
@@ -695,7 +695,7 @@ class Recorders:
     def _commits(self, statement: StmtKey) -> Sequence[StmtKey]:
         """The commits of *statement*'s def of its own."""
         def_ = self.pin.flow.function_of(statement)
-        return self.pin.ends_of(def_)[0] or () if def_ is not None else ()
+        return self.pin.ends_of(def_)[0] if def_ is not None else ()
 
     def _shows_count(self, statement: StmtKey, value: Any) -> bool:
         span = getattr(value, "span", None)

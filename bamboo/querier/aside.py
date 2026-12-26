@@ -425,7 +425,7 @@ class Asides:
             return None
         landing = landing_of(self.pin, own.says)
         commits, rollbacks = self.pin.ends_of(own.one.target.def_)
-        ends = (*(commits or ()), *(self.pin.may_end_of(own.one.target.def_) or ()))
+        ends = (*commits, *(self.pin.may_end_of(own.one.target.def_) or ()))
         raised = if_raised(self.pin, statement, self.recorders.writes_at(statement), ends, rollbacks)
         if landing is None or raised is None:
             return None
@@ -633,9 +633,9 @@ class Asides:
             return None
         commits, rollbacks = self.pin.ends_of(call.target.def_)
         may_end = self.pin.may_end_of(call.target.def_)
-        if may_end is None:  # as aims reads them: a def with no record of ends has none that is known
+        if may_end is None:  # as aims reads them
             return None
-        ends = (*(commits or ()), *may_end)
+        ends = (*commits, *may_end)
         try:
             taken = PV.arms_where_changed(self.pin.flow, statement, one_row=True)
             if taken is None or not self.pin.path.after(statement, [call.target.statement], taken=taken, commits=ends,

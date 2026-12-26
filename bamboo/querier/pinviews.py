@@ -34,7 +34,7 @@ by what shows that none of their runs wrote its value there (querier.aside)."""
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from functools import cached_property, lru_cache
 from pathlib import Path as FilePath
 from typing import Any, Optional, TypeVar
@@ -116,7 +116,6 @@ class PinViews:
         self.histories = PV.Histories.of_fragment(fragment)
         self.life_of = _kept(lambda spec_class: PV.life_of(fragment, spec_class))
         self.line_form = _kept(lambda file: PV.line_form_of(fragment, file))
-        self.transactions_of = _kept(lambda owner: PV.transactions_of(fragment, owner))
 
     # --- INTAKE's Views, and ROWS' archive rule ---------------------------------------------------------------------
 
@@ -304,40 +303,47 @@ class PinViews:
                         self.tables, names)  # fmt: skip
 
     @cached_property
-    def _defs_named(self) -> Counter[tuple[Any, str]]:
-        return Counter((key.module, key.qualname) for key in self.flow.index.records)
+    def def_ends(self) -> Mapping[DefKey, Any]:
+        return PV.def_ends_of(self.fragment)
 
-    def ends_of(self, def_: DefKey) -> tuple[Optional[list[Any]], list[Any]]:
-        """The commits and the rollbacks of *def_*, as statements of the flow view, by the map's transactions record,
-        which finds them by the called name.  The commits None where the build wrote no record for it, and for every
-        def that shares its name with another of its module, since a record names its def by the two alone: none is
-        known, and not that there is none.  A line that is no statement of the def raises: an end left out would join
-        two transactions."""
-        owner = self._owner_of(def_)
-        record = self.transactions_of(owner) if owner is not None else None
+    def _ends_said(self, def_: DefKey) -> Optional[Any]:
+        """The map's record of where *def_* ends its transactions; None for a def of the corpus with none, which ends
+        none.  A def that the corpus does not hold raises: the map read nothing of it."""
+        if def_ not in self.flow.index.records:
+            raise KeyError(f"no def of the pin: {def_}")
+        return self.def_ends.get(def_)
+
+    def ends_of(self, def_: DefKey) -> tuple[list[Any], list[Any]]:
+        """The commits and the rollbacks of *def_*, as statements of the flow view, by the map's record of the def, which
+        finds them by the called name; none for a def with no record, which ends no transaction.  An end that is no
+        statement of the def raises: one left out would join two transactions."""
+        record = self._ends_said(def_)
         if record is None:
-            return None, []
-        return self._at_lines(def_, record.commits), self._at_lines(def_, record.rollbacks)
+            return [], []
+        return self._statements(def_, record.commits), self._statements(def_, record.rollbacks)
 
     def may_end_of(self, def_: DefKey) -> Optional[list[Any]]:
-        """The statements of *def_* with a call that may end its transaction below it, by the map's record (through_of);
-        beside :meth:`ends_of`, whose ends are sure.  None where it is not known which: the record is not read, the def
-        shares its name with another of its module, or an end comes where a ``with`` is left or at no one statement
-        (ThroughEnd.leaves)."""
-        owner = self._owner_of(def_)
-        found = PV.through_of(self.fragment, owner) if owner is not None else None
-        if found is None or any(one.leaves for one in found):
+        """The statements of *def_* with a call that may end its transaction below it, by the same record; beside
+        :meth:`ends_of`, whose ends are sure.  None where it is not known which: no call was read, or an end comes where a
+        ``with`` is left or at no one statement (EndBelow.leaves)."""
+        record = self._ends_said(def_)
+        if record is None:
+            return []
+        if record.below is None or any(one.leaves for one in record.below):
             return None
-        return self._at_lines(def_, dict.fromkeys(one.line for one in found))
+        return self._statements(def_, [one.at for one in record.below])
+
+    def _statements(self, def_: DefKey, keys: Iterable[Any]) -> list[Any]:
+        """*keys*, each a statement of *def_* in the flow view; one that is none raises."""
+        found, held = list(keys), {one.key for one in self.flow.stmts_of(def_)}
+        if not held.issuperset(found):
+            raise KeyError(f"an end at no statement of {def_}: {[one for one in found if one not in held]}")
+        return found
 
     def ends_none(self, def_: DefKey) -> bool:
-        """Whether no run of *def_* ends a transaction, by itself or below it: the map's records are read, and it has none
-        (a def that begins, ends or locks nothing) or one that names no end."""
-        owner = self._owner_of(def_)
-        if owner is None or PV.through_of(self.fragment, owner) != ():
-            return False
-        record = self.transactions_of(owner)
-        return record is None or not (record.commits or record.rollbacks)
+        """Whether no run of *def_* ends a transaction, by itself or below it."""
+        record = self._ends_said(def_)
+        return record is None or not (record.commits or record.rollbacks) and record.below == ()
 
     def new_ids(self, site: SiteKey) -> frozenset[TableKey]:
         """The tables into which every text of the run at *site* puts a row whose key a sequence gives there, by the map's
@@ -354,15 +360,3 @@ class PinViews:
                     one["new_row"] is True and one["new_row_by"] == NEW_ROW_SEQUENCE and not one["routes_open"])
         # a table that is not read, "", may be any
         return frozenset() if "" in said else frozenset(TableKey(table) for table, each in said.items() if all(each))
-
-    def _owner_of(self, def_: DefKey) -> Optional[str]:
-        """The name a transactions record has for *def_*; None where another def of its module bears it too."""
-        shared = self._defs_named[def_.module, def_.qualname] > 1
-        return None if shared else f"{def_.module.path}::{def_.qualname}"
-
-    def _at_lines(self, def_: DefKey, lines: Iterable[int]) -> list[Any]:
-        """The statements of *def_* that begin on *lines*; a line that begins none raises (:meth:`ends_of`)."""
-        by_line: dict[int, list[Any]] = {}
-        for one in self.flow.stmts_of(def_):
-            by_line.setdefault(one.key.line, []).append(one.key)
-        return [key for line in lines for key in by_line[line]]

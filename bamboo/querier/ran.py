@@ -53,7 +53,7 @@ or none placed in the span.  came, not-seen and unknown answers carry no ``write
 Not here: not-reached and its reasons (with its span rule, carried to M3 with TIMELINE's T-a, R1597), caps
 (F30 / F31), and a write rolled back or none, which come with must_show's after / cannot, TRIGGER and ROWS.  The map's
 and RECORDS' answers are handed in, typed by Protocols; the commits behind ``committed`` come from the map's
-transactions record (panda.view.transactions_of), by called name only.
+record of where a def ends its transactions (panda.view.def_ends_of), by called name only.
 """
 
 from __future__ import annotations

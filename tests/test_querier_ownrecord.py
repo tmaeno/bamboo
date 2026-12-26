@@ -11,7 +11,6 @@ from typing import Any, Optional
 import pytest
 
 from bamboo.codemap.core import expr as E
-from bamboo.codemap.core.models import EndWay, FunctionTransactions, ThroughEnd
 from bamboo.codemap.core.texts import HoleKey
 from bamboo.codemap.sql import keys as SK
 from bamboo.querier import ownrecord, ownwrite, positive, stayed, stays
@@ -20,7 +19,7 @@ from bamboo.querier.laidrows import HistoryRow, RowsToken
 from bamboo.querier.ownrecord import OwnRecords
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
 from tests import test_querier_stayed as small
-from tests.test_querier_stayed import LOG, STATUS, TASKS, Pin
+from tests.test_querier_stayed import LOG, STATUS, TASKS, Ends, Pin
 
 RECORD = """\
         def record(self, key, state, info=None, now=True, queue=None):
@@ -89,11 +88,10 @@ def _recorders(at: Path, said: str = SAID, record: str = RECORD, commit: str = "
         ends = [n for n, line in enumerate(made.lines, 1) if n > start and line.lstrip().startswith("def ")]
         return [n for n, line in enumerate(made.lines, 1) if word in line and start < n < min(ends, default=10**6)]
 
-    told = [FunctionTransactions(
-        owner=f"pkg/m.py::Proxy.{name}", commits=lines(commit, name), rollbacks=lines("rollback()", name),
-        through=[ThroughEnd(line=one, ends=(EndWay(kind="rollback", way=("measure:1",)),))
-                 for one in [*lines("self.measure(", name), *lines("self.undo(", name), *lines("self.store(", name)]])
-        for name in ("said", "measure", "store") if f"def {name}(" in said]  # fmt: skip
+    told = [Ends(name, lines(commit, name), lines("rollback()", name),
+                 [(one, ("rollback",), False)
+                  for one in [*lines("self.measure(", name), *lines("self.undo(", name), *lines("self.store(", name)]])
+            for name in ("said", "measure", "store") if f"def {name}(" in said]  # fmt: skip
     with pytest.MonkeyPatch.context() as patch:
         patch.setitem(small.TEXTS, "COPY2", (small.VALUES, LOG))
         views = made.views(copy=small.VALUES, through=told, aside="COPY2", **parts)

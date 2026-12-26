@@ -197,10 +197,9 @@ def test_the_def_called_is_the_one_that_runs(tmp_path: Path) -> None:
     at, prints = own.undoes[0].at, [(one.kept.site, got.pin.flow.statement_of(one.kept.site.span)) for one in own.undoes if one.kept]
     reads = keptopen.KeptOpen(got.pin)
     assert reads.of(own.one.target.def_, at, prints) is not None and reads.of(own.one.target.def_, at, []) is None
-    for name, answer in (("ends_of", (None, [])), ("may_end_of", None)):
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setitem(got.pin.__dict__, name, lambda def_, answer=answer: answer)
-            assert reads.of(own.one.target.def_, at, prints) is None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(got.pin.__dict__, "may_end_of", lambda def_: None)
+        assert reads.of(own.one.target.def_, at, prints) is None
     # an end of its own is no call that may be asked what it returned
     ends, line = got.pin.ends_of, got.pin.__dict__["small"].line("got = self.store(")
     with pytest.MonkeyPatch.context() as patch:

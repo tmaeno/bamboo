@@ -3,10 +3,11 @@ and transactions records: what the pin says of a recorder and its calls, and wha
 
 from __future__ import annotations
 
+import ast
 import datetime
 import textwrap
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -19,6 +20,7 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import store, view
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core.callsites import Builder, def_json, defs_in_order, site_json
+from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.keys import (
     AttributeKey,
     DefKey,
@@ -31,16 +33,13 @@ from bamboo.codemap.core.models import (
     KEYS_SCHEMA,
     Anchor,
     DistributionStamp,
-    EndWay,
     FunctionPrintsNode,
-    FunctionTransactions,
     MapFragment,
     PrintStatement,
     TableRecord,
-    ThroughEnd,
 )
 from bamboo.codemap.core.texts import HoleKey
-from bamboo.codemap.panda import archive
+from bamboo.codemap.panda import archive, defends
 from bamboo.codemap.panda import histories as HM
 from bamboo.codemap.panda import premises as MP
 from bamboo.codemap.panda import recorded as RD
@@ -144,6 +143,17 @@ HEAD = """\
 """
 
 
+@dataclass(frozen=True)
+class Ends:
+    """Where the def *name* of Proxy ends its transactions, by lines; *below*: (line, kinds, leaves), None where no call was
+    read."""
+
+    name: str
+    commits: Sequence[int] = ()
+    rollbacks: Sequence[int] = ()
+    below: Optional[Sequence[tuple[int, tuple[str, ...], bool]]] = ()
+
+
 class Pin:
     """A small pin: its tree, and the views over a dump of it whose records *views* may be asked to change."""
 
@@ -163,6 +173,17 @@ class Pin:
     def line(self, text: str) -> int:
         return next(number for number, line in enumerate(self.lines, 1) if text in line)
 
+    def _ends(self, one: Ends) -> dict[str, Any]:
+        """The map's record of *one*, each line's statement by its key."""
+        def at(line: int) -> Span:
+            found = [node for node in ast.walk(tree) if isinstance(node, ast.stmt) and node.lineno == line]
+            return span_of(M, found[0])
+
+        tree = ast.parse("\n".join(self.lines))
+        return defends.def_ends_json(defends.DefEnds(
+            DefKey(M, f"Proxy.{one.name}"), (), tuple(map(at, one.commits)), tuple(map(at, one.rollbacks)),
+            None if one.below is None else tuple(defends.EndBelow(at(line), kinds, leaves) for line, kinds, leaves in one.below)))
+
     def _prints(self) -> list[FunctionPrintsNode]:
         held = []
         for key, record in self.calls.index.records.items():
@@ -180,13 +201,13 @@ class Pin:
 
     def views(self, *, aside: str = "", if_changed: str = "", copy: str = COPY, born: str = TEXTS["BORN"][0],
               runs_at: str = "", queued: str = "", filled: str = "", scope: Any = None, more: Sequence[str] = (),
-              values: Optional[dict[str, MW.WriteValue]] = None, through: Sequence[FunctionTransactions] = (),
+              values: Optional[dict[str, MW.WriteValue]] = None, through: Sequence[Ends] = (),
               status: Optional[dict[str, str]] = None, **parts: Any) -> pinviews.PinViews:  # fmt: skip
         """*aside*, *runs_at*, *queued*: the word of the text put aside, each way the map says so; *if_changed*: of one
         that may leave the status out; *filled*: of one whose schema's name the code fills in; *copy*: the history
         INSERT's text; *born*: the text that makes a row of the tasks; *scope*: where its Writes stand; *more*: texts
         beside it at the recorder's one call; *values*: what a word's statement sets the status to, where the map reads
-        it; *through*: transactions records beside that of the one def with a commit; *status*: the premise keys the
+        it; *through*: where other defs end their transactions, beside the one def with a commit; *status*: the premise keys the
         build checked, with what it found; *parts*: records of the dump beside these."""
         statements, writes = [], []
         for word, (text, table) in TEXTS.items():
@@ -225,7 +246,8 @@ class Pin:
             call_sites=[site_json(one) for one in self.built], defs=[def_json(one) for one in defs_in_order(index)],
             censuses=[C.census_json(census)], statements=statements, writes=writes, function_prints=self._prints(),
             hand_ins=view.hand_ins_json(view.Sites(self.built, index, unheld={}), status or {}),
-            transactions=[FunctionTransactions(owner="pkg/m.py::Proxy.ended", commits=commits, through=[]), *through],
+            def_ends=[self._ends(one) for one in (Ends("ended", commits), *through)
+                      if f"def {one.name}(" in "\n".join(self.lines)],  # fmt: skip
             write_premises=[MP.premise_json(MP.Premise(key, "holds", 1)) for key in (
                 MP.NO_WALKED_PAST_STORES, MP.NO_WALKED_PAST_SQL, MP.PLUGIN_INTERFACE)],
             archive=archive.facts(),  # read, and naming no table of this pin
@@ -424,9 +446,8 @@ def test_an_insert_put_aside_leaves_no_call_alone(pin: Pin, how: str) -> None:
     assert {alone for _, alone, _ in _said(got).values()} == {False} and got.own_targets == []
 
 
-def _through(def_: str, line: int, **more: Any) -> FunctionTransactions:
-    end = ThroughEnd(line=line, ends=(EndWay(kind="commit", way=("f:1",)),), **more)
-    return FunctionTransactions(owner=f"pkg/m.py::Proxy.{def_}", through=[end])
+def _through(def_: str, line: int, leaves: bool = False) -> Ends:
+    return Ends(def_, below=[(line, ("commit",), leaves)])
 
 
 def test_a_call_that_may_end_the_transaction_opens_who_wrote_last_and_drops_no_statement(pin: Pin) -> None:
@@ -439,10 +460,11 @@ def test_a_call_that_may_end_the_transaction_opens_who_wrote_last_and_drops_no_s
     # on every way from the statement to the call
     got = _said(_recorders(pin.views(through=[_through("counted", pin.line('"COUNTED"') + 1)])))
     assert got["counted"] == (1, False, ownwrite.COUNTED) and got["straight"][1]
-    # where the end comes at no one statement, anywhere in the def; and where a record was made with no call read, in
-    # every def
+    # where the end comes at no one statement, anywhere in the def; and where no call was read, in every
+    # def
     assert not _said(_recorders(pin.views(through=[_through("straight", after, leaves=True)])))["straight"][1]
-    unread = pin.views(through=[FunctionTransactions(owner="pkg/m.py::elsewhere")])
+    callers = [key.qualname.partition(".")[2] for key in pin.calls.index.records if key.qualname.startswith("Proxy.")]
+    unread = pin.views(through=[Ends(name, below=None) for name in callers if name != "ended"])
     assert {alone for _, alone, _ in _said(_recorders(unread)).values()} == {False}
 
 
@@ -1272,7 +1294,7 @@ class Flagged:
     def __init__(self, at: Path, monkeypatch: pytest.MonkeyPatch, source: str = FLAGGED, mark: str = "told = True") -> None:
         self.monkeypatch, self.pin = monkeypatch, Pin(at, callers=source)
         commits = [number for number, text in enumerate(self.pin.lines, 1) if "commit()" in text]
-        ends = FunctionTransactions(owner="pkg/m.py::Proxy.flagged", commits=commits, through=[])
+        ends = Ends("flagged", commits)
         self.got = _only(self.pin, "flagged", "beside", through=[ends])
         flow = self.got.pin.flow
         def_ = next(one.target.def_ for one in self.got.recordings if _name(one) == "flagged")

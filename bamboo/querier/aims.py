@@ -93,7 +93,7 @@ class PinLike(Protocol):
     def path(self) -> Path: ...
     @property
     def writes(self) -> Any: ...
-    def ends_of(self, def_: DefKey) -> tuple[Optional[list[Any]], list[Any]]: ...
+    def ends_of(self, def_: DefKey) -> tuple[list[Any], list[Any]]: ...
     def may_end_of(self, def_: DefKey) -> Optional[list[Any]]: ...
     def whole_where(self, statement: Any) -> Optional[tuple[tuple[str, str], ...]]: ...
     @property
@@ -173,10 +173,10 @@ def aim(pin: PinLike, candidate: Statement, identity: Collection[ColumnKey] = ()
     commits, rollbacks = pin.ends_of(def_)
     may_end = pin.may_end_of(def_)
     path = pin.path
-    committed, rests = path.committed_by(statement, commits or (),
+    committed, rests = path.committed_by(statement, commits,
                                          None if may_end is None else (*rollbacks, *may_end))  # fmt: skip
     before = tuple(path.must_show(statement).before)
-    ends = _Ends(tuple(commits or ()), tuple(rollbacks), None if may_end is None else tuple(may_end))
+    ends = _Ends(tuple(commits), tuple(rollbacks), None if may_end is None else tuple(may_end))
     taken = _taken(pin, candidate, identity) if identity else None
     return Aim(candidate.site, statement, def_, before, path.reached_by(statement), committed, premises_of(rests),
                () if taken is None else tuple(_telling(pin, candidate, statement, def_, before, identity, ends, taken[0])),

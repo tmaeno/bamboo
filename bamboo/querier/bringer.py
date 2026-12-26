@@ -258,11 +258,11 @@ class Bringers:
             def_ = self.pin.flow.function_of(statement)
             may_end = None if def_ is None else self.pin.may_end_of(def_)
             found: dict[SiteKey, tuple[PremisePair, ...]] = {}
-            if def_ is not None and may_end is not None:  # a def with no record of ends has none that is known
+            if def_ is not None and may_end is not None:  # where the run ends its transaction is known
                 at = {one: self.pin.flow.statement_of(one.span) for one in self.pin.path.stand_in.prints_of(def_)}
                 commits, rollbacks = self.pin.ends_of(def_)
                 own, runners = sql_of(self.pin, def_)
-                stops = {*(commits or ()), *rollbacks, *may_end, *own}
+                stops = {*commits, *rollbacks, *may_end, *own}
                 for one, to in at.items():
                     closed = self.pin.path.next_after(
                         statement, to, {*stops, *(other for each, other in at.items() if each != one)}, runners)  # fmt: skip

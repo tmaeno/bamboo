@@ -13,7 +13,6 @@ from typing import Any, Optional
 import pytest
 
 from bamboo.codemap.core.keys import AttributeKey, DefKey, Module, SiteKey, Span
-from bamboo.codemap.core.models import FunctionTransactions
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql import keys as K
 from bamboo.codemap.sql.statement import read_statement
@@ -27,7 +26,15 @@ from bamboo.querier.path import Path as Path_
 from bamboo.querier.stayed import OwnRun
 from bamboo.querier.stays import Beginning, Pass
 from tests.codemap_roots import FIXTURE
-from tests.test_querier_stayed import CALLERS, HISTORY, STATUS, TASKS, Pin, _through
+from tests.test_querier_stayed import (
+    CALLERS,
+    HISTORY,
+    STATUS,
+    TASKS,
+    Ends,
+    Pin,
+    _through,
+)
 
 M = Module(FIXTURE, "pkg/m.py")
 T0 = datetime.datetime(2026, 12, 2, 9)
@@ -652,7 +659,7 @@ def test_the_next_step_of_a_write_is_the_recorders_call_where_no_way_stands_with
     # where the count says that a row was changed, and what is raised is rolled back
     line = next(number for number, text in enumerate(Pin(tmp_path / "d", RECORDER, CALLERS + "\n" + MORE).lines, 1)
                 if "self.conn.rollback()" in text)  # fmt: skip
-    ends = FunctionTransactions(owner="pkg/m.py::Proxy.tested", rollbacks=[line], through=[])
+    ends = Ends("tested", rollbacks=[line])
     rolled: set[str] = set()
     assert not got["tested"] and _next(tmp_path / "e", monkeypatch, through=[ends], raised=rolled)["tested"]
     assert "tested" not in raised | rolled and rolled == raised
@@ -665,7 +672,7 @@ def test_the_next_step_of_a_write_is_the_recorders_call_where_no_way_stands_with
         return may(self, *args)
 
     monkeypatch.setattr(Path_, "may_stand_raised", told)
-    _next(tmp_path / "g", monkeypatch, through=[ends.model_copy(update={"commits": [line - 2]})])
+    _next(tmp_path / "g", monkeypatch, through=[replace(ends, commits=[line - 2])])
     assert {(tuple(one.line for one in commits), tuple(one.line for one in rollbacks)) for _, commits, rollbacks in asked
             if rollbacks} == {((line - 2,), (line,))}  # fmt: skip
     # by the lines of the recorder it calls, and no other's

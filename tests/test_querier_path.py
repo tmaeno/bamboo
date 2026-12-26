@@ -7,6 +7,7 @@ from __future__ import annotations
 import textwrap
 from collections.abc import Sequence
 from pathlib import Path as FsPath
+from types import SimpleNamespace
 from typing import Optional
 
 import pytest
@@ -1079,23 +1080,21 @@ def test_past_holds_the_prints_after_which_the_target_cannot_run(path):
     assert _lines(path.past(straight)) == [_line('"committed done"')]
 
 
-def test_committed_by_reads_its_commits_through_the_maps_transactions_reader(path):
-    """3.15.103 / R1607 (the strict xfail turned wiring test): the commits come from panda.view.transactions_of, by
-    called name, their lines placed by the flow view, then committed_by as above; an owner with no record is None."""
-    from bamboo.codemap.core.models import MapFragment
+def test_committed_by_reads_its_commits_through_the_maps_record_of_the_def(path):
+    """3.15.103 / R1607 (the strict xfail turned wiring test): the commits come from panda.view.def_ends_of, by called
+    name, as statements of the flow view, then committed_by as above; a def with no record has none."""
+    from bamboo.codemap.core.models import KEYS_SCHEMA
+    from bamboo.codemap.panda import defends
     from bamboo.codemap.panda import view as PV
 
     lines = [n for n in range(_line("def committed("), _line('"committed done"'))
              if "commits()" in _SOURCE.splitlines()[n - 1]]
-    owner = f"{FILE}::committed"
-    fragment = MapFragment(map_id="panda", derived_from="source-root:/pin", transactions=[
-        {"owner": owner, "begins": [], "commits": lines, "rollbacks": [], "runs": []}])
-    got = PV.transactions_of(fragment, owner)
-    assert got is not None and list(got.commits) == lines
     target = _stmt(path, _line('sql("UPDATE committed")'))
-    commits = [_stmt(path, n) for n in got.commits]
-    assert [site.span.line for site in path.committed_by(target, commits, ())[0]] == [_line('"committed done"')]
-    assert PV.transactions_of(fragment, f"{FILE}::straight") is None
+    def_ = path.view.function_of(target)
+    held = defends.DefEnds(def_, commits=tuple(_stmt(path, n) for n in lines))
+    got = PV.def_ends_of(SimpleNamespace(keys_schema=KEYS_SCHEMA, defs=[{}], def_ends=[defends.def_ends_json(held)]))
+    assert got == {def_: held} and lines
+    assert [site.span.line for site in path.committed_by(target, got[def_].commits, ())[0]] == [_line('"committed done"')]
 
 
 def _numbered(path, name: str, first: int, then: int) -> list[int]:

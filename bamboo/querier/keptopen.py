@@ -145,7 +145,7 @@ class KeptOpen:
         commits, rollbacks = self.pin.ends_of(def_)
         below = self.pin.may_end_of(def_)
         trues = self._trues(def_)
-        if commits is None or below is None or trues is None:
+        if below is None or trues is None:
             return None
         args, names = flow.arguments_at(call.site, def_, call.to.via), call.names
         for end in dict.fromkeys((*commits, *rollbacks, *below)):

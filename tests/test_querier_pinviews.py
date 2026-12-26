@@ -3,6 +3,7 @@ one is: the map's own loader, tree reader, flow view and call sites."""
 
 from __future__ import annotations
 
+import ast
 import textwrap
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -18,7 +19,8 @@ from bamboo.codemap.core import expr as E
 from bamboo.codemap.core import store, view
 from bamboo.codemap.core import unheld as U
 from bamboo.codemap.core.callsites import Builder, def_json, defs_in_order, site_json
-from bamboo.codemap.core.keys import ArmKey, Module, SiteKey, Span
+from bamboo.codemap.core.corpus import span_of
+from bamboo.codemap.core.keys import ArmKey, DefKey, Module, SiteKey, Span, to_json
 from bamboo.codemap.core.models import (
     KEYS_SCHEMA,
     NEW_ROW_SEQUENCE,
@@ -39,6 +41,7 @@ from bamboo.querier.path import premises_of
 from tests.codemap_roots import FIXTURE, fixture_roots
 
 HERE = frozenset({KEYS_SCHEMA})
+M = Module(FIXTURE, "pkg/m.py")
 _SOURCE = textwrap.dedent('''\
     class Cursor:
         def execute(self, sql, v):
@@ -87,9 +90,19 @@ def _lines(marker: str) -> list[int]:
     return [number for number, text in enumerate(_SOURCE.splitlines(), 1) if marker in text]
 
 
-def _ends(name: str, commits: list[int], rollbacks: Sequence[int] = ()) -> dict[str, Any]:
-    return {"owner": OWNER + name, "begins": [], "commits": commits, "rollbacks": [*rollbacks], "runs": [],
-            "through": []}  # fmt: skip
+def _statement(line: int) -> Any:
+    """The key of the statement that begins on *line* of the source; of a word there where none does."""
+    found = next((one for one in ast.walk(ast.parse(_SOURCE)) if isinstance(one, ast.stmt) and one.lineno == line), None)
+    return to_json(span_of(M, found) if found is not None else Span(M, line, 0, line, 1))
+
+
+def _ends(name: str, commits: Sequence[int] = (), rollbacks: Sequence[int] = (), below: Any = (), ordinal: int = 0
+          ) -> dict[str, Any]:  # fmt: skip
+    """Where the def *name* ends its transactions, by the lines; *below*: (line, kinds, leaves), None where not read."""
+    return {"def": to_json(DefKey(M, f"Proxy.{name}", ordinal)), "begins": [],
+            "commits": [_statement(line) for line in commits], "rollbacks": [_statement(line) for line in rollbacks],
+            "below": None if below is None else [{"at": _statement(line), "kinds": list(kinds), "leaves": leaves}
+                                                 for line, kinds, leaves in below]}  # fmt: skip
 
 
 class Pin:
@@ -128,8 +141,8 @@ class Pin:
             "defs": [def_json(one) for one in defs_in_order(calls.index)], "censuses": [C.census_json(census)],
             "hand_ins": view.hand_ins_json(view.Sites(built, calls.index, unheld={}), {}), "function_prints": prints,
             "statements": [statement_json(one) for one in self.texts.values()],
-            "transactions": [_ends("straight", _lines("not self._commit()")),
-                             _ends("locked", [], _lines("self._rollback()"))]}  # fmt: skip
+            "def_ends": [_ends("straight", _lines("not self._commit()")),
+                         _ends("locked", [], _lines("self._rollback()"))]}  # fmt: skip
 
     def dump(self, name: str = "map.json", **parts: Any) -> Path:
         path = self.at / name
@@ -196,17 +209,15 @@ def test_an_answer_of_the_map_is_read_once(pin: Pin, monkeypatch: pytest.MonkeyP
 
         monkeypatch.setattr(V.PV, name, ask)
 
-    for name in ("line_form_of", "transactions_of", "life_of"):
+    for name in ("line_form_of", "life_of"):
         counted(name, 1)
     counted("line_names", 0)
     views = V.opened([pin.dump()], pin.root, keys=HERE)
     for _ in range(3):
         views.line_form("panda-a.log")
-        views.transactions_of("x::f")
         views.life_of("JobSpec")
         views.line_names("key")
-    assert sorted(asked) == [("life_of", "JobSpec"), ("line_form_of", "panda-a.log"), ("line_names", "key"),
-                             ("transactions_of", "x::f")]  # fmt: skip
+    assert sorted(asked) == [("life_of", "JobSpec"), ("line_form_of", "panda-a.log"), ("line_names", "key")]
 
 
 def test_the_prints_keep_the_dumps_order(pin: Pin) -> None:
@@ -285,16 +296,14 @@ def test_an_aim_takes_no_print_after_a_commit_that_another_end_may_come_before(p
     (ran, *_), (commit,) = _lines('"ran"'), _lines("_commit()")
 
     def got(**more: Any) -> list[int]:
-        record = {**_ends("straight", [commit]), **more}
-        views = V.opened([pin.dump("ends.json", transactions=[record])], pin.root, keys=HERE)
+        views = V.opened([pin.dump("ends.json", def_ends=[_ends("straight", [commit], **more)])], pin.root, keys=HERE)
         found = aims.aim(views, pin.candidate("straight"))
         assert isinstance(found, aims.Aim) and _at(found.reached_by) == _lines('"ran"') + _lines('"done"')
         return _at(found.committed)
 
-    may = {"line": ran, "ends": [{"kind": "rollback", "way": ["f:1"]}]}
     assert got() == _lines('"done"')
-    assert got(rollbacks=[ran]) == got(through=[may]) == got(through=None) == []
-    assert got(through=[{**may, "line": _lines('"done"')[0]}]) == _lines('"done"')  # after the commit
+    assert got(rollbacks=[ran]) == got(below=[(ran, ["rollback"], False)]) == got(below=None) == []
+    assert got(below=[(_lines('"done"')[0], ["rollback"], False)]) == _lines('"done"')  # after the commit
 
 
 def test_an_aim_carries_what_its_commit_prints_rest_on(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -603,55 +612,73 @@ def test_a_statement_put_aside_is_not_looked_for_where_it_stands(pin: Pin) -> No
     assert aims.aim(views, pin.candidate("silent")) == aims.NoAim(pin.runs["silent"], aims.ELSEWHERE)
 
 
-def test_a_def_with_no_transactions_record_gives_no_committed_print(pin: Pin) -> None:
-    views = V.opened([pin.dump("bare.json", transactions=[])], pin.root, keys=HERE)
+def test_a_def_with_no_record_of_its_ends_gives_no_committed_print(pin: Pin) -> None:
+    views = V.opened([pin.dump("bare.json", def_ends=[])], pin.root, keys=HERE)
     got = aims.aim(views, pin.candidate("straight"))
     assert isinstance(got, aims.Aim) and got.committed == () and _at(got.reached_by) != []
 
 
 def test_a_commit_at_no_statement_raises(pin: Pin) -> None:
     """An end left out would join two transactions."""
-    views = V.opened([pin.dump("wrong.json", transactions=[_ends("straight", [1])])], pin.root, keys=HERE)
+    views = V.opened([pin.dump("wrong.json", def_ends=[_ends("straight", [1])])], pin.root, keys=HERE)
     with pytest.raises(KeyError):
         aims.aim(views, pin.candidate("straight"))
 
 
-def test_two_defs_of_one_name_have_no_known_ends(pin: Pin) -> None:
-    """The record names a def by its path and qualified name, so it is not said whose it is: neither's (R1821 1)."""
+def test_two_defs_of_one_name_have_each_its_own_ends(pin: Pin) -> None:
     views = V.opened([pin.dump()], pin.root, keys=HERE)
     first = views.flow.function_of(views.flow.statement_of(pin.runs["straight"].span))
-    assert first is not None and [len(ends or ()) for ends in views.ends_of(first)] == [1, 0]
+    assert first is not None and [len(ends) for ends in views.ends_of(first)] == [1, 0]
     (line,) = _lines("_commit()")
-    undone = V.opened([pin.dump("undone.json", transactions=[{**_ends("straight", []), "rollbacks": [line]}])],
-                      pin.root, keys=HERE)  # fmt: skip
+    undone = V.opened([pin.dump("undone.json", def_ends=[_ends("straight", [], [line])])], pin.root, keys=HERE)
     commits, rollbacks = undone.ends_of(first)
     assert commits == [] and [key.line for key in rollbacks] == [line]
-    twice: Any = V.opened([pin.dump()], pin.root, keys=HERE)
+    twice: Any = V.opened([pin.dump("twice.json", def_ends=[_ends("straight", [line]), _ends("straight", [], [line], None, 1)])],
+                          pin.root, keys=HERE)  # fmt: skip
     second = replace(first, ordinal=1)
-    twice.flow = SimpleNamespace(index=SimpleNamespace(records=[*views.flow.index.records, second]))
-    assert twice.ends_of(first) == (None, []) == twice.ends_of(second)
-    assert twice.may_end_of(first) is None is twice.may_end_of(second)
+    twice.flow = SimpleNamespace(index=SimpleNamespace(records=[*views.flow.index.records, second]),
+                                 stmts_of=lambda _def: views.flow.stmts_of(first))  # fmt: skip
+    assert [[key.line for key in ends] for ends in (*twice.ends_of(first), *twice.ends_of(second))] == [[line], [], [], [line]]
+    assert (twice.may_end_of(first), twice.may_end_of(second)) == ([], None)
+
+
+def test_a_def_with_no_record_ends_none_and_one_that_the_corpus_does_not_hold_is_refused(pin: Pin) -> None:
+    views = V.opened([pin.dump()], pin.root, keys=HERE)
+    silent = DefKey(M, "Proxy.silent")
+    assert (views.ends_of(silent), views.may_end_of(silent), views.ends_none(silent)) == (([], []), [], True)
+    for ask in (views.ends_of, views.may_end_of, views.ends_none):
+        with pytest.raises(KeyError):
+            ask(DefKey(M, "Proxy.gone"))
+
+
+def test_a_def_ends_none_only_where_neither_it_nor_a_call_of_it_may(pin: Pin) -> None:
+    line, *_ = _lines('"ran"')
+
+    def got(**ends: Any) -> bool:
+        views = V.opened([pin.dump("none.json", def_ends=[_ends("straight", **ends)])], pin.root, keys=HERE)
+        return views.ends_none(DefKey(M, "Proxy.straight"))
+
+    assert got()  # one that begins a transaction alone
+    assert not any(got(**ends) for ends in (
+        {"commits": [line]}, {"rollbacks": [line]}, {"below": [(line, ["rollback"], False)]}, {"below": None}))  # fmt: skip
 
 
 def test_the_statements_that_may_end_a_transaction_below_them_are_known_or_not(pin: Pin) -> None:
     """3.15.135: [] says that no call may; None that it is not known which, and never that there is none."""
     line, *_ = _lines('"ran"')
 
-    def got(*through: Any, **more: Any) -> Optional[list[int]]:
-        record = {**_ends("straight", _lines("_commit()")), "through": list(through), **more}
-        views = V.opened([pin.dump("through.json", transactions=[record])], pin.root, keys=HERE)
-        def_ = views.flow.function_of(views.flow.statement_of(pin.runs["straight"].span))
-        assert def_ is not None
-        found = views.may_end_of(def_)
+    def got(below: Any = ()) -> Optional[list[int]]:
+        views = V.opened([pin.dump("below.json", def_ends=[_ends("straight", _lines("_commit()"), below=below)])],
+                         pin.root, keys=HERE)  # fmt: skip
+        found = views.may_end_of(DefKey(M, "Proxy.straight"))
         return None if found is None else [key.line for key in found]
 
-    end = {"line": line, "ends": [{"kind": "commit", "way": ["f:1"]}]}
-    assert got() == [] == got(owner=OWNER + "silent")  # the record says so, or there is none for the def
-    assert got(end, {**end, "ends": [{"kind": "rollback", "way": ["f:1"]}]}) == [line]
-    assert got({**end, "leaves": True}) is None  # where a with is left: at no statement of its own
-    assert got(through=None) is None is got(owner=OWNER + "silent", through=None)  # a build with no call read
+    assert got() == []
+    assert got([(line, ["commit", "rollback"], False)]) == [line]
+    assert got([(line, ["commit"], True)]) is None  # where a with is left: at no statement of its own
+    assert got(None) is None  # a build with no call read
     with pytest.raises(KeyError):
-        got({**end, "line": 1})
+        got([(1, ["commit"], False)])
 
 
 def test_a_statement_in_no_def_has_no_aim(pin: Pin) -> None:
