@@ -107,23 +107,33 @@ def _rb_modules(text: str, spec: str, tmp_path: Path) -> list[SourceModule]:
     return modules
 
 
-def _rb_statements(module: Module, tree: ast.AST) -> list[Statement]:
-    """Every text of every run of *module*'s defs, by its site."""
+def _rb_statements(module: Module, tree: ast.AST, columns: list[str]) -> list[Statement]:
+    """Every text of every run of *module*'s defs, by its site; the hole of ``SELECT {JediTaskSpec.columnNames()}`` filled
+    with *columns*, as the build's Statements are."""
     found = {}
     for func in [one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef)]:
         for run in sql.executions(func):
-            key = sql_keys.StatementKey(SiteKey(span_of(module, run.call), "call"), sql_keys.digest(run.sql))
-            found[key] = read_statement(key, run.sql, (), lambda _column: None)
+            text = run.sql.replace("SELECT {} ", f"SELECT {','.join(columns)} ")
+            key = sql_keys.StatementKey(SiteKey(span_of(module, run.call), "call"), sql_keys.digest(text))
+            found[key] = read_statement(key, text, (), lambda _column: None)
     return list(found.values())
+
+
+def _rb_attributes(tree: ast.AST) -> list[str]:
+    """The spec class's attribute list."""
+    listed = next(one.value for one in ast.walk(tree) if isinstance(one, ast.Assign)
+                  and ast.unparse(one.targets[0]) == "attributes")  # fmt: skip
+    return list(ast.literal_eval(listed))
 
 
 def _rb_arms(
     text: str, tmp_path: Path, spec: str = RG_SPEC, prefix: str = RB_ARM_BIND, outcome: str = "",
-    incomplete: str = "", into: Optional[list[MapFragment]] = None, census: bool = True,
+    incomplete: str = "", into: Optional[list[MapFragment]] = None, census: bool = True, reader: bool = True,
 ) -> list[Branch]:  # fmt: skip
     """The two write-back arms of _check_task, read_back attached as the plugin attaches it: the statements starting
     with *prefix*, each branch's outcome *outcome* or the value its bind store binds.  *incomplete*: the run on a line
-    that holds it has a text not read; *into* gets the fragment."""
+    that holds it has a text not read; *into* gets the fragment;
+    without *reader* there is none of the arms' values."""
     modules = _rb_modules(text, spec, tmp_path)
     roots = {"pandaserver": tmp_path / "pandaserver", "pandajedi": tmp_path / "pandajedi"}
     calls = sqlwrite.corpus_calls(modules, fixture_roots(roots))
@@ -165,11 +175,11 @@ def _rb_arms(
                              "complete": not incomplete or incomplete not in lines_of[one.lineno - 1]}
                             for one in ast.walk(trees[RG_REL])
                             if isinstance(one, ast.Call) and ast.unparse(one.func) == "self.cur.execute"],
-            statements=[statement_json(one) for one in _rb_statements(named, trees[RG_REL])],
+            statements=[statement_json(one) for one in _rb_statements(named, trees[RG_REL], _rb_attributes(trees[RG_SPEC_REL]))],
         )  # fmt: skip
         if census:  # as the build hands it: no form of a load that no site holds
             record.spelled.sites.unheld = {}
-        readback.attach(fragment, modules, calls, values, record)
+        readback.attach(fragment, modules, calls, values if reader else None, record)
     if into is not None:
         into.append(fragment)
     return junction.branches
@@ -230,6 +240,11 @@ def _rb_backs(text: str, tmp_path: Path, premises: Any = RB_RESTS, **how: Any) -
     assert all(one.premises == premises for one in found.values())
     return [(one.write.span.line, sql_keys.display(one.column), [at.span.line for at in one.reads])
             for one in found.values()]  # fmt: skip
+
+
+def test_the_write_backs_need_no_reader_of_the_arms_values(tmp_path: Path) -> None:
+    assert [line for line, _column, _reads in _rb_backs(RN_TASKS, tmp_path, reader=False)] == _rb_runs(RN_TASKS)
+    assert all(one.read_back is None for one in _rb_arms(RN_TASKS, tmp_path, reader=False))
 
 
 def _rb_runs(text: str) -> list[int]:

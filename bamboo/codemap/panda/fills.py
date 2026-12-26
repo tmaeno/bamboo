@@ -28,7 +28,9 @@ and are said apart.
   - from a **call's value** -- a store of a part of the chain, a binding, a value handed in -- to each return of the
     function it lands in (:meth:`Calls.callees`), the rest of the chain asked of what is returned: of a name a list
     is built in, each element it is given (``append``, ``insert``, a list display), the ones the call's constants
-    rule out (:func:`objects.route_constants`, :func:`pathcond.ruled_out_by`) left out.  ``peekJobs(...)[0]`` is an
+    rule out (:func:`objects.route_constants`, :func:`pathcond.ruled_out_by`) left out.  Of a tuple the caller unpacks,
+    ``skip, spec = self.read(...)``, the name's place of the tuple returned, and no ``return`` whose other places the
+    tests on the read's way leave out (``if skip: continue``; :func:`_told_apart`).  ``peekJobs(...)[0]`` is an
     element of the list ``peekJobs`` appends each ``proxy.peekJob(...)`` to, and ``peekJob`` returns the job it packed
     from its ``SELECT``;
   - a **constant None** given that way does not reach where a test on the read's way does not run on ``None`` for
@@ -139,6 +141,9 @@ class Fill(NamedTuple):
     changes: tuple[changes.ObjectChange, ...] = ()
     file: str = ""
     route: tuple[Hop, ...] = ()
+    #: The ``return`` s that gave the value back, the outermost call's first: one for each :data:`HOP_DOWN` of a call
+    #: that returns it, not puts it in a list.
+    returns: tuple[ast.Return, ...] = ()
 
 
 class Other(NamedTuple):
@@ -202,10 +207,12 @@ def row_fills(
     func: ast.FunctionDef | ast.AsyncFunctionDef,
     read: ast.expr,
     bound: tuple = (),
+    callers: bool = True,
 ) -> RowHeld:
     """The writes of what *read* -- a name, or an attribute chain on one, in *func* of *file* -- holds that can reach
     it, each a :class:`Fill` from a row a function fetched or an :class:`Other`, read on across calls.  *bound*: the
-    classes ``self`` can be in *func* (:attr:`Target.bound`), for the in-place changes."""
+    classes ``self`` can be in *func* (:attr:`Target.bound`), for the in-place changes.  Without *callers*, what *func*
+    is handed stays its entry, an :data:`OTHER_ENTRY`: a reader that asks the callers itself."""
     if getattr(read, "parent", None) is None:
         raise ValueError(
             f"row_fills needs parent links on the tree holding line {getattr(read, 'lineno', '?')}"
@@ -215,7 +222,7 @@ def row_fills(
         raise ValueError(
             f"row_fills reads a name or an attribute chain on one, not {ast.unparse(read)}"
         )
-    found = _Walk(calls).level(file, func, chain[0], chain[1], read, bound, (), 0)
+    found = _Walk(calls, callers).level(file, func, chain[0], chain[1], read, bound, (), 0)
     nones = [Other(one.site, OTHER_BINDING, one.file, one.route) for one in found.nones]
     return RowHeld(tuple(found.fills), tuple(found.others + nones))
 
@@ -223,8 +230,8 @@ def row_fills(
 class _Walk:
     """One question's reading: the functions it is in and the calls it crosses."""
 
-    def __init__(self, calls: "Calls"):
-        self.calls = calls
+    def __init__(self, calls: "Calls", callers: bool = True):
+        self.calls, self.callers = calls, callers
         self._active: set[tuple[int, str, tuple[str, ...], int]] = set()
 
     def level(
@@ -322,7 +329,7 @@ class _Walk:
                 )
             else:
                 got = self._bound(
-                    file, func, name, attributes, site, reader, bound, route, crossed
+                    file, func, name, attributes, site, reader, bound, route, crossed, at
                 )
             if got.fills:
                 kept = moved(site)
@@ -352,7 +359,7 @@ class _Walk:
         tree = self.calls.types.tree(file)
         cls = pathcond.class_of(tree, func) if tree is not None else None
         handed_self = name in ("self", "cls") and cls is not None
-        if not handed_self and not objects.is_parameter(func, name):
+        if not self.callers or not handed_self and not objects.is_parameter(func, name):
             found.others.append(Other(arguments, OTHER_ENTRY, file, route))
             return found
         if crossed >= _CROSSINGS:
@@ -455,9 +462,10 @@ class _Walk:
         bound: tuple,
         route: tuple[Hop, ...],
         crossed: int,
+        at: ast.AST,
     ) -> _Found:
         """A binding of the name: a local filled from a fetched row, a value read on, a loop's element of a call's
-        value; else an other."""
+        value, a place of the tuple a call returns; else an other.  *at*: the read."""
         found = _Found()
         if not attributes:
             origins = reader.bound(name, site)
@@ -493,6 +501,24 @@ class _Walk:
         ):
             return self._looped(file, func, site, attributes, bound, route, crossed)
         if isinstance(site, (ast.Assign, ast.AnnAssign)):
+            if (
+                binding is not None
+                and binding.unpacked
+                and binding.slot is not None
+                and isinstance(binding.value, ast.Call)
+            ):
+                return self._returned(
+                    file,
+                    func,
+                    binding.value,
+                    binding.slot,
+                    attributes,
+                    OTHER_BINDING,
+                    bound,
+                    route,
+                    crossed,
+                    _told_by(func, at, site),
+                )
             value = next(
                 (
                     given
@@ -616,10 +642,11 @@ class _Walk:
         bound: tuple,
         route: tuple[Hop, ...],
         crossed: int,
+        told: Optional[dict[int, bool]] = None,
     ) -> _Found:
         """What *call* returns -- whole, its element at a constant *index*, or any element (:data:`_EACH`) -- read
         for *attributes* in each function it lands in; a call that may land beyond them (:meth:`Calls.opened`) is
-        also an other."""
+        also an other.  *told*: what the read's way says of the places of the tuple returned (:func:`_told_by`)."""
         found = _Found()
         statement = _statement(call)
         if crossed >= _CROSSINGS:
@@ -645,21 +672,24 @@ class _Walk:
                 continue
             values = objects.route_constants(self.calls, target, into)
             for value, at in _returns(target.func, index, values):
+                if told and isinstance(at, ast.Return) and _told_apart(target.func, at, told):
+                    continue
                 if value is None:
                     found.others.append(Other(at, OTHER_BINDING, target.file, down))
                     continue
-                found.add(
-                    self._value(
-                        target.file,
-                        target.func,
-                        value,
-                        attributes,
-                        OTHER_BINDING,
-                        target.bound,
-                        down,
-                        crossed + 1,
-                    )
+                got = self._value(
+                    target.file,
+                    target.func,
+                    value,
+                    attributes,
+                    OTHER_BINDING,
+                    target.bound,
+                    down,
+                    crossed + 1,
                 )
+                if isinstance(at, ast.Return):
+                    got.fills = [one._replace(returns=(at, *one.returns)) for one in got.fills]
+                found.add(got)
         return found
 
 
@@ -927,6 +957,65 @@ def _elements(
         elif node.func.attr in ("extend", "__setitem__", "__iadd__"):
             return [(None, at)]
     return found
+
+
+def _told_by(func: ast.AST, at: ast.AST, site: ast.Assign | ast.AnnAssign) -> dict[int, bool]:
+    """The places of the tuple that *site* unpacks whose name a test on *at* 's way says is true, or is not, while the
+    name still holds what *site* gave it: ``skip, spec = self.read(...)`` then ``if skip or spec is None: continue``
+    says that the first is not."""
+    targets = site.targets if isinstance(site, ast.Assign) else [site.target]
+    if len(targets) != 1 or not isinstance(targets[0], (ast.Tuple, ast.List)):
+        return {}
+    names = [one.id if isinstance(one, ast.Name) else None for one in targets[0].elts]
+    if any(isinstance(one, ast.Starred) for one in targets[0].elts):
+        return {}
+    found: dict[int, bool] = {}
+    for guard in pathcond.guards(at, func):
+        for name, truth in _truths(guard.test, guard.runs_on):
+            if names.count(name.id) == 1 and _bindings_at(func, name) == [site]:
+                found[names.index(name.id)] = truth
+    return found
+
+
+def _told_apart(func: ast.AST, given: ast.Return, told: dict[int, bool]) -> bool:
+    """Whether *given* returns a tuple with a place that is never as *told* says: a constant, a name whose every binding
+    that comes to it is one (``to_skip = True``), or a name that a test on the ``return`` 's own way says is
+    otherwise (``if to_skip: return to_skip, ...``)."""
+    if not isinstance(given.value, ast.Tuple) or any(isinstance(one, ast.Starred) for one in given.value.elts):
+        return False
+    for place, truth in told.items():
+        one = given.value.elts[place] if place < len(given.value.elts) else None
+        if isinstance(one, ast.Constant) and bool(one.value) is not truth:
+            return True
+        if not isinstance(one, ast.Name):
+            continue
+        sites = _bindings_at(func, one)
+        held = [pathcond.written_value(site) if isinstance(site, (ast.Assign, ast.AnnAssign)) else None for site in sites]
+        if sites and all(isinstance(value, ast.Constant) and bool(value.value) is not truth for value in held):
+            return True
+        for guard in pathcond.guards(given, func):
+            for name, said in _truths(guard.test, guard.runs_on):
+                if name.id == one.id and said is not truth and sites and _bindings_at(func, name) == sites:
+                    return True
+    return False
+
+
+def _bindings_at(func: ast.AST, name: ast.Name) -> list[ast.AST]:
+    """The bindings of *name* that come to it, the function's entry among them."""
+    sites = _unique([one.site for one in pathcond.bindings(func, name.id) if not one.nested])
+    return reaching(name, [func.args, *sites])  # type: ignore[attr-defined]
+
+
+def _truths(test: ast.expr, runs_on: bool) -> Iterator[tuple[ast.Name, bool]]:
+    """Each name that *test* coming out *runs_on* says is true, or is not: through ``not``, an ``and`` true and an
+    ``or`` false."""
+    if isinstance(test, ast.Name):
+        yield test, runs_on
+    elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        yield from _truths(test.operand, not runs_on)
+    elif isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) is runs_on:
+        for one in test.values:
+            yield from _truths(one, runs_on)
 
 
 def _none_ruled_out(
