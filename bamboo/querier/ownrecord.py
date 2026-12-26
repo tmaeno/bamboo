@@ -20,7 +20,8 @@ is to be, and later a line that no run prints before its commit.
 - *begins*, a print before S that every run comes to once;
 - nothing undid S before the commit: no rollback of U's stands on a way between them, and each statement with a call that
   may end the transaction is shown not to have run (:class:`Undoes`): O or N is not one of the values its guard asks for,
-  or the first line of the def it calls, which no run of that def fails to print, is not there;
+  or the first line of the def it calls, which no run of that def fails to print, is not there.  One that ran is shown to
+  have ended none by the line of a print that says so (:mod:`bamboo.querier.keptopen`);
 - the recorder ran its INSERT where it stands: each way out of it that passes none is shut by what the call hands over, or
   by the machine's setting, which is a premise (:data:`SETTINGS`).  An INSERT that raises is not taken for a row: from
   there no way leads to a return.
@@ -50,6 +51,7 @@ from bamboo.codemap.panda import view as PV
 from bamboo.querier import ownwrite, stays
 from bamboo.querier.assumed import RECORDING_ON
 from bamboo.querier.heldlines import Held, HeldLines
+from bamboo.querier.keptopen import Kept, KeptOpen, ending_at, parts_of, truth_of
 from bamboo.querier.path import leads
 from bamboo.querier.place import PremisePair, pairs_of, printed_text
 from bamboo.querier.ran import THIS_ROW
@@ -83,21 +85,18 @@ _NONE = str(None)
 Missing = Callable[[frozenset[SiteKey], datetime.datetime], Sequence[str]]
 
 
-def _parts(test: Any) -> tuple[Any, ...]:
-    """What must hold together for the expression *test* to hold."""
-    return tuple(test.values) if isinstance(test, E.BoolOp) and test.op == "And" else (test,)
-
-
 @dataclass(frozen=True)
 class Undoes:
     """A statement *at* between the write and the commit with a call that may end the transaction.  It runs only where
     each of *asks* holds: the value is printed as one of the texts.  *first*: the first print of the def that may end it,
-    which every run of that def comes to; None where that is not shown.  *holds*: the value by which that names the row."""
+    which every run of that def comes to; None where that is not shown.  *holds*: the value by which that names the row.
+    *kept*: the print that a run in which it ran comes to only where it ended none (keptopen); None where there is none."""
 
     at: StmtKey
     asks: tuple[tuple[Value, frozenset[str]], ...]
     first: Optional[SiteKey] = None
     holds: Optional[TargetHolds] = None
+    kept: Optional[Kept] = None
 
 
 @dataclass(frozen=True)
@@ -119,7 +118,8 @@ class Own:
         """The prints whose lines the reading wants, each with the value by which they show the row."""
         holds = self.one.target.holds
         return {**{site: (holds,) for site in (self.begins, self.says, self.ends) if holds is not None},
-                **{one.first: (one.holds,) for one in self.undoes if one.first is not None and one.holds is not None}}
+                **{one.first: (one.holds,) for one in self.undoes if one.first is not None and one.holds is not None},
+                **{one.kept.site: (holds,) for one in self.undoes if one.kept is not None and holds is not None}}
 
 
 @dataclass(frozen=True)
@@ -194,7 +194,7 @@ class OwnRecords:
 
         if any(between(stmt) for stmt in rollbacks):
             return None
-        undoes = tuple(self._undoes(one, stmt, old, new, line) for stmt in may_end if between(stmt))
+        undoes = tuple(self._undoes(one, stmt, old, new, line, named) for stmt in may_end if between(stmt))
         return Own(one, begins[0], said, ends[0], old, new, undoes, (*given_by, *rests))
 
     def _leads(self, start: StmtKey, to: StmtKey) -> bool:
@@ -249,7 +249,7 @@ class OwnRecords:
             return None
         (test,) = tests
         old: Optional[Value] = None
-        parts = _parts(flow.expr_of(test.test))
+        parts = parts_of(flow.expr_of(test.test))
         for part in parts:
             if isinstance(part, E.Compare) and part.ops == ("NotEq",):
                 two = {value_of(part.left), value_of(part.comparators[0])}
@@ -299,17 +299,19 @@ class OwnRecords:
         span = getattr(value, "span", None)
         return span is not None and PV.shows_count(self.pin.flow, write, span)
 
-    def _undoes(self, one: Recording, stmt: StmtKey, old: Value, new: Value, line: StmtKey) -> Undoes:
-        """What must hold for *stmt* to run, as far as the def's line at *line* shows it."""
+    def _undoes(self, one: Recording, stmt: StmtKey, old: Value, new: Value, line: StmtKey,
+                named: Sequence[tuple[SiteKey, StmtKey]]) -> Undoes:  # fmt: skip
+        """What must hold for *stmt* to run, as far as the def's line at *line* shows it, and the one of *named*, the
+        def's prints that name the row, that says that it ended no transaction."""
         flow = self.pin.flow
         asks = []
         for guard in flow.guards_of(stmt):
-            for part in _parts(flow.expr_of(guard.test)):
+            for part in parts_of(flow.expr_of(guard.test)):
                 texts = self._texts(part) if guard.runs_on and not guard.exit else None
                 value = value_of(part.left) if texts is not None else None
                 if texts is not None and value is not None and value in (old, new) and TargetHolds(flow, guard.at, value, only=True).same_at(line):
                     asks.append((value, texts))
-        return Undoes(stmt, tuple(asks), *self._first(one, stmt))
+        return Undoes(stmt, tuple(asks), *self._first(one, stmt), KeptOpen(self.pin).of(one.target.def_, stmt, named))
 
     @staticmethod
     def _texts(part: Any) -> Optional[frozenset[str]]:
@@ -324,18 +326,11 @@ class OwnRecords:
     def _first(self, one: Recording, stmt: StmtKey) -> tuple[Optional[SiteKey], Optional[TargetHolds]]:
         """The first print of the one def called at *stmt* that may end the transaction, where every run of that def comes
         to it before anything that may fail, and its line names the row by the value given with it."""
-        flow, found = self.pin.flow, []
-        for each in self.pin.sites.calls_from(one.target.def_):
-            if flow.statement_of(each.site.span) != stmt:
-                continue
-            for outcome in each.outcomes:
-                if outcome.open:
-                    return None, None
-                found += [(each, to) for to in outcome.targets if not self.pin.ends_none(to.def_)]
-        if len(found) != 1 or one.target.holds is None:
+        flow, call = self.pin.flow, ending_at(self.pin, one.target.def_, stmt)
+        if call is None or one.target.holds is None:
             return None, None
-        ((each, to),) = found
-        for name, arg in flow.arguments_at(each.site, to.def_, to.via).items():
+        to = call.to
+        for name, arg in flow.arguments_at(call.site, to.def_, to.via).items():
             if arg.expr is None or value_of(flow.expr_of(arg.expr)) != one.target.holds.value or not one.target.holds.same_at(stmt):
                 continue
             for site in self.pin.path.stand_in.prints_of(to.def_):
@@ -364,7 +359,7 @@ class OwnRecords:
         args = flow.arguments_at(one.site, recorder, found[0].via, launched=found[0].launched)
         tests = {arm.key.stmt: arm.test for stmt in flow.stmts_of(recorder) for arm in flow.arms_of(stmt.key)
                  if arm.kind in ("if-body", "if-else") and arm.test is not None}  # fmt: skip
-        known = {stmt: self._truth(test, args) for stmt, test in tests.items()}
+        known = {stmt: truth_of(self.pin, recorder, test, args) for stmt, test in tests.items()}
         taken = [ArmKey(stmt, "body" if truth else "orelse") for stmt, truth in known.items() if truth is not None]
         rests: list[PremisePair] = []
         for way in flow.exits_of(recorder):
@@ -389,23 +384,6 @@ class OwnRecords:
             return self.pin.flow.must_pass(inserts, to=to, taken=[one for one in taken if self._leads(one.stmt, to)])
         except ArmsInconsistent:
             return True
-
-    def _truth(self, test: Any, args: Mapping[str, Any]) -> Optional[bool]:
-        """What the recorder's *test* says of what the call hands it: of a parameter that nothing binds again, whether it is
-        None, or true; None where not known."""
-        said = self.pin.flow.expr_of(test)
-        asked = said.left if isinstance(said, E.Compare) and said.ops in (("IsNot",), ("Is",)) else said
-        arg = args.get(asked.id) if isinstance(asked, E.Name) and len(asked.bindings) == 1 else None
-        if arg is None or arg.expr is None or arg.how not in ("filled", "default"):
-            return None
-        held = self.pin.flow.expr_of(arg.expr)
-        if not isinstance(held, (E.Constant, E.Container)):
-            return None
-        none = isinstance(held, E.Constant) and held.value is None
-        if isinstance(said, E.Compare):
-            to = said.comparators[0]
-            return (none == (said.ops == ("Is",))) if isinstance(to, E.Constant) and to.value is None else None
-        return bool(held.value) if isinstance(held, E.Constant) else None  # an empty display is false: not read
 
     @staticmethod
     def _is_off(test: Any, name: str) -> bool:
@@ -461,8 +439,12 @@ class OwnRecords:
             return NOT_READ_SINCE
         if any(other != begins.row and other.host == begins.row.host and span.may_have_written(other, skew) for other in begins.rows):
             return NOT_ONE_ROW
-        if not all(self._not_run(own, each, run, held, begins.row.host, skew) for each in own.undoes):
-            return UNDONE
+        for each in own.undoes:
+            if not self._not_run(own, each, run, held, begins.row.host, skew):
+                kept = self._kept(own, each, run, held, key_premises)
+                if kept is None:
+                    return UNDONE
+                rests += kept
         made = stays.Made(own.one.site, span, own.one.statements, (), ownwrite.COUNTED, row)
         return made, tuple(dict.fromkeys((*rests, *stays.IN_ORDER, *own.rests))), tuple(
             missing(frozenset(own.prints), _time(last) + skew))  # fmt: skip
@@ -565,6 +547,25 @@ class OwnRecords:
         begun, ended = _time(run[0]), _time(run[2])
         return each.first is not None and not any(
             line.record.machine == host and begun - 2 * skew <= _time(line) <= ended + 2 * skew for line in held.at({each.first}))  # fmt: skip
+
+    def _kept(self, own: Own, each: Undoes, run: tuple[Held, Held, Held], held: HeldLines,
+              key_premises: Sequence[PremisePair]) -> Optional[tuple[PremisePair, ...]]:  # fmt: skip
+        """What it rests on that the statement *each* ended no transaction in *run*, which came to it: one line of the print
+        that says so, on the row, stands in the run's file between the line of its write and its last; None for no such
+        line, or two."""
+        if each.kept is None:
+            return None
+        assert own.one.target.holds is not None
+        found, (_first, said, last) = [], run
+        for line in held.at({each.kept.site}):
+            if line.record.machine != said.record.machine or line.record.file != said.record.file or not (
+                    said.record.offset < line.record.offset < last.record.offset):  # fmt: skip
+                continue
+            row, tied = row_said(line.record, line.placed, {each.kept.site}, held.identity, held.laid, own.one.target.holds,
+                                 narrowed=line.removed, key_premises=key_premises)  # fmt: skip
+            if row == THIS_ROW and len(line.sites) == 1:
+                found.append((*each.kept.rests, *pairs_of(tied)))
+        return found[0] if len(found) == 1 else None
 
 
 def _time(line: Held) -> datetime.datetime:

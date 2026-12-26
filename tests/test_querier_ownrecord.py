@@ -92,8 +92,8 @@ def _recorders(at: Path, said: str = SAID, record: str = RECORD, commit: str = "
     told = [FunctionTransactions(
         owner=f"pkg/m.py::Proxy.{name}", commits=lines(commit, name), rollbacks=lines("rollback()", name),
         through=[ThroughEnd(line=one, ends=(EndWay(kind="rollback", way=("measure:1",)),))
-                 for one in [*lines("self.measure(", name), *lines("self.undo(", name)]])
-        for name in ("said", "measure") if f"def {name}(" in said]  # fmt: skip
+                 for one in [*lines("self.measure(", name), *lines("self.undo(", name), *lines("self.store(", name)]])
+        for name in ("said", "measure", "store") if f"def {name}(" in said]  # fmt: skip
     with pytest.MonkeyPatch.context() as patch:
         patch.setitem(small.TEXTS, "COPY2", (small.VALUES, LOG))
         views = made.views(copy=small.VALUES, through=told, aside="COPY2", **parts)
@@ -299,6 +299,7 @@ class _Lines:
         own = _own(got)
         assert own is not None
         sites = {B: own.begins, S: own.says, D: own.ends, "measure": own.undoes[0].first}
+        sites |= {f"kept{n or ''}": one.kept.site for n, one in enumerate(own.undoes) if one.kept is not None}
         self._held, said, places = [], {}, dict[str, int]()
         for number, (word, second, shown, *more) in enumerate(lines):
             where: dict[str, Any] = {"file": "f", "machine": "host", "row": THIS_ROW, **(more[0] if more else {})}
