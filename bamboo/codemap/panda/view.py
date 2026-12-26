@@ -167,6 +167,8 @@ from bamboo.codemap.panda.speccolumns import SpecColumn as SpecColumn
 from bamboo.codemap.panda.speccolumns import SpecColumns as SpecColumns
 from bamboo.codemap.panda.speccolumns import attribute_named as attribute_named
 from bamboo.codemap.panda.standin import StandIn as StandIn
+from bamboo.codemap.panda.stores import store_sites as store_sites
+from bamboo.codemap.panda.stores import unread_sites as unread_sites
 from bamboo.codemap.panda.transactions import through_of as through_of
 from bamboo.codemap.panda.transactions import transactions_of as transactions_of
 from bamboo.codemap.panda.writes import Writers as Writers
