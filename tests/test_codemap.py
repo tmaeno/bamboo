@@ -15717,8 +15717,8 @@ def test_the_premise_inputs_reach_the_build(tmp_path, monkeypatch):
     assert runner.invoke(diff_map.main, ["--dump", str(tmp_path / "a.json")]).exit_code == 0
     on = runner.invoke(diff_map.main, ["--dump", str(tmp_path / "b.json"), "--lift-premises", "--premise-facts", str(facts)])
     assert on.exit_code == 0, on.output
-    assert runner.invoke(diff_map.main, ["--dump", str(tmp_path / "c.json"), "--no-older-records"]).exit_code == 0
-    assert seen == [(None, False, True), (facts, True, True), (None, False, False)]
+    assert runner.invoke(diff_map.main, ["--dump", str(tmp_path / "c.json"), "--older-records"]).exit_code == 0
+    assert seen == [(None, False, False), (facts, True, False), (None, False, True)]
 
 
 def test_comparing_a_baseline_with_a_source_tree_is_refused(tmp_path, monkeypatch):

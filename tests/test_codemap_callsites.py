@@ -569,7 +569,7 @@ def _plugin_run(tmp_path):
         path.write_text(text)
     plugin = PandaCodeMapPlugin()
     write_pin_pyproject(tmp_path)  # the build checks its distribution table against the pin
-    plugin.prepare(tmp_path)
+    plugin.prepare(tmp_path, older_records=True)
     return plugin.run()
 
 

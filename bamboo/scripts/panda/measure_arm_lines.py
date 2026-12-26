@@ -281,7 +281,7 @@ async def _run(
     "--dump",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     required=True,
-    help="The map to read, as build-map --dump wrote it.",
+    help="The map to read, as build-map --older-records --dump wrote it.",
 )
 @click.option(
     "--evidence",

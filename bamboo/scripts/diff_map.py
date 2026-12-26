@@ -64,7 +64,7 @@ def _build(
     instance_record: Optional[Path],
     deployment: tuple[Optional[Path], Optional[str], Optional[Path]] = (None, None, None),
     premises: tuple[Optional[Path], bool] = (None, False),
-    older_records: bool = True,
+    older_records: bool = False,
 ) -> MapFragment:
     plugin = get_code_map_plugin(map_id)
     deploy_facts, schema_commit, common_clone = deployment

@@ -376,7 +376,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._hidden: Optional[hiddenends.HiddenEnds] = None
         self._ddl_writers: Optional[dict[str, Any]] = None
         self._schema_stamp = "none"
-        self._older_records = True
+        self._older_records = False
         self._recorded: Optional[calls_mod.Recorded] = None
         self._record_stamp = "none"
         # the stamp's deployment inputs (M1 step 4b), set by prepare
@@ -402,7 +402,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         common_clone: Optional[Path] = None,
         premise_facts: Optional[Path] = None,
         lift_premises: bool = False,
-        older_records: bool = True,
+        older_records: bool = False,
     ) -> str:
         """Resolve the source snapshot, parse it, and return the version stamp.  The deployment inputs (M1 step 4b):
         the harness's log-file table (deployfacts.read_table), panda-database's commit as given (checked against the

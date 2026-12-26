@@ -764,7 +764,7 @@ lift_premises_option = click.option(
 )
 older_records_option = click.option(
     "--older-records/--no-older-records",
-    default=True,
+    default=False,
     show_default=True,
     help=(
         "Whether to make the records from before the CallSite records (models.OLDER_PARTS) too.  Without them a build "

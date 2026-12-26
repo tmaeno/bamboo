@@ -215,12 +215,15 @@ def test_only_the_newer_records_are_held_to_each_other_and_that_is_said(both: tu
     assert found.nodes_compared and found.unchanged and not found.notes
 
 
-def test_the_command_builds_without_them(pin: Path, tmp_path: Path) -> None:
-    out = CliRunner().invoke(build_map.main, ["--source-root", str(pin), "--no-older-records", "--dump", str(tmp_path / "d.json")])
+def test_the_command_builds_without_them_unless_asked(pin: Path, tmp_path: Path) -> None:
+    out = CliRunner().invoke(build_map.main, ["--source-root", str(pin), "--dump", str(tmp_path / "d.json")])
     assert out.exit_code == 0, out.output
     assert f"built without its {len(OLDER_PARTS)} older parts" in out.output and "junction attribution" not in out.output
     assert "record-references-resolve" in out.output
     assert store.load_dump(tmp_path / "d.json").not_made == list(OLDER_PARTS)
+    out = CliRunner().invoke(build_map.main, ["--source-root", str(pin), "--older-records", "--dump", str(tmp_path / "w.json")])
+    assert out.exit_code == 0 and "junction attribution" in out.output, out.output
+    assert store.load_dump(tmp_path / "w.json").junctions
 
 
 def test_a_statement_s_rows_are_refused_and_a_row_s_own_are_not(both: tuple[MapFragment, MapFragment]) -> None:

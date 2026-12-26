@@ -17,7 +17,14 @@ links to them rather than restating them.
 bamboo build-map                               # extract, run the offline gates, write nothing
 bamboo build-map --dump map.json               # …and keep the map as a dump
 bamboo build-map --source-root ~/panda-server  # map a checkout instead of the installed release
+bamboo build-map --older-records               # make the slices below too, and report on them
 ```
+
+A build makes the records keyed by places in the source, which the querier reads, and leaves
+out the ones this page's slices make: `--older-records` makes them as well, in about four
+times the time and three times the memory. A dump says which were left out (`not_made`), and
+a reader that asks for one of them is refused rather than told there is none. The report, the
+gates and the figures below are those of a build with `--older-records`.
 
 Without `--dump` it is the one to reach for while working on a recognizer: it prints the
 whole report — coverage per slice and file, attribution, promotion, the indexes, the

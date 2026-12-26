@@ -81,7 +81,7 @@ async def _vocabulary(map_id: str, dump: Path) -> list[dict]:
     "--dump",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
-    help="The map whose vocabulary is drawn from, as build-map --dump wrote it.",
+    help="The map whose vocabulary is drawn from, as build-map --older-records --dump wrote it.",
 )
 def main(
     seed: int,

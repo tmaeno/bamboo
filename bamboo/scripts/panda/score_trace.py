@@ -328,7 +328,7 @@ async def _draw(
     "--dump",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
-    help="The map --draw and --scan read, as build-map --dump wrote it.",
+    help="The map --draw and --scan read, as build-map --older-records --dump wrote it.",
 )
 def main(
     sample: Optional[Path],
@@ -346,7 +346,7 @@ def main(
     dump: Optional[Path],
 ) -> None:
     if (scan or draw) and dump is None:
-        raise click.UsageError("--scan and --draw read the map: give --dump, as build-map --dump wrote it")
+        raise click.UsageError("--scan and --draw read the map: give --dump, as build-map --older-records --dump wrote it")
     if scan:
         asyncio.run(_scan(map_id, source_root, trace_mod.Budget(depth=depth), top, cast(Path, dump)))  # given (above)
         return
