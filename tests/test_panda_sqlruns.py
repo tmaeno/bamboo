@@ -299,6 +299,82 @@ def test_the_in_list_hand_in_names_only_the_lists_its_function_reads(tmp_path):
     assert [one.value for one in view._expr(listed.values).elts] == ["input", "pseudo_input"]
 
 
+class _OneImport:
+    """A ``Types`` of one module, whose ``IN_str`` and ``IN_map`` come from a module listing *values*."""
+
+    def __init__(self, values: str) -> None:
+        self.spec = ast.parse(f"IN_str, IN_map = get_sql_IN_bind_variables([{values!r}], prefix=':type_')")
+
+    def file_of(self, node: ast.AST) -> str:
+        return "m.py"
+
+    def imports(self, file: str) -> dict[str, tuple[str, str]]:
+        return {"IN_str": ("spec", "IN_str"), "IN_map": ("spec", "IN_map")}
+
+    def module_file(self, module: str) -> str:
+        return "spec.py"
+
+    def tree(self, file: str) -> ast.Module:
+        return self.spec
+
+
+def test_the_lists_read_for_one_types_are_not_handed_to_another_at_its_address():
+    """A function's imported lists are kept on its node for the Types they were read with, which is held weakly and
+    compared as an object: a second Types made where the first one lay reads its own modules."""
+    from bamboo.codemap.panda.inlists import in_lists
+
+    func = ast.parse("def query(cur):\n    cur.execute(IN_str, IN_map)\n").body[0]
+    first = _OneImport("input")
+    assert in_lists(func, first)["IN_str"].values.elts[0].value == "input"
+    address = id(first)
+    del first
+    held = []
+    while id(second := _OneImport("output")) != address:
+        held.append(second)
+        assert len(held) < 10_000, "no object came to lie at the first one's address: nothing is tried"
+    assert in_lists(func, second)["IN_str"].values.elts[0].value == "output"
+    assert in_lists(func, None) == {}
+
+
+def test_what_was_read_for_a_types_is_kept_for_it_alone():
+    """told_apart's answer is kept for the same Types, and is not the answer without one, also once that Types is
+    gone: the two imported lists, spelled alike, are apart only where the imports are read."""
+    from bamboo.codemap.panda.inlists import told_apart
+
+    func = ast.parse("def query(cur):\n    cur.execute(IN_str + MG_str, IN_map, MG_map)\n").body[0]
+    types = _OneImport("input")
+    types.spec = ast.parse(_SPEC_LISTS)
+    both = ("IN_str", "IN_map", "MG_str", "MG_map")
+    types.imports = lambda file: {name: ("spec", name) for name in both}
+    apart = told_apart(func, types)
+    assert sorted(apart.values()) == [":type_IN_str__in", ":type_MG_str__in"]
+    assert told_apart(func, types) is apart
+    del types
+    assert told_apart(func, None) == {}
+
+
+def test_a_deep_copy_of_a_function_tells_its_own_lists_apart():
+    """told_apart names each list by its statement: a deep copy of the function carries the answer read for the
+    first tree, whose statements are not the copy's, and reads its own.  The Types is not copied with it."""
+    import copy
+
+    from bamboo.codemap.panda.inlists import in_lists
+
+    func = ast.parse(textwrap.dedent("""\
+        def query(cur, var_map, one, two):
+            IN_str, IN_map = get_sql_IN_bind_variables(one, prefix=":type_", value_as_suffix=True)
+            MG_str, MG_map = get_sql_IN_bind_variables(two, prefix=":type_", value_as_suffix=True)
+            cur.execute(IN_str + MG_str, var_map)
+    """)).body[0]
+    apart = [":type_IN_str__in", ":type_MG_str__in"]
+    types = _OneImport("input")
+    assert [one.bind for one in in_lists(func, types).values()] == apart
+    other = copy.deepcopy(func)
+    assert [one.bind for one in in_lists(other, types).values()] == apart
+    assert all(one.site in other.body for one in in_lists(other, types).values())
+    assert [one.bind for one in in_lists(func, types).values()] == apart
+
+
 def _named_calls(view: FlowView, name: str) -> list[ast.Call]:
     found = [
         one for one in ast.walk(view.index.trees[M])

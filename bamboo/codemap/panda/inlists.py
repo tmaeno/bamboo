@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import ast
 import collections
-from typing import TYPE_CHECKING, NamedTuple, Optional, Union, cast
+import weakref
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union, cast
 
 from bamboo.codemap.core import callfacts
 from bamboo.codemap.core.astwalk import walk
@@ -80,9 +81,8 @@ def told_apart(func: ast.AST, types: Optional["Types"] = None) -> dict[int, str]
     term's ``type IN ({INPUT_TYPES_var_str})`` (1821) read ``:type_MERGE_TYPES_var_str__in`` and
     ``:type_INPUT_TYPES_var_str__in``, where both were ``:type___in`` and one run settled both with 1822's update.  A
     list of numbered placeholders keeps its prefix's spelling: two of them do share ``:p_0`` in one map."""
-    cached = getattr(func, "_in_lists_apart", None)
-    if cached is not None and cached[0] == id(types):
-        apart: dict[int, str] = cached[1]
+    apart: Optional[dict[int, str]] = _kept(func, "_in_lists_apart", types)
+    if apart is not None:
         return apart
     lists = {id(one): one for one in _own_lists(func).values()}
     lists.update({id(one): one for one in getattr(func, "_in_lists_all", [])})
@@ -101,8 +101,26 @@ def told_apart(func: ast.AST, types: Optional["Types"] = None) -> dict[int, str]
         for one in held:
             if _value_suffixed(one.site):
                 found[id(one.site)] = f"{prefix}{one.names}{sqltext.IN_LIST_SUFFIX}"
-    func._in_lists_apart = (id(types), found)  # type: ignore[attr-defined]
+    _keep(func, "_in_lists_apart", types, found)
     return found
+
+
+def _kept(func: ast.AST, name: str, types: Optional["Types"]) -> Any:
+    """What :func:`_keep` kept on *func* under *name* for this *types* and no other; else None.
+
+    Both objects are held weakly and compared as objects.  An address (``id``) names another ``Types`` once the first
+    is gone, which would then be handed the first's lists; and a deep copy of a tree carries its functions'
+    attributes, where a :func:`told_apart` answer names the first tree's statements."""
+    held = getattr(func, name, None)
+    if held is None or held[0]() is not func:
+        return None
+    asked = held[1]() if held[1] is not None else None
+    return held[2] if asked is types and (held[1] is None) == (types is None) else None
+
+
+def _keep(func: ast.AST, name: str, types: Optional["Types"], found: object) -> None:
+    """Keep *found*, read for *types*, on *func* (:func:`_kept`)."""
+    setattr(func, name, (weakref.ref(func), weakref.ref(types) if types is not None else None, found))
 
 
 def _value_suffixed(site: ast.stmt) -> bool:
@@ -460,9 +478,8 @@ def _imported_lists(func: ast.AST, types: "Types") -> dict[str, InList]:
     ``JediDatasetSpec.py`` and spliced into statements across the proxy
     modules, under the names they import it as.
     """
-    cached = getattr(func, "_imported_lists", None)
-    if cached is not None and cached[0] == id(types):
-        imported: dict[str, InList] = cached[1]
+    imported: Optional[dict[str, InList]] = _kept(func, "_imported_lists", types)
+    if imported is not None:
         return imported
     file = types.file_of(func)
     imports = types.imports(file) if file is not None else {}
@@ -478,7 +495,7 @@ def _imported_lists(func: ast.AST, types: "Types") -> dict[str, InList]:
         if values_map is None:
             continue
         found[name] = held._replace(names=name, values_map=values_map)
-    func._imported_lists = (id(types), found)  # type: ignore[attr-defined]
+    _keep(func, "_imported_lists", types, found)
     return found
 
 
