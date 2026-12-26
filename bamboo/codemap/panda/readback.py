@@ -29,10 +29,12 @@ What is read, on the records once they settle (the value reader of :mod:`bamboo.
   against it (``runs._decided_against``).
 
 **Said of a statement** (:class:`WriteBack`; design_v45 D): a run that leaves the column as its row held it.  Every text
-the run may have gives the column the one bind or leaves it alone, and every store that may fill the bind for it is of
-an arm read back so, locked and with nothing between.  One arm among others says nothing of the statement.  The
-stores are BindFills' (panda.bindfills): a map that comes from outside the def, a key computed at run time, and a map
-another name holds or a call is handed between the store and the run leave the bind open, and then nothing is said.
+the run may have gives the column the one bind or leaves it alone, and every store that may fill the bind for it is
+read back so, locked and with nothing between.  One store among others says nothing of the statement.  Neither the arms
+nor the ParameterFroms are asked: the runs and the columns are the Statements', the calls that hand a parameter its
+value the CallSites' (callers_of, every one), and the stores BindFills' (panda.bindfills): a map that comes from outside
+the def, a key computed at run time, and a map another name holds or a call is handed between the store and the run
+leave the bind open, and then nothing is said.
 What the stores' being every one rests on is in the record (:attr:`WriteBack.premises`); what an arm read back rests on
 -- the row by its key, the lock, no end and no write between -- is not.  And where a store reads the value off an object
 (``original_task_spec.status``), the object is the run's own, so that nobody else changes it between the row's read and
@@ -56,7 +58,7 @@ from bamboo.codemap.core.classes import ClassIndex
 from bamboo.codemap.core.closing import is_assumption, premise_key
 from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.flowview import FlowView, ViewError
-from bamboo.codemap.core.keys import Module, SiteKey, from_json, to_json
+from bamboo.codemap.core.keys import Module, SiteKey, Span, from_json, to_json
 from bamboo.codemap.core.models import (
     KEY_PARAMETER,
     KEY_ROWS,
@@ -70,7 +72,7 @@ from bamboo.codemap.core.ownobject import OwnObjects
 from bamboo.codemap.core.reaching import reaching, reaching_from
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda import heldfrom, mustprints, sql, transactions
-from bamboo.codemap.panda.bindfills import BindFills
+from bamboo.codemap.panda.bindfills import BindFills, Fill
 from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql import text as sqltext
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
@@ -135,8 +137,8 @@ def attach(fragment: MapFragment, modules: Iterable[Any], calls: Any, reader: An
             if found is not None:
                 branch.read_back = found
                 count += 1
-    fragment.write_backs = [write_back_json(one) for one in judge.write_backs(
-        lambda: BindFills.of_fragment(fragment, record.spelled.sites), record.spelled.sites)]  # fmt: skip
+    filling = BindFills.of_fragment(fragment, record.spelled.sites)
+    fragment.write_backs = [write_back_json(one) for one in judge.write_backs(filling, record.spelled.sites)]
     return count
 
 
@@ -146,6 +148,19 @@ def _same_statement(flow: FlowView, module: Module, statement: ast.stmt) -> Opti
         return flow._stmt(span_of(module, statement))
     except ViewError:
         return None
+
+
+def _given(filling: BindFills, site: SiteKey) -> list[tuple[ColumnKey, str]]:
+    """Each column that the UPDATEs run at *site* give one bind, with the bind: every text of the run that writes the
+    column gives it that one."""
+    given: dict[ColumnKey, set[Optional[str]]] = {}
+    for one in filling.statements_at(site):
+        for item in one.sets:
+            column = ColumnKey(TableKey(item.column.table.name.lower()), item.column.column.lower())
+            text = one.text[item.value.start : item.value.end].strip() if item.value is not None else ""
+            plain = one.op == "update" and item.kind == "bind" and not item.may
+            given.setdefault(column, set()).add(text if plain else None)
+    return [(column, bind) for column, binds in given.items() if len(binds) == 1 and (bind := next(iter(binds)))]
 
 
 class _Point:
@@ -162,12 +177,8 @@ class _Judge:
         #: Each run whose text is every one it may have, by its place.
         self.whole_runs = {_at(site.span): site for one in fragment.statement_runs if one["complete"]
                            and isinstance(site := from_json(one["site"], "SiteKey"), SiteKey)}  # fmt: skip
-        #: The value of each store of :attr:`filled`: the arm, the value as written there -- a name or a field of one
-        #: (:func:`_direct`) --, and the calls (file, line) at which it was read where its name is a parameter.
-        self.values: dict[ast.stmt, tuple[_Point, ast.expr, set[tuple[str, int]]]] = {}
-        #: What the arms read back say of each run they fill: (file, the call, column) -> its def, the bind, and the
-        #: reads by the store.
-        self.filled: dict[tuple[str, ast.Call, str], tuple[Any, str, dict[ast.stmt, ReadBack]]] = {}
+        #: Each file's expressions and statements by their places.
+        self._nodes: dict[str, dict[tuple[str, int, int, int, int], list[ast.AST]]] = {}
 
     # -- the arm ------------------------------------------------------------------------------------------------
 
@@ -204,6 +215,19 @@ class _Judge:
         # which the reader may read to the column again.
         if not _direct(value) or not arm_runs:
             return None
+        arm = _Point(file, func, statement)
+        # Read from the read to the statement handing the value to its run: the bind store, for a name arm.
+        found = self._back(arm, arm if store is None else _Point(file, func, store), value, arm_runs, column,
+                           self._routes_to)  # fmt: skip
+        return found[0] if found is not None else None
+
+    def _back(self, arm: _Point, handing: _Point, value: ast.expr,
+              arm_runs: list[tuple[sql.Execution, sqltext.SqlWrite]], column: str,
+              calls_to: Callable[[_Point, str], Optional[list[str]]]
+              ) -> Optional[tuple[ReadBack, set[tuple[str, int]]]]:  # fmt: skip
+        """Whether *arm*'s *value*, handed by the statement of *handing* to *arm_runs*, is what the row they write held
+        in *column*, and the calls (file, line) at which it was read where its name is a parameter; *calls_to*: the
+        places of the calls that hand a def's parameter its value, None where they may not be every one."""
         tables = {write.table.rpartition(".")[2].lower() for _run, write in arm_runs}
         if len(tables) != 1:
             return None
@@ -214,10 +238,7 @@ class _Judge:
         if len(keyed) != 1:
             return None
         (key,) = keyed
-        arm = _Point(file, func, statement)
-        # Read from the read to the statement handing the value to its run: the bind store, for a name arm.
-        handing = _Point(file, func, store) if store is not None else arm
-        readings = self._readings(arm, value)
+        readings = self._readings(arm, value, calls_to)
         if not readings:
             return None
         reads: set[str] = set()
@@ -241,61 +262,103 @@ class _Judge:
         back = ReadBack(
             reads=sorted(reads), column=f"{table}.{column}", keys=sorted(ties), locked=locked, between=sorted(between)
         )
-        for run, write in arm_runs:
-            put = {name.lower(): one.text for name, one in write.columns.items()}[column]
-            assert run.varmap is not None
-            held = self.filled.setdefault((file, run.call, back.column), (func, put, {}))
-            held[2][handing.statement] = back
-        calls = {(point.file, point.statement.lineno) for point, _ways, call in readings if call is not None}
-        self.values[handing.statement] = (arm, value, calls)
-        return back
+        return back, {(point.file, point.statement.lineno) for point, _ways, call in readings if call is not None}
 
-    def write_backs(self, fills: Callable[[], BindFills], sites: Sites) -> list[WriteBack]:
-        """The runs every store of whose bind, by *fills*, is of an arm read back, locked and with nothing between, the
-        value's object the run's own."""
-        found: list[WriteBack] = []
-        if not self.filled:
-            return found
-        filling = fills()
+    def write_backs(self, filling: BindFills, sites: Sites) -> list[WriteBack]:
+        """The runs every store of whose bind, by *filling*, hands on the value the row held, locked and with nothing
+        between, the value's object the run's own."""
         assert sites.index is not None
         owned = OwnObjects(sites, filling.flow, ClassIndex(sites.index, filling.flow, Path(), sites.found))
-        for (file, call, named), (func, bind, arms) in self.filled.items():
-            site = self.whole_runs.get(_at_node(file, call))
-            table, _dot, column = named.partition(".")
-            runs = [run for run in sql.executions(func) if run.call is call]
-            stores, premises = self._stores(filling, site, bind) if site is not None else (None, ())
-            backs = {_at_node(file, one): back for one, back in arms.items()}
-            if site is None or not stores or not all(
-                    one in backs and backs[one].locked and not backs[one].between for one in stores):  # fmt: skip
-                continue
-            own = [self._own(owned, statement) for statement in arms if _at_node(file, statement) in stores]
-            if any(one is None for one in own):
-                continue
-            premises = tuple(sorted({*premises, *(two for one in own if one is not None for two in one)}))
-            given = [one for run in runs for write in sqltext.writes(run.sql) for name, one in write.columns.items()
-                     if name.lower() == column]  # fmt: skip
-            if any(one.kind != "bind" or one.text != bind for one in given):
-                continue
-            reads = {self._read_site(name) for one in stores for name in backs[one].reads}
-            if None in reads:
-                continue
-            found.append(WriteBack(
-                site, ColumnKey(TableKey(table), column),
-                tuple(sorted((one for one in reads if one is not None), key=str)), premises))  # fmt: skip
-        return sorted(found, key=lambda one: (str(one.write), str(one.column)))
+        found = [self._write_back(filling, owned, site, column, bind) for site in self.whole_runs.values()
+                 for column, bind in _given(filling, site)]  # fmt: skip
+        return sorted((one for one in found if one is not None), key=lambda one: (str(one.write), str(one.column)))
 
-    def _own(self, owned: OwnObjects, store: ast.stmt) -> Optional[set[tuple[str, str]]]:
-        """What it rests on that the object *store* reads its value off is reached by nothing but the run, as (key,
-        verdict); None where that is not shown.  A parameter's object is its caller's: every call into the def hands it
-        a name whose object that caller made and kept nowhere, and the calls are every one (callers-seen)."""
-        if store not in self.values:
+    def _write_back(self, filling: BindFills, owned: OwnObjects, site: SiteKey, column: ColumnKey, bind: str
+                    ) -> Optional[WriteBack]:  # fmt: skip
+        file, call = site.span.module.path, self._expr_at(site.span)
+        func = pathcond.enclosing_function(call) if call is not None else None
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
             return None
-        point, value, calls = self.values[store]
-        if isinstance(value, ast.Name):
-            return set()  # its ways end at the row's column with no step: the column's own value, a string or a number
-        if not (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)):
+        stores, premises = self._stores(filling, site, bind)
+        if not stores:
+            return None
+        written = [(run, write) for run in sql.executions(func) if run.call is call for write in sqltext.writes(run.sql)
+                   if (given := {name.lower(): one for name, one in write.columns.items()}.get(column.column)) is not None
+                   and write.kind == "update" and given.kind == "bind" and given.text == bind]  # fmt: skip
+        reads: set[Optional[SiteKey]] = set()
+        rests = set(premises)
+        for store in stores:
+            statement, value = self._statement_at(store.at), self._expr_at(store.value)
+            if store.key is not None or statement is None or value is None or not _direct(value) or not written:
+                return None
+            arm = _Point(file, func, statement)
+            back = self._back(arm, arm, value, written, column.column,
+                              lambda point, name: self._calls_to(owned, point, name))  # fmt: skip
+            if back is None or not back[0].locked or back[0].between or back[0].column != (
+                    f"{column.table.name}.{column.column}"):  # fmt: skip
+                return None
+            own = self._own(owned, arm, value, back[1])
+            if own is None:
+                return None
+            rests |= own
+            reads |= {self._read_site(name) for name in back[0].reads}
+        if None in reads:
+            return None
+        return WriteBack(site, column, tuple(sorted((one for one in reads if one is not None), key=str)),
+                         tuple(sorted(rests)))  # fmt: skip
+
+    def _expr_at(self, span: Span) -> Optional[ast.expr]:
+        """The build's expression at *span*."""
+        return next((one for one in self._nodes_at(span) if isinstance(one, ast.expr)), None)
+
+    def _statement_at(self, span: Span) -> Optional[ast.stmt]:
+        """The build's statement at *span*."""
+        return next((one for one in self._nodes_at(span) if isinstance(one, ast.stmt)), None)
+
+    def _nodes_at(self, span: Span) -> list[ast.AST]:
+        file = span.module.path
+        if file not in self._nodes:
+            held: dict[tuple[str, int, int, int, int], list[ast.AST]] = {}
+            for one in walk(self.trees[file]) if file in self.trees else ():
+                if isinstance(one, (ast.expr, ast.stmt)):
+                    held.setdefault(_at_node(file, one), []).append(one)
+            self._nodes[file] = held
+        return self._nodes[file].get(_at(span), [])
+
+    def _calls_to(self, owned: OwnObjects, point: _Point, name: str) -> Optional[list[str]]:
+        """The places of the calls into the def of *point*, where they are every one."""
+        def_ = self._def_of(owned.flow, point)
+        callers = owned.sites.callers_of(def_) if def_ is not None else None
+        if callers is None or not callers.complete or any(one.launched for one in callers.calls):
+            return None
+        return sorted({f"{one.site.site.span.module.path}:{one.site.site.span.line}" for one in callers.calls})
+
+    def _routes_to(self, point: _Point, name: str) -> Optional[list[str]]:
+        """The same off the ParameterFrom record, for the arms (:attr:`Branch.read_back`)."""
+        found = self.parameters.get((heldfrom.owner_of(point.file, point.func), name))
+        if found is None or any(not source.route for source in found.sources):
+            return None
+        return sorted({source.route[-1] for source in found.sources})
+
+    @staticmethod
+    def _def_of(flow: FlowView, point: _Point) -> Optional[Any]:
+        modules = [module for module in flow.index.trees if module.path == point.file]
+        same = (_same_statement(flow, module, point.statement) for module in modules)
+        statement = next((one for one in same if one is not None), None)
+        return flow.function_of(flow._span(statement)) if statement is not None else None
+
+    def _own(self, owned: OwnObjects, point: _Point, value: ast.expr, calls: set[tuple[str, int]]
+             ) -> Optional[set[tuple[str, str]]]:  # fmt: skip
+        """What it rests on that nothing but the run reaches the object that *value*, stored by the statement of
+        *point*, is read off, as (key, verdict); None where that is not shown.  A parameter's object is its caller's:
+        every call into the def hands it a name whose object that caller made and kept nowhere, and the calls are every
+        one (callers-seen).  A value in a name is the column's own, a string or a number, for its ways end at the column
+        with no step: no object is asked for, but a parameter's rests on the calls being every one all the same."""
+        if isinstance(value, ast.Name) and not calls:
+            return set()
+        if not isinstance(value, ast.Name) and not (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)):
             return None  # an object of an object, an element: whose it is is not read
-        name, flow, sites = value.value.id, owned.flow, owned.sites
+        name, flow = value.id if isinstance(value, ast.Name) else value.value.id, owned.flow
         modules = [module for module in flow.index.trees if module.path == point.file]
         same = (_same_statement(flow, module, point.statement) for module in modules)
         statement = next((one for one in same if one is not None), None)
@@ -304,9 +367,9 @@ class _Judge:
         if not calls:
             return set() if owned.made_and_kept(name, statement) else None
         def_ = flow.function_of(flow._span(statement))
-        if def_ is None or not owned.kept_by_none(name, statement):
+        if def_ is None or not isinstance(value, ast.Name) and not owned.kept_by_none(name, statement):
             return None
-        callers = sites.callers_of(def_)
+        callers = owned.sites.callers_of(def_)
         if not callers.complete:
             return None
         rests: set[tuple[str, str]] = {(CALLERS_SEEN, HOLDS)}
@@ -319,19 +382,21 @@ class _Judge:
         read = set()
         for call in callers.calls:
             at = flow._stmt(flow.statement_of(call.site.site.span))
+            read.add((call.site.site.span.module.path, at.lineno))
+            if isinstance(value, ast.Name) and not call.launched:
+                continue
             given = flow.arguments_at(call.site.site, def_, call.via).get(name) if not call.launched else None
             handed = flow._expr(given.expr) if given is not None and given.expr is not None else None
             if not isinstance(handed, ast.Name) or not owned.made_and_kept(handed.id, at):
                 return None
-            read.add((call.site.site.span.module.path, at.lineno))
         return rests if read == calls and not callers.premises else None
 
     @staticmethod
     def _stores(filling: BindFills, site: SiteKey, bind: str
-                ) -> tuple[Optional[set[tuple[str, int, int, int, int]]], tuple[tuple[str, str], ...]]:  # fmt: skip
-        """Where each store stands that may fill *bind* when a statement runs at *site*, and what it rests on that they
+                ) -> tuple[Optional[list[Fill]], tuple[tuple[str, str], ...]]:  # fmt: skip
+        """Each store that may fill *bind* when a statement runs at *site*, and what it rests on that they
         are every one; None where one may be missed."""
-        stores: set[tuple[str, int, int, int, int]] = set()
+        stores: dict[Fill, None] = {}
         premises: set[tuple[str, str]] = set()
         for statement in filling.statements_at(site):
             if bind not in filling.binds_of(statement):
@@ -339,9 +404,9 @@ class _Judge:
             fills = filling.of(statement, bind)
             if not fills.whole:
                 return None, ()
-            stores |= {_at(one.at) for one in fills.fills}
+            stores.update(dict.fromkeys(fills.fills))
             premises |= set(fills.premises)
-        return stores, tuple(sorted(premises))
+        return list(stores), tuple(sorted(premises))
 
     def _read_site(self, name: str) -> Optional[SiteKey]:
         """The run a read's ``file::function@line`` names; None where the line has none, or several."""
@@ -352,7 +417,8 @@ class _Judge:
         calls = {run.call for run in runs if run.call.lineno == int(line)}
         return self.whole_runs.get(_at_node(file, next(iter(calls)))) if len(calls) == 1 else None
 
-    def _readings(self, arm: _Point, value: ast.expr) -> list[tuple[_Point, list[HeldSource], Optional[ast.Call]]]:
+    def _readings(self, arm: _Point, value: ast.expr, calls_to: Callable[[_Point, str], Optional[list[str]]]
+                  ) -> list[tuple[_Point, list[HeldSource], Optional[ast.Call]]]:  # fmt: skip
         """Where the arm's value is read to its ways: at the arm, or at each call handing the parameter it ends at
         (with that call); empty where a way ends elsewhere."""
         ways = self._said(value, arm)
@@ -363,11 +429,11 @@ class _Judge:
         if len(ways) != 1 or ways[0].kind != KEY_PARAMETER or _computed(ways[0]) or not _field_steps(ways[0].steps):
             return []
         parameter, steps = ways[0].name, "".join(ways[0].steps)
-        found = self.parameters.get((heldfrom.owner_of(arm.file, arm.func), parameter))
-        if found is None:
+        places = calls_to(arm, parameter)
+        if places is None:
             return []
         out: list[tuple[_Point, list[HeldSource], Optional[ast.Call]]] = []
-        for place in sorted({source.route[-1] for source in found.sources if source.route}):
+        for place in places:
             call_file, _sep, line = place.rpartition(":")
             caller = self._function_at(call_file, int(line))
             if caller is None:
@@ -385,8 +451,6 @@ class _Judge:
             if read is None or not read or self._field_touched(expr, point):
                 return []
             out.append((point, read, call))
-        if not out or any(not source.route for source in found.sources):
-            return []
         return out
 
     def _said(self, expr: ast.expr, point: _Point, parent: Optional[ast.AST] = None) -> Optional[list[HeldSource]]:
