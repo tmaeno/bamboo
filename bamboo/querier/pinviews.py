@@ -37,7 +37,6 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from functools import cached_property, lru_cache
 from pathlib import Path as FilePath
-from types import SimpleNamespace
 from typing import Any, Optional, TypeVar
 
 from bamboo.codemap.core.dump import load_dump
@@ -265,9 +264,7 @@ class PinViews:
 
     @cached_property
     def path(self) -> Path:
-        old = PV.StandIn.of_fragment(self.flow, self.fragment)
-        holds = SimpleNamespace(prints_of=PV.Holders.of_fragment(self.fragment).prints_of, write_holders=old.write_holders)
-        return Path(self.flow, holds, self.sites)
+        return Path(self.flow, PV.Holders.of_fragment(self.fragment), self.sites)
 
     @cached_property
     def fills_of(self) -> Callable[[Any, str], PV.Fills]:

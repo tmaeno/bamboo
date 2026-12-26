@@ -41,7 +41,7 @@ each handler, or its ``finally``, a ``with``'s body, a loop's own ``break`` stat
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Collection, Literal, Mapping, Optional, Protocol, Sequence, Union
+from typing import Collection, Literal, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import (
@@ -64,7 +64,7 @@ from bamboo.codemap.core.view import (
     is_assumption,
     premise_key,
 )
-from bamboo.codemap.panda.view import runner_names
+from bamboo.codemap.panda.view import Holders, runner_names
 from bamboo.codemap.sql.view import runs_fed_by
 from bamboo.querier.place import PremisePair
 
@@ -199,19 +199,11 @@ def _inside(key: Span, outer: Span) -> bool:
     )
 
 
-class Holds(Protocol):
-    """Which def holds a print, and which a write (the map's :class:`~bamboo.codemap.panda.view.Holders`)."""
-
-    def prints_of(self, def_: DefKey) -> list[SiteKey]: ...
-
-    def write_holders(self) -> set[DefKey]: ...
-
-
 class Path:
-    """PATH's Outs of increment (i) over one reader's views (a FlowView and the Sites of the same index, and the
-    stand-ins over the same view)."""
+    """PATH's Outs of increment (i) over one reader's views (a FlowView and the Sites of the same index, and the defs
+    that print and write, of the same dump)."""
 
-    def __init__(self, view: FlowView, stand_in: Holds, sites: Sites) -> None:
+    def __init__(self, view: FlowView, stand_in: Holders, sites: Sites) -> None:
         self.view = view
         self.stand_in = stand_in
         self.sites = sites
@@ -906,7 +898,7 @@ class Path:
         return not self.view.cannot_pass([stmt], stmt, region=region, to_ran=True)
 
     def _reaches_write(self, callee: DefKey) -> bool:
-        """Whether *callee* holds a writer arm or a table's write, or reaches one (``closure``)."""
+        """Whether *callee* holds a write, of an attribute or a table, or reaches a def that does (``closure``)."""
         found = self._writes.get(callee)
         if found is None:
             if self._holders is None:
