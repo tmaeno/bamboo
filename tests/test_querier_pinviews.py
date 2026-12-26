@@ -6,7 +6,7 @@ from __future__ import annotations
 import ast
 import textwrap
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -23,13 +23,13 @@ from bamboo.codemap.core.corpus import span_of
 from bamboo.codemap.core.keys import ArmKey, DefKey, Module, SiteKey, Span, to_json
 from bamboo.codemap.core.models import (
     KEYS_SCHEMA,
-    NEW_ROW_SEQUENCE,
     Anchor,
     DistributionStamp,
     FunctionPrintsNode,
     MapFragment,
     PrintStatement,
 )
+from bamboo.codemap.panda import newrows
 from bamboo.codemap.panda import writes as MW
 from bamboo.codemap.panda.logfiles import LogFile, LogFiles
 from bamboo.codemap.sql import keys as SK
@@ -700,29 +700,29 @@ def test_a_census_key_is_judged_by_its_census_and_a_write_premise_by_its_attribu
         ("callers-seen", "broken"), ("callers-seen", "callers-seen's census"))  # fmt: skip
 
 
-@dataclass(frozen=True)
-class _TextKey:
-    site: SiteKey
-
-
 def test_the_tables_a_run_puts_a_row_of_a_new_id_into() -> None:
-    """ppEventServiceJob: into jobsDefined4 or jobsActive4, its id the sequence's; the map names a statement by its line."""
+    """ppEventServiceJob: into jobsDefined4 or jobsActive4, its id the sequence's."""
     def at(line: int, col: int = 0) -> SiteKey:
         return SiteKey(Span(Module(FIXTURE, "pkg/m.py"), line, col, line, col + 1), "call")
 
-    def said(*changes: dict[str, Any], op: str = "insert", beside: Sequence[SiteKey] = ()) -> Any:
-        froms = [{"file": "pkg/m.py", "statement": 7, "table": table, "new_row": True, "new_row_by": "sequence",
-                  "routes_open": False, **change} for table, change in zip(("T", "u"), changes or ({}, {}), strict=False)]  # fmt: skip
-        froms.append({**froms[0], "statement": 8, "table": "v"})
-        texts = {_TextKey(at(7)): SimpleNamespace(op=op), **{_TextKey(one): SimpleNamespace(op="insert") for one in beside}}
-        views: Any = SimpleNamespace(writes=SimpleNamespace(statements=texts), fragment=SimpleNamespace(key_froms=froms))
-        return V.PinViews.new_ids(views, at(7))
+    def row(site: SiteKey, table: Optional[str], why: Optional[str] = None) -> dict[str, Any]:
+        held = SK.TableKey(table) if table else None
+        by = (SK.ColumnKey(held, "id"),) if held is not None and why is None else ()
+        return newrows.new_row_json(newrows.NewRow(SK.StatementKey(site, SK.digest(f"{table}{why}")), held, by, why))
 
-    assert V.NEW_ROW_SEQUENCE == NEW_ROW_SEQUENCE
+    def said(*rows: Any, ops: Sequence[str] = ("insert", "insert"), whole: bool = True, beside: Sequence[Any] = ()) -> Any:
+        rows = rows or (("t",), ("u",))
+        held = [row(at(7), *one) for one in rows] + [row(at(7, 9), "v"), row(at(8), "v"), *beside]
+        texts = {SK.StatementKey(at(7), SK.digest(str(n))): SimpleNamespace(op=op) for n, op in enumerate(ops)}
+        views = object.__new__(V.PinViews)
+        views.writes = SimpleNamespace(statements=texts)  # type: ignore[assignment]
+        views.fragment = SimpleNamespace(keys_schema=KEYS_SCHEMA, new_rows=held, statement_runs=[
+            {"site": to_json(at(7)), "complete": whole}, {"site": to_json(at(7, 9)), "complete": True}])  # fmt: skip
+        return views.new_ids(at(7))
+
     both = {SK.TableKey("t"), SK.TableKey("u")}
-    assert said() == both and said(beside=[at(8)]) == both
-    for change in ({"new_row": None}, {"new_row_by": "returning"}, {"routes_open": True}):
-        assert said({}, change) == {SK.TableKey("t")}
-    assert said({"table": "u", "new_row": False}, {}) == frozenset()  # one column of the key is no sequence's
-    assert said({}, {"table": ""}) == frozenset()  # it may be any table
-    assert said(op="update") == said(beside=[at(7, 9)]) == frozenset()
+    assert said() == both  # and not of another run on its line
+    assert said(("t",), ("u", newrows.BY_BIND)) == {SK.TableKey("t")}
+    assert said(("u", newrows.BY_BIND), ("u",)) == frozenset()  # one of the table's texts is not by a sequence
+    assert said(("t",), (None, newrows.NO_TABLE)) == frozenset()  # it may be any table
+    assert said(ops=("insert", "update")) == said(whole=False) == frozenset()  # a text that is none, or not known

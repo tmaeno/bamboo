@@ -40,7 +40,7 @@ from pathlib import Path as FilePath
 from typing import Any, Optional, TypeVar
 
 from bamboo.codemap.core.dump import load_dump
-from bamboo.codemap.core.keys import AttributeKey, DefKey, SiteKey
+from bamboo.codemap.core.keys import AttributeKey, DefKey, SiteKey, from_json
 from bamboo.codemap.core.view import (
     CENSUS_ASSUMED,
     CENSUS_BROKEN,
@@ -63,8 +63,6 @@ from bamboo.querier.tieholds import TieHolds
 
 #: The keys versions of a dump these parts read (B.14).  One: it moves with the map's builds, by a commit here.
 KEYS = frozenset({"0.45.53"})
-#: how a KeyFrom says that a sequence gives the key of the row put there (the map's NEW_ROW_SEQUENCE)
-NEW_ROW_SEQUENCE = "sequence"
 #: why a dump is refused
 NO_DUMP, SECOND_DUMP, NO_PIN = "no dump", "a second dump", "the dump names no pin"
 ANOTHER_PIN, ANOTHER_KEYS = "the dump was built on another pin", "the dump's keys version is not read here"
@@ -345,18 +343,22 @@ class PinViews:
         record = self._ends_said(def_)
         return record is None or not (record.commits or record.rollbacks) and record.below == ()
 
+    @cached_property
+    def _new_rows(self) -> dict[SiteKey, list[Any]]:
+        """The NewRow records of each run whose every text the build knows."""
+        whole = {from_json(one["site"], "SiteKey") for one in self.fragment.statement_runs if one["complete"]}
+        found: dict[SiteKey, list[Any]] = {}
+        for key, one in PV.new_rows_of(self.fragment).items():
+            if key.site in whole:
+                found.setdefault(key.site, []).append(one)
+        return found
+
     def new_ids(self, site: SiteKey) -> frozenset[TableKey]:
         """The tables into which every text of the run at *site* puts a row whose key a sequence gives there, by the map's
-        KeyFrom records.  They name a statement by its line: none is said where two runs share one."""
-        path, line = site.span.module.path, site.span.line
-        here = {one.site for one in self.writes.statements if (one.site.span.module.path, one.site.span.line) == (path, line)}
-        if here != {site} or any(text.op != "insert" for key, text in self.writes.statements.items() if key.site == site):
+        NewRow records, one for each INSERT; none where a text is not known, or names no table that is read."""
+        if any(text.op != "insert" for key, text in self.writes.statements.items() if key.site == site):
             return frozenset()
-        said: dict[str, list[bool]] = {}
-        for raw in self.fragment.key_froms:
-            one = raw if isinstance(raw, dict) else raw.model_dump()
-            if (one["file"], one["statement"]) == (path, line):
-                said.setdefault(one["table"].lower(), []).append(
-                    one["new_row"] is True and one["new_row_by"] == NEW_ROW_SEQUENCE and not one["routes_open"])
-        # a table that is not read, "", may be any
-        return frozenset() if "" in said else frozenset(TableKey(table) for table, each in said.items() if all(each))
+        said: dict[Optional[TableKey], list[bool]] = {}
+        for one in self._new_rows.get(site, []):
+            said.setdefault(one.table, []).append(bool(one.by_sequence))
+        return frozenset() if None in said else frozenset(table for table, each in said.items() if table and all(each))
