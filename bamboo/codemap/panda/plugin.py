@@ -93,6 +93,7 @@ from bamboo.codemap.panda import (
     censusbuild,
     changedsets,
     corpora,
+    creation,
     ddl,
     ddlwriters,
     defends,
@@ -1565,8 +1566,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                                                                               flow_view)  # fmt: skip
             # The record is what the stores into each run's dict say, off the new records (panda.bindvalues).  What the
             # SetFroms say beside it is logged alone.
+            bind_fills = bindfills.BindFills.of_fragment(fragment, view.of(fragment).sites)
             store_list, said_counts, unsaid = bindvalues.with_fill_values(
-                store_list, bindvalues.BindConstants(bindfills.BindFills.of_fragment(fragment, view.of(fragment).sites)))
+                store_list, bindvalues.BindConstants(bind_fills))
             logger.info("PandaCodeMapPlugin: bind values (fills): %s", said_counts)
             for one in unsaid:
                 logger.info("PandaCodeMapPlugin: values only the SetFroms say: %s:%d %s %s", one.path, one.line, one.bind,
@@ -1679,11 +1681,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         lap("runnables")
         # What the schema and the corpus say of each table named, for a reader asking rows: the write records all
         # made, read inside the calls and the schema as the read sites were.
+        row_classes = tables.row_classes(self._schema or {}, attributor)
+        spec_classes = {cls: attributor.declared_attributes(cls) for cls in set(row_classes.values())}
         fragment.tables = tables.records(
             fragment.statements,
-            fragment.entities,
-            fragment.read_sites,
-            fragment.key_froms,
+            creation.created(store_list, row_classes, spec_classes, bind_fills) if self._calls is not None else {},
             attributor,
             attributor.class_for_table,
             self._schema or {},

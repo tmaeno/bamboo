@@ -12,7 +12,6 @@ import ast
 import functools
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
 
-from bamboo.codemap.core import values
 from bamboo.codemap.core.models import (
     KEY_CONSTANT,
     SET_BIND,
@@ -20,9 +19,6 @@ from bamboo.codemap.core.models import (
     SET_OBJECT,
     ColumnValues,
     ColumnWrite,
-    EntityNode,
-    KeyFrom,
-    ReadSiteNode,
     SetFrom,
     TableRecord,
     TableReference,
@@ -35,15 +31,9 @@ from bamboo.codemap.sql import text as sqltext
 if TYPE_CHECKING:
     from bamboo.codemap.core.excluded import Excluder
 
-#: The database's clocks a statement can write.
-_DATABASE_CLOCKS = sqltext.DATABASE_CLOCKS
-
-
 def records(
     statements: Iterable[Mapping[str, Any]],
-    entities: Iterable[EntityNode],
-    read_sites: Iterable[ReadSiteNode],
-    key_froms: Iterable[KeyFrom],
+    created: Mapping[str, list[str]],
     attributor: SpecAttributor,
     table_class: Callable[[str], Optional[str]],
     columns: dict[str, frozenset[str]],
@@ -52,31 +42,15 @@ def records(
     declaring: dict[str, tuple[str, ...]],
     references: Optional[dict[str, list[ddl.Reference]]] = None,
 ) -> list[TableRecord]:
-    """One :class:`TableRecord` per table that one of *statements* (Statement, JSON) names, by its name lowered, its
-    family and whether the corpus inserts it read off them too.  *entities*, *read_sites* and *key_froms* give the
-    spellings, the class learned and the creation columns alone.  Read inside :func:`sql.across_calls` and
-    :func:`sqltext.with_schema`.  *references* are the schema's foreign keys (:func:`ddl.read_references`)."""
-    statements, read_sites, key_froms = list(statements), list(read_sites), list(key_froms)
+    """One :class:`TableRecord` per table that one of *statements* (Statement, JSON) names, by its name lowered; how it
+    is spelled, its family and whether the corpus inserts it are read off them too.  *created* are each class's creation
+    columns (panda.creation).  Read inside :func:`sql.across_calls` and :func:`sqltext.with_schema`.  *references* are
+    the schema's foreign keys (:func:`ddl.read_references`)."""
+    statements = list(statements)
     spellings: dict[str, set[str]] = {}
-
-    def name(spelled: str) -> None:
-        if (
-            spelled
-            and "{" not in spelled
-            and "$" not in spelled
-            and not sqltext.is_hole(spelled)
-        ):
+    for text in {str(one["text"]) for one in statements if one["tables"]}:
+        for spelled in sqltext.tables_named(text):
             spellings.setdefault(spelled.lower(), set()).add(spelled)
-
-    by_entity = {entity.name: entity for entity in entities}
-    for entity in by_entity.values():
-        for spelled in entity.tables:
-            name(spelled)
-    for site in read_sites:
-        for spelled in site.tables:
-            name(spelled)
-    for key_from in key_froms:
-        name(key_from.table)
     named = {str(used["table"]["name"]).lower() for one in statements for used in one["tables"]}
     inserted = {str(one["tables"][0]["table"]["name"]).lower() for one in statements
                 if one["op"] == "insert" and one["tables"]}  # fmt: skip
@@ -85,7 +59,6 @@ def records(
         cls: attributor.declared_attributes(cls)
         for cls in sorted(attributor.declared_classes())
     }
-    created = _creation(key_froms, classes)
     found = []
     lowered = lowered_classes(attributor)
 
@@ -101,7 +74,6 @@ def records(
         key = sorted(keys.get(table, ()))
         identity = sorted(sqltext.table_identity(table))
         kind, by = partitions.get(table, ("", ()))
-        held = by_entity.get(table)
         found.append(
             TableRecord(
                 name=table,
@@ -118,12 +90,10 @@ def records(
                     f"{cls}.{attr_of[c]}" for c in by if c in attr_of
                 ],
                 rows_of=cls,
-                spec_class=(held.spec_class if held is not None else None)
-                or table_class(table)
-                or "",
+                spec_class=table_class(table) or "",
                 inserted=table in inserted,
                 family=sorted(families.get(table, set()) - {table}),
-                creation=created.get(cls, []) if cls else [],
+                creation=list(created.get(cls, ())) if cls else [],
                 history_of=HISTORY_TABLES.get(table, ""),
                 references=[
                     TableReference(
@@ -139,6 +109,12 @@ def records(
             )
         )
     return found
+
+
+def row_classes(columns: Mapping[str, frozenset[str]], attributor: SpecAttributor) -> dict[str, str]:
+    """``{table: the class whose rows it holds}`` of *columns*' tables that hold one's (:func:`rows_of`)."""
+    lowered = lowered_classes(attributor)
+    return {table: cls for table, held in columns.items() if (cls := rows_of(held, lowered))}
 
 
 def rows_of(columns: frozenset[str], classes: dict[str, frozenset[str]]) -> str:
@@ -366,79 +342,3 @@ def _families(statements: list[Mapping[str, Any]], named: set[str]) -> dict[str,
     for table in list(parent):
         joined.setdefault(root(table), set()).add(table)
     return {table: members for members in joined.values() for table in members}
-
-
-def _creation(
-    key_froms: list[KeyFrom], classes: dict[str, set[str]]
-) -> dict[str, list[str]]:
-    """``{class: its attributes set when a row is made and never after}``: every write record writing the subject
-    is an ``INSERT``'s (``new_row`` said, or why not), and every write puts the time now -- a clock, no offset,
-    in Python (:func:`values.stated`) or in the statement (``CURRENT_DATE``)."""
-    writes: dict[str, list[tuple[KeyFrom, int]]] = {}
-    for key_from in key_froms:
-        for subject, lines in key_from.writes.items():
-            writes.setdefault(subject, []).extend((key_from, line) for line in lines)
-    found: dict[str, list[str]] = {}
-    for cls, names in classes.items():
-        for attribute in sorted(names):
-            listed = writes.get(f"{cls}.{attribute}", [])
-            if listed and all(
-                _is_insert(record) and _now(record, attribute, line)
-                for record, line in listed
-            ):
-                found.setdefault(cls, []).append(f"{cls}.{attribute}")
-    return found
-
-
-def _is_insert(record: KeyFrom) -> bool:
-    return record.new_row is not None or bool(record.new_row_by)
-
-
-def _now(record: KeyFrom, attribute: str, line: int) -> bool:
-    """Whether *record*'s write of *attribute* at *line* puts the time now: an assignment to the field there, or the
-    value the statement's ``INSERT`` gives the column."""
-    func = (record._runs or record._binds or (None,))[0]
-    if func is None:
-        return False
-    for node in ast.walk(func):
-        if getattr(node, "lineno", None) != line or not isinstance(
-            node, (ast.Assign, ast.AnnAssign)
-        ):
-            continue
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        if any(
-            isinstance(t, ast.Attribute) and t.attr.lower() == attribute.lower()
-            for t in targets
-        ):
-            return node.value is not None and _clock(node.value, func)
-    told = False
-    for run in record._executions:
-        for written in sqltext.writes(run.reading):
-            value = next(
-                (
-                    v
-                    for c, v in written.columns.items()
-                    if c.lower() == attribute.lower()
-                ),
-                None,
-            )
-            if written.kind != "insert" or value is None:
-                continue
-            if (
-                value.kind == "expression"
-                and value.text.strip().upper() in _DATABASE_CLOCKS
-            ):
-                told = True
-            elif value.kind == "bind" and run.varmap is not None:
-                bound = sql.bound_values(func, run.varmap, value.text, at=run)
-                if not bound or not all(_clock(bind.value, func) for bind in bound):
-                    return False
-                told = True
-            else:
-                return False
-    return told
-
-
-def _clock(expression: ast.expr, func: ast.AST) -> bool:
-    stated = values.stated(expression, func)
-    return values.is_clock(stated.base) and stated.offset == 0

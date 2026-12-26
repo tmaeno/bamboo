@@ -5638,7 +5638,9 @@ DUMP_FORMAT_PUTS = 2
 #: that constant (panda.bindvalues).  *kept* is shorter by those.  No form moves.
 #: 0.45.55: a Write's bind_values are what the stores say alone: no value of the SetFroms is added, and no list has *kept*
 #: (panda.bindvalues.with_fill_values).
-KEYS_SCHEMA = "0.45.55"
+#: 0.45.56: a table's ``spellings`` are those of the statements that name it, and its ``creation`` is read off the Writes
+#: (panda.creation), where both were read off the old map's records.
+KEYS_SCHEMA = "0.45.56"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

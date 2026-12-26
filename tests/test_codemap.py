@@ -24032,9 +24032,8 @@ def _stated(text: str) -> dict:
 
 def test_a_table_record_says_its_key_as_the_class_spells_it_its_family_and_its_rows_creation(tmp_path):
     """The live-case harness's fetch tables (P2R): a table holding a class's rows names its row by the class's
-    attribute, is read with its archive in one UNION, and the class's column every write of which makes the row
-    and puts the time now -- by the statement's clock or a bound one -- is its creation; one an UPDATE writes is
-    not.  The archive is the family's table holding the rows that no INSERT writes, partitioned by time."""
+    attribute, is read with its archive in one UNION, is spelled as the statements spell it, and has its class's
+    creation columns (panda.creation).  The archive is the family's table holding the rows that no INSERT writes, partitioned by time."""
     rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
     modules, calls, record = _keyed_corpus(
         tmp_path, {"pandaserver/taskbuffer/JobSpec.py": _TABLES_SPECS, rel: _TABLES}
@@ -24053,17 +24052,11 @@ def test_a_table_record_says_its_key_as_the_class_spells_it_its_family_and_its_r
             [], junctions, calls, record, key_froms=froms, read_sites=sites,
             table_class=attributor.class_for_table, modules=modules, attributor=attributor,
         )
-        entities = [
-            EntityNode(
-                map_id=MAP_ID, derived_from=VERSION, name="jobsactive4", tables=["jobsActive4"],
-                spec_class="JobSpec", created_by=[f"{rel}::JobModule.insertJob"],
-            )
-        ]
         stated = [_stated(run.sql) for module in modules for func in ast.walk(module.tree)
                   if isinstance(func, ast.FunctionDef) for run in sql.executions(func)]  # fmt: skip
         dual = _stated("SELECT PandaID FROM ATLAS_PANDA.jobsActive4 UNION SELECT 1 FROM dual")
         made = tables.records(
-            [*stated, dual], entities, sites, froms, attributor, attributor.class_for_table, schema, keys,
+            [*stated, dual], {"JobSpec": ["JobSpec.creationTime"]}, attributor, attributor.class_for_table, schema, keys,
             {"jobsarchived": ("range", ("modificationtime",))},
             {"jobsactive4": ("ATLAS_PANDA",), "jobsarchived": ("ATLAS_PANDAARCH",)},
             {"jobsarchived": [(("pandaid",), "jobsactive4", ("pandaid",), "cascade"),
@@ -24101,16 +24094,16 @@ def test_a_table_record_says_its_key_as_the_class_spells_it_its_family_and_its_r
     )
 
 
-def test_the_tables_are_those_the_statements_name_and_no_record_of_an_entity_adds_one():
-    """error_classification is read by a join alone, and no entity, read site or KeyFrom names it."""
+def test_the_tables_are_those_the_statements_name_as_they_spell_them():
+    """error_classification is read by a join alone."""
     none = attribution.SpecAttributor({}, {})
-    entity = EntityNode(map_id=MAP_ID, derived_from=VERSION, name="t_gone", tables=["T_gone"], created_by=["m::f"])
     texts = ["SELECT a.x FROM s.T_one a, s.T_two b WHERE a.id=b.id", "UPDATE s.T_three SET x=:x WHERE id=:id",
-             "INSERT INTO s.T_four (x) SELECT x FROM s.T_five UNION SELECT x FROM s.T_six"]  # fmt: skip
+             "INSERT INTO s.T_four (x) SELECT x FROM s.T_five UNION SELECT x FROM s.T_six", "DELETE FROM s.t_THREE"]  # fmt: skip
     made = {one.name: one for one in tables.records(
-        [_stated(one) for one in texts], [entity], [], [], none, lambda _table: "", {}, {}, {}, {})}  # fmt: skip
+        [_stated(one) for one in texts], {}, none, lambda _table: "", {}, {}, {}, {})}  # fmt: skip
     assert sorted(made) == ["t_five", "t_four", "t_one", "t_six", "t_three", "t_two"]
     assert [name for name, one in made.items() if one.inserted] == ["t_four"]
+    assert [made[one].spellings for one in ("t_one", "t_three", "t_six")] == [["T_one"], ["T_three", "t_THREE"], ["T_six"]]
     assert {name: one.family for name, one in made.items() if one.family} == {}  # the arms of a query alone are read
 
 
