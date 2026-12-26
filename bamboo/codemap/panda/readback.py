@@ -81,7 +81,7 @@ _FOR_UPDATE = re.compile(r"\bFOR\s+UPDATE\b", re.I)
 #: The keys-schema versions whose dumps say of a statement that it leaves a column as it was: an older one's silence
 #: says nothing, one of 0.45.41 may say it where a store of the bind was not seen, and one of 0.45.42 or 0.45.43 where
 #: something else holds the object that the value is read off.
-WRITE_BACK_KEYS = ("0.45.45", "0.45.46", "0.45.47", "0.45.48", "0.45.49")
+WRITE_BACK_KEYS = ("0.45.45", "0.45.46", "0.45.47", "0.45.48", "0.45.49", "0.45.50")
 
 
 class WriteBacksMissing(ValueError):

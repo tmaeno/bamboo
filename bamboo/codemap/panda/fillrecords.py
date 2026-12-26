@@ -12,7 +12,7 @@ region or tail holds it, as a reader of the value reads it at query time.  One r
   tuple fill, whose attributes' keys name their classes;
 - ``pick``: ``one`` (fetchone's row), ``at`` with ``index`` (an element of the rows at a constant index: fetchall's
   ``res[0]``), ``each`` (a for target over the rows), else ``open``;
-- ``read``: the run's call (its SiteKey) where the build made a read site there -- the read site's own key; null
+- ``read``: the run's call (its SiteKey) where every text it runs is read and is a SELECT (:func:`selects`); null
   otherwise, which fails closed;
 - ``attributes``: ``all`` where the pack pairs each name of the class's attribute list -- the class constant it
   iterates, ``_attributes`` (JobSpec) or ``attributes`` (JediTaskSpec) -- with the row's element at that name's
@@ -52,7 +52,9 @@ from bamboo.codemap.core.census import INSTANCE_STORES_SEEN
 from bamboo.codemap.core.classes import SUBCLASSES_IN_CORPUS
 from bamboo.codemap.core.keys import AttributeKey, SiteKey, Span
 from bamboo.codemap.panda import fills, heldfrom, sql
+from bamboo.codemap.panda.sqlruns import StatementRun
 from bamboo.codemap.sql import text as sqltext
+from bamboo.codemap.sql.statement import Statement
 
 PICKS = (fills.PICK_ONE, fills.PICK_AT, fills.PICK_EACH, "open")
 ALL, OPEN, RAW = "all", "open", "raw"
@@ -671,12 +673,20 @@ def verdict_in(fragment: Any) -> Callable[[str], str]:
     return verdict
 
 
+def selects(runs: Iterable[StatementRun], statements: Iterable[Statement]) -> frozenset[SiteKey]:
+    """The calls that run a SELECT and nothing else: every text of the run is read (:attr:`StatementRun.complete`), and
+    each is one.  What a row fetched after the call comes from."""
+    ops = {one.key: one.op for one in statements}
+    return frozenset(run.site for run in runs
+                     if run.complete and run.statements and all(ops.get(one) == "select" for one in run.statements))  # fmt: skip
+
+
 def build(modules: Iterable[Any], calls: Any, index: Any, span_of: Callable[[Any, ast.AST], Span],
-          read_at: Collection[tuple[str, int]], texts: Mapping[tuple[str, int], list[str]],
+          read_at: Collection[SiteKey], texts: Mapping[tuple[str, int], list[str]],
           instances: Any, verdict_of: Callable[[str], str]) -> tuple[list[Fill], Counts]:  # fmt: skip
     """Every fill of *modules* (``rel_path`` and ``tree``) as a :class:`Fill`, in source order, and the counts.
-    *read_at*: the ``(path, line)`` of each read site the build made; *texts*: the Statements' rendered texts by their
-    run's ``(path, line)``; *instances*: the build's instance-stores census (core.instancestores.census); *verdict_of*:
+    *read_at*: the calls that run a SELECT and nothing else (:func:`selects`); *texts*: the Statements' rendered texts by
+    their run's ``(path, line)``; *instances*: the build's instance-stores census (core.instancestores.census); *verdict_of*:
     a premise key's verdict (:func:`verdict_in` the fragment, its censuses stamped).  Run where the build reads
     statements (sql.across_calls, the schema, the queue registry)."""
     found: list[Fill] = []
@@ -713,7 +723,7 @@ def build(modules: Iterable[Any], calls: Any, index: Any, span_of: Callable[[Any
 
 
 def _fill(calls: Any, reader: Any, file: str, module: Any, func: ast.AST, node: ast.AST, span_of: Callable,
-          read_at: Collection[tuple[str, int]], texts: Mapping[tuple[str, int], list[str]], counts: Counts,
+          read_at: Collection[SiteKey], texts: Mapping[tuple[str, int], list[str]], counts: Counts,
           marks: _Marks, trees: Mapping[str, ast.AST], class_stores: _ClassStores,
           verdict_of: Callable[[str], str]) -> Optional[Fill]:  # fmt: skip
     pack = isinstance(node, ast.Call)
@@ -725,7 +735,7 @@ def _fill(calls: Any, reader: Any, file: str, module: Any, func: ast.AST, node: 
     pick, index = _pick(func, origins, row) if pack else (("one", None) if origins and all(
         one.shape == callfacts.ROW and one.pick == fills.PICK_ONE for one in origins) else ("open", None))  # fmt: skip
     runs = _reads(reader, func, origins) if origins else []
-    read_sites = [call for call in runs if (file, call.lineno) in read_at]
+    read_sites = [call for call in runs if SiteKey(span_of(module, call), "call") in read_at]
     read = SiteKey(span_of(module, read_sites[0]), "call") if len(runs) == 1 and len(read_sites) == 1 else None
     if pack:
         assert isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

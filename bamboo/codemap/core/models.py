@@ -5625,7 +5625,9 @@ DUMP_FORMAT_PUTS = 2
 #: bind of a set has them.  *kept*: the values of an open list that only the SetFroms say.  *premises*: what a closed
 #: list rests on beside bind-runner-reads-only: missing-bind-refused, a new assumed key.  A key a dict is given without
 #: its colon is the bind's (panda.bindfills, and so write_backs).
-KEYS_SCHEMA = "0.45.49"
+#: 0.45.50: a fill's ``read`` is the call that runs a SELECT and nothing else, by its Statements (panda.fillrecords), where
+#: it was a call on the line of an old read site.  A row fetched from a sequence has one now.
+KEYS_SCHEMA = "0.45.50"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

@@ -28,7 +28,7 @@ from bamboo.codemap.sql.statement import Statement, statement_from_json
 #: carry families read by the bases' names, which can miss a class below with nothing in *unresolved*: refused.
 #: Those of 0.45.29 - 0.45.31 name the write premises as before v0.45.32: refused too.
 FAMILY_KEYS = ("0.45.32", "0.45.33", "0.45.34", "0.45.35", "0.45.36", "0.45.37", "0.45.38", "0.45.39", "0.45.41",
-               "0.45.42", "0.45.43", "0.45.45", "0.45.46", "0.45.47", "0.45.48", "0.45.49")  # fmt: skip
+               "0.45.42", "0.45.43", "0.45.45", "0.45.46", "0.45.47", "0.45.48", "0.45.49", "0.45.50")  # fmt: skip
 
 
 @dataclass(frozen=True)

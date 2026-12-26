@@ -940,9 +940,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             fragment.statement_runs.extend(sqlruns.run_json(one) for one in statement_runs)
             logger.info("PandaCodeMapPlugin: %d statement(s) over %d runner call(s); %s", len(statements),
                         len(statement_runs), statement_counts)  # fmt: skip
-            # the fills' read sites and rendered texts, as the statements leave them (the fills are built after the
-            # stamp's censuses below)
-            read_at = {(one.anchor.file, one.anchor.line_start) for one in fragment.read_sites}
+            # the runs a fill's row may come from and their rendered texts, as the statements leave them (the fills are
+            # built after the stamp's censuses below)
+            read_at = fillrecords.selects(statement_runs, statements)
             fill_texts: dict[tuple[str, int], list[str]] = {}
             for one in statements:
                 fill_texts.setdefault((one.key.site.span.module.path, one.key.site.span.line), []).append(one.text)

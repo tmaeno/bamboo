@@ -5,13 +5,18 @@ reader)."""
 from __future__ import annotations
 
 import ast
+import dataclasses
 from types import SimpleNamespace
 from typing import Any
 
 import bamboo.codemap.panda  # noqa: F401  -- sets the SQL dialect, as the build does
-from bamboo.codemap.core.keys import AttributeKey, SiteKey
+from bamboo.codemap.core.keys import AttributeKey, Module, SiteKey, Span
 from bamboo.codemap.panda import fillrecords as FR
 from bamboo.codemap.panda import sql as panda_sql
+from bamboo.codemap.panda.sqlruns import StatementRun
+from bamboo.codemap.sql import keys as K
+from bamboo.codemap.sql.statement import read_statement
+from tests.codemap_roots import FIXTURE
 
 _SPEC = '''\
 from collections import UserDict
@@ -392,7 +397,7 @@ def _stamped(instances: Any) -> Any:
 
 
 def _build(tmp_path: Any, unread: tuple[int, ...] = (), extra: str = "") -> tuple[dict[int, FR.Fill], FR.Counts, Any]:
-    """The fixture package's fills, with a read site at every execute (but the lines in *unread*), each statement's
+    """The fixture package's fills, with a SELECT run at every execute (but the lines in *unread*), each statement's
     text as its rendering and the package's instance-stores census (*extra*: one more module's source)."""
     from bamboo.codemap.core import calls as calls_mod
     from bamboo.codemap.core import instancestores
@@ -415,8 +420,9 @@ def _build(tmp_path: Any, unread: tuple[int, ...] = (), extra: str = "") -> tupl
         instancestores.receivers_of(calls.typed), instancestores.constant_of(Declared(calls)))
     modules = [SimpleNamespace(rel_path=module.path, tree=tree) for module, tree in calls.index.trees.items()]
     proxy = next(module for module in modules if module.rel_path.endswith("proxy.py"))
+    proxy_module = calls.index.module_at(proxy.rel_path)
     texts: dict[tuple[str, int], list[str]] = {}
-    read_at = set()
+    statements = []
     for node in ast.walk(proxy.tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "execute":
             func = next(one for one in ast.walk(proxy.tree) if isinstance(one, ast.FunctionDef)
@@ -424,10 +430,15 @@ def _build(tmp_path: Any, unread: tuple[int, ...] = (), extra: str = "") -> tupl
             text = next(one.value.value for one in ast.walk(func) if isinstance(one, ast.Assign)
                         and isinstance(one.value, ast.Constant) and isinstance(one.value.value, str))  # fmt: skip
             texts[(proxy.rel_path, node.lineno)] = [text]
-            if node.lineno not in unread:
-                read_at.add((proxy.rel_path, node.lineno))
+            site = SiteKey(span_of(proxy_module, node), "call")
+            what = text if node.lineno not in unread else "UPDATE t SET a=1"
+            statements.append(read_statement(K.StatementKey(site, K.digest(what)), what, (), lambda column: None))
+            if node.lineno in unread:  # and a SELECT another call of the line runs
+                beside = SiteKey(dataclasses.replace(site.span, col=site.span.end_col + 2, end_col=site.span.end_col + 9), "call")
+                statements.append(read_statement(K.StatementKey(beside, K.digest(text)), text, (), lambda column: None))
     with panda_sql.across_calls(calls):
-        found, counts = FR.build(modules, calls, calls.index, span_of, read_at, texts, instances,
+        found, counts = FR.build(modules, calls, calls.index, span_of, FR.selects([StatementRun(one.key.site, [one.key], {}, True, "rendered") for one in statements],
+                                                                         statements), texts, instances,
                                  FR.verdict_in(_stamped(instances)))  # fmt: skip
     by_line = {(one.site.span.line if isinstance(one.site, SiteKey) else one.site.line): one for one in found}
     return by_line, counts, calls
@@ -477,11 +488,29 @@ def test_an_attribute_list_not_read_or_a_select_in_another_order_opens_the_pairi
     assert fills[_line(_PROXY, "job.pack(res[0])", "def other_order")].attributes == "open"
 
 
-def test_a_run_with_no_read_site_gives_read_null(tmp_path):
+def test_a_run_that_is_no_select_gives_read_null(tmp_path):
     peek_execute = _line(_PROXY, "self.cur.execute", "def peek")
     fills, _counts, _calls = _build(tmp_path, unread=(peek_execute,))
     fill = fills[_line(_PROXY, "job.pack(res[0])", "def peek")]
     assert (fill.read, fill.attributes) == (None, "open")
+
+
+def test_a_call_runs_a_select_where_every_text_of_it_is_read_and_is_one():
+    span = Span(Module(FIXTURE, "pkg/m.py"), 3, 0, 3, 9)
+    one, other = SiteKey(span, "call"), SiteKey(Span(span.module, 3, 12, 3, 20), "call")  # on one line
+    pick, drop = "SELECT a FROM t", "DELETE FROM t WHERE a IN (SELECT a FROM u)"
+
+    def said(*texts, complete=True, site=one, held=None):
+        statements = [read_statement(K.StatementKey(site, K.digest(text)), text, (), lambda column: None) for text in texts]
+        run = StatementRun(site, [statement.key for statement in statements], {}, complete, "rendered")
+        return [run], statements[:held]
+
+    assert FR.selects(*said(pick, "SELECT b FROM t")) == {one}
+    (runs, statements), (beside, dropped) = said(pick), said(drop, site=other)
+    assert FR.selects(runs + beside, statements + dropped) == {one}
+    assert FR.selects(*said(pick, drop)) == frozenset() == FR.selects(*said(drop, pick))
+    assert FR.selects(*said(pick, complete=False)) == frozenset()  # another text of it is not read
+    assert FR.selects(*said()) == frozenset() == FR.selects(*said(pick, "SELECT c FROM t", held=1))
 
 
 def test_the_fill_reads_back_from_its_json(tmp_path):
