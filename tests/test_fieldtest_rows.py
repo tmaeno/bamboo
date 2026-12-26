@@ -232,7 +232,7 @@ def _job_state(pid, status, at):
         "prodSourceLabel": "user",
         "cloud": "WORLD",
         "computingSite": "SITE_A",
-        "modificationHost": "aipanda093",
+        "modificationHost": "host-a",
         "modiftime_extended": T(at),
     }
 
@@ -1136,7 +1136,7 @@ async def test_a_jobs_row_and_log_are_read_in_one_batch_that_names_the_rows_tabl
         "database",
     )
     assert held["states"][-1]["time_extended"] == "2026-10-13 09:59:00.250000"
-    assert held["states"][-1]["host"] == "aipanda093"
+    assert held["states"][-1]["host"] == "host-a"
     assert not any("pandaid" in s for s in held["states"])  # said once, by the question
 
 
