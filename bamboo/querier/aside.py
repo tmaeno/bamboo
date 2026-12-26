@@ -237,7 +237,7 @@ class Asides:
                 away[site] = tuple(dict.fromkeys(said.rests if isinstance(said, (Again, Other)) else said))
         if again:  # any other value may have stood between, since the stay's row
             # and since the maker's line before it, for the maker itself may have written one after the statement named
-            start = min(asked.begins.row.time, *([asked.maker[0].after] if asked.maker else []))
+            start = min([asked.begins.row.time, *([asked.maker[0].after] if asked.maker else [])])
             since = Stretch(start, stretch.hi, asked.maker[1] if asked.maker else None, stretch.born)
             for site in [one for one in order if one in away]:
                 also = self._of(site, since, asked, {})

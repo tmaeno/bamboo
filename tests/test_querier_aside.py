@@ -490,11 +490,11 @@ def test_one_write_of_another_value_stays_open_where_another_write_wrote_the_val
 
 def test_a_second_row_of_the_value_says_that_it_was_written_again() -> None:
     """The write that left it is one the history has, so no excepted write's lines say so."""
-    def of(run: Optional[OwnRun], *later: str, never: bool = False) -> aside.Answer:
+    def of(run: Optional[OwnRun], *later: str, never: bool = False, maker: Any = MAKER) -> aside.Answer:
         got: Any = _asides()
         got._own_print = lambda site, asked: ("the call", LINE, {"a": (FILE,)}, (("the id", "holds"),))
         got.recorders.own_runs = lambda call, lines, keys, _skew: ([] if run is None else [run], keys)
-        asked = _asked(rows=ROWS, maker=MAKER)
+        asked = _asked(rows=ROWS, maker=maker)
         one = asked.begins.row
         rows = (*asked.begins.rows, *(replace(one, value=value, time=_at(70 + n)) for n, value in enumerate(later)))
         known = {WRITE: (("its value", "holds"),)} if never else NEVER
@@ -506,6 +506,9 @@ def test_a_second_row_of_the_value_says_that_it_was_written_again() -> None:
         assert of(other, "done", never=never).open == {WRITE: (aside.ANOTHER_VALUE,)}
         assert of(other, never=never).open == {} == of(_run(60, "other", rows=0), "done", never=never).open
         assert of(None, "done", never=never).open == {} == of(_run(44, "other"), "done", never=never).open
+        # the same where the run that made the stay's row is not known
+        assert of(other, "done", never=never, maker=None).open == {WRITE: (aside.ANOTHER_VALUE,)}
+        assert of(None, "done", never=never, maker=None).open == {}
 
 
 # --- by the code ------------------------------------------------------------------------------------------------------
