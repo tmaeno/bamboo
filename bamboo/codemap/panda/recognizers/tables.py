@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import ast
 import functools
-from typing import TYPE_CHECKING, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
 
 from bamboo.codemap.core import values
-from bamboo.codemap.core.calls import def_name
 from bamboo.codemap.core.models import (
     KEY_CONSTANT,
     SET_BIND,
@@ -25,11 +24,9 @@ from bamboo.codemap.core.models import (
     KeyFrom,
     ReadSiteNode,
     SetFrom,
-    SourceModule,
     TableRecord,
     TableReference,
 )
-from bamboo.codemap.core.pathcond import functions_with_owner
 from bamboo.codemap.panda import ddl, sql
 from bamboo.codemap.panda.attribution import SpecAttributor
 from bamboo.codemap.panda.runs import HISTORY_TABLES
@@ -43,7 +40,7 @@ _DATABASE_CLOCKS = sqltext.DATABASE_CLOCKS
 
 
 def records(
-    modules: Iterable[SourceModule],
+    statements: Iterable[Mapping[str, Any]],
     entities: Iterable[EntityNode],
     read_sites: Iterable[ReadSiteNode],
     key_froms: Iterable[KeyFrom],
@@ -55,11 +52,11 @@ def records(
     declaring: dict[str, tuple[str, ...]],
     references: Optional[dict[str, list[ddl.Reference]]] = None,
 ) -> list[TableRecord]:
-    """One :class:`TableRecord` per table an entity, a read site, a write record or a family names, by its name
-    lowered.  Read inside :func:`sql.across_calls` and :func:`sqltext.with_schema`, as the read sites were: a
-    family is read off the texts each read site's run has.  *references* are the schema's foreign keys
-    (:func:`ddl.read_references`)."""
-    modules, read_sites, key_froms = list(modules), list(read_sites), list(key_froms)
+    """One :class:`TableRecord` per table that one of *statements* (Statement, JSON) names, by its name lowered, its
+    family and whether the corpus inserts it read off them too.  *entities*, *read_sites* and *key_froms* give the
+    spellings, the class learned and the creation columns alone.  Read inside :func:`sql.across_calls` and
+    :func:`sqltext.with_schema`.  *references* are the schema's foreign keys (:func:`ddl.read_references`)."""
+    statements, read_sites, key_froms = list(statements), list(read_sites), list(key_froms)
     spellings: dict[str, set[str]] = {}
 
     def name(spelled: str) -> None:
@@ -80,9 +77,10 @@ def records(
             name(spelled)
     for key_from in key_froms:
         name(key_from.table)
-    families = _families(modules, read_sites)
-    for member in families:
-        spellings.setdefault(member, set())
+    named = {str(used["table"]["name"]).lower() for one in statements for used in one["tables"]}
+    inserted = {str(one["tables"][0]["table"]["name"]).lower() for one in statements
+                if one["op"] == "insert" and one["tables"]}  # fmt: skip
+    families = _families(statements, named)
     classes = {
         cls: attributor.declared_attributes(cls)
         for cls in sorted(attributor.declared_classes())
@@ -97,7 +95,7 @@ def records(
         spelled = {n.lower(): n for n in classes.get(cls, ())}
         return [f"{cls}.{spelled[c]}" if c in spelled else "" for c in listed] if cls else []
 
-    for table in sorted(spellings):
+    for table in sorted(named):
         cls = rows_of(columns.get(table, frozenset()), lowered)
         attr_of = {n.lower(): n for n in classes.get(cls, ())}
         key = sorted(keys.get(table, ()))
@@ -107,7 +105,7 @@ def records(
         found.append(
             TableRecord(
                 name=table,
-                spellings=sorted(spellings[table]),
+                spellings=sorted(spellings.get(table, ())),
                 schema_names=list(declaring.get(table, ())),
                 key=key,
                 identity=identity,
@@ -123,7 +121,7 @@ def records(
                 spec_class=(held.spec_class if held is not None else None)
                 or table_class(table)
                 or "",
-                inserted=bool(held is not None and held.created_by),
+                inserted=table in inserted,
                 family=sorted(families.get(table, set()) - {table}),
                 creation=created.get(cls, []) if cls else [],
                 history_of=HISTORY_TABLES.get(table, ""),
@@ -346,15 +344,9 @@ def lowered_classes(attributor: SpecAttributor) -> dict[str, frozenset[str]]:
     }
 
 
-def _families(
-    modules: list[SourceModule], read_sites: list[ReadSiteNode]
-) -> dict[str, set[str]]:
-    """``{table: its family}``: the tables a read site's texts' ``UNION`` arms read in one place
-    (:func:`sqltext.union_places`), joined across statements."""
-    functions: dict[tuple[str, str], list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
-    for module in modules:
-        for func, _owner in functions_with_owner(module.tree):
-            functions.setdefault((module.rel_path, def_name(func)), []).append(func)
+def _families(statements: list[Mapping[str, Any]], named: set[str]) -> dict[str, set[str]]:
+    """``{table: its family}``: the tables of *named* that the ``UNION`` arms of a SELECT read in one place
+    (:func:`sqltext.union_places`), joined across statements; ``DUAL`` holds no rows and is none of them."""
     parent: dict[str, str] = {}
 
     def root(table: str) -> str:
@@ -364,22 +356,11 @@ def _families(
             table = parent[table]
         return table
 
-    for site in read_sites:
-        line = site.anchor.line_start
-        owned = [
-            func
-            for func in functions.get(
-                (site.anchor.file, site.owner.rsplit("::", 1)[-1]), ()
-            )
-            if func.lineno <= line <= (func.end_lineno or func.lineno)
-        ]
-        if not owned:
+    for text in sorted({str(one["text"]) for one in statements if one["op"] == "select"}):
+        if "union" not in text.lower():
             continue
-        texts = {
-            run.reading for run in sql.executions(owned[-1]) if run.call.lineno == line
-        }
-        for text in texts:
-            for a, b in sqltext.union_places(text):
+        for a, b in sqltext.union_places(text):
+            if a in named and b in named:
                 parent[root(a)] = root(b)
     joined: dict[str, set[str]] = {}
     for table in list(parent):

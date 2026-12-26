@@ -5629,7 +5629,9 @@ DUMP_FORMAT_PUTS = 2
 #: it was a call on the line of an old read site.  A row fetched from a sequence has one now.
 #: 0.45.51: MapFragment.new_rows, what gives the row that each INSERT makes its id: a sequence, or why none is said
 #: (panda.newrows; new_rows_of refuses the older versions).
-KEYS_SCHEMA = "0.45.51"
+#: 0.45.52: ``tables`` holds every table a Statement names (five more on each pin), and ``DUAL`` is in no family
+#: (panda.recognizers.tables).
+KEYS_SCHEMA = "0.45.52"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

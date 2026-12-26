@@ -40,7 +40,7 @@ NO_TABLE = "the text's table or columns are not read"
 WHYS = (MAY_BE_LEFT_OUT, BY_BIND, BY_HOLE, BY_OTHER, NOT_NAMED, NO_IDENTITY, NO_TABLE)
 
 #: The keys-schema versions whose dumps hold the records: an older one's silence says nothing.
-NEW_ROW_KEYS = ("0.45.51",)
+NEW_ROW_KEYS = ("0.45.51", "0.45.52")
 
 _NEXT = re.compile(r"(?:[\w{}$#]+\.)+nextval", re.I)
 

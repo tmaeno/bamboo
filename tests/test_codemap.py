@@ -23,6 +23,7 @@ import pytest
 
 from bamboo.codemap.core import diff, evidence, gates, pathcond, saves, values, view
 from bamboo.codemap.core.gitsource import blob_sha
+from bamboo.codemap.core.keys import Module, SiteKey, Span
 from bamboo.codemap.core.models import (
     HOP_HANDED,
     HOP_KEPT,
@@ -92,10 +93,12 @@ from bamboo.codemap.panda.recognizers import (
     tables,
     trigger,
 )
+from bamboo.codemap.sql import keys as sql_keys
 from bamboo.codemap.sql import text as sqltext
+from bamboo.codemap.sql.statement import read_statement, statement_json
 from bamboo.models.graph_element import NodeType
 from bamboo.scripts import check_map, diff_map
-from tests.codemap_roots import fixture_roots, write_pin_pyproject
+from tests.codemap_roots import FIXTURE, fixture_roots, write_pin_pyproject
 
 MAP_ID = "panda"
 VERSION = "panda-server-source 1.0.2"
@@ -24021,6 +24024,12 @@ class JobModule:
 '''
 
 
+def _stated(text: str) -> dict:
+    """The Statement of *text*, as a dump holds it."""
+    site = SiteKey(Span(Module(FIXTURE, "pkg/m.py"), 1, 0, 1, 1), "call")
+    return statement_json(read_statement(sql_keys.StatementKey(site, sql_keys.digest(text)), text, (), lambda column: None))
+
+
 def test_a_table_record_says_its_key_as_the_class_spells_it_its_family_and_its_rows_creation(tmp_path):
     """The live-case harness's fetch tables (P2R): a table holding a class's rows names its row by the class's
     attribute, is read with its archive in one UNION, and the class's column every write of which makes the row
@@ -24050,8 +24059,11 @@ def test_a_table_record_says_its_key_as_the_class_spells_it_its_family_and_its_r
                 spec_class="JobSpec", created_by=[f"{rel}::JobModule.insertJob"],
             )
         ]
+        stated = [_stated(run.sql) for module in modules for func in ast.walk(module.tree)
+                  if isinstance(func, ast.FunctionDef) for run in sql.executions(func)]  # fmt: skip
+        dual = _stated("SELECT PandaID FROM ATLAS_PANDA.jobsActive4 UNION SELECT 1 FROM dual")
         made = tables.records(
-            modules, entities, sites, froms, attributor, attributor.class_for_table, schema, keys,
+            [*stated, dual], entities, sites, froms, attributor, attributor.class_for_table, schema, keys,
             {"jobsarchived": ("range", ("modificationtime",))},
             {"jobsactive4": ("ATLAS_PANDA",), "jobsarchived": ("ATLAS_PANDAARCH",)},
             {"jobsarchived": [(("pandaid",), "jobsactive4", ("pandaid",), "cascade"),
@@ -24087,6 +24099,19 @@ def test_a_table_record_says_its_key_as_the_class_spells_it_its_family_and_its_r
         "JobSpec", [], False, ["jobsactive4"], ["ATLAS_PANDAARCH"],
         "range", ["modificationtime"], ["JobSpec.modificationTime"], ["JobSpec.creationTime"],
     )
+
+
+def test_the_tables_are_those_the_statements_name_and_no_record_of_an_entity_adds_one():
+    """error_classification is read by a join alone, and no entity, read site or KeyFrom names it."""
+    none = attribution.SpecAttributor({}, {})
+    entity = EntityNode(map_id=MAP_ID, derived_from=VERSION, name="t_gone", tables=["T_gone"], created_by=["m::f"])
+    texts = ["SELECT a.x FROM s.T_one a, s.T_two b WHERE a.id=b.id", "UPDATE s.T_three SET x=:x WHERE id=:id",
+             "INSERT INTO s.T_four (x) SELECT x FROM s.T_five UNION SELECT x FROM s.T_six"]  # fmt: skip
+    made = {one.name: one for one in tables.records(
+        [_stated(one) for one in texts], [entity], [], [], none, lambda _table: "", {}, {}, {}, {})}  # fmt: skip
+    assert sorted(made) == ["t_five", "t_four", "t_one", "t_six", "t_three", "t_two"]
+    assert [name for name, one in made.items() if one.inserted] == ["t_four"]
+    assert {name: one.family for name, one in made.items() if one.family} == {}  # the arms of a query alone are read
 
 
 def test_the_ddl_says_a_tables_partition_and_the_schema_creating_it(tmp_path):

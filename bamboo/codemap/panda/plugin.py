@@ -1673,7 +1673,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # What the schema and the corpus say of each table named, for a reader asking rows: the write records all
         # made, read inside the calls and the schema as the read sites were.
         fragment.tables = tables.records(
-            self._modules,
+            fragment.statements,
             fragment.entities,
             fragment.read_sites,
             fragment.key_froms,
