@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.keys import ArmKey, DefKey, SiteKey, Span, StmtKey
-from bamboo.codemap.core.view import ArmsInconsistent, ViewError
+from bamboo.codemap.core.view import CENSUS_ASSUMED, ArmsInconsistent, ViewError
 from bamboo.codemap.panda import view as PV
 from bamboo.querier import ownwrite, stays
 from bamboo.querier.assumed import RECORDING_ON
@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from bamboo.querier.stayed import Recording
 
 #: the settings a recorder may be switched off by, each with the premise that it is on
-SETTINGS: Mapping[str, str] = {"record_statuschange": RECORDING_ON}
+SETTINGS: Mapping[str, PremisePair] = {"record_statuschange": (RECORDING_ON, CENSUS_ASSUMED)}
 #: why no run is shown to have made R
 NO_LINES = "the call's def does not say by its own lines that it recorded"
 NO_RUN, TWO_RUNS = "no run says that it recorded the value", "two runs say that they recorded the value"
@@ -371,11 +371,11 @@ class OwnRecords:
                 continue
             if self._must_pass(inserts, way.exit.stmt, taken):
                 continue
-            keys = [key for arm in way.arms if arm.kind == "if-body" and arm.test is not None
-                    for name, key in SETTINGS.items() if self._is_off(flow.expr_of(arm.test), name)]  # fmt: skip
-            if not keys:
+            pairs = [pair for arm in way.arms if arm.kind == "if-body" and arm.test is not None
+                     for name, pair in SETTINGS.items() if self._is_off(flow.expr_of(arm.test), name)]  # fmt: skip
+            if not pairs:
                 return None
-            rests += [(key, None) for key in keys[:1]]
+            rests += pairs[:1]
         return tuple(dict.fromkeys(rests))
 
     def _must_pass(self, inserts: Sequence[StmtKey], to: StmtKey, taken: Sequence[ArmKey]) -> bool:

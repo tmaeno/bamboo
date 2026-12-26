@@ -29,32 +29,41 @@ SAYING = sorted(path.stem for path in HERE.glob("*.py")
     ("one-run-a-connection", "b9c7ff740e9b79b81a25a92cd7e9981ed857696cc0050adc9c20e8a1464a5bee"),
     ("log-lines-in-order", "2d7b538ba5c80758ec41b92ee58544ccecadab513c8954c88f3dcaf3cbfe6d76"),
     ("failed-statement-changes-nothing", "3d51d9d74583bd06c5511b033ad69756108375bf8cb43b01c15c3702e7b108fb"),
+    ("job-status-recording-on", "4a9397cd03140cfe4d0ef170bc8b10ad5416a67322403b72b246a5a9affc135e"),
 ])  # fmt: skip
 def test_the_words_are_those_the_question_is_asked_in(key: str, words: str) -> None:
     """An answer is given for the words: a text that moves needs a new answer, and then a new hash here."""
     assert hashlib.sha256(assumed.TEXTS[key].encode("utf-8")).hexdigest() == words
-    assert len(assumed.TEXTS) == 6
+    assert len(assumed.TEXTS) == 7
 
 
-def test_each_is_listed_from_its_version_on_and_the_three_on_the_log_files_from_a_day_on() -> None:
+def test_each_is_listed_from_its_version_on_and_those_on_the_files_and_the_setting_from_a_day_on() -> None:
     pairs = [(key, "assumed") for key in assumed.TEXTS]
     raised = (assumed.RAISED_DID_NOTHING, positive.UNLISTED_ASSUMED)
+    switched = (assumed.RECORDING_ON, positive.UNLISTED_ASSUMED)
     files = (assumed.LINES_KEPT, assumed.MACHINES_LISTED, assumed.LINES_IN_ORDER)
-    day = datetime.datetime(2026, 12, 14)
+    dated, second = (*files, assumed.RECORDING_ON), datetime.timedelta(seconds=1)
+    day, on = datetime.datetime(2026, 12, 14), datetime.datetime(2026, 12, 23)
 
-    def stand(read: Optional[datetime.datetime], version: str = "0.10.18") -> positive.Standing:
-        return positive.stand(pairs, None, {}, version, read_from={} if read is None else dict.fromkeys(files, read))
+    def stand(read: Optional[datetime.datetime], version: str = "0.10.19") -> positive.Standing:
+        return positive.stand(pairs, None, {}, version, read_from={} if read is None else dict.fromkeys(dated, read))
 
-    assert stand(day) == positive.Standing(True, tuple(key for key, _ in pairs), (), ())
-    assert stand(day - datetime.timedelta(seconds=1)).withheld == tuple((key, positive.BEFORE_START) for key in files)
-    assert stand(None).withheld == tuple((key, positive.NO_WINDOW) for key in files)  # from when is not said
+    assert stand(on) == positive.Standing(True, tuple(key for key, _ in pairs), (), ())
+    # from the files' day to the setting's, the one on the setting withholds alone
+    for read in (day, on - second):
+        assert stand(read).withheld == ((assumed.RECORDING_ON, positive.BEFORE_START),)
+    assert stand(day - second).withheld == tuple((key, positive.BEFORE_START) for key in dated)
+    assert stand(None).withheld == tuple((key, positive.NO_WINDOW) for key in dated)  # from when is not said
     before = [version for version, one in positive.LISTED.items() if not set(assumed.TEXTS) & (one.assumed | one.facts)]
-    assert before == [version for version in positive.LISTED if version not in ("0.10.16", "0.10.17", "0.10.18")]
-    # what rests on a write that raised is withheld under v0.10.17, and by that key alone
-    assert stand(day, "0.10.17").withheld == (raised,)
+    assert before == [version for version in positive.LISTED if version not in (
+        "0.10.16", "0.10.17", "0.10.18", "0.10.19")]  # fmt: skip
+    # what rests on the recording of a job's status is withheld under v0.10.18, and by that key alone
+    assert stand(on, "0.10.18").withheld == (switched,)
+    # what rests on a write that raised is withheld under v0.10.17
+    assert stand(on, "0.10.17").withheld == (raised, switched)
     # a passage is cut by the order of a file's lines: under v0.10.16 what says so by its key is withheld
-    assert stand(day, "0.10.16").withheld == ((assumed.LINES_IN_ORDER, positive.UNLISTED_ASSUMED), raised)
-    assert stand(day, "0.10.15").withheld == tuple((key, positive.UNLISTED_ASSUMED) for key, _ in pairs)
+    assert stand(on, "0.10.16").withheld == ((assumed.LINES_IN_ORDER, positive.UNLISTED_ASSUMED), raised, switched)
+    assert stand(on, "0.10.15").withheld == tuple((key, positive.UNLISTED_ASSUMED) for key, _ in pairs)
 
 
 def test_what_rests_on_a_statement_that_raised_stands_from_the_version_that_lists_it() -> None:
@@ -62,7 +71,7 @@ def test_what_rests_on_a_statement_that_raised_stands_from_the_version_that_list
     key = assumed.RAISED_DID_NOTHING
     for version in positive.LISTED:
         got = positive.stand([(key, "assumed")], None, {}, version)
-        assert got == (positive.Standing(True, (key,), (), ()) if version == "0.10.18" else
+        assert got == (positive.Standing(True, (key,), (), ()) if version in ("0.10.18", "0.10.19") else
                        positive.Standing(False, (), (), ((key, positive.UNLISTED_ASSUMED),)))  # fmt: skip
     # the tables that the code carries it for are those that its words name
     named = {word.strip(",").rsplit(".", 1)[-1].lower() for word in assumed.TEXTS[key].split(" by a cursor's")[0].split()}

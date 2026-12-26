@@ -43,6 +43,7 @@ from bamboo.querier.assumed import (
     MACHINES_LISTED,
     ONE_RUN,
     RAISED_DID_NOTHING,
+    RECORDING_ON,
 )
 from bamboo.querier.contract import (
     CONTRACT,
@@ -220,6 +221,22 @@ LISTED: Mapping[str, Listed] = {
                        **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
                        "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20),
                        **dict.fromkeys((LINES_KEPT, MACHINES_LISTED, LINES_IN_ORDER), _FILES_START)}),
+    # v0.10.19 (tmaeno's answer 2026-12-26 15:50:15Z): the seventh assumption of assumed.TEXTS, from the time
+    # that its words name
+    "0.10.19": Listed(frozenset({"handlers-read", "stream-process", "outside-calls-back-only-handed",
+                                 "schema-is-stamped-ddl", "identity-names-one-object",
+                                 "annotation-holds", "self-is-its-class", "subclasses-in-corpus",
+                                 "bind-runner-reads-only", "rows-written-by-corpus", "store-object-as-typed",
+                                 "host-clocks-in-step", "status-log-records-commits", "filled-part-stays-in-place",
+                                 "history-rows-written-by-corpus", "outside-returns-outside",
+                                 "runner-runs-only-sql", "driver-talks-only-to-db", LINES_KEPT, MACHINES_LISTED,
+                                 ID_DIGITS, ONE_RUN, LINES_IN_ORDER, RAISED_DID_NOTHING, RECORDING_ON}),
+                      frozenset({"mcp-dated", *_ARCHIVE_FACTS, *_LOG_FACTS}),
+                      {**dict.fromkeys(_LOG_FACTS, _LOG_FACTS_START),
+                       **dict.fromkeys(_ARCHIVE_FACTS, datetime.datetime(2026, 4, 30)),
+                       "status-log-records-commits": datetime.datetime(2026, 11, 12, 20, 20),
+                       **dict.fromkeys((LINES_KEPT, MACHINES_LISTED, LINES_IN_ORDER), _FILES_START),
+                       RECORDING_ON: datetime.datetime(2026, 12, 23)}),
 }
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.

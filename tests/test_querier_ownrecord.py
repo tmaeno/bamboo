@@ -130,7 +130,7 @@ def test_a_def_that_prints_what_it_changed_and_that_it_ended_says_that_it_record
     assert own is not None and got.recordings[0].alone is None
     line = got.pin.__dict__["small"].line
     assert [site.span.line for site in (own.begins, own.says, own.ends)] == [line("begins"), line("n={count}"), line("done")]
-    assert (own.old.name, own.new.name) == ("was", "state") and own.rests == ((RECORDING_ON, None),)
+    assert (own.old.name, own.new.name) == ("was", "state") and own.rests == ((RECORDING_ON, "assumed"),)
     (undoes,) = own.undoes
     assert undoes.at.line == line("self.measure(") and undoes.first is not None
     assert undoes.first.span.line == line('f"measure') and [(value.name, texts) for value, texts in undoes.asks] == [
@@ -193,7 +193,7 @@ def test_a_def_that_leaves_one_of_these_out_does_not_say_it(tmp_path: Path, said
 
 
 @pytest.mark.parametrize(("record", "said", "shown"), [
-    (RECORD, SAID, [(RECORDING_ON, None)]),
+    (RECORD, SAID, [(RECORDING_ON, "assumed")]),
     (_put('if not hasattr(cfg, "record_statuschange") or cfg.record_statuschange is not True:', "if self.off:", RECORD), SAID,
      None),  # a way out that nothing says of
     (_put("cfg.record_statuschange is not True", "cfg.another is not True", RECORD), SAID, None),
@@ -203,14 +203,14 @@ def test_a_def_that_leaves_one_of_these_out_does_not_say_it(tmp_path: Path, said
     (RECORD, _put(', info={"a": was})', ", info=was)"), None),  # not known
     (RECORD, _put(', info={"a": was})', ', info={"a": was}, now=was)'), None),  # it may be put aside
     (_put("elif queue is not None:", "else:", RECORD), _put(', info={"a": was})', ', info={"a": was}, now=was)'), None),
-    (_put("            if info is None:\n                return\n", "", RECORD), SAID, [(RECORDING_ON, None)]),
+    (_put("            if info is None:\n                return\n", "", RECORD), SAID, [(RECORDING_ON, "assumed")]),
     (RECORD.split("            given")[0].rsplit("            if not", 1)[0] + "            given" + RECORD.split("            given")[1],
      SAID, []),  # no setting
     # an INSERT that failed left no row, and the recorder came back all the same
     (_put('raise RuntimeError("failed")', "pass", RECORD), SAID, None),
     (_put('raise RuntimeError("failed")', "return", RECORD), SAID, None),
     (_put('raise RuntimeError("failed")', 'self.a = 1\n                raise RuntimeError("failed")', RECORD),
-     SAID, [(RECORDING_ON, None)]),
+     SAID, [(RECORDING_ON, "assumed")]),
     (_put("            except Exception:\n                raise RuntimeError(\"failed\")\n",
           "            except KeyError:\n                pass\n", RECORD), SAID, None),
     (_put("            except Exception:\n                raise RuntimeError(\"failed\")\n",
@@ -349,6 +349,7 @@ def test_the_run_that_says_it_recorded_the_value_made_the_row(got: stayed.Record
     assert answer.recorded.one == got.recordings[0].statements[0] and made.matched == ownwrite.COUNTED and answer.match is None
     assert (made.by.first, made.by.after, made.by.by) == tuple(AT + datetime.timedelta(seconds=one) for one in (0, 0.4, 0.6))
     assert {RECORDING_ON, LINES_IN_ORDER, "tied"} <= {key for key, _verdict in answer.premises}
+    assert (RECORDING_ON, "assumed") in answer.premises  # so it stands where the contract lists it
 
 
 LONG_AGO, LATER, OTHER = -9.0, 9.0, {"file": "g"}

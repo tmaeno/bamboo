@@ -1,8 +1,8 @@
 """The assumptions of the querier's own that its readings rest on, each in whole sentences.
 
 A claim that rests on one stands only where the output contract lists its key (positive.LISTED; design 3.15.144): from
-v0.10.16 on the first four, from v0.10.17 on the fifth and from v0.10.18 on the sixth; the three on the log files for
-what is read from a day on.
+v0.10.16 on the first four, from v0.10.17 on the fifth, from v0.10.18 on the sixth and from v0.10.19 on the seventh; the
+three on the log files and the one on a setting for what is read from a day on.
 The sentences are what is asked of the one who can say whether they hold, and an answer is given for the very words:
 so a text that changes needs a new answer, and a test holds each to its hash.
 
@@ -27,8 +27,8 @@ ONE_RUN = "one-run-a-connection"
 LINES_IN_ORDER = "log-lines-in-order"
 #: a run whose write raised printed no line past it, and its def may go on to a commit (design 3.15.147)
 RAISED_DID_NOTHING = "failed-statement-changes-nothing"
-#: a process may be started with the recording of a job's status switched off (design 3.15.149).  Its words name a time and
-#: nobody has answered for them yet: no text stands in TEXTS, so what rests on it is withheld
+#: a process may be started with the recording of a job's status switched off (design 3.15.149).  Its words name a time,
+#: and the answer speaks of the settings up to when it was given: for rows read later, ask whether one has changed
 RECORDING_ON = "job-status-recording-on"
 #: the tables that its words name
 RAISED_TABLES = frozenset({"jedi_tasks", "jobsdefined4", "jobsactive4", "jobsarchived4", "jobsarchived",
@@ -65,4 +65,9 @@ TEXTS: Mapping[str, str] = {
                         "for granted that no connection by which PanDA writes those tables commits by itself after "
                         "each statement (autocommit) or has a call timeout set.  It says nothing of a statement "
                         "whose execute returned, nor of what the statements before it changed.",
+    RECORDING_ON: "On every machine that runs the PanDA server or JEDI for ATLAS, every process that may change "
+                  "a job's status has record_statuschange = True in the panda_server.cfg it was started with, "
+                  "and has had it since 2026-12-23 00:00 UTC. So a job's status changed by code that calls "
+                  "record_job_status_change with its default arguments leaves a row in jobs_StatusLog, or the "
+                  "transaction is not committed.",
 }  # fmt: skip
