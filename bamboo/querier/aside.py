@@ -22,6 +22,8 @@ shown that no run of it that wrote the value committed there:
 - it writes no row of the table that the fetched row was read from, where the fetch names that table and the maker of the
   stay's row wrote it there, with no row of the value after it in the history (:meth:`Asides._elsewhere`);
 - it makes a row under an id that a sequence gives there, and this row's id is older (:meth:`Asides._of_a_new_id`);
+- each of its runs on the row is seen to have committed before the history's row before the stay's, which says another
+  value (:meth:`Asides._ended_before`): that row is a copy of the object's own, so nothing the run wrote was there by then;
 - where the recorder prints nothing, each run that changed the row says in its def's own line from what value to what, and
   none of them can have written the value there (:meth:`Asides._by_its_def`).
 
@@ -80,8 +82,10 @@ from bamboo.querier.ownrecord import OwnRecords
 from bamboo.querier.pinviews import PinViews
 from bamboo.querier.place import NOT_COVERED, Tie, pairs_of, printed_text
 from bamboo.querier.ran import (
+    BEFORE,
     NOT_SEEN,
     OTHER_ROW,
+    THIS_ROW,
     UNPLACED_IN_SPAN,
     Covered,
     Expected,
@@ -247,7 +251,7 @@ class Asides:
             start = min([asked.begins.row.time, *([asked.maker[0].after] if asked.maker else [])])
             since = Stretch(start, stretch.hi, asked.maker[1] if asked.maker else None, stretch.born)
             for site in [one for one in order if one in away]:
-                also = self._of(site, since, asked, {})
+                also = self._of(site, since, asked, {}, again=True)
                 if isinstance(also, Other):
                     also = Open((ANOTHER_VALUE,))
                 if isinstance(also, Open):
@@ -258,8 +262,9 @@ class Asides:
                     away[site] = tuple(dict.fromkeys((*away[site], *more)))
         return Answer(away, left)
 
-    def _of(self, site: SiteKey, stretch: Stretch, asked: ForRow, never: Mapping[SiteKey, Sequence[PremisePair]]
-            ) -> Union[Sequence[PremisePair], Open, Again, Other]:  # fmt: skip
+    def _of(self, site: SiteKey, stretch: Stretch, asked: ForRow, never: Mapping[SiteKey, Sequence[PremisePair]], *,
+            again: bool = False) -> Union[Sequence[PremisePair], Open, Again, Other]:  # fmt: skip
+        """*again*: *stretch* begins with the stay's own row, and any other value is asked about."""
         if site in never:
             return never[site]
         if site in self.backs:
@@ -271,6 +276,9 @@ class Asides:
         absent = self.no_line(site, stretch, asked)
         if not isinstance(absent, Open):
             return absent
+        ended = None if again else self._ended_before(site, stretch, asked)
+        if ended is not None:
+            return ended
         for reading in (self._by_birth, self._by_its_lines, self._by_its_def, self._recorded):
             said = reading(site, stretch, asked)
             if said is not None:
@@ -519,12 +527,12 @@ class Asides:
 
     @staticmethod
     def _whose(aim: Aim, asked: ForRow, span: tuple[datetime.datetime, datetime.datetime],
-               others: list[PremisePair]) -> Whose:  # fmt: skip
+               others: list[PremisePair], past: Collection[SiteKey] = ()) -> Whose:  # fmt: skip
         """Whose row each line is for the write of *aim*: by the class of the value it prints, and where that finds no hole
         that holds the id, by the value the write takes its row by, at a print that tells of it (targetholds.row_taken).
         A line read as another row's within *span* is one that an absence is read past: what that rests on goes to
-        *others*."""
-        holds = {print_: one.holds for one in aim.telling for print_ in one.sites}
+        *others*.  *past*: prints of its def beside those, which show that same value and tell of no absence."""
+        holds = {print_: one.holds for one in aim.telling for print_ in (*one.sites, *past)}
 
         def whose(line: Held) -> tuple[str, Tie]:
             said = asked.whose(line)
@@ -538,11 +546,56 @@ class Asides:
             if got is None:
                 return said
             assert line.record.time is not None  # HeldLines holds no other
-            if got[0] == OTHER_ROW and span[0] <= line.record.time <= span[1]:
+            if got[0] == OTHER_ROW and site not in past and span[0] <= line.record.time <= span[1]:
                 others.extend(pairs_of(got[1]))
             return got
 
         return whose
+
+    # --- each of its runs ended before the row before the stay's ---
+
+    def _ended_before(self, site: SiteKey, stretch: Stretch, asked: ForRow) -> Optional[tuple[PremisePair, ...]]:
+        """What it rests on that every run of the write on the row had committed before r1, the history's row before the
+        stay's, was made (design 3.15.153); None where that is not shown.  The recorder copies the object's own row, so
+        r1 says what it held then, and that is not V.
+
+        Every run is seen by a line it prints before the write, all of which are read, from a day before the row was there;
+        and each of these is followed in its file, before the next, by a line past the commit, which is surely older than
+        r1.  That such a line is **there** is all that is asked of it: where none is, the run failed, or its line was not
+        asked for, and nothing is said."""
+        begins, aim, copies = asked.begins, self.aim_of(site), [one.copied_by for one in self.recorders.recordings]
+        if not begins.n or isinstance(aim, NoAim) or not copies or None in copies or not self.recorders.one_recorder:
+            return None
+        before = begins.rows[begins.n - 1]
+        first = next((one for one in aim.telling if one.side == BEFORE), None)
+        if first is None or before.value is None or self.pin.path.in_a_loop(aim.statement):
+            return None
+        past = {one for one in aim.committed if names_the_row(self.pin.logs.records.get(one, ()), first.holds, None)}
+        span = _since(stretch), stretch.hi + asked.skew
+        gaps, on = Expected.of(first, asked.covered).left_none(span)
+        rests = [*on, *begins.premises, *self.recorders.premises, *aim.committed_rests]
+        whose = self._whose(aim, asked, span, rests, past)
+        _placed, unplaced = asked.lines.for_ran(first.sites, whose)
+        if gaps or any(span[0] <= one.at <= span[1] for one in unplaced):
+            return None
+        files: dict[tuple[str, str], list[tuple[int, bool, datetime.datetime]]] = {}
+        for line in asked.lines.at(first.sites | past):
+            row, tied = whose(line)
+            starts = not line.sites.isdisjoint(first.sites)
+            if row != THIS_ROW or len(line.sites) != 1:
+                if starts and row != OTHER_ROW:
+                    return None
+                continue
+            assert line.record.time is not None  # HeldLines holds no other
+            rests += pairs_of(tied)
+            files.setdefault((line.record.machine, line.record.file), []).append((line.record.offset, starts, line.record.time))
+        for held in files.values():
+            held.sort()
+            for n, (_offset, starts, _time) in enumerate(held):
+                _place, another, ended = held[n + 1] if n + 1 < len(held) else (0, True, before.time)
+                if starts and (another or ended >= before.time - asked.skew):
+                    return None
+        return tuple(dict.fromkeys(rests))
 
     # --- each of its runs is recorded ---
 

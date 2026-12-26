@@ -67,7 +67,7 @@ class Lines:
     """HeldLines' face over (site or None, second, machine, whose row)."""
 
     def __init__(self, *lines: tuple[Optional[SiteKey], float, str, str]) -> None:
-        self.held = [SimpleNamespace(sites=frozenset({site} if site else ()), row=row, record=SimpleNamespace(
+        self.held = [SimpleNamespace(sites=site if isinstance(site, frozenset) else frozenset({site} if site else ()), row=row, record=SimpleNamespace(
             time=_at(second), machine=machine)) for site, second, machine, row in lines]  # fmt: skip
 
     def at(self, sites: Any) -> list[Any]:
@@ -106,7 +106,7 @@ def _asides(telling: Sequence[aims.Telling] = (), aim: Any = None, backs: Any = 
     found = aim or aims.Aim(WRITE, None, None, (BEFORE,), (REACHED,), (), (), tuple(telling))  # type: ignore[arg-type]
     got.aim_of = lambda site: found
     got.pin = SimpleNamespace(flow=SimpleNamespace(statement_of=lambda span: "S"), writes=SimpleNamespace(writes=[]))
-    call = SimpleNamespace(statements=("S",), same_row=())
+    call = SimpleNamespace(statements=("S",), same_row=(), copied_by=None)
     got.recorders = SimpleNamespace(recordings=[] if recorded is None else [call], says_itself=lambda statement: None)
     got._first_line = lambda one, statement: recorded
     got._own_print = lambda site, asked: None
@@ -988,3 +988,123 @@ def test_an_insert_under_a_new_id_is_of_another_row_where_the_id_is_older_than_t
     for got in (_by_table([LIVE, OTHER_TABLE], fresh=[LIVE]), _by_table([LIVE], fresh=[LIVE], rows=[(50, "m1")]),
                 _by_table([LIVE], fresh=[LIVE], table=None)):  # fmt: skip
         assert _why(got) == (aside.NO_LINE_TELLS,)
+
+
+# --- each of its runs ended before the row before the stay's (3.15.153) ------------------------------------------------
+
+DONE = _site(6)
+#: r1 at 50 s holds "x", and R at 60 s begins the stay
+TWO_ROWS = [(0, "m2"), (50, "m2"), (60, "m2")]
+
+
+def _ended(monkeypatch: pytest.MonkeyPatch, *lines: Any, rows: Any = TWO_ROWS, n: int = -1, coverage: Any = (SEARCHED,),
+           committed: Any = (DONE,), names: Any = (DONE,), side: str = R.BEFORE, loop: bool = False, copied: Any = ("id",),
+           one: bool = True, value: Any = "x", files: Any = None) -> aside.Answer:  # fmt: skip
+    """*lines*: (print, second, whose row, file, and where in it: by default in the order given); the write's one telling
+    print is BEFORE."""
+    monkeypatch.setattr(aside, "names_the_row", lambda records, holds, column: records in names)
+    tells = _telling(side, BEFORE)
+    aim = aims.Aim(WRITE, "S", None, (BEFORE,), (REACHED,), committed, (("stood", "assumed"),), (tells,))  # type: ignore[arg-type]
+    asides = _asides(aim=aim)
+    asides.pin.path = SimpleNamespace(in_a_loop=lambda statement: loop)  # type: ignore[assignment]
+    asides.pin.logs = SimpleNamespace(records=SimpleNamespace(get=lambda site, none: site))  # type: ignore[misc]
+    asides.recorders = SimpleNamespace(  # type: ignore[assignment]
+        recordings=[SimpleNamespace(statements=(), copied_by=each) for each in copied], one_recorder=one,
+        premises=(("one recorder", "holds"),), says_itself=lambda statement: None)  # fmt: skip
+    asked = _asked(*((site, second, "m1", row) for site, second, row, *_where in lines), rows=rows, n=n, coverage=coverage)
+    begins = asked.begins
+    laid = tuple(replace(each, value=value) if k == begins.n - 1 else each for k, each in enumerate(begins.rows))
+    asked = replace(asked, begins=replace(begins, rows=laid, premises=(("the log", "assumed"),)))
+    held: Any = asked.lines
+    held.by_class = lambda keys: lambda line: (line.row, P.Tie(line.record, True, None, (), premises=("tied",), verdicts=(("tied", "holds"),)))  # fmt: skip
+    for offset, (line, given) in enumerate(zip(held.held, lines, strict=True)):
+        line.record.file, line.record.offset = given[3], given[4] if given[4:] else offset
+    return asides.of(OVER, asked, NEVER)
+
+
+def _pass(at: float, end: Optional[float] = None, row: str = R.THIS_ROW, file: str = "f") -> list[Any]:
+    return [(BEFORE, at, row, file), *([(DONE, end, row, file)] if end is not None else [])]
+
+
+@pytest.mark.parametrize("lines", [
+    _pass(10, 11),
+    [*_pass(10, 11), *_pass(20, 21)], [*_pass(10, 11), *_pass(10.5, 12, file="g")],
+    _pass(10, 44.9),
+    _pass(-3700, -3699),  # before the row was there, as registration's line stands
+    [*_pass(10, 11), *_pass(55, None, R.OTHER_ROW)],  # another object's, whenever
+    [(BEFORE, 10, R.THIS_ROW, "f"), (BEFORE, 10.1, R.OTHER_ROW, "f"), (DONE, 10.2, R.OTHER_ROW, "f"), (DONE, 11, R.THIS_ROW, "f")],
+    [*_pass(10, 11), (DONE, 55, R.THIS_ROW, "g")],  # past the commit of a run whose first line would have been read
+    [*_pass(10, 11), (DONE, 12, R.NO_ID_HOLE, "f")],  # whose it is does not matter
+    [(DONE, 10, R.THIS_ROW, "f", 7), (BEFORE, 10, R.THIS_ROW, "f", 3)],  # by their places, of one stamp
+], ids=["one", "two", "two-files", "just-before", "before-the-row", "another-row", "between-its-lines", "an-end-alone",
+        "an-end-of-no-row", "one-stamp"])  # fmt: skip
+def test_a_write_whose_every_run_ended_before_the_row_before_the_stays_is_away(
+        monkeypatch: pytest.MonkeyPatch, lines: list[Any]) -> None:  # fmt: skip
+    """The runs were on another machine than r1's maker: only the clocks' difference counts between them."""
+    got = _ended(monkeypatch, *lines)
+    assert got.open == {} and {"tells", "stood", "the log", "one recorder", "tied", "landed", "host-clocks-in-step"} <= {
+        key for key, _verdict in got.rests}  # fmt: skip
+
+
+@pytest.mark.parametrize(("lines", "how"), [
+    (_pass(10), {}),  # it failed, or its line past the commit was not asked for: that it is not there says nothing
+    ([*_pass(10, 11), *_pass(20)], {}), ([*_pass(10), *_pass(20, 21)], {}),
+    (_pass(10, 45), {}), (_pass(10, 49), {}), (_pass(10, 51), {}), (_pass(55, 56), {}),
+    ([*_pass(10, 11), *_pass(61, 62)], {}),
+    ([(BEFORE, 10, R.THIS_ROW, "f"), (BEFORE, 10.5, R.THIS_ROW, "f"), (DONE, 11, R.THIS_ROW, "f"), (DONE, 12, R.THIS_ROW, "f")], {}),
+    ([(BEFORE, 10, R.THIS_ROW, "f"), (DONE, 11, R.THIS_ROW, "g")], {}),
+    ([(DONE, 9, R.THIS_ROW, "f"), (BEFORE, 10, R.THIS_ROW, "f")], {}),
+    ([(BEFORE, 10, R.THIS_ROW, "f"), (DONE, 11, R.OTHER_ROW, "f")], {}),
+    ([(BEFORE, 10, R.THIS_ROW, "f"), (DONE, 11, R.NO_ID_HOLE, "f")], {}),
+    ([*_pass(10, 11), (BEFORE, 20, R.NO_ID_HOLE, "f"), (DONE, 21, R.THIS_ROW, "f")], {}),  # one that may be the row's
+    ([*_pass(10, 11), (None, 20, R.THIS_ROW, "f")], {}),  # a line at no print
+    ([(BEFORE, 10, R.THIS_ROW, "f"), (frozenset({DONE, REACHED}), 11, R.THIS_ROW, "f")], {}),  # it may be the other's
+    (_pass(10, 11), {"rows": [(60, "m2")]}),  # no row before it
+    (_pass(10, 11), {"value": None}),
+    (_pass(10, 11), {"coverage": None}),
+    (_pass(10, 11), {"coverage": (Cov(((_at(0), _at(106)),)),)}),
+    (_pass(10, 11), {"committed": ()}),
+    (_pass(10, 11), {"names": ()}),
+    (_pass(10, 11), {"side": R.LOCKED}),
+    (_pass(10, 11), {"loop": True}),
+    (_pass(10, 11), {"copied": ()}), (_pass(10, 11), {"copied": ("id", None)}), (_pass(10, 11), {"one": False}),
+], ids=["no-end", "one-with-no-end", "the-first-with-no-end", "at-the-skew", "within-the-skew", "after-it", "between-it-and-the-stays",
+        "one-after", "one-in-another", "end-in-another-file", "end-before", "another-rows-end", "an-end-of-no-row", "may-be-the-rows",
+        "at-no-print", "an-end-of-two-prints", "first-row", "no-value", "not-asked", "a-gap", "no-print-past-the-commit", "names-no-row", "holds-the-row-only",
+        "in-turns", "no-recorder", "handed-the-value", "two-recorders"])  # fmt: skip
+def test_a_write_with_a_run_not_seen_to_end_before_it_stays_open(
+        monkeypatch: pytest.MonkeyPatch, lines: list[Any], how: dict[str, Any]) -> None:  # fmt: skip
+    got = _ended(monkeypatch, *lines, **how)
+    assert got.away == {} and got.open != {}
+
+
+def test_where_the_value_was_written_again_the_row_before_says_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """From the stay's own row on every other value is asked about, and there the runs' ends are not read."""
+    rows = [*TWO_ROWS, (80, "m2")]
+    assert _ended(monkeypatch, *_pass(10, 11), rows=rows, n=2).open == {}
+    monkeypatch.setattr(aside.ForRow, "written_again", True)
+    assert _ended(monkeypatch, *_pass(10, 11), rows=rows, n=2).away == {}
+
+
+def test_a_line_past_the_commit_is_told_the_rows_by_the_value_the_write_takes_its_row_by(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As one before the write is; but no absence is read past it, so whose else it is is nothing to rest on."""
+    rows, asked = {10: R.THIS_ROW, 11: R.THIS_ROW, 20: R.OTHER_ROW, 21: R.OTHER_ROW}, []
+
+    def row_taken(record: Any, *_given: Any, **_rests: Any) -> Any:
+        second = (record.time - T0).total_seconds()
+        asked.append(second)
+        return rows[int(second)], P.Tie(record, True, None, (), premises=(f"at {second:g}",), verdicts=((f"at {second:g}", "holds"),))
+
+    monkeypatch.setattr(aside, "row_taken", row_taken)
+    whole = Lines.__init__
+
+    def lines(self: Any, *given: Any) -> None:
+        whole(self, *given)
+        self.identity, self.laid = "the columns", "the values"
+        for one in self.held:
+            one.placed, one.removed = (), ()
+
+    monkeypatch.setattr(Lines, "__init__", lines)
+    got = _ended(monkeypatch, *_pass(10, 11, P.NOT_COVERED), *_pass(20, 21, P.NOT_COVERED))
+    assert got.open == {} and {10, 11, 20, 21} == set(asked)
+    assert {key for key, _verdict in got.rests if key.startswith("at ")} == {"at 10", "at 11", "at 20"}
