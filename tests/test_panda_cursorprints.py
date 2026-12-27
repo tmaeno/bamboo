@@ -156,12 +156,74 @@ def test_the_same_code_written_another_way_says_the_same(change: tuple[str, str,
     assert [one.shows(bind) for bind in (":id", ":newStatus", ":name")] == [True, True, False]
 
 
+#: The same guard written another way: a line is written whatever is raised, or is lost alone.
+HELPER = "\ndef complain(self, e):\n"
+SAID = "log.error(f'failed: {e}')"
+GUARDED = {
+    "in-a-try": f"try:\n    {SAID}\nexcept Exception:\n    pass",
+    "in-two": f"try:\n    try:\n        {SAID}\n    except OSError:\n        pass\nexcept Exception:\n    pass",
+    "suppressed": f"with suppress(Exception):\n    {SAID}",
+    "suppressed-by-the-module-s": f"try:\n    with contextlib.suppress(OSError):\n        {SAID}\nexcept Exception:\n    pass",
+    "within-a-manager": f"with lock, suppress(Exception):\n    {SAID}",
+    "what-the-print-shows-is-called": "try:\n    log.error(f'failed: {more(e)}')\nexcept Exception:\n    pass",
+    "in-a-method": f"self.complain(e)@{SAID}",
+    "in-a-method-that-guards": f"self.complain(e)@'''Tell it.'''\ntry:\n    {SAID}\nexcept Exception:\n    pass",
+    "suppressed-round-a-method": f"with suppress(Exception):\n    self.complain(e)@'Tell it.'\n{SAID}",
+    "on-both-arms": f"if quiet():\n    log.debug(f'failed: {{e}}')\nelse:\n    {SAID}",
+    "left-after": f"{SAID}\nreturn",
+    "made-before": "words = str(e)\nlog.error(f'failed: {words}')",
+    "told-twice": "try:\n    words = str(e)\n    log.error(f'failed: {words}')\nexcept Exception:\n    log.error('failed')",
+}  # fmt: skip
+#: A guard that may write no line.
+UNGUARDED = {
+    "told-only-if-raised-again": f"try:\n    pass\nexcept Exception:\n    {SAID}",
+    "raised-before": f"try:\n    words = more(e)\n    {SAID}\nexcept Exception:\n    pass",
+    "raised-before-and-suppressed": f"with suppress(Exception):\n    words = more(e)\n    {SAID}",
+    "raised-by-what-is-handed": f"try:\n    self.complain(more(e))\nexcept Exception:\n    pass@{SAID}",
+    "raised-by-what-is-handed-by-name": f"with suppress(Exception):\n    self.complain(e=more(e))@{SAID}",
+    "raised-by-a-manager": f"try:\n    with more(e):\n        {SAID}\nexcept Exception:\n    pass",
+    "raised-by-a-manager-within": f"with suppress(Exception), more(e):\n    {SAID}",
+    "raised-by-a-suppress": f"try:\n    with suppress(more(e)):\n        {SAID}\nexcept Exception:\n    pass",
+    "raised-in-a-method": f"with suppress(Exception):\n    self.complain(e)@words = more(e)\n{SAID}",
+    "raised-by-another-s-manager": f"try:\n    with other.opened(OSError):\n        {SAID}\nexcept Exception:\n    pass",
+    "a-generator": f"self.complain(e)@{SAID}\nyield 1",
+    "on-one-arm": f"if quiet():\n    {SAID}",
+    "left-before": f"if quiet():\n    return\n{SAID}",
+    "raised-on": f"{SAID}\nraise",
+    "a-method-that-may-not": f"self.complain(e)@if quiet():\n    {SAID}",
+    "a-method-that-comes-round": "self.complain(e)@self.complain(e)",
+    "asked-before-in-a-try": f"try:\n    if quiet():\n        {SAID}\n    else:\n        {SAID}\nexcept Exception:\n    pass",
+}  # fmt: skip
+
+
+def _guarded(guard: str) -> CursorPrints:
+    here, _, method = guard.partition("@")
+    return _with("tell", '        log.error(f"failed: {e}")', textwrap.indent(here, " " * 8) + (
+        HELPER + textwrap.indent(method, " " * 4) if method else ""))  # fmt: skip
+
+
+@pytest.mark.parametrize("guard", GUARDED.values(), ids=GUARDED)
+def test_a_failed_print_is_told_however_its_guard_is_written(guard: str) -> None:
+    one = _one(_guarded(guard))
+    assert one.surely_of(STATEMENTS[0][0]) and one.shows(":id") and one.failed
+
+
+@pytest.mark.parametrize("guard", UNGUARDED.values(), ids=UNGUARDED)
+def test_a_guard_that_may_tell_nothing_makes_the_print_unread(guard: str) -> None:
+    assert not _guarded(guard).prints
+
+
+def test_a_guard_of_more_than_one_type_takes_each() -> None:
+    assert _one(_with("tell", "except Exception as e", "except (KeyError, Exception) as e")).failed
+
+
 NOT_SURE = {
     "a-way-past-it": ("execute", "    self.tell(", "    if ret is None:\n        return ret\n    self.tell("),
     "before-the-run": ("execute", "    sql = self.change(sql)\n", "    self.tell(given, [varDict], cur)\n    return None\n"),
     "a-clock": ("tell", "if not wanted(sql):", "if not wanted(sql) or quiet():"),
     "no-try": ("tell", TELL, TELL.replace("    try:\n", "    if True:\n").partition("    except")[0]),
     "a-silent-except": ("tell", '        log.error(f"failed: {e}")', "        pass"),
+    "a-silent-except-of-two": ("tell", "    except Exception as e", "    except KeyError:\n        pass\n    except Exception as e"),
     "a-narrow-except": ("tell", "except Exception as e", "except KeyError as e"),
     "binds-changed": ("execute", "    self.tell(", "    varDict[':status'] = 1\n    self.tell("),
     "handed-to-another": ("execute", "    self.tell(", "    another.fix(varDict)\n    self.tell("),

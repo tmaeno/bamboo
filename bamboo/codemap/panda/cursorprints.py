@@ -67,6 +67,14 @@ class _Unread(Exception):
 
 
 @dataclass(frozen=True)
+class _Told:
+    """The prints one of which some statements write; *first*: nothing before it there may raise."""
+
+    sites: frozenset[SiteKey]
+    first: bool
+
+
+@dataclass(frozen=True)
 class _Role:
     """What a name holds: the handed text (SQL), the handed binds (BINDS), the handed sets of them (SETS), or an
     expression (*node*) read where the names hold *env*."""
@@ -429,14 +437,55 @@ class _Method:
         """The prints one of which is written whatever *stmt*'s body raises; None where one may be raised with none."""
         found, whole = set[SiteKey](), False
         for handler in stmt.handlers:
-            site = next((at for one in handler.body if isinstance(one, ast.Expr) and isinstance(one.value, ast.Call)
-                         and (at := self._site(one.value)) is not None), None)  # fmt: skip
-            if site is None or any(isinstance(node, _LEAVES) for one in handler.body for node in ast.walk(one)):
+            told = self._told(handler.body)
+            if told is None:
                 return None
-            found.add(site)
-            whole |= handler.type is None or isinstance(handler.type, ast.Name) and handler.type.id in (
-                "Exception", "BaseException")  # fmt: skip
+            found |= told.sites
+            types = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+            whole |= any(one is None or isinstance(one, ast.Name) and one.id in ("Exception", "BaseException") for one in types)
         return frozenset(found) if whole and not stmt.finalbody else None
+
+    def _told(self, body: Iterable[ast.stmt], left: int = _DEPTH) -> Optional[_Told]:
+        """The prints one of which every way through *body* comes to; None where a way may come to none.  What a print
+        itself raises loses its own line and no other (log-lines-not-lost)."""
+        body, first = [*body], True
+        if not left or any(isinstance(node, ast.Raise) for one in body for node in ast.walk(one)):
+            return None
+        for stmt in body:
+            if isinstance(stmt, ast.Pass) or isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+                continue
+            told = self._told_at(stmt, left)
+            if told is not None:
+                return _Told(told.sites, told.first and first)
+            if any(isinstance(node, _LEAVES) for node in ast.walk(stmt)):
+                return None
+            first = False
+        return None
+
+    def _told_at(self, stmt: ast.stmt, left: int) -> Optional[_Told]:
+        """What :meth:`_told` says of the one statement *stmt*."""
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            site, found = self._site(stmt.value), self._def_of(stmt.value)
+            if site is not None:
+                return _Told(frozenset({site}), True)
+            if found is None or any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(found[0])):
+                return None  # not a def of these classes, or one whose call alone runs nothing
+            told = self._told(found[0].body, left - 1)
+            handed = (*stmt.value.args, *(one.value for one in stmt.value.keywords))
+            return told and _Told(told.sites, told.first and all(map(_only_named, handed)))
+        if isinstance(stmt, ast.If):
+            arms = [self._told(arm, left - 1) for arm in (stmt.body, stmt.orelse)]
+            return None if None in arms else _Told(frozenset().union(*(one.sites for one in arms if one)), False)
+        if isinstance(stmt, (ast.Try, ast.With)):
+            told = self._told(stmt.body, left - 1)
+            # what is raised before the print may be taken here, and nothing told
+            if told is None or not told.first and (isinstance(stmt, ast.With) or self._told_by(stmt) is None):
+                return None
+            if isinstance(stmt, ast.With):
+                entered = [_suppresses(one.context_expr) for one in stmt.items]
+                return None if entered != sorted(entered) else _Told(told.sites, all(entered))
+            return told
+        return None
 
     def _site(self, node: ast.Call) -> Optional[SiteKey]:
         return self.sites.get((node.lineno, node.col_offset, node.end_lineno or 0, node.end_col_offset or 0))
@@ -733,6 +782,17 @@ class _Method:
             else:
                 raise _Unread
         raise _Unread
+
+
+def _only_named(node: ast.expr) -> bool:
+    """Whether *node* is a constant, a name or a field of one: to read it raises nothing."""
+    return isinstance(node, (ast.Constant, ast.Name)) or isinstance(node, ast.Attribute) and _only_named(node.value)
+
+
+def _suppresses(node: ast.expr) -> bool:
+    """``contextlib.suppress(..)`` of named types: to enter it raises nothing."""
+    name = node.func if isinstance(node, ast.Call) and not node.keywords and all(map(_only_named, node.args)) else None
+    return isinstance(name, ast.Name) and name.id == "suppress" or isinstance(name, ast.Attribute) and name.attr == "suppress"
 
 
 def _keeps_out_none(test: ast.expr, holds: bool, value: str) -> Optional[list[tuple[ast.expr, bool]]]:
