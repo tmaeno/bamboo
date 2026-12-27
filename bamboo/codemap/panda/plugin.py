@@ -62,6 +62,7 @@ from bamboo.codemap.core.models import (
     LOG_FILES_OF_MODULE,
     LOG_FILES_STREAM,
     MODULE_BODY,
+    OLDER_PARTS,
     Anchor,
     AnnotationAudit,
     CoverageStat,
@@ -93,6 +94,7 @@ from bamboo.codemap.panda import (
     censusbuild,
     changedsets,
     corpora,
+    creation,
     ddl,
     ddlwriters,
     defends,
@@ -374,6 +376,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._hidden: Optional[hiddenends.HiddenEnds] = None
         self._ddl_writers: Optional[dict[str, Any]] = None
         self._schema_stamp = "none"
+        self._older_records = False
         self._recorded: Optional[calls_mod.Recorded] = None
         self._record_stamp = "none"
         # the stamp's deployment inputs (M1 step 4b), set by prepare
@@ -399,10 +402,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         common_clone: Optional[Path] = None,
         premise_facts: Optional[Path] = None,
         lift_premises: bool = False,
+        older_records: bool = False,
     ) -> str:
         """Resolve the source snapshot, parse it, and return the version stamp.  The deployment inputs (M1 step 4b):
         the harness's log-file table (deployfacts.read_table), panda-database's commit as given (checked against the
-        schema root's name), and a panda-common clone matched against the pin's files -- read here, refused here."""
+        schema root's name), and a panda-common clone matched against the pin's files -- read here, refused here.
+        Without *older_records* the build makes none of ``models.OLDER_PARTS``, and says so in the fragment."""
+        self._older_records = older_records
         self._deploy_stamp = deployfacts.read_table(Path(deploy_facts)) if deploy_facts is not None else None
         # the premise work's switch (design d2 section 5): off, the dynamic-lookup stop stays today's (R985)
         self._premise_facts = Path(premise_facts) if premise_facts is not None else None
@@ -507,6 +513,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
     def _run(self) -> MapFragment:
 
         lap = _Lap()
+        old = self._older_records
         fragment = MapFragment(
             map_id=self.map_id,
             derived_from=self._version,
@@ -532,85 +539,90 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             if self._calls is not None
             else [],
         )
-        enums, enum_coverage = errorcode.extract(self._modules, self.map_id, self._version)
-        fragment.value_enums.extend(enums)
-        fragment.coverage.extend(enum_coverage)
+        if not old:
+            # Refused from here on, so that no maker of a newer record reads one of them; the reach rows, which the
+            # newer records are made with, once the build is through.
+            fragment.leave_out(one for one in OLDER_PARTS if one != "reach_graph")
+        if old:
+            enums, enum_coverage = errorcode.extract(self._modules, self.map_id, self._version)
+            fragment.value_enums.extend(enums)
+            fragment.coverage.extend(enum_coverage)
 
-        boundaries, boundary_coverage = boundary.extract(
-            self._modules, self.map_id, self._version
-        )
-        fragment.boundaries.extend(boundaries)
-        fragment.coverage.extend(boundary_coverage)
-
-        channels, channel_coverage = boundary.extract_shared_tables(
-            self._modules, self.map_id, self._version
-        )
-        fragment.boundaries.extend(channels)
-        fragment.coverage.extend(channel_coverage)
-
-        # The same crossing found from the read side rather than the schema
-        # qualifier: a table that bounds a query's reach and that nothing here
-        # keeps current.  Kept out of the coverage matrix because there is no
-        # denominator to be a fraction of -- every join either names such a
-        # table or does not.
-        self._never_written = boundary.tables_never_written(self._modules)
-        gates = boundary.extract_read_only_tables(
-            self._modules,
-            self.map_id,
-            self._version,
-            self._never_written,
-            {channel.interface.split(".")[-1] for channel in channels},
-        )
-        fragment.boundaries.extend(gates)
-        # What PanDA sends out: the other direction, read from the interface
-        # classes' methods and the calls placed at them.
-        if self._calls is not None:
-            fragment.boundaries.extend(
-                outbound.extract(self._modules, self._calls, self.map_id, self._version)
+            boundaries, boundary_coverage = boundary.extract(
+                self._modules, self.map_id, self._version
             )
+            fragment.boundaries.extend(boundaries)
+            fragment.coverage.extend(boundary_coverage)
 
-        filter_stages, selection_coverage, self._unexplained_steps = selection.extract(
-            self._modules, self.map_id, self._version
-        )
-        fragment.filter_stages.extend(filter_stages)
-        fragment.coverage.extend(selection_coverage)
+            channels, channel_coverage = boundary.extract_shared_tables(
+                self._modules, self.map_id, self._version
+            )
+            fragment.boundaries.extend(channels)
+            fragment.coverage.extend(channel_coverage)
 
-        # The same cut everywhere the code does not declare a chain: a guard in
-        # a loop, a ``continue``, and a sentence.  Told which functions the
-        # stage slice already reads so that a brokerage rejection is not given a
-        # second identity keyed on its wording instead of its tag.
-        cuts, self._silent_cuts = loopcut.extract(
-            self._modules,
-            self.map_id,
-            self._version,
-            {stage.owner for stage in filter_stages},
-        )
-        fragment.loop_cuts.extend(cuts)
+            # The same crossing found from the read side rather than the schema
+            # qualifier: a table that bounds a query's reach and that nothing here
+            # keeps current.  Kept out of the coverage matrix because there is no
+            # denominator to be a fraction of -- every join either names such a
+            # table or does not.
+            self._never_written = boundary.tables_never_written(self._modules)
+            gates = boundary.extract_read_only_tables(
+                self._modules,
+                self.map_id,
+                self._version,
+                self._never_written,
+                {channel.interface.split(".")[-1] for channel in channels},
+            )
+            fragment.boundaries.extend(gates)
+            # What PanDA sends out: the other direction, read from the interface
+            # classes' methods and the calls placed at them.
+            if self._calls is not None:
+                fragment.boundaries.extend(
+                    outbound.extract(self._modules, self._calls, self.map_id, self._version)
+                )
 
-        # Which enumeration a constant belongs to, by its bare name.  A name
-        # two enumerations share cannot decode anything, so it is dropped
-        # rather than guessed at -- the one such name in the corpus belongs to
-        # neither of the modules that declare error codes.
-        by_constant: dict[str, set[str]] = {}
-        for enum in enums:
-            by_constant.setdefault(enum.constant, set()).add(enum.namespace)
-        enumerations = {
-            constant: next(iter(spaces))
-            for constant, spaces in by_constant.items()
-            if len(spaces) == 1
-        }
+            filter_stages, selection_coverage, self._unexplained_steps = selection.extract(
+                self._modules, self.map_id, self._version
+            )
+            fragment.filter_stages.extend(filter_stages)
+            fragment.coverage.extend(selection_coverage)
 
-        lap("enumerations and boundaries")
-        subjects, junctions, progress_coverage, written_text, bindings = progress.extract(
-            self._modules, self.map_id, self._version, enumerations
-        )
-        fragment.subjects.extend(subjects)
-        fragment.junctions.extend(junctions)
-        fragment.coverage.extend(progress_coverage)
-        fragment.diagnostics.extend(written_text)
-        fragment.enumeration_writes.extend(bindings)
-        self._tagged_branches = sum(1 for j in junctions for b in j.branches if b.tags)
-        self._unclaimed_tags = progress.unclaimed_tags(self._modules, junctions)
+            # The same cut everywhere the code does not declare a chain: a guard in
+            # a loop, a ``continue``, and a sentence.  Told which functions the
+            # stage slice already reads so that a brokerage rejection is not given a
+            # second identity keyed on its wording instead of its tag.
+            cuts, self._silent_cuts = loopcut.extract(
+                self._modules,
+                self.map_id,
+                self._version,
+                {stage.owner for stage in filter_stages},
+            )
+            fragment.loop_cuts.extend(cuts)
+
+            # Which enumeration a constant belongs to, by its bare name.  A name
+            # two enumerations share cannot decode anything, so it is dropped
+            # rather than guessed at -- the one such name in the corpus belongs to
+            # neither of the modules that declare error codes.
+            by_constant: dict[str, set[str]] = {}
+            for enum in enums:
+                by_constant.setdefault(enum.constant, set()).add(enum.namespace)
+            enumerations = {
+                constant: next(iter(spaces))
+                for constant, spaces in by_constant.items()
+                if len(spaces) == 1
+            }
+
+            lap("enumerations and boundaries")
+            subjects, junctions, progress_coverage, written_text, bindings = progress.extract(
+                self._modules, self.map_id, self._version, enumerations
+            )
+            fragment.subjects.extend(subjects)
+            fragment.junctions.extend(junctions)
+            fragment.coverage.extend(progress_coverage)
+            fragment.diagnostics.extend(written_text)
+            fragment.enumeration_writes.extend(bindings)
+            self._tagged_branches = sum(1 for j in junctions for b in j.branches if b.tags)
+            self._unclaimed_tags = progress.unclaimed_tags(self._modules, junctions)
 
         lap("the attribute slice")
         # The SQL slice needs an attributor that already knows the table map,
@@ -632,102 +644,104 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         attributor.learn_import_aliases(self._modules)
         self._table_conflicts = attributor.learn_table_classes(self._modules)
 
-        # Audit the classes the map takes on trust from an annotation.  Needs an
-        # attributor equipped the same way the progress slice's was, since both
-        # readings are the ordinary resolution -- one of the annotated container,
-        # one of what the code stores in it.
-        audited = progress.equipped_attributor(self._modules, declarations)
+        if old:
+            # Audit the classes the map takes on trust from an annotation.  Needs an
+            # attributor equipped the same way the progress slice's was, since both
+            # readings are the ordinary resolution -- one of the annotated container,
+            # one of what the code stores in it.
+            audited = progress.equipped_attributor(self._modules, declarations)
 
-        # Writes the attribution drops for having a receiver whose class is a
-        # run-time choice.  Collected here rather than counted inside the
-        # progress slice so that the reading lives in one place: the slice asks
-        # the attributor, and so does this.
-        spec_attribute_names = (
-            set().union(*declarations.values()) if declarations else set()
-        )
-        self._runtime_dispatch = [
-            f"{module.rel_path}:{target.lineno} {ast.unparse(target)}"
-            for module in self._modules
-            for func, _owner in functions_with_owner(module.tree)
-            for target in walk(func)
-            if isinstance(target, ast.Attribute)
-            and isinstance(target.ctx, ast.Store)
-            and target.attr in spec_attribute_names
-            and isinstance(target.value, ast.Name)
-            and audited.built_at_runtime(target.value.id, func)
-        ]
-        fragment.annotation_readings = [
-            AnnotationAudit(
-                where=row.where,
-                kind=row.kind,
-                container=row.container,
-                stated=row.stated,
-                put_in=sorted(row.put_in),
-                read=row.read,
-                audited=row.audited,
-                unsettled=sorted(row.unsettled),
+            # Writes the attribution drops for having a receiver whose class is a
+            # run-time choice.  Collected here rather than counted inside the
+            # progress slice so that the reading lives in one place: the slice asks
+            # the attributor, and so does this.
+            spec_attribute_names = (
+                set().union(*declarations.values()) if declarations else set()
             )
-            for row in annotation_readings(
-                self._modules,
-                audited,
-                set().union(*declarations.values()) if declarations else set(),
-            )
-        ]
-        # And whether every annotation that names a spec class was legible at
-        # all.  The audit above can only report on annotations it managed to
-        # read; a form the reader does not understand yields no row, which is
-        # the same blindness ``spec-declarations-are-read`` was written for.
-        fragment.spec_annotation_forms = spec_annotation_forms(self._modules, audited)
+            self._runtime_dispatch = [
+                f"{module.rel_path}:{target.lineno} {ast.unparse(target)}"
+                for module in self._modules
+                for func, _owner in functions_with_owner(module.tree)
+                for target in walk(func)
+                if isinstance(target, ast.Attribute)
+                and isinstance(target.ctx, ast.Store)
+                and target.attr in spec_attribute_names
+                and isinstance(target.value, ast.Name)
+                and audited.built_at_runtime(target.value.id, func)
+            ]
+            fragment.annotation_readings = [
+                AnnotationAudit(
+                    where=row.where,
+                    kind=row.kind,
+                    container=row.container,
+                    stated=row.stated,
+                    put_in=sorted(row.put_in),
+                    read=row.read,
+                    audited=row.audited,
+                    unsettled=sorted(row.unsettled),
+                )
+                for row in annotation_readings(
+                    self._modules,
+                    audited,
+                    set().union(*declarations.values()) if declarations else set(),
+                )
+            ]
+            # And whether every annotation that names a spec class was legible at
+            # all.  The audit above can only report on annotations it managed to
+            # read; a form the reader does not understand yields no row, which is
+            # the same blindness ``spec-declarations-are-read`` was written for.
+            fragment.spec_annotation_forms = spec_annotation_forms(self._modules, audited)
 
         lap("attributors and annotation audits")
-        alias_subjects, alias_junctions, alias_coverage = alias.extract(
-            self._modules, self.map_id, self._version, declarations, attributor
-        )
-        fragment.subjects.extend(alias_subjects)
-        fragment.junctions.extend(alias_junctions)
-        fragment.coverage.extend(alias_coverage)
+        if old:
+            alias_subjects, alias_junctions, alias_coverage = alias.extract(
+                self._modules, self.map_id, self._version, declarations, attributor
+            )
+            fragment.subjects.extend(alias_subjects)
+            fragment.junctions.extend(alias_junctions)
+            fragment.coverage.extend(alias_coverage)
 
-        # The same relationship read the other way -- a helper that returns the
-        # value the caller writes.  Kept separate in the coverage matrix because
-        # the two have different denominators.
-        returned_subjects, returned_junctions, returned_coverage = alias.extract_producers(
-            self._modules, self.map_id, self._version, declarations, attributor
-        )
-        fragment.subjects.extend(returned_subjects)
-        fragment.junctions.extend(returned_junctions)
-        fragment.coverage.extend(returned_coverage)
+            # The same relationship read the other way -- a helper that returns the
+            # value the caller writes.  Kept separate in the coverage matrix because
+            # the two have different denominators.
+            returned_subjects, returned_junctions, returned_coverage = alias.extract_producers(
+                self._modules, self.map_id, self._version, declarations, attributor
+            )
+            fragment.subjects.extend(returned_subjects)
+            fragment.junctions.extend(returned_junctions)
+            fragment.coverage.extend(returned_coverage)
 
-        lap("the alias slices")
-        # The read side of the statements the SQL slice reads the writes of: which values something selects rows on,
-        # and whose rows it selects at all.  The rows become their own nodes, because a pair of class and attribute
-        # can only describe a column.  Before the SQL slice, which reads none of it: the objects' records below are
-        # read on its tables, and the SQL slice reads them.
-        # Which plugin each factory hands out for a vo and a label, as the instance's record configures them --
-        # empty without one.  Read before the read side: a plugin's method binds the vo and label the factory
-        # stamped on it (``self.prodSourceLabel``), and the read side reads them as the rows' values.
-        plugin_factories: list[PluginFactory] = []
-        plugin_choices: list[PluginChoice] = []
-        stamped = None
-        if self._calls is not None:
-            plugin_factories, plugin_choices = factories.plugin_factories(self._calls)
-            stamped = factories.stamped_reader(self._calls, plugin_choices)
-        side = sqlwrite.read_side(self._modules, attributor, self._calls, stamped)
-        # The read side's denominator.  Without it a query form the slice
-        # does not recognise can go missing without a single number moving.
-        read_cov, self._unexplained_reads = sqlwrite.read_coverage(self._modules)
-        fragment.entities.extend(
-            sqlwrite.entity_nodes(side.entities, self.map_id, self._version, attributor)
-        )
-        # One node per statement, beside the per-function answer the subject
-        # already carries.  A function name says which log to read; the
-        # statement says where in the code, which is what a row that is not
-        # moving needs -- ``copyArchive.main`` asks for ``jobStatus='holding'``
-        # from three statements with three different time limits.
-        fragment.read_sites.extend(
-            sqlwrite.read_site_nodes(side.statements, self.map_id, self._version)
-        )
-        self._unreadable_tables = side.unreadable
-        self.read_watch = side.watch
+            lap("the alias slices")
+            # The read side of the statements the SQL slice reads the writes of: which values something selects rows on,
+            # and whose rows it selects at all.  The rows become their own nodes, because a pair of class and attribute
+            # can only describe a column.  Before the SQL slice, which reads none of it: the objects' records below are
+            # read on its tables, and the SQL slice reads them.
+            # Which plugin each factory hands out for a vo and a label, as the instance's record configures them --
+            # empty without one.  Read before the read side: a plugin's method binds the vo and label the factory
+            # stamped on it (``self.prodSourceLabel``), and the read side reads them as the rows' values.
+            plugin_factories: list[PluginFactory] = []
+            plugin_choices: list[PluginChoice] = []
+            stamped = None
+            if self._calls is not None:
+                plugin_factories, plugin_choices = factories.plugin_factories(self._calls)
+                stamped = factories.stamped_reader(self._calls, plugin_choices)
+            side = sqlwrite.read_side(self._modules, attributor, self._calls, stamped)
+            # The read side's denominator.  Without it a query form the slice
+            # does not recognise can go missing without a single number moving.
+            read_cov, self._unexplained_reads = sqlwrite.read_coverage(self._modules)
+            fragment.entities.extend(
+                sqlwrite.entity_nodes(side.entities, self.map_id, self._version, attributor)
+            )
+            # One node per statement, beside the per-function answer the subject
+            # already carries.  A function name says which log to read; the
+            # statement says where in the code, which is what a row that is not
+            # moving needs -- ``copyArchive.main`` asks for ``jobStatus='holding'``
+            # from three statements with three different time limits.
+            fragment.read_sites.extend(
+                sqlwrite.read_site_nodes(side.statements, self.map_id, self._version)
+            )
+            self._unreadable_tables = side.unreadable
+            self.read_watch = side.watch
         lap("the read side")
         if self._calls is not None:
             # Every site's CallSite record (core.callsites) and every definition: where each function can go on to.
@@ -1203,209 +1217,211 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 written,
             )
         lap("the records")
-        # What each write gives each column it writes; the ways of the ones a guard's way ends at are read with the
-        # guards'.
-        writes: list[SetFrom] = []
-        (
-            sql_subjects,
-            sql_junctions,
-            sql_coverage,
-            self._uncovered_tables,
-            bound_text,
-            self._unexplained_writes,
-            reading_stops,
-        ) = sqlwrite.extract(
-            self._modules,
-            self.map_id,
-            self._version,
-            attributor,
-            row_keys=fragment.row_key_sources,
-            key_froms=fragment.key_froms,
-            set_froms=writes,
-            write_prints=fragment.write_prints,
-        )
-        # On the fragment rather than on the plugin, because a gate reads the
-        # fragment: "which junctions guard on a value nothing selects on" is a
-        # question whose answer is half in the nodes and half in what the
-        # build could not read, and a gate that could only see the first half
-        # would report every unreadable ``WHERE`` as a disagreement.
-        fragment.reading_stops.extend(sqlwrite.distinct_stops(reading_stops))
-        self._stop_disagreements = _stops_read_again(
-            self._modules, self._roots, fragment.reading_stops
-        )
-        fragment.subjects.extend(sql_subjects)
-        fragment.junctions.extend(sql_junctions)
-        fragment.coverage.extend(sql_coverage)
-        fragment.diagnostics.extend(bound_text)
-        # The read side's denominator after the write side's, as the report lists them.
-        fragment.coverage.extend(read_cov)
+        if old:
+            # What each write gives each column it writes; the ways of the ones a guard's way ends at are read with the
+            # guards'.
+            writes: list[SetFrom] = []
+            (
+                sql_subjects,
+                sql_junctions,
+                sql_coverage,
+                self._uncovered_tables,
+                bound_text,
+                self._unexplained_writes,
+                reading_stops,
+            ) = sqlwrite.extract(
+                self._modules,
+                self.map_id,
+                self._version,
+                attributor,
+                row_keys=fragment.row_key_sources,
+                key_froms=fragment.key_froms,
+                set_froms=writes,
+                write_prints=fragment.write_prints,
+            )
+            # On the fragment rather than on the plugin, because a gate reads the
+            # fragment: "which junctions guard on a value nothing selects on" is a
+            # question whose answer is half in the nodes and half in what the
+            # build could not read, and a gate that could only see the first half
+            # would report every unreadable ``WHERE`` as a disagreement.
+            fragment.reading_stops.extend(sqlwrite.distinct_stops(reading_stops))
+            self._stop_disagreements = _stops_read_again(
+                self._modules, self._roots, fragment.reading_stops
+            )
+            fragment.subjects.extend(sql_subjects)
+            fragment.junctions.extend(sql_junctions)
+            fragment.coverage.extend(sql_coverage)
+            fragment.diagnostics.extend(bound_text)
+            # The read side's denominator after the write side's, as the report lists them.
+            fragment.coverage.extend(read_cov)
 
-        lap("the SQL slice")
-        # The values the read side selects rows on are attached to the subject
-        # rather than kept apart, so the invariants can compare them with what
-        # the junctions write.
-        selected = side.values
-        gated = sqlwrite.selection_gates(self._modules, attributor, self._never_written)
-        for subject in fragment.subjects:
-            readers = selected.get(subject.name, {})
-            subject.selected_values = sorted(readers)
-            subject.selected_by = {
-                value: sorted(use.selected_by)
-                for value, use in sorted(readers.items())
-                if use.selected_by
-            }
-            subject.updated_by = {
-                value: sorted(use.updated_by)
-                for value, use in sorted(readers.items())
-                if use.updated_by
-            }
-            subject.selection_gates = sorted(gated.get(subject.name, ()))
-
-        # A function that writes a status both ways produces one junction from
-        # each recognizer under the same name.  Storage merges on the name, so
-        # without this the second silently replaces the first's branches.
-        lap("the selected values")
-        fragment.junctions = _merge_junctions(fragment.junctions)
-        fragment.subjects = _unique_subjects(fragment.subjects)
-        cut = progress.spec_length_limits(self._modules)
-        for subject in fragment.subjects:
-            if subject.qualifier_kind == "spec":
-                subject.truncated_to = cut.get((subject.spec_class, subject.attribute))
-
-        # Which other kind of row one of the owner's queries asks for in the
-        # same statement as the rows it decides about.  After the merge because
-        # it reads the junction's subject, and restricted to the statement
-        # because the owner-wide version is the join this corpus has twice
-        # charged for: it would open 113 junctions where the statement opens 31.
-        for junction in fragment.junctions:
-            here = junction.subject.rpartition(".")[0]
-            junction.joined_entities = sorted(
-                {
-                    entity
-                    for group in side.joins.get(junction.owner, ())
-                    if here in group
-                    for entity in group
+            lap("the SQL slice")
+            # The values the read side selects rows on are attached to the subject
+            # rather than kept apart, so the invariants can compare them with what
+            # the junctions write.
+            selected = side.values
+            gated = sqlwrite.selection_gates(self._modules, attributor, self._never_written)
+            for subject in fragment.subjects:
+                readers = selected.get(subject.name, {})
+                subject.selected_values = sorted(readers)
+                subject.selected_by = {
+                    value: sorted(use.selected_by)
+                    for value, use in sorted(readers.items())
+                    if use.selected_by
                 }
-                - {here}
-            )
+                subject.updated_by = {
+                    value: sorted(use.updated_by)
+                    for value, use in sorted(readers.items())
+                    if use.updated_by
+                }
+                subject.selection_gates = sorted(gated.get(subject.name, ()))
 
-        # After the merge, because it annotates branches rather than making
-        # them: the decision a knight makes in memory is already a junction,
-        # and what this adds is the row its flush needed to land.  Reads the
-        # callers with ``audited`` rather than ``attributor`` -- it asks which
-        # class an attribute write is on, which is the progress slice's own
-        # question, and that slice learns element types before asking it.
-        lap("merging")
-        self._flush_guards = flush.attach(
-            fragment.junctions,
-            self._modules,
-            audited,
-            row_keys=fragment.row_key_sources,
-            # Each flush call's records, read from the methods' own the SQL slice made.
-            key_froms=fragment.key_froms,
-        )
-        if self._flush_guards:
-            logger.info(
-                "PandaCodeMapPlugin: %d branch(es) told what the row had to say for "
-                "the flush that persists them",
-                self._flush_guards,
-            )
+            # A function that writes a status both ways produces one junction from
+            # each recognizer under the same name.  Storage merges on the name, so
+            # without this the second silently replaces the first's branches.
+            lap("the selected values")
+            fragment.junctions = _merge_junctions(fragment.junctions)
+            fragment.subjects = _unique_subjects(fragment.subjects)
+            cut = progress.spec_length_limits(self._modules)
+            for subject in fragment.subjects:
+                if subject.qualifier_kind == "spec":
+                    subject.truncated_to = cut.get((subject.spec_class, subject.attribute))
 
-        # Promotion last, because criterion 3 reads the extracted branches.
-        # Everything the slices found is kept; the criteria say which subjects
-        # the code treats as deciding something.
-        lap("flush")
-        criteria = promotion.criteria_for(
-            fragment,
-            promotion.gated_fields(self._modules),
-            progress.declared_vocabularies(
-                self._modules, progress.spec_attributes(self._modules)
-            ),
-        )
-        criteria = promotion.close_over_passthrough(fragment, criteria)
-        self._unmarked = promotion.apply(fragment, criteria)
-
-        # A column name the code builds from a mapping key.  Where the keys
-        # cannot be read the statement names no column, which in the map looks
-        # exactly like a statement that writes none -- so the count is carried
-        # to the build report, file by file in the coverage matrix, rather than
-        # left as that silence: a key the walk loses shows as one fewer named.
-        census: dict[str, sql.KeyColumnCensus] = {}
-        for module in self._modules:
-            counts = [sql.key_column_census(func) for func, _owner in functions_with_owner(module.tree)]
-            total = sql.KeyColumnCensus(*(sum(part) for part in zip(*counts, strict=True))) if counts else None
-            if total is not None and total.loops:
-                census[module.rel_path] = total
-                fragment.coverage.append(
-                    CoverageStat(
-                        slice_name=KEY_BUILT_SLICE_NAME,
-                        file=module.rel_path,
-                        candidates=total.loops,
-                        explained=total.resolved,
-                    )
+            # Which other kind of row one of the owner's queries asks for in the
+            # same statement as the rows it decides about.  After the merge because
+            # it reads the junction's subject, and restricted to the statement
+            # because the owner-wide version is the join this corpus has twice
+            # charged for: it would open 113 junctions where the statement opens 31.
+            for junction in fragment.junctions:
+                here = junction.subject.rpartition(".")[0]
+                junction.joined_entities = sorted(
+                    {
+                        entity
+                        for group in side.joins.get(junction.owner, ())
+                        if here in group
+                        for entity in group
+                    }
+                    - {here}
                 )
-        self.key_columns = sql.KeyColumnCensus(
-            *(sum(part) for part in zip(*census.values(), strict=True))
-        ) if census else sql.KeyColumnCensus(0, 0, 0)
 
-        # After promotion, which marks the subjects and drops none: the reach
-        # figure is over every junction the slices produced.
-        # Classified once and handed to both readers of it: the trigger slice
-        # builds entry points from it, and the log sites need the same fact to
-        # say whether a reader re-evaluates.
-        lap("promotion")
-        cadence = trigger.classify(
-            self._modules, {b.interface.split(".")[-1] for b in channels}
-        )
-        self._uplinks = trigger.worker_uplinks(self._modules)
-        # The second crossing, and it needs the junctions the first does not:
-        # a dispatched worker is recognisable from the corpus alone, while a
-        # plain construction is only worth indexing where the class it builds
-        # decides something.
-        self._built = trigger.construction_uplinks(
-            self._modules, fragment.junctions, set(declarations)
-        )
-        self._reached = trigger.attach(
-            fragment.junctions,
-            self._modules,
-            {b.interface.split(".")[-1] for b in channels},
-            _merge_uplinks(self._uplinks, self._built),
-        )
-        # Why the rest have none.  A bare ratio is one number covering three
-        # situations, only one of which is work this slice could do, and the
-        # report cannot tell them apart from the ratio alone.
-        self._unreached = trigger.unreached_reasons(
-            fragment.junctions,
-            self._modules,
-            {b.interface.split(".")[-1] for b in channels},
-        )
-        # What each junction consults, as opposed to what starts it.  The one
-        # edge out of a junction that a reader can follow without resolving a
-        # name, and the only route from an arm to the aggregate it decided on.
-        self._consults = trigger.attach_calls(fragment.junctions, self._modules)
-        lap("the trigger slice")
-        # Where the corpus's functions run: the processes and threads it starts, and the modules it runs by a name it
-        # does not spell (records only; no edge moves).
-        if self._calls is not None:
-            fragment.process_starts = processes.process_starts(self._calls, self._modules)
-            fragment.module_dispatches = processes.module_dispatches(self._calls, self._modules)
-            # And the files one function writes and another lists by a pattern: a run's start the calls do not show.
-            fragment.file_channels = filechannels.channels(self._calls.types, self._modules)
-            logger.info("PandaCodeMapPlugin: %d file channel(s)", len(fragment.file_channels))
-        lap("processes")
+            # After the merge, because it annotates branches rather than making
+            # them: the decision a knight makes in memory is already a junction,
+            # and what this adds is the row its flush needed to land.  Reads the
+            # callers with ``audited`` rather than ``attributor`` -- it asks which
+            # class an attribute write is on, which is the progress slice's own
+            # question, and that slice learns element types before asking it.
+            lap("merging")
+            self._flush_guards = flush.attach(
+                fragment.junctions,
+                self._modules,
+                audited,
+                row_keys=fragment.row_key_sources,
+                # Each flush call's records, read from the methods' own the SQL slice made.
+                key_froms=fragment.key_froms,
+            )
+            if self._flush_guards:
+                logger.info(
+                    "PandaCodeMapPlugin: %d branch(es) told what the row had to say for "
+                    "the flush that persists them",
+                    self._flush_guards,
+                )
+
+            # Promotion last, because criterion 3 reads the extracted branches.
+            # Everything the slices found is kept; the criteria say which subjects
+            # the code treats as deciding something.
+            lap("flush")
+            criteria = promotion.criteria_for(
+                fragment,
+                promotion.gated_fields(self._modules),
+                progress.declared_vocabularies(
+                    self._modules, progress.spec_attributes(self._modules)
+                ),
+            )
+            criteria = promotion.close_over_passthrough(fragment, criteria)
+            self._unmarked = promotion.apply(fragment, criteria)
+
+            # A column name the code builds from a mapping key.  Where the keys
+            # cannot be read the statement names no column, which in the map looks
+            # exactly like a statement that writes none -- so the count is carried
+            # to the build report, file by file in the coverage matrix, rather than
+            # left as that silence: a key the walk loses shows as one fewer named.
+            census: dict[str, sql.KeyColumnCensus] = {}
+            for module in self._modules:
+                counts = [sql.key_column_census(func) for func, _owner in functions_with_owner(module.tree)]
+                total = sql.KeyColumnCensus(*(sum(part) for part in zip(*counts, strict=True))) if counts else None
+                if total is not None and total.loops:
+                    census[module.rel_path] = total
+                    fragment.coverage.append(
+                        CoverageStat(
+                            slice_name=KEY_BUILT_SLICE_NAME,
+                            file=module.rel_path,
+                            candidates=total.loops,
+                            explained=total.resolved,
+                        )
+                    )
+            self.key_columns = sql.KeyColumnCensus(
+                *(sum(part) for part in zip(*census.values(), strict=True))
+            ) if census else sql.KeyColumnCensus(0, 0, 0)
+
+            # After promotion, which marks the subjects and drops none: the reach
+            # figure is over every junction the slices produced.
+            # Classified once and handed to both readers of it: the trigger slice
+            # builds entry points from it, and the log sites need the same fact to
+            # say whether a reader re-evaluates.
+            lap("promotion")
+            cadence = trigger.classify(
+                self._modules, {b.interface.split(".")[-1] for b in channels}
+            )
+            self._uplinks = trigger.worker_uplinks(self._modules)
+            # The second crossing, and it needs the junctions the first does not:
+            # a dispatched worker is recognisable from the corpus alone, while a
+            # plain construction is only worth indexing where the class it builds
+            # decides something.
+            self._built = trigger.construction_uplinks(
+                self._modules, fragment.junctions, set(declarations)
+            )
+            self._reached = trigger.attach(
+                fragment.junctions,
+                self._modules,
+                {b.interface.split(".")[-1] for b in channels},
+                _merge_uplinks(self._uplinks, self._built),
+            )
+            # Why the rest have none.  A bare ratio is one number covering three
+            # situations, only one of which is work this slice could do, and the
+            # report cannot tell them apart from the ratio alone.
+            self._unreached = trigger.unreached_reasons(
+                fragment.junctions,
+                self._modules,
+                {b.interface.split(".")[-1] for b in channels},
+            )
+            # What each junction consults, as opposed to what starts it.  The one
+            # edge out of a junction that a reader can follow without resolving a
+            # name, and the only route from an arm to the aggregate it decided on.
+            self._consults = trigger.attach_calls(fragment.junctions, self._modules)
+            lap("the trigger slice")
+            # Where the corpus's functions run: the processes and threads it starts, and the modules it runs by a name it
+            # does not spell (records only; no edge moves).
+            if self._calls is not None:
+                fragment.process_starts = processes.process_starts(self._calls, self._modules)
+                fragment.module_dispatches = processes.module_dispatches(self._calls, self._modules)
+                # And the files one function writes and another lists by a pattern: a run's start the calls do not show.
+                fragment.file_channels = filechannels.channels(self._calls.types, self._modules)
+                logger.info("PandaCodeMapPlugin: %d file channel(s)", len(fragment.file_channels))
+            lap("processes")
         # The flow's premise, over the corpus: no with goes on past a raise in its body.
         fragment.managers_read, fragment.swallowing_managers = flow.swallowing_managers(
             (module.rel_path, module.tree) for module in self._modules
         )
-        # Who calls each owner, by what the receiver is declared to be -- the
-        # other direction from ``calls``, and the one a transition's movers
-        # are answered from.
-        if self._calls is not None:
-            _attach_called_from(fragment.junctions, self._calls)
-            # And which of those routes never run an arm, by the constants they hand: a read site's not_run, of a
-            # junction's branches.
-            _attach_not_run_on(fragment.junctions, self._calls)
-        lap("callers")
+        if old:
+            # Who calls each owner, by what the receiver is declared to be -- the
+            # other direction from ``calls``, and the one a transition's movers
+            # are answered from.
+            if self._calls is not None:
+                _attach_called_from(fragment.junctions, self._calls)
+                # And which of those routes never run an arm, by the constants they hand: a read site's not_run, of a
+                # junction's branches.
+                _attach_not_run_on(fragment.junctions, self._calls)
+            lap("callers")
         # Where a row a statement keeps is carried on to: after the reach
         # record, whose holes and database calls it reads, over every junction
         # the map keeps.
@@ -1415,77 +1431,78 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         # is the finding: an empty ``crosses_to`` on a statement that plainly
         # hands its rows on would otherwise read as "these rows go nowhere".
         record = reach.ReachGraph(fragment.reach_graph, view.of(fragment)) if self._calls is not None else None
-        # Where the walk reaches the database through calls with a statement's rows in its binds: the KeyFroms'
-        # sources across calls, read in the next step.
-        landings: dict[str, list] = {}
-        # And what each endpoint's function returns of a statement's rows -- where they are in its answer -- read in
-        # the same walks, for the endpoints below.
-        returned: dict[str, sqlwrite.Returned] = {}
-        self.crossings = sqlwrite.attach_crossings(
-            fragment.read_sites,
-            self._modules,
-            fragment.junctions,
-            self._calls,
-            record,
-            landings=landings,
-            returned=returned,
-            returning=frozenset(owner for _version, _route, owner in endpoints.routes(self._modules)),
-        )
-        lap("crossings")
-        # Where each write's row keys were filled from, and who handed a guarded write its keys: read by the carry,
-        # which reads a call where it lands, so after the reach record and with it.
-        sqlwrite.attach_key_sources(
-            fragment.row_key_sources,
-            fragment.junctions,
-            self._calls,
-            record,
-            key_froms=fragment.key_froms,
-            read_sites=fragment.read_sites,
-            # Whose rows a read site's tables hold, for an INSERT's mark: off the attributor that learned the tables.
-            table_class=attributor.class_for_table,
-            # The objects no write persists: their arms read as the attribute slice reads them.
-            modules=self._modules,
-            attributor=audited,
-            landings=landings,
-            # An object an API endpoint returns goes into the request's answer: its hop ends there.
-            replying={owner: f"{version} {route}" for version, route, owner in endpoints.routes(self._modules)},
-        )
-        # The routes of calls on which each write never runs, its records all made (the objects' last).
-        sqlwrite.attach_routes(fragment.key_froms, self._calls)
-        # The parameters the key records' sources end at, each pointed at its ParameterFrom: read with the guards'.
-        key_parameters = sqlwrite.parameter_ends(fragment.key_froms)
-        # And each parameter a read site's or a junction's value waits for, or a kept bind of a branch is filled
-        # with, each value saying whose it is: what the callers hand ``lockJobOutputReport``'s ``time_limit``.
-        key_parameters += sqlwrite.needed_parameters(
-            fragment.read_sites, fragment.junctions, {module.rel_path: module.tree for module in self._modules}
-        )
-        lap("key sources")
-        # Where each function holding an arm is entered from, the tests each way in sits under, and why those may not
-        # be every way: a reader rules an arm out by them, reading their names with the GuardFroms below.
-        fragment.entered_froms = entered.entered_froms(
-            fragment.junctions,
-            {module.rel_path: module.tree for module in self._modules},
-            self._calls,
-            record,
-            view.of(fragment).open_calls() if self._calls is not None else [],
-            [(route, owner) for _version, route, owner in endpoints.routes(self._modules)],
-            endpoints.handlers(self._modules),
-        )
-        lap("ways in")
-        # Where a process is sent a signal, the process it reaches, and every way into the call with its tests (records
-        # beside; the tests' names are read below, as an entered function's are).
-        if self._calls is not None:
-            fragment.process_kills = processes.process_kills(
-                self._calls, self._modules, record, fragment.process_starts
+        if old:
+            # Where the walk reaches the database through calls with a statement's rows in its binds: the KeyFroms'
+            # sources across calls, read in the next step.
+            landings: dict[str, list] = {}
+            # And what each endpoint's function returns of a statement's rows -- where they are in its answer -- read in
+            # the same walks, for the endpoints below.
+            returned: dict[str, sqlwrite.Returned] = {}
+            self.crossings = sqlwrite.attach_crossings(
+                fragment.read_sites,
+                self._modules,
+                fragment.junctions,
+                self._calls,
+                record,
+                landings=landings,
+                returned=returned,
+                returning=frozenset(owner for _version, _route, owner in endpoints.routes(self._modules)),
             )
-            fragment.signal_handlers = processes.signal_handlers(
-                self._calls, self._modules, record, fragment.process_starts, fragment.module_dispatches
+            lap("crossings")
+            # Where each write's row keys were filled from, and who handed a guarded write its keys: read by the carry,
+            # which reads a call where it lands, so after the reach record and with it.
+            sqlwrite.attach_key_sources(
+                fragment.row_key_sources,
+                fragment.junctions,
+                self._calls,
+                record,
+                key_froms=fragment.key_froms,
+                read_sites=fragment.read_sites,
+                # Whose rows a read site's tables hold, for an INSERT's mark: off the attributor that learned the tables.
+                table_class=attributor.class_for_table,
+                # The objects no write persists: their arms read as the attribute slice reads them.
+                modules=self._modules,
+                attributor=audited,
+                landings=landings,
+                # An object an API endpoint returns goes into the request's answer: its hop ends there.
+                replying={owner: f"{version} {route}" for version, route, owner in endpoints.routes(self._modules)},
             )
-            # And what the classes on those ways test of their own fields, and every change of those: what a kill
-            # changes, and what reads it after.
-            fragment.field_states = fieldstate.field_states(
-                self._modules, processes.kill_owners(fragment.process_kills)
+            # The routes of calls on which each write never runs, its records all made (the objects' last).
+            sqlwrite.attach_routes(fragment.key_froms, self._calls)
+            # The parameters the key records' sources end at, each pointed at its ParameterFrom: read with the guards'.
+            key_parameters = sqlwrite.parameter_ends(fragment.key_froms)
+            # And each parameter a read site's or a junction's value waits for, or a kept bind of a branch is filled
+            # with, each value saying whose it is: what the callers hand ``lockJobOutputReport``'s ``time_limit``.
+            key_parameters += sqlwrite.needed_parameters(
+                fragment.read_sites, fragment.junctions, {module.rel_path: module.tree for module in self._modules}
             )
+            lap("key sources")
+            # Where each function holding an arm is entered from, the tests each way in sits under, and why those may not
+            # be every way: a reader rules an arm out by them, reading their names with the GuardFroms below.
+            fragment.entered_froms = entered.entered_froms(
+                fragment.junctions,
+                {module.rel_path: module.tree for module in self._modules},
+                self._calls,
+                record,
+                view.of(fragment).open_calls() if self._calls is not None else [],
+                [(route, owner) for _version, route, owner in endpoints.routes(self._modules)],
+                endpoints.handlers(self._modules),
+            )
+            lap("ways in")
+            # Where a process is sent a signal, the process it reaches, and every way into the call with its tests (records
+            # beside; the tests' names are read below, as an entered function's are).
+            if self._calls is not None:
+                fragment.process_kills = processes.process_kills(
+                    self._calls, self._modules, record, fragment.process_starts
+                )
+                fragment.signal_handlers = processes.signal_handlers(
+                    self._calls, self._modules, record, fragment.process_starts, fragment.module_dispatches
+                )
+                # And what the classes on those ways test of their own fields, and every change of those: what a kill
+                # changes, and what reads it after.
+                fragment.field_states = fieldstate.field_states(
+                    self._modules, processes.kill_owners(fragment.process_kills)
+                )
         lap("kills")
         # Where each function begins and ends its transactions, and the row locks each statement it runs takes: how
         # long a row a statement locks stays locked (reactivatePendingTasks_JEDI's UPDATE in a loop over its select's
@@ -1509,68 +1526,75 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                     sum(one.ends[0].kind == hiddenends.ROLLBACK for one in through), sum(one.leaves for one in through),
                     sum(bool(held.through) for held in fragment.transactions))  # fmt: skip
         lap("transactions")
-        # What each name an arm's tests read holds, way by way across calls: placed as the key sources' carry
-        # places calls, ending at the read sites' rows as theirs do -- and the tests of the ways in too.
-        # And what the object each arm writes, and the value each passthrough arm hands on, hold: a reader binds a
-        # guard's name to the arm's row where the two ways end alike.  And what each field of self a definition the
-        # conditions call reads holds: a reader runs it on the object (``self.add_result.is_succeeded()``).
-        # The reader of those ways is kept: the runs' keys read a binding they read no further as it does.
-        values = heldfrom.value_reader(
-            fragment.junctions,
-            fragment.read_sites,
-            {module.rel_path: module.tree for module in self._modules},
-            self._calls,
-            record,
-            columns=getattr(self, "_columns", None),
-        )
-        (
-            fragment.guard_froms,
-            fragment.parameter_froms,
-            fragment.set_froms,
-            fragment.write_froms,
-            fragment.field_froms,
-        ) = heldfrom.guard_froms(
-            fragment.junctions,
-            fragment.read_sites,
-            {module.rel_path: module.tree for module in self._modules},
-            self._calls,
-            record,
-            writes,
-            reader=values,
-            entered=[*fragment.entered_froms, *processes.kill_ways(fragment.process_kills)],
-            parameters=key_parameters,
-            key_froms=fragment.key_froms,
-            fields=runnable.condition_fields(
+        if old:
+            # What each name an arm's tests read holds, way by way across calls: placed as the key sources' carry
+            # places calls, ending at the read sites' rows as theirs do -- and the tests of the ways in too.
+            # And what the object each arm writes, and the value each passthrough arm hands on, hold: a reader binds a
+            # guard's name to the arm's row where the two ways end alike.  And what each field of self a definition the
+            # conditions call reads holds: a reader runs it on the object (``self.add_result.is_succeeded()``).
+            # The reader of those ways is kept: the runs' keys read a binding they read no further as it does.
+            values = heldfrom.value_reader(
                 fragment.junctions,
+                fragment.read_sites,
                 {module.rel_path: module.tree for module in self._modules},
                 self._calls,
                 record,
-                entered=fragment.entered_froms,
-            ),
-        )
-        logger.info("PandaCodeMapPlugin: %d SetFrom(s) read of %d written", len(fragment.set_froms), len(writes))
-        if getattr(self, "_columns", None) is not None:
-            # what each object SetFrom's valuesMap does to the value on its way to the column (R851 (ii) / R879)
-            set_counts = sqlwrites.with_set_transforms(fragment.set_froms, self._columns)
-            logger.info("PandaCodeMapPlugin: object SetFroms by their flush's transforms: %s",
-                        ", ".join(f"{k} {v}" for k, v in set_counts.items()))  # fmt: skip
+                columns=getattr(self, "_columns", None),
+            )
+            (
+                fragment.guard_froms,
+                fragment.parameter_froms,
+                fragment.set_froms,
+                fragment.write_froms,
+                fragment.field_froms,
+            ) = heldfrom.guard_froms(
+                fragment.junctions,
+                fragment.read_sites,
+                {module.rel_path: module.tree for module in self._modules},
+                self._calls,
+                record,
+                writes,
+                reader=values,
+                entered=[*fragment.entered_froms, *processes.kill_ways(fragment.process_kills)],
+                parameters=key_parameters,
+                key_froms=fragment.key_froms,
+                fields=runnable.condition_fields(
+                    fragment.junctions,
+                    {module.rel_path: module.tree for module in self._modules},
+                    self._calls,
+                    record,
+                    entered=fragment.entered_froms,
+                ),
+            )
+            logger.info("PandaCodeMapPlugin: %d SetFrom(s) read of %d written", len(fragment.set_froms), len(writes))
+            if getattr(self, "_columns", None) is not None:
+                # what each object SetFrom's valuesMap does to the value on its way to the column (R851 (ii) / R879)
+                set_counts = sqlwrites.with_set_transforms(fragment.set_froms, self._columns)
+                logger.info("PandaCodeMapPlugin: object SetFroms by their flush's transforms: %s",
+                            ", ".join(f"{k} {v}" for k, v in set_counts.items()))  # fmt: skip
         # The Writes (spec 11.1), written once the old map's SetFroms are read: a bind's values stand in from them,
         # closed only where every way ends at a constant and the run's dict is let out nowhere in its function (M2
-        # step 3b, R773 / R775; sqlwrites.with_bind_values), the input of what the stores say.  Nothing reads fragment.writes before the dump.
+        # step 3b, R773 / R775; sqlwrites.with_bind_values), which the stores' own values are logged against.  Nothing reads fragment.writes before the dump.
         if self._calls is not None:
+            set_froms = fragment.set_froms if old else []
             # a put whose vars change before its run: the SetFroms at it stop, so its binds read open (R1067 2)
-            rewritten = bulktie.with_rewrite_stops(fragment.set_froms, getattr(self, "_bulk", None))
+            rewritten = bulktie.with_rewrite_stops(set_froms, getattr(self, "_bulk", None))
             logger.info("PandaCodeMapPlugin: bulk tie: %d SetFrom(s) at a rewritten put stopped", rewritten)
-            store_list, bind_counts, unheld_binds = sqlwrites.with_bind_values(store_list, fragment.set_froms,
+            store_list, bind_counts, unheld_binds = sqlwrites.with_bind_values(store_list, set_froms,
                                                                               flow_view)  # fmt: skip
-            # Then as the stores into each run's dict say them, off the new records (M9 stage 1a, panda.bindvalues): a
-            # value only the SetFroms say is kept, marked.
-            store_list, said_counts, against = bindvalues.with_fill_values(
-                store_list, bindvalues.BindConstants(bindfills.BindFills.of_fragment(fragment, view.of(fragment).sites)))
+            # The record is what the stores into each run's dict say, off the new records (panda.bindvalues).  What the
+            # SetFroms say beside it is logged alone.
+            bind_fills = bindfills.BindFills.of_fragment(fragment, view.of(fragment).sites)
+            store_list, said_counts, unsaid = bindvalues.with_fill_values(
+                store_list, bindvalues.BindConstants(bind_fills))
             logger.info("PandaCodeMapPlugin: bind values (fills): %s", said_counts)
+            for lacked in unsaid:
+                logger.info("PandaCodeMapPlugin: values only the SetFroms say: %s:%d %s %s", lacked.path, lacked.line,
+                            lacked.bind, [value.value for value in lacked.values])  # fmt: skip
+            against = [(lacked.path, lacked.line, lacked.bind) for lacked in unsaid if lacked.closed]
             if against:
                 logger.warning("PandaCodeMapPlugin: %d bind(s) whose stores are all read and lack a value the SetFroms "
-                               "give; left open, to be read by hand: %s", len(against), against)  # fmt: skip
+                               "give, to be read by hand: %s", len(against), against)  # fmt: skip
             fragment.writes.extend(store_writes.write_json(one) for one in store_list)
             # The class families writers_of asks (M3 row 2, panda.writesreader): the orders and the classes below as
             # core.bases reads them, for every class that owns a Write's attribute, every spec class with a column, and
@@ -1584,102 +1608,103 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                         sum(bool(one.unresolved) for one in built_families))  # fmt: skip
             logger.info("PandaCodeMapPlugin: bind values (stand-in, set_froms): %s; SetFrom keys no Write holds: %s",
                         bind_counts, unheld_binds[:20])  # fmt: skip
-        # What is set on the object a changed-attributes write writes, in its function and on each way in: which
-        # columns a run of it can write.
-        if self._calls is not None:
-            wholes = wholewrites.attach(fragment, self._calls)
-            logger.info("PandaCodeMapPlugin: %d changed-attribute write(s) read way by way", wholes)
-        lap("guard sources")
-        # An INSERT keyed by a field of an object of its class handed in is new where the field was given a value
-        # before it on every way -- in the function, or in the callers the parameter's ways reach.
-        sqlwrite.handed_births(
-            fragment.key_froms, fragment.junctions, fragment.write_froms, fragment.parameter_froms, self._modules
-        )
-        # The fields an arm pair gives one object from one other object under the same tests, off the records alone.
-        fragment.fields_given = fieldsgiven.given(fragment.junctions, fragment.write_froms)
-        logger.info("PandaCodeMapPlugin: %d function(s) give an object fields from one other object", len(fragment.fields_given))
-        # An arm whose write runs only where an earlier statement changed its object's row: the row held that
-        # statement's terms (activateJob's INSERT after its DELETE of the 'assigned' or 'defined' row) -- read after the
-        # write records, which say which statement's rows filled an object.
-        gated_arms = rowgates.attach(fragment.junctions, self._modules, audited, fragment.write_froms)
-        logger.info(
-            "PandaCodeMapPlugin: %d branch(es) told the row an earlier statement's count gates them on", gated_arms
-        )
-        # And the guards a callee puts on the row of the object it is handed, carried through forwarders to the arms
-        # whose assignment reaches the call (setupper's arms through TaskBuffer.updateJobs to archiveJob / updateJob).
-        handed_arms = handedguards.attach(fragment.junctions, self._modules, audited)
-        logger.info("PandaCodeMapPlugin: %d branch(es) told the row a callee of their object guards", handed_arms)
-        # And at each INSERT making a row of an object written whole, the value its class's map gives a field no code
-        # set: an arm a reader asking who wrote that value finds.
-        sqlwrite.unset_births(
-            fragment.junctions,
-            fragment.key_froms,
-            progress.spec_unset_values(self._modules),
-            self._modules,
-            fragment.map_id,
-            fragment.derived_from,
-        )
-        # Each branch's comparisons of an object's attribute with constants, the object placed in its class, now that
-        # every recognizer has made its branches: read by the progress slice's own attributor.
-        atoms = progress.attach_condition_atoms(
-            fragment.junctions, self._modules, audited, declarations, fragment.guard_froms
-        )
-        logger.info("PandaCodeMapPlugin: %d branch(es) compare an attribute with constants", atoms)
-        # What the function prints under a test of the row count of a run each write lands at: whether it landed.
-        sqlwrite.attach_count_prints(
-            fragment.key_froms,
-            fragment.junctions,
-            progress.spec_setters(
+        if old:
+            # What is set on the object a changed-attributes write writes, in its function and on each way in: which
+            # columns a run of it can write.
+            if self._calls is not None:
+                wholes = wholewrites.attach(fragment, self._calls)
+                logger.info("PandaCodeMapPlugin: %d changed-attribute write(s) read way by way", wholes)
+            lap("guard sources")
+            # An INSERT keyed by a field of an object of its class handed in is new where the field was given a value
+            # before it on every way -- in the function, or in the callers the parameter's ways reach.
+            sqlwrite.handed_births(
+                fragment.key_froms, fragment.junctions, fragment.write_froms, fragment.parameter_froms, self._modules
+            )
+            # The fields an arm pair gives one object from one other object under the same tests, off the records alone.
+            fragment.fields_given = fieldsgiven.given(fragment.junctions, fragment.write_froms)
+            logger.info("PandaCodeMapPlugin: %d function(s) give an object fields from one other object", len(fragment.fields_given))
+            # An arm whose write runs only where an earlier statement changed its object's row: the row held that
+            # statement's terms (activateJob's INSERT after its DELETE of the 'assigned' or 'defined' row) -- read after the
+            # write records, which say which statement's rows filled an object.
+            gated_arms = rowgates.attach(fragment.junctions, self._modules, audited, fragment.write_froms)
+            logger.info(
+                "PandaCodeMapPlugin: %d branch(es) told the row an earlier statement's count gates them on", gated_arms
+            )
+            # And the guards a callee puts on the row of the object it is handed, carried through forwarders to the arms
+            # whose assignment reaches the call (setupper's arms through TaskBuffer.updateJobs to archiveJob / updateJob).
+            handed_arms = handedguards.attach(fragment.junctions, self._modules, audited)
+            logger.info("PandaCodeMapPlugin: %d branch(es) told the row a callee of their object guards", handed_arms)
+            # And at each INSERT making a row of an object written whole, the value its class's map gives a field no code
+            # set: an arm a reader asking who wrote that value finds.
+            sqlwrite.unset_births(
+                fragment.junctions,
+                fragment.key_froms,
+                progress.spec_unset_values(self._modules),
                 self._modules,
-                {cls: attributor.declared_attributes(cls) for cls in attributor.declared_classes()},
-            ),
-        )
-        # Where each write's values print, with the arms its KeyFroms say land there, now that those are all said.
-        printed_writes = sqlwrite.attach_write_arms(fragment.write_prints, fragment.key_froms)
-        logger.info("PandaCodeMapPlugin: %d write statement(s) print their text and bind map", printed_writes)
-        # Each message a run sends and the function another run takes it with: beside reach, not in it.
-        sent = messages.sends(self._modules, self._calls)
-        fragment.message_edges = messages.edges(self._modules, self._calls, values, sent)
-        # And which column each payload key names rows by in the receiver's run, read from the key and parameter
-        # records.
-        messages.attach_received_as(fragment.message_edges, fragment.key_froms, fragment.parameter_froms)
-        # Every receiver and each type it takes, with the sends of it; a type nothing in PanDA sends came from
-        # outside, through a boundary of its own.
-        fragment.message_receivers, message_boundaries = messages.receivers(
-            self._modules, self._calls, self.map_id, self._version, {messages.TYPE_KEY: sent}
-        )
-        fragment.boundaries.extend(message_boundaries)
-        logger.info(
-            "PandaCodeMapPlugin: %d send(s), %d message edge(s), %d receiver type(s), %d message boundary/boundaries",
-            len(sent),
-            len(fragment.message_edges),
-            len(fragment.message_receivers),
-            len(message_boundaries),
-        )
-        # Which definitions a reader may run with a run's values: the ones the arms' path conditions call, the hooks
-        # and decoders the guards' ways go through, and those whose returns a write's value way goes through.
-        fragment.runnables = runnable.runnables(
-            fragment.junctions,
-            {module.rel_path: module.tree for module in self._modules},
-            self._calls,
-            record,
-            fragment.guard_froms,
-            fragment.parameter_froms,
-            entered=fragment.entered_froms,
-            # The class each argument of a condition's call is placed in, as the arms' objects are.
-            attributor=audited,
-            # The definitions a write's value way goes through the value of, and the selects a run on laid rows asks.
-            write_froms=fragment.write_froms,
-            read_sites=fragment.read_sites,
-        )
+                fragment.map_id,
+                fragment.derived_from,
+            )
+            # Each branch's comparisons of an object's attribute with constants, the object placed in its class, now that
+            # every recognizer has made its branches: read by the progress slice's own attributor.
+            atoms = progress.attach_condition_atoms(
+                fragment.junctions, self._modules, audited, declarations, fragment.guard_froms
+            )
+            logger.info("PandaCodeMapPlugin: %d branch(es) compare an attribute with constants", atoms)
+            # What the function prints under a test of the row count of a run each write lands at: whether it landed.
+            sqlwrite.attach_count_prints(
+                fragment.key_froms,
+                fragment.junctions,
+                progress.spec_setters(
+                    self._modules,
+                    {cls: attributor.declared_attributes(cls) for cls in attributor.declared_classes()},
+                ),
+            )
+            # Where each write's values print, with the arms its KeyFroms say land there, now that those are all said.
+            printed_writes = sqlwrite.attach_write_arms(fragment.write_prints, fragment.key_froms)
+            logger.info("PandaCodeMapPlugin: %d write statement(s) print their text and bind map", printed_writes)
+            # Each message a run sends and the function another run takes it with: beside reach, not in it.
+            sent = messages.sends(self._modules, self._calls)
+            fragment.message_edges = messages.edges(self._modules, self._calls, values, sent)
+            # And which column each payload key names rows by in the receiver's run, read from the key and parameter
+            # records.
+            messages.attach_received_as(fragment.message_edges, fragment.key_froms, fragment.parameter_froms)
+            # Every receiver and each type it takes, with the sends of it; a type nothing in PanDA sends came from
+            # outside, through a boundary of its own.
+            fragment.message_receivers, message_boundaries = messages.receivers(
+                self._modules, self._calls, self.map_id, self._version, {messages.TYPE_KEY: sent}
+            )
+            fragment.boundaries.extend(message_boundaries)
+            logger.info(
+                "PandaCodeMapPlugin: %d send(s), %d message edge(s), %d receiver type(s), %d message boundary/boundaries",
+                len(sent),
+                len(fragment.message_edges),
+                len(fragment.message_receivers),
+                len(message_boundaries),
+            )
+            # Which definitions a reader may run with a run's values: the ones the arms' path conditions call, the hooks
+            # and decoders the guards' ways go through, and those whose returns a write's value way goes through.
+            fragment.runnables = runnable.runnables(
+                fragment.junctions,
+                {module.rel_path: module.tree for module in self._modules},
+                self._calls,
+                record,
+                fragment.guard_froms,
+                fragment.parameter_froms,
+                entered=fragment.entered_froms,
+                # The class each argument of a condition's call is placed in, as the arms' objects are.
+                attributor=audited,
+                # The definitions a write's value way goes through the value of, and the selects a run on laid rows asks.
+                write_froms=fragment.write_froms,
+                read_sites=fragment.read_sites,
+            )
         lap("runnables")
         # What the schema and the corpus say of each table named, for a reader asking rows: the write records all
         # made, read inside the calls and the schema as the read sites were.
+        row_classes = tables.row_classes(self._schema or {}, attributor)
+        spec_classes = {cls: attributor.declared_attributes(cls) for cls in set(row_classes.values())}
         fragment.tables = tables.records(
             fragment.statements,
-            fragment.entities,
-            fragment.read_sites,
-            fragment.key_froms,
+            creation.created(store_list, row_classes, spec_classes, bind_fills) if self._calls is not None else {},
             attributor,
             attributor.class_for_table,
             self._schema or {},
@@ -1688,14 +1713,18 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             self._declaring,
             self._references,
         )
-        # And what each column of a table's rows is written with, by the writes read above: which statuses its rows
-        # can be in, and which they never are (a write's value ruled out on its way, up through its callers).
-        # no changed values (item 260 d2 (a), R1372): an only-changed route falls through to the general reading at
-        # the call; heldfrom's changed_values, whose [] excluded every value for an object it read as untouched, is gone
-        excluder = Excluder(self._calls) if self._calls is not None else None
-        tables.attach_column_values(fragment.tables, fragment.set_froms, attributor, excluder)
-        for site, outer in sorted((excluder.open_routes if excluder is not None else {}).items()):
-            logger.info("PandaCodeMapPlugin: a table's own text at %s, routes left open: %s", site, ", ".join(sorted(outer)))
+        if old:
+            # And what each column of a table's rows is written with, by the writes read above: which statuses its rows
+            # can be in, and which they never are (a write's value ruled out on its way, up through its callers).
+            # no changed values (item 260 d2 (a), R1372): an only-changed route falls through to the general reading at
+            # the call; heldfrom's changed_values, whose [] excluded every value for an object it read as untouched, is gone
+            excluder = Excluder(self._calls) if self._calls is not None else None
+            tables.attach_column_values(fragment.tables, fragment.set_froms, attributor, excluder)
+            for site, outer in sorted((excluder.open_routes if excluder is not None else {}).items()):
+                logger.info("PandaCodeMapPlugin: a table's own text at %s, routes left open: %s", site, ", ".join(sorted(outer)))
+        else:
+            for table in fragment.tables:
+                table.column_values = None
         lap("tables")
         # The candidate moves of each class's table family (M2b step 10, design_life d2; panda.moves): read on fresh
         # parses of the modules, by the KeyFroms and TableRecords above and the calls into and out of a function this
@@ -1738,295 +1767,303 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                                 dict(Counter(one["form"] for one in uncalled.hits or ())),
                                 [(one.key, one.verdict) for one in uncalled.premises])  # fmt: skip
         lap("histories")
-        # Which classes a run-time dispatch could have picked.  A candidate
-        # set, never an attribution: P1-11 refused to name the single class a
-        # run-time receiver is, and this says "one of these", which is the
-        # shape the map already trades in.
-        self._dispatching = trigger.attach_dispatch(fragment.junctions, self._modules)
-
-        # Which file each node's diagnostics land in, for every junction the
-        # map keeps, as the trigger reach is.
-        self._log_files = logfile.attach(fragment, self._modules, cadence)
-        self._declared_files = logfile.declared_files(self._modules)
-        # Which services' processes write each of those files: the proxy mixins' two by the import that binds
-        # their logger again in JEDI's processes.
         if self._calls is not None:
-            fragment.log_file_services = logfile.file_services(self._modules, self._calls.types, self._declared_files)
-            # The factories' plugins (read before the read side), and which processes the master starts, as the
-            # instance's record configures them -- empty without one.
-            fragment.plugin_factories, fragment.plugin_choices = plugin_factories, plugin_choices
-            fragment.process_items = factories.process_items(self._calls, self._modules)
-
-        lap("dispatch and log files")
-        # After the log files, because the file an emit lands in is resolved
-        # from the module that writes the line.  Reads the callers with
-        # ``audited`` for the reason the flush pass does: it asks which class
-        # an attribute belongs to, which is the progress slice's question.
-        self._emits = emit.attach(fragment, self._modules, audited)
-        if self._emits:
-            logger.info(
-                "PandaCodeMapPlugin: %d branch(es) carry the line the code writes",
-                self._emits,
-            )
-
-        lap("emits")
-        # Last, because it keys on the anchor every other pass has finished
-        # placing.  Chooses the text a reader would be given; reading it is
-        # nobody's business at build time.
-        self._glossed = reading.attach(fragment, self._modules)
-
-        lap("glosses")
-        # What every function prints, as the skeleton reads it with nothing
-        # asked: the rows the querier walked each function for.  Counted a
-        # second way off the syntax tree, so that a call the skeleton leaves
-        # out fails ``prints-are-counted`` instead of reading as a line the
-        # code cannot print.
-        fragment.function_prints.extend(self._function_prints())
-        fragment.print_calls = _print_calls(self._modules)
-        # Where a method sets attributes of self by a computed name -- a spec's __init__, pack, __setstate__: the
-        # writers of every column at once that the junctions' named assigns do not hold.
-        fragment.spread_sets = spreads.spread_sets(self._modules)
-        # Which of those prints every way through a row loop's hand-on passes: what a run's lines name each row
-        # a statement handed on by.
-        sqlwrite.attach_hand_on_prints(fragment.read_sites, fragment.function_prints, self._modules)
-        # And which print, after a row loop, every element of a list the loop puts each row into.
-        sqlwrite.attach_list_prints(fragment.read_sites, fragment.function_prints, self._modules)
-        # And which print a reader takes each statement's run time from: before it on every way, nothing between
-        # that can wait.
-        timed = timing.attach(fragment.read_sites, self._modules)
-        logger.info("PandaCodeMapPlugin: %d read site(s) have a print timing their run", timed)
-        # Which of those prints every path to an arm passes, and which of their
-        # holes hold a column of the row the arm writes: what tells the run that
-        # wrote a value from the runs that only printed the same lines.
-        # Where each function's runs start, read before the must prints: a print's mark is read where its run's logger
-        # is made.
-        run_reader = (
-            runs.start(fragment, self._modules, self._calls, values.binding_rows if values is not None else None)
-            if self._calls is not None
-            else None
-        )
-        self._must_prints = mustprints.attach(
-            fragment.junctions,
-            fragment.function_prints,
-            self._modules,
-            self._declarations,
-            fragment.key_froms,
-            fragment.tables,
-            self._calls,
-            fragment.field_froms,
-            fragment.write_froms,
-        )
-        logger.info("PandaCodeMapPlugin: %d branch(es) have a print every path to them passes", self._must_prints)
-        # And for each place a guard's constant is set, the prints that tell whether it ran in a turn.
-        placed = mustprints.attach_at_prints(fragment.guard_froms, fragment.function_prints, self._modules)
-        logger.info("PandaCodeMapPlugin: %d guard place(s) have the prints of their turns", placed)
-        # And for each loop holding prints, which a turn prints at most once, every turn, or unless it leaves early.
-        looped = mustprints.attach_loop_prints(fragment.function_prints, self._modules)
-        logger.info("PandaCodeMapPlugin: %d loop(s) hold prints a turn prints at most once", looped)
-        # And for each print, the tests whose branches hold it: which way each went on a pass that printed it.
-        tested = exitkeeps.attach_print_tests(fragment.function_prints, self._modules)
-        logger.info("PandaCodeMapPlugin: %d print(s) under a test of their function", tested)
-        lap("prints")
-        # How a started process and a run its target dispatches end: each way out with its tests and the prints on it;
-        # and the prints before each call on a kill's ways.
-        if self._calls is not None:
-            print_lines = processes.printed_lines(fragment.function_prints)
-            fragment.process_ends, fragment.run_ends = processes.process_ends(
-                self._calls, self._modules, fragment.process_starts, fragment.module_dispatches, print_lines
-            )
-            processes.attach_kill_prints(fragment.process_kills, self._modules, print_lines)
             # The file a process's stream lands in, where a service template starts its script with a redirect: the
             # daemon master's stdout lines are in panda_daemon_stdout.log.
             fragment.stream_redirects = streamfiles.redirects(self._source_root, self._modules)
-            if record is not None:
-                placed_streams = streamfiles.attach(
-                    fragment.function_prints, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
-                )
-                # A started process's traceback, where its target raises past its handlers, is in its stderr's file.
-                placed_rows = streamfiles.attach_uncaught(
-                    fragment.process_ends, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
-                )
-                logger.info(
-                    "PandaCodeMapPlugin: %d template redirect(s), %d stream print(s) and %d traceback(s) placed in "
-                    "their files",
-                    len(fragment.stream_redirects),
-                    placed_streams,
-                    placed_rows,
-                )
-        lap("process ends")
-        # The processes the systemd units start, and what the host's logrotate stanzas stop at a rotation: production's
-        # ``systemctl stop panda.service`` stops panda_httpd.service, PartOf it, and so panda.py's WSGI daemons.
-        fragment.service_processes = deploy.service_processes(self._source_root, self._modules, self._deployment)
-        fragment.log_rotations = deploy.log_rotations(self._source_root, self._deployment, fragment.service_processes)
-        logger.info(
-            "PandaCodeMapPlugin: %d unit process(es), %d rotation(s)",
-            len(fragment.service_processes),
-            len(fragment.log_rotations),
-        )
-        # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
-        kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls,
-                                bases=getattr(self, "_bases", None))  # fmt: skip
-        # The random draws deciding the order of each container a function builds.
-        drawn = orderdraw.attach(fragment, self._modules, values, self._calls)
-        logger.info("PandaCodeMapPlugin: %d container(s) in an order drawn at random", drawn)
-        # The names a loop's own turns carry that its cuts read: what the turns before a cut one left.
-        carried = turncarry.attach(fragment, self._modules, values)
-        logger.info("PandaCodeMapPlugin: %d name(s) a loop's turns carry to a cut", carried)
-        # The values the call of each function a test reads hands back: which of its returns a run's test took.
-        returned_to = callreturns.attach(fragment, self._modules, values)
-        logger.info("PandaCodeMapPlugin: %d function(s) a test calls, with their returns", returned_to)
-        # The files each function adds to a job it makes, and their types and names there: which maker a job is.
-        added = jobfiles.attach(fragment, self._modules, values)
-        logger.info("PandaCodeMapPlugin: %d file(s) added to a job its function makes", added)
-        # How the containers a kept object is handed on in were filled from what their function was handed: the sorts.
-        sorted_hops = keptsorts.attach(fragment, self._modules, values)
-        logger.info("PandaCodeMapPlugin: %d kept hop(s) through a sort of what a function was handed", sorted_hops)
-        logger.info(
-            "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
-            "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "
-            "falls off, %d of a loop's turn; %d loop(s); %d change point(s)",
-            len(fragment.exit_keeps),
-            kept,
-            sum(1 for one in fragment.exit_keeps if one.calls),
-            sum(1 for one in fragment.exit_keeps if len(one.turns) > (one.exit.startswith(("continue", "break")))),
-            len(fragment.print_loops),
-            sum(1 for one in fragment.exit_keeps if one.before),
-            len(fragment.fall_offs),
-            sum(1 for one in fragment.fall_offs if one.loop),
-            len(fragment.loop_targets),
-            len(fragment.change_points),
-        )
-        logger.info("PandaCodeMapPlugin: %d function(s) with arms or calls into arms; %d stopped: %s (v0.45.18)",
-                    len(fragment.function_arms), len(fragment.exit_keeps_stops),
-                    sorted((one.reason, one.owner) for one in fragment.exit_keeps_stops))  # fmt: skip
-        lap("exits")
-        if self._calls is not None:
-            # Where each function's runs start, what each call of a history writer
-            # can record, and the calls that write a history row in the same pass
-            # as an arm: what gives a value the map sees set a time, and the log
-            # lines of the run it was set in.
-            started, recorded, paired, columned, rewritten = runs.attach(
-                fragment,
-                self._modules,
-                self._calls,
-                values.binding_rows if values is not None else None,
-                reader=run_reader,
-            )
-            logger.info(
-                "PandaCodeMapPlugin: %d function(s) start a run, %d history call(s), %d branch(es) with a history pair, "
-                "%d message hole(s) naming a column, %d branch(es) with a later write",
-                started,
-                recorded,
-                paired,
-                columned,
-                rewritten,
-            )
-            # The puts of a turn's key into what a function hands back, and the calls handed it, after writes of the
-            # key's rows on every way of the turn: what a caller handed the key reads of the row.
-            if run_reader is not None:
-                put = putwrites.attach(fragment, run_reader)
-                logger.info("PandaCodeMapPlugin: %d put(s) and call(s) of a turn's key after a write of its rows", put)
-                # The history rows a kept object's flush records after it persists the object.
-                recorded_after = keptrecorders.attach(fragment, run_reader)
-                logger.info("PandaCodeMapPlugin: %d kept write(s) at a flush with a recorder after it", recorded_after)
-            # Each run key's ways, read as the guards' names are: which rows or which callers' values a key is.
-            keyed, parameters_added, fields_added = heldfrom.run_key_ways(
-                fragment, values, {module.rel_path: module.tree for module in self._modules}, self._calls
-            )
-            logger.info(
-                "PandaCodeMapPlugin: %d run key(s) read to their ways, %d ParameterFrom(s) and %d FieldFrom(s) added",
-                keyed,
-                parameters_added,
-                fields_added,
-            )
-            # Each print hole, read to its ways at the print, and whose row each is: the run's own or
-            # another's (insertFilesForDataset_JEDI's masterStatus, the master's row).
-            holed = heldfrom.hole_ways(fragment, values, {module.rel_path: module.tree for module in self._modules})
-            logger.info(
-                "PandaCodeMapPlugin: holes read to their ways, their rows: %s",
-                ", ".join(f"{row} {count}" for row, count in holed.most_common()),
-            )
-            # The routes handing a parameter a print's holes read a literal or a constant: the value a line says.
-            if run_reader is not None:
-                handed = runs.print_handed(run_reader)
-                logger.info("PandaCodeMapPlugin: %d print(s) with a route handing a literal or a constant", handed)
-            # Each route key a run's mark key holds at the route's call, unchanged between: the run's lines are the
-            # route's statement's.
-            routed = heldfrom.route_runs(
-                fragment, {module.rel_path: module.tree for module in self._modules}, self._calls
-            )
-            logger.info(
-                "PandaCodeMapPlugin: route keys and run keys of the same expression: %s",
-                ", ".join(f"{why} {count}" for why, count in routed.most_common()),
-            )
-            # The calls in a loop's turn into functions whose run is keyed by the turn's target, read on the runs'
-            # keys: a turn's lines in another log.
-            turned = exitkeeps.attach_turn_runs(fragment, self._modules, self._calls, values)
-            logger.info("PandaCodeMapPlugin: %d loop(s) call a run keyed by their turn", turned)
-            if values is not None:
-                # What the reader made of the object ends a field was read on so far, each end once: a limit said.
-                logger.info(
-                    "PandaCodeMapPlugin: object field ends read so far by the last change touching the field: %s",
-                    ", ".join(f"{kind} {len(ends)}" for kind, ends in sorted(values.field_ends.items())),
-                )
-                logger.info(
-                    "PandaCodeMapPlugin: a callee's self and a carried parameter read so far, by their changes from "
-                    "the entry: %s",
-                    ", ".join(f"{kind} {len(reads)}" for kind, reads in sorted(values.entry_changes.items())),
-                )
-                logger.info(
-                    "PandaCodeMapPlugin: a call's returns by a constant status, at a read after the call, read so "
-                    "far: %s",
-                    ", ".join(f"{kind} {len(marks)}" for kind, marks in sorted(values.status_ruled.items())),
-                )
-                logger.info(
-                    "PandaCodeMapPlugin: a name's constant ways its own tests rule out where it is read, read so far: %s",
-                    ", ".join(f"{kind} {len(marks)}" for kind, marks in sorted(values.own_ruled.items())),
-                )
-            # The arms whose object no row is written from, read on the same records: what a reader of a row's
-            # value skips.
-            off = offrow.attach(fragment, self._modules, self._calls)
-            logger.info("PandaCodeMapPlugin: %d branch(es) write their object to no row", off)
-            # And the SQL arms writing back the column their row held when the pass read it: locked with nothing
-            # between, another arm a reader of the row's value skips.
-            backs = readback.attach(fragment, self._modules, self._calls, values, record)
-            logger.info("PandaCodeMapPlugin: %d branch(es) write back what their row held", backs)
-            # And whether each other arm can leave a value other than the row's on a row made before it: what a
-            # reader comparing a row's value with an arm's counts.
-            made = aftermade.attach(fragment, self._modules, self._calls, record)
-            logger.info("PandaCodeMapPlugin: %d branch(es) read for a row made before them", made)
-            # The statements each API endpoint's calls reach, on the reach record and the read terms.
-            read = endpoints.attach(fragment, self._modules, self._calls, returned, attributor)
-            logger.info(
-                "PandaCodeMapPlugin: %d endpoint(s), %d statement(s) they read", len(fragment.endpoints), read
-            )
-            # The services whose processes run each endpoint and each started target: which machines' logs hold a
-            # way's lines.
-            served = deploy.attach_services(fragment, self._calls, record, self._deployment)
-            logger.info("PandaCodeMapPlugin: %d endpoint(s) and start(s) with a service", served)
-            # What each except handler prints when it is entered: the marks a reader of a run knows the handlers it
-            # entered by, to hand the flow and the walker.
-            marked = handlermarks.attach(fragment, self._modules, self._calls)
-            logger.info(
-                "PandaCodeMapPlugin: %d except handler(s), %d marked", len(fragment.handler_marks), marked
-            )
+        if old:
+            # Which classes a run-time dispatch could have picked.  A candidate
+            # set, never an attribution: P1-11 refused to name the single class a
+            # run-time receiver is, and this says "one of these", which is the
+            # shape the map already trades in.
+            self._dispatching = trigger.attach_dispatch(fragment.junctions, self._modules)
 
-        # What a row a statement selects waits on besides the mover: the writes its terms on other columns ask for,
-        # joined from the junctions and the key sources once the arms off their row are marked.
-        woken = wakers.attach(fragment, self._calls, self._defaults)
-        logger.info("PandaCodeMapPlugin: %d read site(s) with a waker", woken)
-        # The prints of each put's turn saying its key or its value, on every record holding the put.
-        printed = putprints.attach(fragment, self._modules)
-        logger.info("PandaCodeMapPlugin: %d put(s) with a print of their turn", printed)
-        lap("objects and runs")
-        logger.info(
-            "PandaCodeMapPlugin: %d enumeration(s), %d boundary/boundaries, "
-            "%d subject(s), %d junction(s)",
-            len(enums),
-            len(boundaries),
-            len(fragment.subjects),
-            len(fragment.junctions),
-        )
+            # Which file each node's diagnostics land in, for every junction the
+            # map keeps, as the trigger reach is.
+            self._log_files = logfile.attach(fragment, self._modules, cadence)
+            self._declared_files = logfile.declared_files(self._modules)
+            # Which services' processes write each of those files: the proxy mixins' two by the import that binds
+            # their logger again in JEDI's processes.
+            if self._calls is not None:
+                fragment.log_file_services = logfile.file_services(self._modules, self._calls.types, self._declared_files)
+                # The factories' plugins (read before the read side), and which processes the master starts, as the
+                # instance's record configures them -- empty without one.
+                fragment.plugin_factories, fragment.plugin_choices = plugin_factories, plugin_choices
+                fragment.process_items = factories.process_items(self._calls, self._modules)
+
+            lap("dispatch and log files")
+            # After the log files, because the file an emit lands in is resolved
+            # from the module that writes the line.  Reads the callers with
+            # ``audited`` for the reason the flush pass does: it asks which class
+            # an attribute belongs to, which is the progress slice's question.
+            self._emits = emit.attach(fragment, self._modules, audited)
+            if self._emits:
+                logger.info(
+                    "PandaCodeMapPlugin: %d branch(es) carry the line the code writes",
+                    self._emits,
+                )
+
+            lap("emits")
+            # Last, because it keys on the anchor every other pass has finished
+            # placing.  Chooses the text a reader would be given; reading it is
+            # nobody's business at build time.
+            self._glossed = reading.attach(fragment, self._modules)
+
+            lap("glosses")
+            # What every function prints, as the skeleton reads it with nothing
+            # asked: the rows the querier walked each function for.  Counted a
+            # second way off the syntax tree, so that a call the skeleton leaves
+            # out fails ``prints-are-counted`` instead of reading as a line the
+            # code cannot print.
+            fragment.function_prints.extend(self._function_prints())
+            fragment.print_calls = _print_calls(self._modules)
+            # Where a method sets attributes of self by a computed name -- a spec's __init__, pack, __setstate__: the
+            # writers of every column at once that the junctions' named assigns do not hold.
+            fragment.spread_sets = spreads.spread_sets(self._modules)
+            # Which of those prints every way through a row loop's hand-on passes: what a run's lines name each row
+            # a statement handed on by.
+            sqlwrite.attach_hand_on_prints(fragment.read_sites, fragment.function_prints, self._modules)
+            # And which print, after a row loop, every element of a list the loop puts each row into.
+            sqlwrite.attach_list_prints(fragment.read_sites, fragment.function_prints, self._modules)
+            # And which print a reader takes each statement's run time from: before it on every way, nothing between
+            # that can wait.
+            timed = timing.attach(fragment.read_sites, self._modules)
+            logger.info("PandaCodeMapPlugin: %d read site(s) have a print timing their run", timed)
+            # Which of those prints every path to an arm passes, and which of their
+            # holes hold a column of the row the arm writes: what tells the run that
+            # wrote a value from the runs that only printed the same lines.
+            # Where each function's runs start, read before the must prints: a print's mark is read where its run's logger
+            # is made.
+            run_reader = (
+                runs.start(fragment, self._modules, self._calls, values.binding_rows if values is not None else None)
+                if self._calls is not None
+                else None
+            )
+            self._must_prints = mustprints.attach(
+                fragment.junctions,
+                fragment.function_prints,
+                self._modules,
+                self._declarations,
+                fragment.key_froms,
+                fragment.tables,
+                self._calls,
+                fragment.field_froms,
+                fragment.write_froms,
+            )
+            logger.info("PandaCodeMapPlugin: %d branch(es) have a print every path to them passes", self._must_prints)
+            # And for each place a guard's constant is set, the prints that tell whether it ran in a turn.
+            placed = mustprints.attach_at_prints(fragment.guard_froms, fragment.function_prints, self._modules)
+            logger.info("PandaCodeMapPlugin: %d guard place(s) have the prints of their turns", placed)
+            # And for each loop holding prints, which a turn prints at most once, every turn, or unless it leaves early.
+            looped = mustprints.attach_loop_prints(fragment.function_prints, self._modules)
+            logger.info("PandaCodeMapPlugin: %d loop(s) hold prints a turn prints at most once", looped)
+            # And for each print, the tests whose branches hold it: which way each went on a pass that printed it.
+            tested = exitkeeps.attach_print_tests(fragment.function_prints, self._modules)
+            logger.info("PandaCodeMapPlugin: %d print(s) under a test of their function", tested)
+            lap("prints")
+            # How a started process and a run its target dispatches end: each way out with its tests and the prints on it;
+            # and the prints before each call on a kill's ways.
+            if self._calls is not None:
+                print_lines = processes.printed_lines(fragment.function_prints)
+                fragment.process_ends, fragment.run_ends = processes.process_ends(
+                    self._calls, self._modules, fragment.process_starts, fragment.module_dispatches, print_lines
+                )
+                processes.attach_kill_prints(fragment.process_kills, self._modules, print_lines)
+                if record is not None:
+                    placed_streams = streamfiles.attach(
+                        fragment.function_prints, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
+                    )
+                    # A started process's traceback, where its target raises past its handlers, is in its stderr's file.
+                    placed_rows = streamfiles.attach_uncaught(
+                        fragment.process_ends, fragment.stream_redirects, self._calls, record, fragment.module_dispatches
+                    )
+                    logger.info(
+                        "PandaCodeMapPlugin: %d template redirect(s), %d stream print(s) and %d traceback(s) placed in "
+                        "their files",
+                        len(fragment.stream_redirects),
+                        placed_streams,
+                        placed_rows,
+                    )
+            lap("process ends")
+            # The processes the systemd units start, and what the host's logrotate stanzas stop at a rotation: production's
+            # ``systemctl stop panda.service`` stops panda_httpd.service, PartOf it, and so panda.py's WSGI daemons.
+            fragment.service_processes = deploy.service_processes(self._source_root, self._modules, self._deployment)
+            fragment.log_rotations = deploy.log_rotations(self._source_root, self._deployment, fragment.service_processes)
+            logger.info(
+                "PandaCodeMapPlugin: %d unit process(es), %d rotation(s)",
+                len(fragment.service_processes),
+                len(fragment.log_rotations),
+            )
+            # What each exit of a function holding arms or prints keeps a run from: why a pass that ran no arm ran none.
+            kept = exitkeeps.attach(fragment, self._modules, record, calls=self._calls,
+                                    bases=getattr(self, "_bases", None))  # fmt: skip
+            # The random draws deciding the order of each container a function builds.
+            drawn = orderdraw.attach(fragment, self._modules, values, self._calls)
+            logger.info("PandaCodeMapPlugin: %d container(s) in an order drawn at random", drawn)
+            # The names a loop's own turns carry that its cuts read: what the turns before a cut one left.
+            carried = turncarry.attach(fragment, self._modules, values)
+            logger.info("PandaCodeMapPlugin: %d name(s) a loop's turns carry to a cut", carried)
+            # The values the call of each function a test reads hands back: which of its returns a run's test took.
+            returned_to = callreturns.attach(fragment, self._modules, values)
+            logger.info("PandaCodeMapPlugin: %d function(s) a test calls, with their returns", returned_to)
+            # The files each function adds to a job it makes, and their types and names there: which maker a job is.
+            added = jobfiles.attach(fragment, self._modules, values)
+            logger.info("PandaCodeMapPlugin: %d file(s) added to a job its function makes", added)
+            # How the containers a kept object is handed on in were filled from what their function was handed: the sorts.
+            sorted_hops = keptsorts.attach(fragment, self._modules, values)
+            logger.info("PandaCodeMapPlugin: %d kept hop(s) through a sort of what a function was handed", sorted_hops)
+            logger.info(
+                "PandaCodeMapPlugin: %d exit(s) read, %d keep a run from an arm, %d from a call into arms, %d with a turn "
+                "of a loop around their own; %d print(s) in a loop; %d with a print on every way there; %d end(s) a run "
+                "falls off, %d of a loop's turn; %d loop(s); %d change point(s)",
+                len(fragment.exit_keeps),
+                kept,
+                sum(1 for one in fragment.exit_keeps if one.calls),
+                sum(1 for one in fragment.exit_keeps if len(one.turns) > (one.exit.startswith(("continue", "break")))),
+                len(fragment.print_loops),
+                sum(1 for one in fragment.exit_keeps if one.before),
+                len(fragment.fall_offs),
+                sum(1 for one in fragment.fall_offs if one.loop),
+                len(fragment.loop_targets),
+                len(fragment.change_points),
+            )
+            logger.info("PandaCodeMapPlugin: %d function(s) with arms or calls into arms; %d stopped: %s (v0.45.18)",
+                        len(fragment.function_arms), len(fragment.exit_keeps_stops),
+                        sorted((one.reason, one.owner) for one in fragment.exit_keeps_stops))  # fmt: skip
+            lap("exits")
+            if self._calls is not None:
+                # Where each function's runs start, what each call of a history writer
+                # can record, and the calls that write a history row in the same pass
+                # as an arm: what gives a value the map sees set a time, and the log
+                # lines of the run it was set in.
+                started, recorded, paired, columned, rewritten = runs.attach(
+                    fragment,
+                    self._modules,
+                    self._calls,
+                    values.binding_rows if values is not None else None,
+                    reader=run_reader,
+                )
+                logger.info(
+                    "PandaCodeMapPlugin: %d function(s) start a run, %d history call(s), %d branch(es) with a history pair, "
+                    "%d message hole(s) naming a column, %d branch(es) with a later write",
+                    started,
+                    recorded,
+                    paired,
+                    columned,
+                    rewritten,
+                )
+                # The puts of a turn's key into what a function hands back, and the calls handed it, after writes of the
+                # key's rows on every way of the turn: what a caller handed the key reads of the row.
+                if run_reader is not None:
+                    put = putwrites.attach(fragment, run_reader)
+                    logger.info("PandaCodeMapPlugin: %d put(s) and call(s) of a turn's key after a write of its rows", put)
+                    # The history rows a kept object's flush records after it persists the object.
+                    recorded_after = keptrecorders.attach(fragment, run_reader)
+                    logger.info("PandaCodeMapPlugin: %d kept write(s) at a flush with a recorder after it", recorded_after)
+                # Each run key's ways, read as the guards' names are: which rows or which callers' values a key is.
+                keyed, parameters_added, fields_added = heldfrom.run_key_ways(
+                    fragment, values, {module.rel_path: module.tree for module in self._modules}, self._calls
+                )
+                logger.info(
+                    "PandaCodeMapPlugin: %d run key(s) read to their ways, %d ParameterFrom(s) and %d FieldFrom(s) added",
+                    keyed,
+                    parameters_added,
+                    fields_added,
+                )
+                # Each print hole, read to its ways at the print, and whose row each is: the run's own or
+                # another's (insertFilesForDataset_JEDI's masterStatus, the master's row).
+                holed = heldfrom.hole_ways(fragment, values, {module.rel_path: module.tree for module in self._modules})
+                logger.info(
+                    "PandaCodeMapPlugin: holes read to their ways, their rows: %s",
+                    ", ".join(f"{row} {count}" for row, count in holed.most_common()),
+                )
+                # The routes handing a parameter a print's holes read a literal or a constant: the value a line says.
+                if run_reader is not None:
+                    handed = runs.print_handed(run_reader)
+                    logger.info("PandaCodeMapPlugin: %d print(s) with a route handing a literal or a constant", handed)
+                # Each route key a run's mark key holds at the route's call, unchanged between: the run's lines are the
+                # route's statement's.
+                routed = heldfrom.route_runs(
+                    fragment, {module.rel_path: module.tree for module in self._modules}, self._calls
+                )
+                logger.info(
+                    "PandaCodeMapPlugin: route keys and run keys of the same expression: %s",
+                    ", ".join(f"{why} {count}" for why, count in routed.most_common()),
+                )
+                # The calls in a loop's turn into functions whose run is keyed by the turn's target, read on the runs'
+                # keys: a turn's lines in another log.
+                turned = exitkeeps.attach_turn_runs(fragment, self._modules, self._calls, values)
+                logger.info("PandaCodeMapPlugin: %d loop(s) call a run keyed by their turn", turned)
+                if values is not None:
+                    # What the reader made of the object ends a field was read on so far, each end once: a limit said.
+                    logger.info(
+                        "PandaCodeMapPlugin: object field ends read so far by the last change touching the field: %s",
+                        ", ".join(f"{kind} {len(ends)}" for kind, ends in sorted(values.field_ends.items())),
+                    )
+                    logger.info(
+                        "PandaCodeMapPlugin: a callee's self and a carried parameter read so far, by their changes from "
+                        "the entry: %s",
+                        ", ".join(f"{kind} {len(reads)}" for kind, reads in sorted(values.entry_changes.items())),
+                    )
+                    logger.info(
+                        "PandaCodeMapPlugin: a call's returns by a constant status, at a read after the call, read so "
+                        "far: %s",
+                        ", ".join(f"{kind} {len(marks)}" for kind, marks in sorted(values.status_ruled.items())),
+                    )
+                    logger.info(
+                        "PandaCodeMapPlugin: a name's constant ways its own tests rule out where it is read, read so far: %s",
+                        ", ".join(f"{kind} {len(marks)}" for kind, marks in sorted(values.own_ruled.items())),
+                    )
+                # The arms whose object no row is written from, read on the same records: what a reader of a row's
+                # value skips.
+                off = offrow.attach(fragment, self._modules, self._calls)
+                logger.info("PandaCodeMapPlugin: %d branch(es) write their object to no row", off)
+        if self._calls is not None:
+            # The writes writing back the column their row held when the pass read it, locked with nothing between: on
+            # the older records' arms too, where there are any, another arm a reader of the row's value skips.
+            backs = readback.attach(fragment, self._modules, self._calls, values if old else None, record)
+            logger.info("PandaCodeMapPlugin: %d branch(es) write back what their row held", backs)
+        if old:
+            if self._calls is not None:
+                # And whether each other arm can leave a value other than the row's on a row made before it: what a
+                # reader comparing a row's value with an arm's counts.
+                made = aftermade.attach(fragment, self._modules, self._calls, record)
+                logger.info("PandaCodeMapPlugin: %d branch(es) read for a row made before them", made)
+                # The statements each API endpoint's calls reach, on the reach record and the read terms.
+                read = endpoints.attach(fragment, self._modules, self._calls, returned, attributor)
+                logger.info(
+                    "PandaCodeMapPlugin: %d endpoint(s), %d statement(s) they read", len(fragment.endpoints), read
+                )
+                # The services whose processes run each endpoint and each started target: which machines' logs hold a
+                # way's lines.
+                served = deploy.attach_services(fragment, self._calls, record, self._deployment)
+                logger.info("PandaCodeMapPlugin: %d endpoint(s) and start(s) with a service", served)
+                # What each except handler prints when it is entered: the marks a reader of a run knows the handlers it
+                # entered by, to hand the flow and the walker.
+                marked = handlermarks.attach(fragment, self._modules, self._calls)
+                logger.info(
+                    "PandaCodeMapPlugin: %d except handler(s), %d marked", len(fragment.handler_marks), marked
+                )
+
+            # What a row a statement selects waits on besides the mover: the writes its terms on other columns ask for,
+            # joined from the junctions and the key sources once the arms off their row are marked.
+            woken = wakers.attach(fragment, self._calls, self._defaults)
+            logger.info("PandaCodeMapPlugin: %d read site(s) with a waker", woken)
+            # The prints of each put's turn saying its key or its value, on every record holding the put.
+            printed = putprints.attach(fragment, self._modules)
+            logger.info("PandaCodeMapPlugin: %d put(s) with a print of their turn", printed)
+            lap("objects and runs")
+            logger.info(
+                "PandaCodeMapPlugin: %d enumeration(s), %d boundary/boundaries, "
+                "%d subject(s), %d junction(s)",
+                len(enums),
+                len(boundaries),
+                len(fragment.subjects),
+                len(fragment.junctions),
+            )
+        # The reach rows are read in the build alone; the calls themselves are the CallSite records.
+        if not old:
+            fragment.leave_out(["reach_graph"])
         return fragment
 
     def _function_prints(self) -> list[FunctionPrintsNode]:

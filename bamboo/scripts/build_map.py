@@ -31,6 +31,7 @@ from typing import Optional
 import click
 
 from bamboo.codemap.core import gates, store, view
+from bamboo.codemap.core.base import CodeMapPlugin
 from bamboo.codemap.core.factory import available_map_ids, get_code_map_plugin
 from bamboo.codemap.core.models import SCOPE_OF_STOPS, MapFragment
 from bamboo.codemap.panda import sql
@@ -49,6 +50,10 @@ def _report(
     """Print the build summary and return True when every gate passed."""
     click.echo(f"\nmap_id       : {fragment.map_id}")
     click.echo(f"derived_from : {fragment.derived_from}")
+    if fragment.not_made:
+        click.echo(f"\nbuilt without its {len(fragment.not_made)} older parts: what the report says of them, and their "
+                   "gates, are not here")  # fmt: skip
+        return _report_gates(results, top)
 
     totals = gates.slice_totals(fragment)
     if totals:
@@ -342,6 +347,11 @@ def _report(
             if len(unlogged) > top:
                 click.echo(f"    … {len(unlogged) - top} more")
 
+    return _report_gates(results, top)
+
+
+def _report_gates(results: list[gates.GateResult], top: int) -> bool:
+    """Print each gate's verdict and return True when every one passed."""
     click.echo("\ngates:")
     all_passed = True
     for result in results:
@@ -752,6 +762,15 @@ lift_premises_option = click.option(
     is_flag=True,
     help="Lift the dynamic-lookup stop by the census's bounds (off by default: the stop stays as it is).",
 )
+older_records_option = click.option(
+    "--older-records/--no-older-records",
+    default=False,
+    show_default=True,
+    help=(
+        "Whether to make the records from before the CallSite records (models.OLDER_PARTS) too.  Without them a build "
+        "is about four times as fast; a reader of one refuses the map, and the dump says they were not made."
+    ),
+)
 schema_commit_option = click.option(
     "--schema-commit",
     default=None,
@@ -799,6 +818,7 @@ common_clone_option = click.option(
 @common_clone_option
 @premise_facts_option
 @lift_premises_option
+@older_records_option
 @click.option(
     "--dump",
     "dump_to",
@@ -829,6 +849,7 @@ def main(
     common_clone: Optional[Path],
     premise_facts: Optional[Path],
     lift_premises: bool,
+    older_records: bool,
     dump_to: Optional[Path],
     strict: bool,
     top: int,
@@ -847,7 +868,7 @@ def main(
     try:
         plugin.prepare(source_root, schema_root, instance_record, deploy_facts=deploy_facts,
                        schema_commit=schema_commit, common_clone=common_clone, premise_facts=premise_facts,
-                       lift_premises=lift_premises)  # fmt: skip
+                       lift_premises=lift_premises, older_records=older_records)  # fmt: skip
     except (FileNotFoundError, ValueError) as exc:  # ValueError: a deployment input refused (deployfacts)
         raise click.ClickException(str(exc)) from exc
 
@@ -865,6 +886,26 @@ def main(
         for table, classes in sorted(conflicts.items()):
             click.echo(f"      - {table} reads as {sorted(classes)}")
         click.echo("      note: a table holds one kind of row; two answers means one reading is wrong.")
+    if not fragment.not_made:
+        all_passed = _report_older(fragment, plugin, top) and all_passed
+
+    if dump_to is None:
+        click.echo("\nnothing written: pass --dump PATH to keep the map.")
+    else:
+        # The report above was the plugin's last reader.  What it read the corpus with is some 2 GB beside a whole
+        # map, which the writing has use for.
+        del plugin
+        gc.collect()
+        write_dump(fragment, dump_to)
+        click.echo(f"\nwrote {dump_to}")
+
+    if not all_passed and strict:
+        raise SystemExit(1)
+
+
+def _report_older(fragment: MapFragment, plugin: CodeMapPlugin, top: int) -> bool:
+    """What the plugin found while it made the older records; False where that fails the build."""
+    all_passed = True
     unmarked = getattr(plugin, "unpromoted", (0, 0))
     if any(unmarked):
         # Not a coverage gap: an attribute no predicate gates, no vocabulary
@@ -990,19 +1031,7 @@ def main(
             click.echo(f"  … {len(uncovered) - top} more")
 
     _report_unexplained(fragment, plugin, top)
-
-    if dump_to is None:
-        click.echo("\nnothing written: pass --dump PATH to keep the map.")
-    else:
-        # The report above was the plugin's last reader.  What it read the corpus with is some 2 GB beside a whole
-        # map, which the writing has use for.
-        del plugin
-        gc.collect()
-        write_dump(fragment, dump_to)
-        click.echo(f"\nwrote {dump_to}")
-
-    if not all_passed and strict:
-        raise SystemExit(1)
+    return all_passed
 
 
 def _report_unexplained(fragment, plugin, top: int) -> None:

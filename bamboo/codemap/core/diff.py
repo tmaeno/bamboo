@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
+from bamboo.codemap.core import recorddiff
 from bamboo.codemap.core.models import MAP_NODE_GROUPS, MapFragment
 from bamboo.models.graph_element import NodeType
 
@@ -346,6 +347,7 @@ ENTRY_FIELDS: tuple[str, ...] = ("arg_binding", "sites")
 #: stored map claims; these are the build's report on itself, which it prints.
 _REPORT = "not stored: the build's report on itself, printed by the build"
 NOT_COMPARED_PARTS: dict[str, str] = {
+    "not_made": "the parts the build left out (models.OLDER_PARTS), a stamp like keys_schema: compare says it in a note",
     "map_id": _IDENTITY,
     "derived_from": _PROVENANCE,
     "instance_record": (
@@ -390,52 +392,6 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "what the build could not say, not what the map claims -- "
         "see ReadingStop, and the answer reads them again from the source"
     ),
-    "call_sites": (
-        "the CallSite records, keyed by spans: compared across pins once step 9 gives the other records keys "
-        "(read through core.view)"
-    ),
-    "defs": "the definitions the CallSite records name, compared with them at step 9",
-    "statements": (
-        "the sql layer's Statement records, keyed by StatementKey: compared across pins once step 9 gives the other "
-        "records keys (read through sql.view)"
-    ),
-    "statement_runs": "the statements each call runs, keyed by spans: compared with the Statement records at step 9",
-    "writes": (
-        "the Write records (spec 11.1), keyed by site and attribute: compared across pins with the other records once "
-        "step 9 gives them keys (read through panda.writes)"
-    ),
-    "fills": (
-        "the fill records (spec 11.1, E6), keyed by site: compared across pins with the other records once step 9 "
-        "gives them keys (read through panda.fillrecords)"
-    ),
-    "spec_columns": (
-        "the columns each spec attribute lives in (spec 1.4), keyed by attribute and column: compared across pins with "
-        "the other records once step 9 gives them keys (read through panda.speccolumns)"
-    ),
-    "histories": (
-        "the tables keeping an attribute's past values (spec 1.4), keyed by attribute and table: compared across pins "
-        "with the other records once step 9 gives them keys (read through panda.histories)"
-    ),
-    "write_backs": (
-        "the runs that leave a column as its row held it, keyed by the run and the column: compared across pins with "
-        "the other records once step 9 gives them keys (read through panda.readback)"
-    ),
-    "new_rows": (
-        "what gives the row an INSERT makes its id, keyed by the INSERT: compared across pins with the other records once "
-        "step 9 gives them keys (read through panda.newrows)"
-    ),
-    "def_ends": (
-        "where each def begins and ends its transactions, by its key: compared across pins as ``transactions``, which says "
-        "the same by spellings (read through panda.defends)"
-    ),
-    "moves": (
-        "the candidate moves (M2b step 10), keyed by the INSERT run's site: compared across pins with the other "
-        "records once step 9 gives them keys (read through panda.moves / panda.view.life_of)"
-    ),
-    "move_strays": (
-        "the DELETE runs on a path to an INSERT no candidate move holds, keyed by the DELETE's site: compared with the "
-        "moves (read through panda.moves)"
-    ),
     "archive": (
         "the archive facts checked against the DDL (a stated input, panda.archive): the same on every pin of one "
         "schema"
@@ -444,41 +400,15 @@ NOT_COMPARED_PARTS: dict[str, str] = {
         "what the database itself does to rows, checked against the DDL (a stated input, panda.ddlwriters): the same "
         "on every pin of one schema"
     ),
-    "changed_sets": (
-        "what copy.copy does with an object's changed set and the names forced into it, keyed by class (read through "
-        "panda.changedsets)"
-    ),
-    "copies_unread": "the copies of an object of no known class (read through panda.changedsets)",
     "logger_reach": (
         "where every logger goes, read forward from its source: compared through the prints' names (read through "
         "panda.loggerreach)"
     ),
-    "class_families": (
-        "the class orders writers_of reads the Writes by, keyed by class: compared across pins with the Write records "
-        "once step 9 gives them keys (read through panda.writesreader)"
-    ),
     "write_premises": (
-        "the premises writers_of rests on, each with its census's state and hits: compared across pins with the Write "
-        "records once step 9 gives them keys (read through panda.premises); the stamp's write-premises gives the "
-        "verdicts"
-    ),
-    "loggers": (
-        "the Logger records (spec 11.1), keyed by the maker call's SiteKey: compared across pins with the other "
-        "records once step 9 gives them keys (read through panda.loggers)"
-    ),
-    "print_sites": (
-        "the PrintSite records (spec 11.1), keyed by PrintKey: compared across pins by reading once step 9 gives the "
-        "other records keys (read through core.prints)"
+        "the premises writers_of rests on, each with its census's state and hits, by lines of files the build walks "
+        "past (read through panda.premises); the stamp's write-premises gives the verdicts"
     ),
     "carried_suffixes": "the suffixes a chain of loggers may carry (spec 11.1 v0.44.7): read with print_sites",
-    "unread_writers": (
-        "the corpus writers no PrintSite reads (spec 11.1 v0.44.7 UnreadWriter): compared across pins with the "
-        "PrintSites once step 9 gives the records keys (read through core.prints)"
-    ),
-    "handed_loggers": (
-        "what each caller hands a print's parameter (spec 11.1, M1 step 5a-2), keyed by (def, parameter): read with "
-        "print_sites, compared across pins with them once step 9 gives the records keys (read through core.prints)"
-    ),
     "swallowing_managers": "a check of the flow's premise over the corpus -- see SwallowingManager",
     "managers_read": _REPORT,
     "process_starts": (
@@ -728,6 +658,10 @@ class MapDiff(BaseModel):
     #: What the two builds' stamps say differently where no part is compared -- the distributions two builds of one
     #: pin read (:func:`_stamp_notes`).  Said, not counted: a note does not make the builds differ.
     notes: list[str] = Field(default_factory=list)
+    #: The records keyed by places in the source, part by part (:mod:`bamboo.codemap.core.recorddiff`).
+    parts: list[recorddiff.PartDiff] = Field(default_factory=list)
+    #: Whether the nodes were held to each other: not where a build made none.
+    nodes_compared: bool = True
 
     def drift(self) -> list[Change]:
         """Changes to the reasoning behind a decision."""
@@ -738,7 +672,8 @@ class MapDiff(BaseModel):
 
     @property
     def identical(self) -> bool:
-        return not (self.added or self.removed or self.changes)
+        """Whether nothing that was compared differs (:attr:`nodes_compared`)."""
+        return not (self.added or self.removed or self.changes) and all(one.identical for one in self.parts)
 
 
 def _key(node: Any) -> tuple[str, str]:
@@ -1001,10 +936,19 @@ def compare(old: MapFragment, new: MapFragment) -> MapDiff:
     differs here is a difference in the code -- which is what makes the result
     readable as "the release changed this" rather than "the extractor is
     unstable".
+
+    Where either was built without its older records, the nodes, which are of
+    them, are not held to each other, and that is said.
     """
+    diff = MapDiff(old_version=old.derived_from, new_version=new.derived_from, notes=_stamp_notes(old, new),
+                   parts=recorddiff.compare(old, new), nodes_compared=not (old.not_made or new.not_made))
+    if not diff.nodes_compared:
+        sides = [side for side, one in (("old", old), ("new", new)) if one.not_made]
+        diff.notes.append(f"the {' and the '.join(sides)} build was made without its older records: no node is "
+                          "compared, only the records keyed by places in the source")  # fmt: skip
+        return diff
     before = _index(old)
     after = _index(new)
-    diff = MapDiff(old_version=old.derived_from, new_version=new.derived_from, notes=_stamp_notes(old, new))
 
     gone = sorted(set(before) - set(after))
     arrived = sorted(set(after) - set(before))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from dataclasses import replace
 from typing import Any
@@ -14,7 +15,7 @@ from bamboo.codemap.core.callsites import Outcome, Target
 from bamboo.codemap.core.keys import DefKey, KeyFormError
 from bamboo.codemap.panda import movers
 from bamboo.codemap.panda import writes as W
-from bamboo.codemap.panda.bindvalues import BindConstants, with_fill_values
+from bamboo.codemap.panda.bindvalues import BindConstants, Unsaid, with_fill_values
 from tests.test_panda_bindfills import _OWN as OWN
 from tests.test_panda_bindfills import NEW, RUN, TEXT, M, _build
 
@@ -193,7 +194,13 @@ MAP = "def make(self):\n    'what a command does'\n    return {'kill': {'doing':
     ("['kill']['doing']", MAP, ["aborting"], True), ("['stop']", MAP, [1], True),
     ("['kill']['doing']", MAP.replace("'stop': 1", "'kill': {'doing': 'late'}"), ["late"], True),  # the last one is it
     ("['kill']['n']", MAP, [], False), ("['kill']", MAP, [], False), ("['none']", MAP, [], False),
-    ("[given]['doing']", MAP, [], False), ("[given]['stop']", MAP, [], False), ("['kill'][given]", MAP, [], False),
+    # a key of the run's: any of its depth, and never a whole list
+    ("[given]['doing']", MAP, ["aborting"], False), ("[given]['stop']", MAP, [], False),
+    ("['kill'][given]", MAP, ["aborting"], False), ("[given]", MAP, [1], False), ("[given][a]", MAP, ["aborting"], False),
+    ("[given]['doing']", MAP.replace("'stop': 1", "'stop': {'doing': 'late'}"), ["aborting", "late"], False),
+    ("[given]['doing']", MAP.replace("'stop': 1", "'kill': {'doing': 'late'}"), ["late"], False),
+    ("[given]['doing']", MAP.replace("'stop': 1", "given: {'doing': 'late'}"), [], False),
+    ("[given]['doing']", MAP.replace("return", "m =") + "    return m\n", [], False),
     ("['kill']['doing']", MAP.replace("'stop': 1", "given: {}"), [], False),
     ("['kill']['doing']", MAP.replace("'stop': 1", "**a"), [], False),
     ("['kill']['doing']", MAP.replace("return", "m =") + "    return m\n", [], False),
@@ -212,8 +219,60 @@ def test_an_entry_of_what_a_call_may_give_otherwise_is_not_read() -> None:
     assert _said(body, maker=MAP, ways=(into,)) == ([1], True, ())
     assert _said(body, maker=MAP, ways=(into, Outcome(open="local-called"))) == ([], False, ())
     assert _said(body, maker=MAP, ways=(into, OWN)) == ([], False, ())
-    assert _said(body, maker=MAP, ways=(into, Outcome(targets=(Target(DefKey(M, "P.f")),)))) == ([], False, ())
+    assert _said(body, maker=MAP, ways=(into, Outcome(targets=(Target(DefKey(M, "P.f")),)))) == ([1], False, ())
     assert _said(NEW + "varMap[':x'] = given['stop']\n" + RUN) == ([], False, ())
+
+
+@pytest.mark.parametrize(("body", "values"), [
+    ("m = self.make()\n", ["aborting"]), ("m = self.make()\nm['kill']['doing'] = b\n", ["aborting"]),
+    ("m = self.make()\nif a:\n    m = b\n", []), ("m = b\n", []), ("m, r = self.make(), 1\n", []),
+    ("for m in self.make():\n    pass\n", []), ("m = self.make\n", []),
+])  # fmt: skip
+@pytest.mark.parametrize("key", ["given", "'kill'"])
+def test_an_entry_of_a_dict_held_in_a_local_is_one_it_may_be(body, values, key) -> None:  # type: ignore[no-untyped-def]
+    """``commandStatusMap[commandStr]["doing"]`` (task_complex_module.py:4511 on pin b): the dict may have been changed
+    since, so the list is open by a constant key as well."""
+    assert _said(body + NEW + f"varMap[':x'] = m[{key}]['doing']\n" + RUN, maker=MAP) == (values, False, ())
+
+
+PICK = "s = 'done'\nif a:\n    s = 'dummy'\n" + NEW + "varMap[':x'] = 'none'\n"
+ASKED = PICK + "if s != 'dummy':\n    varMap[':x'] = s\n" + RUN
+
+
+@pytest.mark.parametrize(("body", "values"), [
+    # task_complex_module.py:4523 on pin b
+    (ASKED, ["none", "done"]), (ASKED.replace("s != 'dummy'", "s != 'done'"), ["none", "dummy"]),
+    (ASKED.replace("    varMap[':x'] = s", "    if b:\n        varMap[':x'] = s"), ["none", "done"]),
+    (ASKED.replace("    varMap[':x'] = s", "    r = s\n    varMap[':x'] = r"), ["none", "done"]),
+    (ASKED.replace("    varMap[':x'] = s", "    if s != 'done':\n        varMap[':x'] = s"), ["none"]),
+    # a test that is not that one
+    *((ASKED.replace("s != 'dummy'", test), ["none", "done", "dummy"]) for test in (
+        "s == 'dummy'", "b != 'dummy'", "s != b", "s != 'dummy' or b", "not s != 'dummy'", "s", "s != 'dummy' != b",
+        "'dummy' != s.x", "s is not 'dummy'")),
+    # the other arm, and past the if
+    (ASKED.replace("    varMap[':x'] = s", "    pass\nelse:\n    varMap[':x'] = s"), ["none", "done", "dummy"]),
+    (ASKED.replace("    varMap[':x'] = s", "    pass\nvarMap[':x'] = s"), ["done", "dummy"]),
+    # bound again in the body, before the read or after it on an earlier turn
+    (ASKED.replace("    varMap", "    s = 'dummy'\n    varMap"), ["none", "dummy"]),
+    (ASKED.replace("    varMap[':x'] = s", "    for k in keys:\n        varMap[':x'] = s\n        s = 'dummy'"),
+     ["none", "done", "dummy"]),
+])  # fmt: skip
+def test_a_name_asked_to_differ_from_a_constant_is_not_it(body, values) -> None:  # type: ignore[no-untyped-def]
+    assert _said(body) == (values, True, ())
+
+
+def test_an_if_around_a_nested_def_says_nothing_of_the_defs_own_name() -> None:
+    body = "s = a\nif s != 'dummy':\n    def g():\n        s = 'dummy'\n        return s\n" + NEW + RUN
+    fills, _, _ = _build(body)
+    read = BindConstants(fills)
+    returns = [one for one in ast.walk(read.flow.node_of(DefKey(M, "P.f"))) if isinstance(one, ast.Return)]
+    (name,) = [one.value for one in returns if isinstance(one.value, ast.Name)]
+    assert read._ruled_out(name) == []
+
+
+def test_what_is_ruled_out_is_what_python_says_is_equal() -> None:
+    pick = "s = 1\nif a:\n    s = '1'\nif b:\n    s = True\n" + NEW + "varMap[':x'] = None\n"
+    assert _said(pick + "if s != 1:\n    varMap[':x'] = s\n" + RUN) == ([None, "1"], True, ())
 
 
 def test_a_key_of_another_case_leaves_the_list_open() -> None:
@@ -254,27 +313,29 @@ def _c(*values: str) -> tuple[E.Constant, ...]:
     return tuple(E.Constant(one, "str") for one in values)
 
 
-def test_a_value_only_the_set_froms_say_is_kept_and_marked() -> None:
-    """In an open list alone: the Write may write it, as before, and nothing is closed by it."""
+def test_a_value_only_the_set_froms_say_is_told_and_not_written() -> None:
+    """The Write is no longer known to write it, and it is not ruled out either."""
     fills, asked, _ = _build(NEW + "varMap[':x'] = 'done' if given else a\n" + RUN)
     read = BindConstants(fills)
-    before = W.BindValues(_c("done", "failed"), False)
-    (out,), counts, against = with_fill_values([_write(asked[-1], ":x", before)], read)
-    assert out.value.bind_values == W.BindValues(_c("done", "failed"), False, "fills", _c("failed"))
-    assert counts == {"open": 1, "open with a value kept": 1, "values kept": 1} and against == []
-    said = movers.values_of(out)
-    assert said.may_write("failed") is True and said.may_write("lost") is None and not said.closed
-    # and where they closed it
-    (out,), _, against = with_fill_values([_write(asked[-1], ":x", replace(before, closed=True))], read)
-    assert not out.value.bind_values.closed and against == []
+    span = asked[-1].key.site.span
+    for closed in (False, True):  # whether or not the SetFroms closed it
+        writes = [_write(asked[-1], ":x", W.BindValues(_c("done", "failed"), closed))] * 2
+        found, counts, unsaid = with_fill_values(writes, read)
+        assert [one.value.bind_values for one in found] == [W.BindValues(_c("done"), False, "fills")] * 2
+        assert counts == {"open": 2, "open with a value of the SetFroms not said": 2,
+                          "values of the SetFroms not said": 2}  # fmt: skip
+        assert unsaid == [Unsaid(span.module.path, span.line, ":x", _c("failed"), False)]
+    said = movers.values_of(found[0])
+    assert said.may_write("done") is True and said.may_write("failed") is None and not said.closed
 
 
-def test_a_whole_list_that_lacks_a_value_of_the_set_froms_is_left_open_and_said() -> None:
+def test_a_whole_list_that_lacks_a_value_of_the_set_froms_is_told_as_such() -> None:
     fills, asked, _ = _build(NEW + "varMap[':x'] = 'done'\n" + RUN)
-    (out,), counts, against = with_fill_values(
+    (out,), counts, unsaid = with_fill_values(
         [_write(asked[-1], ":x", W.BindValues(_c("failed"), False))], BindConstants(fills))  # fmt: skip
-    assert out.value.bind_values == W.BindValues(_c("done", "failed"), False, "fills", _c("failed"))
-    assert counts["open"] == 1 and [bind for _, _, bind in against] == [":x"]
+    assert out.value.bind_values == W.BindValues(_c("done"), True, "fills")
+    assert counts == {"closed": 1, "open with a value of the SetFroms not said": 0, "values of the SetFroms not said": 1}
+    assert [(one.bind, one.values, one.closed) for one in unsaid] == [(":x", _c("failed"), True)]
 
 
 def test_a_write_the_set_froms_say_nothing_of_has_what_the_stores_say() -> None:
@@ -282,10 +343,10 @@ def test_a_write_the_set_froms_say_nothing_of_has_what_the_stores_say() -> None:
     read = BindConstants(fills)
     writes = [_write(asked[-1], ":x", None), _write(asked[-1], ":a", None),
               replace(_write(asked[-1], ":x", None), statement=None)]  # fmt: skip
-    found, against = with_fill_values(writes, read)[0], with_fill_values(writes, read)[2]
+    found, _, unsaid = with_fill_values(writes, read)
     assert found[0].value.bind_values == W.BindValues(_c("done"), True, "fills")
     assert found[1].value.bind_values == W.BindValues((), False, "fills")
-    assert found[2] is writes[2] and against == []
+    assert found[2] is writes[2] and unsaid == []
 
 
 def test_a_closed_list_says_the_keys_it_rests_on() -> None:

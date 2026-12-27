@@ -7,7 +7,12 @@ the constants it may be, by the text of its own function alone:
 - the target of a ``for`` over a display of constants, or over a local that is one and is only read
   (:meth:`BindConstants._elements`);
 - an entry, by constant keys, of what a call gives, where each def the call goes into is one ``return`` of a dict of
-  constants (:meth:`BindConstants._entry`): ``JediTaskSpec.commandStatusMap()["kill"]["doing"]``.
+  constants (:meth:`BindConstants._entry`): ``JediTaskSpec.commandStatusMap()["kill"]["doing"]``.  By a key that is no
+  constant it is every entry of that depth, and the list is left open; so it is where the call's dict was put in a local
+  first, which may have been changed since.
+
+A name read in the body of an ``if`` that asks it to differ from a constant is not that constant
+(:meth:`BindConstants._ruled_out`): ``if status != "dummy": varMap[":status"] = status``.
 
 Anything else -- a parameter, an attribute, a call -- leaves the list open, with the constants found.
 
@@ -62,6 +67,17 @@ class Said:
     premises: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Unsaid:
+    """The constants the SetFroms gave a bind and its stores do not say; *closed* where the stores' list is whole."""
+
+    path: str
+    line: int
+    bind: str
+    values: tuple[E.Constant, ...]
+    closed: bool
+
+
 class BindConstants:
     """The answers over one fragment's :class:`BindFills`."""
 
@@ -102,9 +118,9 @@ class BindConstants:
             ways = [self._constants(self.flow._span(one), into, seen) for one in (node.body, node.orelse)]
             return all(ways)
         if isinstance(node, ast.Subscript):
-            entries = self._entry(node)
-            into.update(dict.fromkeys(entries or ()))
-            return entries is not None
+            entries, every = self._entry(node)
+            into.update(dict.fromkeys(entries))
+            return every
         if not isinstance(node, ast.Name) or value in seen:
             return False
         bindings = self._bindings(node, value)
@@ -112,33 +128,62 @@ class BindConstants:
         if any(not isinstance(held, Span) and held.kind == "augmented" for held in said):
             return False  # the bindings before a ``+=`` reach the read as well: each a part of the value, not one
         whole = bool(bindings)
+        found: dict[E.Constant, None] = {}
         for one, held in zip(bindings, said, strict=True):
             if isinstance(held, Span):
-                whole = self._constants(held, into, seen | {value}) and whole
+                whole = self._constants(held, found, seen | {value}) and whole
                 continue
             elements = self._elements(one) if held.kind != "parameter" else None
-            into.update(dict.fromkeys(elements or ()))
+            found.update(dict.fromkeys(elements or ()))
             whole = whole and elements is not None
+        out = self._ruled_out(node) if found else []
+        into.update(dict.fromkeys(one for one in found if all(one.value != other.value for other in out)))
         return whole
 
-    def _entry(self, node: ast.Subscript) -> Optional[list[E.Constant]]:
-        """The constants *node* reads out of what a call gives, one for each def the call goes into: each is one
-        ``return`` of a dict written there, new at every call, and the keys are constants."""
-        keys: list[E.Constant] = []
+    def _ruled_out(self, name: ast.Name) -> list[E.Constant]:
+        """The constants *name* is not where it is read: it stands in the body of an ``if`` that asks no more than
+        ``name != constant``, and nothing in that body binds it."""
+        found: list[E.Constant] = []
+        below: ast.AST = name
+        up: Any = getattr(name, "parent", None)
+        while up is not None and not isinstance(up, (*_FUNCS, ast.ClassDef)):
+            if isinstance(up, ast.If) and any(one is below for one in up.body):
+                other = _differs_from(up.test, name.id)
+                if other is not None and not self._binds(up, name.id):
+                    found.append(other)
+            below, up = up, getattr(up, "parent", None)
+        return found
+
+    def _binds(self, block: ast.AST, name: str) -> bool:
+        """Whether a statement in *block* binds its function's *name*."""
+        def_ = self.flow.function_of(self.flow._span(block))
+        inside = {id(one) for one in ast.walk(block)}
+        return def_ is None or any(ref.binding.name == name and id(self.flow._stmt(ref.binding.stmt)) in inside
+                                   for ref in self.flow.bindings_of(def_))  # fmt: skip
+
+    def _entry(self, node: ast.Subscript) -> tuple[list[E.Constant], bool]:
+        """The constants *node* reads out of what a call gives, and whether they are every one: each def the call goes
+        into is one ``return`` of a dict written there, new at every call.
+
+        By constant keys, off the call itself, it is one for each def.  A key that is no constant may be any of its
+        depth, and a dict held in a local may have been changed since: those lists are left open."""
+        keys: list[Optional[E.Constant]] = []
         call: ast.expr = node
         while isinstance(call, ast.Subscript):
-            key = _constant(call.slice)
-            if key is None:
-                return None
-            keys.insert(0, key)
+            keys.insert(0, _constant(call.slice))
             call = call.value
+        sure = None not in keys
+        if isinstance(call, ast.Name):
+            held = [self.flow.value_of(one) for one in self._bindings(call, self.flow._span(call))]
+            if len(held) != 1 or not isinstance(held[0], Span):
+                return [], False
+            call, sure = self.flow._expr(held[0]), False
         site = self.fills.site_at(self.flow._span(call)) if isinstance(call, ast.Call) else None
         below = self._below(site)
         if site is None or not below or not all(one.targets for one in site.outcomes):
-            return None
+            return [], False
         found = [_looked_up(_only_return(self.flow.node_of(one)), keys) for one in below]
-        held = [one for one in found if one is not None]
-        return held if len(held) == len(found) else None
+        return [value for one in found for value in one], sure and all(found)
 
     def _bindings(self, node: ast.Name, at: Span) -> list[Any]:
         """The bindings of the name *node* that reach it; none where the name is not its function's own alone."""
@@ -345,16 +390,15 @@ class BindConstants:
 
 
 def with_fill_values(writes: Iterable[Write], read: BindConstants
-                     ) -> tuple[list[Write], dict[str, int], list[tuple[str, int, str]]]:  # fmt: skip
-    """*writes* with each SQL Write's bind values as the stores into its run's dict say them (*by* "fills"), in place of
-    the SetFroms' (sqlwrites.with_bind_values).
+                     ) -> tuple[list[Write], dict[str, int], list[Unsaid]]:  # fmt: skip
+    """*writes* with each SQL Write's bind values as the stores into its run's dict say them (*by* "fills"), and
+    nothing else: what the SetFroms said (sqlwrites.with_bind_values) is no part of the record.
 
-    A value the SetFroms gave and the stores do not say is kept, marked (:attr:`BindValues.kept`), in an open list
-    alone: a reader that asks whether the Write may write it says yes as before, and it closes nothing.  Where the
-    stores' own list is whole and lacks such a value, one of the two is wrong: the list is left open, and its place
-    given for a reader of the source.  Also the counts."""
+    Also the counts, and each value the SetFroms gave that the stores do not say, for the build's log.  In an open list
+    that is a value the Write is no longer known to write, never one ruled out.  Where the stores' own list is whole one
+    of the two is wrong."""
     counts: Counter[str] = Counter()
-    against: list[tuple[str, int, str]] = []
+    unsaid: dict[Unsaid, None] = {}
     out: list[Write] = []
     for one in writes:
         bind = one.value.bind
@@ -364,17 +408,16 @@ def with_fill_values(writes: Iterable[Write], read: BindConstants
             out.append(one)
             continue
         said, before = read.of(statement, bind), one.value.bind_values
-        kept = tuple(value for value in (before.values if before is not None else ()) if value not in said.values)
-        if said.closed and kept:
+        left = tuple(value for value in (before.values if before is not None else ()) if value not in said.values)
+        if left:
             span = statement.key.site.span
-            against.append((span.module.path, span.line, bind))
-        closed = said.closed and not kept
-        counts["closed" if closed else "open"] += 1
-        counts["open with a value kept"] += bool(kept)
-        counts["values kept"] += len(kept)
+            unsaid[Unsaid(span.module.path, span.line, bind, left, said.closed)] = None
+        counts["closed" if said.closed else "open"] += 1
+        counts["open with a value of the SetFroms not said"] += bool(left) and not said.closed
+        counts["values of the SetFroms not said"] += len(left)
         out.append(replace(one, value=replace(one.value, bind_values=BindValues(
-            (*said.values, *kept), closed, "fills", kept, said.premises if closed else ()))))  # fmt: skip
-    return out, dict(sorted(counts.items())), sorted(set(against))
+            said.values, said.closed, "fills", (), said.premises))))  # fmt: skip
+    return out, dict(sorted(counts.items())), sorted(unsaid, key=lambda one: (one.path, one.line, one.bind))
 
 
 def _constant(node: ast.AST) -> Optional[E.Constant]:
@@ -398,16 +441,27 @@ def _only_return(node: ast.AST) -> Optional[ast.expr]:
     return body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None
 
 
-def _looked_up(node: Optional[ast.expr], keys: list[E.Constant]) -> Optional[E.Constant]:
-    """The constant under *keys* in the dict display *node*, each of whose keys is a constant."""
-    for key in keys:
-        if not isinstance(node, ast.Dict):
-            return None
-        said = [_constant(one) if one is not None else None for one in node.keys]
-        if None in said or key not in said:
-            return None
-        node = [value for one, value in zip(said, node.values, strict=True) if one == key][-1]
-    return _constant(node) if node is not None else None
+def _looked_up(node: Optional[ast.expr], keys: list[Optional[E.Constant]]) -> list[E.Constant]:
+    """The constants under *keys* in the dict display *node*, each of whose keys is a constant; None is any key."""
+    if not keys:
+        constant = _constant(node) if node is not None else None
+        return [constant] if constant is not None else []
+    if not isinstance(node, ast.Dict):
+        return []
+    said = [_constant(one) if one is not None else None for one in node.keys]
+    if None in said:
+        return []
+    last = dict(zip(said, node.values, strict=True))  # the last of a key written twice is the one it has
+    values = last.values() if keys[0] is None else [last[keys[0]]] if keys[0] in last else []
+    return [found for value in values for found in _looked_up(value, keys[1:])]
+
+
+def _differs_from(test: ast.expr, name: str) -> Optional[E.Constant]:
+    """The constant that *test* asks *name* to differ from, where it asks no more."""
+    if (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.NotEq)
+            and isinstance(test.left, ast.Name) and test.left.id == name):  # fmt: skip
+        return _constant(test.comparators[0])
+    return None
 
 
 def _reads_only(name: ast.Name) -> bool:

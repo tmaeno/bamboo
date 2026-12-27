@@ -15548,11 +15548,13 @@ def test_every_field_of_a_branch_and_an_entry_is_compared_or_says_why_not():
 
 def test_every_part_of_a_fragment_is_stored_and_compared_or_says_why_not():
     """The reader and ``diff`` read one tuple of the parts holding nodes, and
-    every other part of a fragment is named with the reason it is not compared."""
+    every other part of a fragment is compared by its records' places or named with the reason it is not compared."""
     from bamboo.codemap.core.models import MAP_NODE_GROUPS
+    from bamboo.codemap.core.recorddiff import RECORDS
 
     assert not set(MAP_NODE_GROUPS) & set(diff.NOT_COMPARED_PARTS)
-    assert set(MAP_NODE_GROUPS) | set(diff.NOT_COMPARED_PARTS) == set(MapFragment.model_fields)
+    assert not set(RECORDS) & (set(MAP_NODE_GROUPS) | set(diff.NOT_COMPARED_PARTS))
+    assert set(MAP_NODE_GROUPS) | set(diff.NOT_COMPARED_PARTS) | set(RECORDS) == set(MapFragment.model_fields)
 
 
 def test_extending_a_fragment_merges_every_part():
@@ -15675,7 +15677,7 @@ def test_a_dumped_build_reads_back_as_the_same_map(tmp_path, monkeypatch):
         _stage_for_diff("-disk", ["a < b"], 100),
         _stage_for_diff("-rse", ["c"], 200),
     )
-    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False): built)
+    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False), older_records=True: built)
 
     target = _dumped(tmp_path)
 
@@ -15685,11 +15687,11 @@ def test_a_dumped_build_reads_back_as_the_same_map(tmp_path, monkeypatch):
 def test_a_baseline_file_stands_in_for_the_older_build(tmp_path, monkeypatch):
     """The point of the pair: the source is fixed and the map moved anyway."""
     before = _fragment_of(_stage_for_diff("-disk", ["a < b"], 100))
-    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False): before)
+    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False), older_records=True: before)
     target = _dumped(tmp_path)
 
     after = _fragment_of(_stage_for_diff("-disk", ["a <= b"], 100))
-    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False): after)
+    monkeypatch.setattr(diff_map, "_build", lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False), older_records=True: after)
     result = click.testing.CliRunner().invoke(
         diff_map.main, ["--baseline", str(target)]
     )
@@ -15704,8 +15706,8 @@ def test_the_premise_inputs_reach_the_build(tmp_path, monkeypatch):
     unset by default."""
     seen = []
 
-    def build(map_id, root, schema, record, deployment=(None, None, None), premises=(None, False)):
-        seen.append(premises)
+    def build(map_id, root, schema, record, deployment=(None, None, None), premises=(None, False), older_records=True):
+        seen.append((*premises, older_records))
         return _fragment_of(_stage_for_diff("-d", ["a"], 1))
 
     monkeypatch.setattr(diff_map, "_build", build)
@@ -15715,7 +15717,8 @@ def test_the_premise_inputs_reach_the_build(tmp_path, monkeypatch):
     assert runner.invoke(diff_map.main, ["--dump", str(tmp_path / "a.json")]).exit_code == 0
     on = runner.invoke(diff_map.main, ["--dump", str(tmp_path / "b.json"), "--lift-premises", "--premise-facts", str(facts)])
     assert on.exit_code == 0, on.output
-    assert seen == [(None, False), (facts, True)]
+    assert runner.invoke(diff_map.main, ["--dump", str(tmp_path / "c.json"), "--older-records"]).exit_code == 0
+    assert seen == [(None, False, False), (facts, True, False), (None, False, True)]
 
 
 def test_comparing_a_baseline_with_a_source_tree_is_refused(tmp_path, monkeypatch):
@@ -15728,7 +15731,7 @@ def test_comparing_a_baseline_with_a_source_tree_is_refused(tmp_path, monkeypatc
     monkeypatch.setattr(
         diff_map,
         "_build",
-        lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False): _fragment_of(
+        lambda map_id, root, schema, record, deployment=(None, None, None), premises=(None, False), older_records=True: _fragment_of(
             _stage_for_diff("-d", ["a"], 1)
         ),
     )
@@ -24032,9 +24035,8 @@ def _stated(text: str) -> dict:
 
 def test_a_table_record_says_its_key_as_the_class_spells_it_its_family_and_its_rows_creation(tmp_path):
     """The live-case harness's fetch tables (P2R): a table holding a class's rows names its row by the class's
-    attribute, is read with its archive in one UNION, and the class's column every write of which makes the row
-    and puts the time now -- by the statement's clock or a bound one -- is its creation; one an UPDATE writes is
-    not.  The archive is the family's table holding the rows that no INSERT writes, partitioned by time."""
+    attribute, is read with its archive in one UNION, is spelled as the statements spell it, and has its class's
+    creation columns (panda.creation).  The archive is the family's table holding the rows that no INSERT writes, partitioned by time."""
     rel = "pandaserver/taskbuffer/db_proxy_mods/job_module.py"
     modules, calls, record = _keyed_corpus(
         tmp_path, {"pandaserver/taskbuffer/JobSpec.py": _TABLES_SPECS, rel: _TABLES}
@@ -24053,17 +24055,11 @@ def test_a_table_record_says_its_key_as_the_class_spells_it_its_family_and_its_r
             [], junctions, calls, record, key_froms=froms, read_sites=sites,
             table_class=attributor.class_for_table, modules=modules, attributor=attributor,
         )
-        entities = [
-            EntityNode(
-                map_id=MAP_ID, derived_from=VERSION, name="jobsactive4", tables=["jobsActive4"],
-                spec_class="JobSpec", created_by=[f"{rel}::JobModule.insertJob"],
-            )
-        ]
         stated = [_stated(run.sql) for module in modules for func in ast.walk(module.tree)
                   if isinstance(func, ast.FunctionDef) for run in sql.executions(func)]  # fmt: skip
         dual = _stated("SELECT PandaID FROM ATLAS_PANDA.jobsActive4 UNION SELECT 1 FROM dual")
         made = tables.records(
-            [*stated, dual], entities, sites, froms, attributor, attributor.class_for_table, schema, keys,
+            [*stated, dual], {"JobSpec": ["JobSpec.creationTime"]}, attributor, attributor.class_for_table, schema, keys,
             {"jobsarchived": ("range", ("modificationtime",))},
             {"jobsactive4": ("ATLAS_PANDA",), "jobsarchived": ("ATLAS_PANDAARCH",)},
             {"jobsarchived": [(("pandaid",), "jobsactive4", ("pandaid",), "cascade"),
@@ -24101,16 +24097,16 @@ def test_a_table_record_says_its_key_as_the_class_spells_it_its_family_and_its_r
     )
 
 
-def test_the_tables_are_those_the_statements_name_and_no_record_of_an_entity_adds_one():
-    """error_classification is read by a join alone, and no entity, read site or KeyFrom names it."""
+def test_the_tables_are_those_the_statements_name_as_they_spell_them():
+    """error_classification is read by a join alone."""
     none = attribution.SpecAttributor({}, {})
-    entity = EntityNode(map_id=MAP_ID, derived_from=VERSION, name="t_gone", tables=["T_gone"], created_by=["m::f"])
     texts = ["SELECT a.x FROM s.T_one a, s.T_two b WHERE a.id=b.id", "UPDATE s.T_three SET x=:x WHERE id=:id",
-             "INSERT INTO s.T_four (x) SELECT x FROM s.T_five UNION SELECT x FROM s.T_six"]  # fmt: skip
+             "INSERT INTO s.T_four (x) SELECT x FROM s.T_five UNION SELECT x FROM s.T_six", "DELETE FROM s.t_THREE"]  # fmt: skip
     made = {one.name: one for one in tables.records(
-        [_stated(one) for one in texts], [entity], [], [], none, lambda _table: "", {}, {}, {}, {})}  # fmt: skip
+        [_stated(one) for one in texts], {}, none, lambda _table: "", {}, {}, {}, {})}  # fmt: skip
     assert sorted(made) == ["t_five", "t_four", "t_one", "t_six", "t_three", "t_two"]
     assert [name for name, one in made.items() if one.inserted] == ["t_four"]
+    assert [made[one].spellings for one in ("t_one", "t_three", "t_six")] == [["T_one"], ["T_three", "t_THREE"], ["T_six"]]
     assert {name: one.family for name, one in made.items() if one.family} == {}  # the arms of a query alone are read
 
 

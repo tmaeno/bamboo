@@ -213,7 +213,8 @@ def attach(
     and the order of the records' lines and the resets between them
     (:func:`order.attach`).
     """
-    reader = _Reader(modules, calls, table_classes(fragment.entities))
+    # without the entities, no row's class: a call that runs what its callees defer is read all the same
+    reader = _Reader(modules, calls, table_classes([] if "entities" in fragment.not_made else fragment.entities))
     rows = {row.owner: row for row in fragment.reach_graph}
     functions: dict[str, ast.AST] = {}
     files: dict[str, str] = {}

@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime
+import functools
 import json
 import os
 import re
@@ -147,9 +148,14 @@ class Sites:
     """The dump's read sites by ``<file>:<line>``, as the querier names a statement's site."""
 
     def __init__(self, dump: dict) -> None:
-        self.at = {
+        self._dump = dump
+
+    @functools.cached_property
+    def at(self) -> dict[str, dict]:
+        """Read where a statement is asked for: a map built without its older records has none, and refuses it."""
+        return {
             f"{s['anchor']['file']}:{s['anchor']['line_start']}": s
-            for s in dump.get("read_sites") or []
+            for s in self._dump.get("read_sites") or []
             if s.get("anchor")
         }
 

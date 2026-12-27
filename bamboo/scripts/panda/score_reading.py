@@ -201,7 +201,7 @@ def main(
     from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
 
     plugin = PandaCodeMapPlugin()
-    version = plugin.prepare(source_root)
+    version = plugin.prepare(source_root, older_records=True)
     fragment = plugin.run()
     modules = {m.rel_path: m for m in plugin._modules}
 

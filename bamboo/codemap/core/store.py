@@ -64,6 +64,10 @@ def _dump_pieces(fragment: MapFragment) -> Iterator[str]:
     """``fragment.model_dump_json()`` in pieces: field by field, a list :data:`RECORDS_A_PIECE` records at a time."""
     before = "{"
     for name in MapFragment.model_fields:
+        if name in fragment.not_made:
+            if name in fragment.__dict__:
+                raise ValueError(f"the map says it was built without {name}, and holds it")
+            continue
         value = getattr(fragment, name)
         if not isinstance(value, list) or len(value) <= RECORDS_A_PIECE:
             if text := _field_json(fragment, name, value):
@@ -131,11 +135,39 @@ def factored_json(fragment: MapFragment) -> str:
     return out.getvalue()
 
 
+class _NewerRecords(dict[str, Any]):
+    """The records of a dump built without its older parts, read as JSON: each of those parts is refused where it is
+    asked (:class:`models.NotMade`), as a :class:`MapFragment` refuses it, not read as holding nothing.  A plain copy
+    of it (``dict(..)``, ``.copy()``) cannot refuse."""
+
+    def _asked(self, name: object) -> None:
+        if name in self["not_made"]:
+            raise models.NotMade(f"this map was built without its older records, {name} among them")
+
+    def __missing__(self, name: str) -> Any:
+        self._asked(name)
+        raise KeyError(name)
+
+    def __contains__(self, name: object) -> bool:
+        self._asked(name)
+        return super().__contains__(name)
+
+    def get(self, name: str, default: Any = None) -> Any:
+        self._asked(name)
+        return super().get(name, default)
+
+    def setdefault(self, name: str, default: Any = None) -> Any:
+        self._asked(name)
+        return super().setdefault(name, default)
+
+
 def resolve_puts(raw: dict[str, Any]) -> dict[str, Any]:
     """The records of *raw*, a dump as ``json.load`` reads it, each change's value put back from its puts: the
     fragment as built, for a reader of the JSON itself.  Each entry is put back once and its object shared by the
     changes naming it.  A dump of the records alone is returned as it is."""
     records, puts = models.dump_parts(raw)
+    if records.get("not_made"):
+        records = _NewerRecords(records)
     if puts is None:
         return records
     done: set[str] = set()

@@ -8,7 +8,8 @@ only honest move was to throw it away.
 What is kept here is the draw itself, so a later round can say what was scored
 and redraw the same thing.  The procedure is in the tool that wrote it --
 `score_trace.py --draw --seed N --dump MAP` for walk cases, `review_symptoms.py --seed N
---dump MAP` for vocabulary terms, where `MAP` is what `build-map --dump` wrote.
+--dump MAP` for vocabulary terms, where `MAP` is what `build-map --older-records
+--dump` wrote.
 
 **A draw is only repeatable against the map it was drawn from.**  Both tools
 stratify over the map they are given, so the seed alone does not reproduce it: the

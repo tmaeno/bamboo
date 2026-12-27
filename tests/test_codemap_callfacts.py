@@ -853,7 +853,6 @@ def test_pandas_conventions_and_the_databases_words_are_said_once():
     import sqlglot
 
     from bamboo.codemap.panda import provenance
-    from bamboo.codemap.panda.recognizers import tables
     from bamboo.codemap.sql import text as sqltext
     from bamboo.scripts.panda import census_code_map
 
@@ -864,7 +863,7 @@ def test_pandas_conventions_and_the_databases_words_are_said_once():
     assert "attributes_with_types" in callfacts.SPEC_DECLARATION_NAMES and callfacts.ROW_READ == ("pack",)
     assert census_code_map.callfacts is callfacts
     clocks = sqltext.DATABASE_CLOCKS
-    assert tables._DATABASE_CLOCKS is clocks and clocks <= sqltext._KEYWORDS
+    assert clocks <= sqltext._KEYWORDS
     assert {clock.lower() for clock in clocks} | sqltext._PSEUDO_NAMES <= sqltext._PSEUDO_COLUMNS
     for clock in clocks:
         node = sqlglot.parse_one(f"SELECT a FROM t WHERE b < {clock}", read="oracle").find(

@@ -542,7 +542,7 @@ def main(
         ) from exc
 
     try:
-        plugin.prepare(source_root, schema_root, instance_record)
+        plugin.prepare(source_root, schema_root, instance_record, older_records=True)
     except FileNotFoundError as exc:
         raise click.ClickException(str(exc)) from exc
 

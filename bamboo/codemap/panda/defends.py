@@ -22,7 +22,7 @@ from bamboo.codemap.core.models import ThroughEnd
 from bamboo.codemap.panda import transactions
 
 #: The keys-schema versions whose dumps hold the records: an older one's silence says nothing.
-DEF_ENDS_KEYS = ("0.45.53",)
+DEF_ENDS_KEYS = ("0.45.53", "0.45.54", "0.45.55", "0.45.56")
 
 COMMIT, ROLLBACK = "commit", "rollback"
 
