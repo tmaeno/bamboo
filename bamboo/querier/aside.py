@@ -24,7 +24,7 @@ shown that no run of it that wrote the value committed there:
 - it makes a row under an id that a sequence gives there, and this row's id is older (:meth:`Asides._of_a_new_id`);
 - each of its runs on the row is seen to have committed before the history's row before the stay's, which says another
   value (:meth:`Asides._ended_before`): that row is a copy of the object's own, so nothing the run wrote was there by then;
-- where the recorder prints nothing, each run that changed the row says in its def's own line from what value to what, and
+- each run that changed the row says in its def's own line from what value to what, and
   none of them can have written the value there (:meth:`Asides._by_its_def`).
 
 The rest stay open, each with why.  A history is taken at its word for the question where none does.
@@ -417,7 +417,7 @@ class Asides:
 
     def _by_its_def(self, site: SiteKey, stretch: Stretch, asked: ForRow
                     ) -> Union[tuple[PremisePair, ...], Open, Again, Other, None]:  # fmt: skip
-        """The same by the line in which the write's def says what it changed, where the recorder prints nothing
+        """The same by the line in which the write's def says what it changed
         (ownrecord; design 3.15.149, B1); None where it says no such thing, or the maker of the stay's row is not known."""
         statement = self.pin.flow.statement_of(site.span)
         own = self.recorders.says_itself(statement)

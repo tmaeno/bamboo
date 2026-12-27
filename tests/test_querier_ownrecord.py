@@ -4,6 +4,7 @@ what the code must show of a call's def, and what the held lines must show of on
 from __future__ import annotations
 
 import datetime
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -96,7 +97,7 @@ def _recorders(at: Path, said: str = SAID, record: str = RECORD, commit: str = "
         patch.setitem(small.TEXTS, "COPY2", (small.VALUES, LOG))
         views = made.views(copy=small.VALUES, through=told, aside="COPY2", **parts)
     for def_ in views.flow.index.records:
-        if def_.qualname in ("Proxy.said", "Proxy.measure"):
+        if def_.qualname in ("Proxy.said", "Proxy.measure", "Proxy.record"):
             for site in views.path.stand_in.prints_of(def_):
                 call: Any = views.flow.expr_of(site.span)
                 text = call.args[0]
@@ -259,9 +260,18 @@ def test_a_call_that_may_undo_the_write_is_shown_away_by_its_first_line_only_whe
     assert stayed.Recorders(lost.pin, STATUS, HISTORY)._says == {}
 
 
-def test_a_recorder_that_prints_is_read_by_its_own_lines_alone(tmp_path: Path) -> None:
-    record = _put("            given = ", '            log.info("R1")\n            given = ', RECORD)
-    assert _recorders(tmp_path, SAID, record)._says == {}
+#: the recorder tells what it did: before its INSERT, past it, and where it only put the row aside
+PUT = '                    self.cur.execute("COPY", given)\n'
+ASIDE = '                    self.cur.execute("COPY2", queue)\n'
+INSERTED = _put(PUT, PUT + '                    log.info(f"{key} inserted {state}")\n', _put(
+    ASIDE, ASIDE + '                    log.info(f"{key} queued {state}")\n', RECORD))  # fmt: skip
+STARTED = _put("            given = ", '            log.info(f"{key} records")\n            given = ', INSERTED)
+
+
+def test_a_def_says_that_it_recorded_whatever_its_recorder_prints(tmp_path: Path) -> None:
+    for n, record in enumerate((INSERTED, STARTED, _put("            given = ", '            log.info("R1")\n            given = ', RECORD))):
+        got = _recorders(tmp_path / str(n), SAID, record)
+        assert (own := _own(got)) is not None and got.says_itself(own.one.statements[0]) == own
 
 
 # --- what the lines show ----------------------------------------------------------------------------------------------
@@ -288,6 +298,10 @@ class _Sites(frozenset[Any]):
         return iter(self.held)  # type: ignore[attr-defined]
 
 
+def _text(got: stayed.Recorders, site: Any) -> str:
+    return "".join(part.text for part in got.pin.logs.records[site][0].template.parts if isinstance(part, E.Literal))
+
+
 class _Lines:
     """HeldLines' face over (print, second, what its message shows, and what else is said of it)."""
 
@@ -297,6 +311,10 @@ class _Lines:
         own = _own(got)
         assert own is not None
         sites = {B: own.begins, S: own.says, D: own.ends, "measure": own.undoes[0].first}
+        for def_ in got.pin.flow.index.records:
+            if def_.qualname == "Proxy.record":
+                for site in got.pin.path.stand_in.prints_of(def_):
+                    sites[next(word for word in ("records", "inserted", "queued", "R1") if word in _text(got, site))] = site
         sites |= {f"kept{n or ''}": one.kept.site for n, one in enumerate(own.undoes) if one.kept is not None}
         self._held, said, places = [], {}, dict[str, int]()
         for number, (word, second, shown, *more) in enumerate(lines):
@@ -507,6 +525,84 @@ def test_the_run_that_says_it_made_the_row_is_the_rows_maker(got: stayed.Recorde
     gaps = _of_row(got, _Lines(got, monkeypatch, *_run()), missing=lambda *_asked: ("a file is not read",))
     assert got.made_after(gaps, lambda *_asked: ()) is None
     assert got.made_after(_of_row(got, _Lines(got, monkeypatch)), lambda *_asked: ()) is None
+
+
+@pytest.fixture(scope="module")
+def told(tmp_path_factory: pytest.TempPathFactory) -> stayed.Recorders:
+    """The recorder prints before its INSERT and past it."""
+    return _recorders(tmp_path_factory.mktemp("told"), SAID, STARTED)
+
+
+def _told(*recorder: tuple[Any, ...], at: float = 0) -> list[tuple[Any, ...]]:
+    first, said, last = _run(at)
+    return [first, said, *recorder, last]
+
+
+WENT, IN = ("records", 0.45, ()), ("inserted", 0.5, ("running",))
+
+
+@pytest.mark.parametrize("lines, made", [
+    ([WENT, IN], True),
+    ([WENT, (*IN, {"row": MAY_BE_THIS_ROW})], True),  # it takes no name from them, so that will do
+    ([(*WENT, {"row": MAY_BE_THIS_ROW}), IN], True),
+    ([], False),  # its lines are lost
+    ([WENT], False),
+    ([IN], False),
+    ([WENT, ("queued", 0.5, ("running",))], False),  # the row was put aside, and not made in the run
+    ([WENT, (*IN, {"row": "another"})], False),
+    ([WENT, *[("queued", 0.5, ("running",), {"file": "g"})] * 2, (*IN, {"file": "g"})], False),  # as far on in its own
+    ([(*WENT, {"machine": "other"}), (*IN, {"machine": "other"})], False),  # each machine has a file of that name
+], ids=["both", "may-be", "may-be-before", "none", "not-past", "not-before", "queued", "another-row", "another-file",
+        "another-machine"])  # fmt: skip
+def test_a_run_that_says_itself_that_it_recorded_holds_its_recorders_lines(
+        told: stayed.Recorders, monkeypatch: pytest.MonkeyPatch, lines: list[tuple[Any, ...]], made: bool) -> None:  # fmt: skip
+    # no pass is matched: the job's id may be the text the recorder stores as None, so its lines only may be the row's
+    monkeypatch.setattr(told, "_passes", lambda *_asked: ((), (), [AT]))
+    answer = _of_row(told, _Lines(told, monkeypatch, *_told(*lines)))
+    assert answer.match is not None and answer.match.one is None
+    assert isinstance(answer.recorded.made, str) is not made
+    if made:
+        maker = told.made_after(answer, lambda *_asked: ())
+        assert maker is not None and maker[0] == answer.recorded.made.by and len(maker[0].places) == 3  # type: ignore[union-attr]
+
+
+def test_whose_the_recorders_lines_are_is_rested_on_too(told: stayed.Recorders, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(told, "_passes", lambda *_asked: ((), (), [AT]))
+    lines = _Lines(told, monkeypatch, *_told(WENT, IN))
+    monkeypatch.setattr(stayed, "row_said", lambda *_asked, **_more: (
+        THIS_ROW, SimpleNamespace(premises=("the recorder's",), verdicts=(("the recorder's", "assumed"),))))  # fmt: skip
+    assert ("the recorder's", "assumed") in _of_row(told, lines).premises
+
+
+def test_lines_of_the_recorder_outside_the_run_are_not_the_runs(told: stayed.Recorders, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(told, "_passes", lambda *_asked: ((), (), [AT]))
+    first, said, last = _run()
+    for lines in ([WENT, IN, *_run()], [*_run(), WENT, IN], [first, WENT, IN, said, last]):
+        assert isinstance(_of_row(told, _Lines(told, monkeypatch, *lines)).recorded.made, str)
+
+
+def test_a_print_of_the_recorder_that_does_not_name_the_row_is_not_looked_for(
+        told: stayed.Recorders, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    monkeypatch.setattr(told, "_passes", lambda *_asked: ((), (), [AT]))
+    (target,) = told.own_targets
+    monkeypatch.setattr(told, "own_targets", [replace(target, named=target.named - target.before)])
+    assert not isinstance(_of_row(told, _Lines(told, monkeypatch, *_told(IN))).recorded.made, str)
+
+
+def test_another_recorder_that_prints_nothing_does_not_stand_in_for_the_calls_own(
+        told: stayed.Recorders, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    monkeypatch.setattr(told, "_passes", lambda *_asked: ((), (), [AT]))
+    silent = replace(told.own_targets[0], statement=told.recordings[0].statements[0], named=frozenset())
+    monkeypatch.setattr(told, "own_targets", [silent, *told.own_targets])
+    assert isinstance(_of_row(told, _Lines(told, monkeypatch, *_run())).recorded.made, str)
+
+
+def test_a_recorders_pass_that_is_matched_says_itself_who_made_the_row(
+        told: stayed.Recorders, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """The lines that say themselves that they recorded are not asked against it."""
+    monkeypatch.setattr(stays, "made", lambda *_asked: stays.NOT_RUN)
+    answer = _of_row(told, _Lines(told, monkeypatch, *_told(WENT, IN)))
+    assert answer.match is not None and answer.match.one is not None and answer.recorded.made == stays.NOT_RUN
 
 
 def test_a_recorder_that_prints_gives_its_own_pass_and_not_the_makers() -> None:

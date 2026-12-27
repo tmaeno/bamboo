@@ -29,8 +29,10 @@ transaction between the write and the recorder's call.
 made it, as stays.recorded does, and the one that did (stays.made).  Where a recorder prints around its INSERT, its own
 passes are matched with the rows first (stays.matched), and a call's pass must hold the one matched; its lines that name
 the row and are not surely of it leave no match.  With no match the row's time decides, and not the recorder's passes
-that may have written it: the one that did may be missing from the files.  A line that may stand at a print before the
-target or at one past it cuts no pass, and counts as one that is not surely of the row.
+that may have written it: the one that did may be missing from the files.  Then a call's def may say itself that it
+recorded (ownrecord), whatever the recorder prints; the run that says so must hold the recorder's lines too.  A line
+that may stand at a print before the target or at one past it cuts no pass, and counts as one that is not surely of the
+row.
 
 **A pass ran its call** (design 3.15.142, B) where
 
@@ -241,8 +243,8 @@ class Recorders:
             places = dict.fromkeys(one.at for one in inserts if not one.aside)
             self.own_targets += [self._target(def_, at, value, only) for at in places]
             self.recordings += [self._recording(caller, def_, inserts, value) for caller in callers.calls]
-        #: how a call's def says itself that it recorded, asked only where no recorder prints around its INSERT
-        self._says = self._own_says(found) if not any(one.before | one.past for one in self.own_targets) else {}
+        #: how a call's def says itself that it recorded: read where no pass of a recorder is matched with the row
+        self._says = self._own_says(found)
         #: the prints a line is looked for at: a target whose row is not named reads none
         self._prints = {site for target in (*self.own_targets, *(one.target for one in self.recordings))
                         if target.holds is not None for site in target.before | target.past}  # fmt: skip
@@ -467,8 +469,8 @@ class Recorders:
 
         found = stays.made(kept, own, [one for one in (*sure, *may, *(stays.Pass(None, at, at) for at in loose))
                                        if one != own], skew, lambda call, one: called(call, one) is not None)  # fmt: skip
-        said = self._said_itself(begins, held, skew, key_premises, missing) if isinstance(found, str) and match is None \
-            else None
+        said = self._said_itself(begins, held, skew, key_premises, missing) if isinstance(found, str) and (
+            match is None or match.one is None) else None  # fmt: skip
         if said is not None:
             recorded = stays.Recorded(kept, self.listed, said[0], said[2])
             rests += [*said[1], *_MADE_BY]
@@ -495,19 +497,59 @@ class Recorders:
     def _said_itself(self, begins: stays.Beginning, held: HeldLines, skew: datetime.timedelta,
                      key_premises: Sequence[PremisePair], missing: Missing
                      ) -> Optional[tuple[stays.Made, tuple[PremisePair, ...], tuple[str, ...]]]:  # fmt: skip
-        """The one run that says itself that it made the row (ownrecord); None where none does, or two."""
+        """The one run that says itself that it made the row (ownrecord); None where none does, or two, or where a line
+        that its recorder prints is not there."""
         reads = OwnRecords(self.pin)
-        found = [got for one in self._says.values() if not isinstance(got := reads.made(
+        found = [(one, got) for one in self._says.values() if not isinstance(got := reads.made(
             one, begins, held, skew, key_premises, self._texts.get(one.one.statements[0], ()), missing), str)]  # fmt: skip
-        return found[0] if len(found) == 1 else None
+        if len(found) != 1:
+            return None
+        ((own, (made, rests, gaps)),) = found
+        left = self._recorder_said(own.one, made.by, begins.row.host, held, key_premises)
+        return (made, tuple(dict.fromkeys((*rests, *left))), gaps) if left is not None else None
+
+    def _recorder_said(self, one: Recording, by: stays.Pass, host: Optional[str], held: HeldLines,
+                       key_premises: Sequence[PremisePair]) -> Optional[list[PremisePair]]:  # fmt: skip
+        """What it rests on that the run *by*, which says itself on *host* that it made the call *one*, holds the lines
+        about its INSERT that a recorder prints and that name the row, between its line of what it changed and its last,
+        on that machine (each machine has files of the same names): one of those on every way to it, and one of those
+        that no run prints without it.  None where such a one is not there: lines are lost, though LINES_KEPT is what the
+        run's own rest on, or the INSERT did not run.  A line that only may be the row's will do: none of these gives a
+        name, they only take one back.  () where the recorder prints none such."""
+        inserts = {insert.at for insert in one.inserts}
+        (_first, said, last), shown = by.places, []
+        lines = [line for line in held.at(self._prints)
+                 if (line.record.machine, line.record.file) == (host, said[0]) and said[1] < line.record.offset < last[1]]  # fmt: skip
+        for target in self.own_targets:
+            if target.statement not in inserts:  # another recorder's
+                continue
+            ran = frozenset(self.pin.path.reached_by(target.statement))
+            due = [sites for sites in (target.named & target.before, target.named & ran) if sites]
+            rests = [self._named_there(target, sites, lines, held, key_premises) for sites in due]
+            if None not in rests:
+                shown.append([pair for each in rests if each is not None for pair in each])
+        return shown[0] if shown else None
+
+    def _named_there(self, target: Target, sites: frozenset[SiteKey], lines: Sequence[Held], held: HeldLines,
+                     key_premises: Sequence[PremisePair]) -> Optional[list[PremisePair]]:  # fmt: skip
+        """What it rests on that one of *lines* is of *sites*, prints of *target*'s def, and may be the asked row's; None
+        for none."""
+        assert target.holds is not None  # it has named prints
+        for line in lines:
+            if line.sites & sites:
+                row, tied = row_said(line.record, line.placed, sites, held.identity, held.laid, target.holds,
+                                     narrowed=line.removed, key_premises=key_premises)  # fmt: skip
+                if row in (THIS_ROW, MAY_BE_THIS_ROW):
+                    return pairs_of(tied)
+        return None
 
     def made_after(self, got: Stayed, missing: Missing) -> Optional[tuple[stays.Pass, tuple[PremisePair, ...]]]:
         """The recorder's own pass that is matched with the row that *got* (:meth:`of_row`) is of, and what that rests on;
         None where none is, or a line of the recorder's may not be among those held.  Its last line before its INSERT
-        (Pass.after) was printed before the row was made.  Where the recorder prints nothing, the run that says itself that
-        it made the row (ownrecord)."""
+        (Pass.after) was printed before the row was made.  Where no pass of the recorder's is matched, the run that says
+        itself that it made the row (ownrecord)."""
         match, made = got.match, got.recorded.made
-        if match is None and not isinstance(made, str):
+        if (match is None or match.one is None) and not isinstance(made, str):
             return None if got.recorded.gaps else (made.by, got.premises)
         if match is None or match.one is None or match.until is None or not all(
                 one.named & one.before for one in self.own_targets):  # fmt: skip

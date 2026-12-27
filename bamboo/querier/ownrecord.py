@@ -1,4 +1,4 @@
-"""The run that made a history row, by its own lines, where the recorder prints nothing (design 3.15.149, A).
+"""The run that made a history row, by its own lines, where no pass of the recorder is matched with it (design 3.15.149, A).
 
 stays.made wants the recorder's own pass matched with the row R.  A recorder that prints nothing on success has none.  But
 its caller U may say all of it itself: it prints how many rows its statement S changed, what the value was and what it
