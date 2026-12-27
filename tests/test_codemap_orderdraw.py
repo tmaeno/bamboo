@@ -404,7 +404,7 @@ import random
 
 
 class TaskComplexModule(BaseModule):
-    def insertFilesForDataset_JEDI(self, datasetSpec, fileMap, order_by, nEventsPerJob, sqlFID, nInsert):
+    def insertFilesForDataset_JEDI(self, sqlFID, datasetSpec, fileMap, order_by, nEventsPerJob, nInsert):
         # make map with LFN as key
         filelValMap = {}
         for guid, fileVal in fileMap.items():
@@ -537,7 +537,7 @@ import random
 
 
 class TaskUtilsModule(BaseModule):
-    def getScoutJobData_JEDI(self, resList, sqlSCDN, comment):
+    def getScoutJobData_JEDI(self, sqlSCDN, resList, comment):
         inFSizeMap = {}
         inEventsMap = {}
         execTimeMap = {}

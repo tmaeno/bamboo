@@ -24,6 +24,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence, Union
 
+from bamboo.codemap.core import trees
 from bamboo.codemap.core.keys import (
     ClassBody,
     DefKey,
@@ -327,5 +328,6 @@ class DefIndex:
 
 
 def read_modules(sources: Iterable[tuple[Module, bytes]]) -> DefIndex:
-    """A :class:`DefIndex` of *sources*, each parsed once."""
-    return DefIndex((module, ast.parse(source, filename=module.path)) for module, source in sources)
+    """A :class:`DefIndex` of *sources*, each parsed once, as they are written: no corpus's rule is laid on them, as they
+    may be a part of one.  A pin is read by :func:`bamboo.codemap.core.flowview.read_pin`."""
+    return DefIndex((module, trees.parse(source, filename=module.path)) for module, source in sources)

@@ -39,6 +39,7 @@ from bamboo.codemap.core import (
     reading,
     rebound,
     trace,
+    trees,
     types_mypy,
     unheld,
     view,
@@ -111,6 +112,7 @@ from bamboo.codemap.panda import (
     flow,
     handedbuild,
     handedguards,
+    handedruns,
     handlerbuild,
     handlermarks,
     heldfrom,
@@ -145,6 +147,7 @@ from bamboo.codemap.panda import (
     rowgates,
     rowids,
     runnable,
+    runnerargs,
     runnerbodies,
     runs,
     settle,
@@ -468,6 +471,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             len(self._modules),
             self._version,
         )
+        self._laid = runnerargs.lay({one.rel_path: one.tree for one in self._modules})
+        logger.info(
+            "PandaCodeMapPlugin: calls running a statement: %d laid out by their def's parameters %s; runners handed to "
+            "a call: %d; answered by a __getattribute__: %s; lookups by a name not written, which may be a runner's: %d",
+            len(self._laid.changed), self._laid.changed[:20], len(self._laid.handed), self._laid.answered,
+            len(self._laid.unnamed),
+        )  # fmt: skip
         return self._version
 
     def run(self) -> MapFragment:
@@ -955,6 +965,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             only_read = sqlqueue.refuse_unread_runs(statement_runs, run_list, index, corpus_span_of, leading.of)
             logger.info("PandaCodeMapPlugin: the statement runners of the corpus reach %d function(s), and none does "
                         "more than its rule says", runnerbodies.check(view.of(fragment).sites))  # fmt: skip
+            paths = {module.path: module for module in index.trees}
+            handed_over = handedruns.follow(self._laid.handed, flow_view, view.of(fragment).sites, leading.of,
+                                            lambda path, node: corpus_span_of(paths[path], node))  # fmt: skip
+            logger.info("PandaCodeMapPlugin: runners handed over at %s run statements at %s, every one a SELECT",
+                        list(handed_over.handing), list(handed_over.running))
             held_to = leading.held_to(leads.verbs_of(statements, statement_runs))
             # a fetch in the region of a put or a queued call would be read as the stored statement's rows (R1488 1)
             later_functions = sqlqueue.refuse_fetch_in_later_regions(run_list)
@@ -2335,10 +2350,13 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         """What panda.moves reads beyond a function's text: how a run comes by a column's value (panda.keyorigins), the
         calls into a definition (callers_of; None
         where not every one is known), the definitions a call may run (None where an outcome is open or has no target),
-        and each module's text."""
+        and a copy of each module's tree."""
         sites_view = view.of(fragment).sites
         placed = {(one.site.span.module.path, one.site.span.line, one.site.span.col): one for one in sites_view.found}
-        texts = {one.rel_path: one.source for one in self._modules}
+        held = {one.rel_path: one.tree for one in self._modules}
+
+        def tree_of(path: str) -> Optional[ast.Module]:
+            return trees.copied(held[path]) if path in held else None
 
         modules: dict[str, Module] = {}
         for one in sites_view.found:
@@ -2373,7 +2391,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                                   end.kind == hiddenends.COMMIT, one.leaves)
                     for call, one in hidden.in_module(path) for end in one.ends]  # fmt: skip
 
-        return moves.Context(self._key_origins(fragment), callers, callees, texts.get, through,
+        return moves.Context(self._key_origins(fragment), callers, callees, tree_of, through,
                              moves.wheres_of(fragment.statements, fragment.statement_runs))  # fmt: skip
 
     def _key_origins(self, fragment: MapFragment) -> Callable[[SiteKey, str], Optional[keyorigins.Chain]]:

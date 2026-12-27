@@ -31,6 +31,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from bamboo.codemap.core import trees
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.calls import bare_name
 from bamboo.codemap.core.gitsource import blob_sha as git_blob_sha
@@ -177,7 +178,7 @@ def region_for(
     path = root / relative
     try:
         source = path.read_text(errors="replace")
-        tree = ast.parse(source, filename=str(path))
+        tree = trees.parse(source, filename=str(path))
     except (OSError, SyntaxError, ValueError) as exc:
         logger.debug("region_for: %s unreadable (%s)", file, exc)
         return None

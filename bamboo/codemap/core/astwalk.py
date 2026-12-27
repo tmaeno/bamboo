@@ -80,6 +80,14 @@ def derived(node: ast.AST, name: str, make: Callable[[], _T]) -> _T:
     return found
 
 
+def forget(tree: ast.AST) -> None:
+    """Drop the orders held under *tree*, which was changed for good: every later walk finds it as it is now."""
+    for node in ast.walk(tree):
+        for name in (_HELD, _KINDS):
+            if hasattr(node, name):
+                delattr(node, name)
+
+
 def _walking(node: ast.AST) -> Iterator[ast.AST]:
     opened = _opened
     seen: list[ast.AST] = []

@@ -293,7 +293,7 @@ class Refiner:
         if ":a" in params:
             pass
 
-    def unread(self, params, sql):
+    def unread(self, sql, params):
         self.cur.execute(sql, params)
         if ":a" in params:
             pass

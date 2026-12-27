@@ -28,10 +28,10 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Collection, Iterator, Sequence
-from typing import Optional, TypeVar
+from typing import Optional
 
 from bamboo.codemap.core import calls as C
-from bamboo.codemap.core import pathcond
+from bamboo.codemap.core import pathcond, trees
 from bamboo.codemap.core.models import (
     HANDLER_CONDITIONAL,
     HANDLER_MARKED,
@@ -53,30 +53,6 @@ _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _OUTSIDE = frozenset({C.UNPLACED_OUTSIDE, C.UNPLACED_NO_INIT})
 #: The builtins that write what a run shows: a handler calling one may print with no mark the map knows.
 _WRITES = frozenset({"print"})
-
-_Node = TypeVar("_Node", bound=ast.AST)
-
-
-def _copy(node: _Node) -> _Node:
-    """*node* and the nodes under it, new, with their fields and positions only.
-
-    Not ``copy.deepcopy``, which follows every attribute: the context objects (``Load``, ``Store``, ``Del``)
-    are one of each in the interpreter, shared by every tree parsed, and a tree given parents leaves one of
-    its nodes on them.  A deep copy of a function from a parse of its own walked from them into the build's
-    tree, and stopped at a value there that cannot be copied.  They are shared here too."""
-    if isinstance(node, ast.expr_context):
-        return node
-    fields = {}
-    for name, value in ast.iter_fields(node):
-        if isinstance(value, list):
-            value = [_copy(one) if isinstance(one, ast.AST) else one for one in value]
-        elif isinstance(value, ast.AST):
-            value = _copy(value)
-        fields[name] = value
-    for name in node._attributes:
-        if hasattr(node, name):
-            fields[name] = getattr(node, name)
-    return type(node)(**fields)
 
 
 def attach(fragment: MapFragment, modules: list[SourceModule], calls: C.Calls) -> int:
@@ -205,24 +181,22 @@ class _Reader:
     ) -> None:
         self.calls = calls
         self.prints = prints
-        self.sources = {module.rel_path: module.source for module in modules}
+        self.trees = {module.rel_path: module.tree for module in modules}
         self._fresh: dict[
             str, dict[tuple[int, int], ast.FunctionDef | ast.AsyncFunctionDef]
         ] = {}
         self._callees: dict[str, Optional[MarkCallee]] = {}
 
     def fresh(self, file: str, func: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef:
-        """*func* of *file* from a parse of its own, copied (:func:`_copy`): nothing in it links into the build's
-        tree."""
+        """*func* of *file*, copied (:func:`trees.copied`): nothing in it links into the build's tree."""
         if file not in self._fresh:
-            tree = ast.parse(self.sources[file])
             self._fresh[file] = {
                 (n.lineno, n.col_offset): n
-                for n in ast.walk(tree)
+                for n in ast.walk(self.trees[file])
                 if isinstance(n, _FUNCS)
             }
         at = (getattr(func, "lineno", 0), getattr(func, "col_offset", 0))
-        return _copy(self._fresh[file][at])
+        return trees.copied(self._fresh[file][at])
 
     def may_print(self, file: str, func: ast.AST, call: ast.Call) -> bool:
         """Whether *call*, no mark, may print all the same: a builtin that writes, or a call placed nowhere -- not
@@ -241,7 +215,7 @@ class _Reader:
         if owner not in self._callees:
             self._callees[owner] = None
             lines = self.prints.get(owner, set())
-            if lines and target.file in self.sources:
+            if lines and target.file in self.trees:
                 func = self.fresh(target.file, target.func)
                 end = _end(func.body)
                 func.body.append(end)

@@ -145,7 +145,7 @@ def _build(source: str,
     held = {PATH: source, **(texts or {})}
     ctx = moves.Context(chains_of(source, PATH), callers or (lambda path, qualname, ordinal: []),
                         callees or (lambda path, line, col: []),
-                        held.get, lambda path: _through(held[path]), _texts(_KEYED))  # fmt: skip
+                        lambda path: ast.parse(held[path]) if path in held else None, lambda path: _through(held[path]), _texts(_KEYED))  # fmt: skip
     return moves.build(_writes(source), TABLES, ctx)
 
 
@@ -307,7 +307,7 @@ def test_a_statement_changes_one_row_where_every_text_holds_the_whole_identity_t
     guarded = _OWNED.replace("if n == 0:", "if n != 1:")
     if table == "jobsactive4":  # the moves' own guard asks the same
         held = moves.build(_writes(guarded), TABLES, moves.Context(
-            chains_of(guarded, PATH), lambda *_: [], lambda *_: [], {PATH: guarded}.get, lambda _path: [], _texts(*sqls)))[0]
+            chains_of(guarded, PATH), lambda *_: [], lambda *_: [], lambda path: ast.parse(guarded) if path == PATH else None, lambda _path: [], _texts(*sqls)))[0]
         assert (moves.ALL_OR_NOTHING not in _rules(held[0])) is one  # fmt: skip
 
 

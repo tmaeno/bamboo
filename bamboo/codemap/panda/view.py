@@ -21,6 +21,7 @@ CENSUS_PREMISE_KEYS / premise_facts_of / StatedFact (contract v0.10.6), and the 
 """
 
 from bamboo.codemap.core import calls as _calls
+from bamboo.codemap.core import trees as _trees
 from bamboo.codemap.core import view as _view
 from bamboo.codemap.core.corpus import (
     DefIndex as DefIndex,  # stmt_at / def_at are its methods
@@ -95,6 +96,7 @@ from bamboo.codemap.panda import (
     closing as closing,  # registers PanDA's closing rules, which a dump's sites name
 )
 from bamboo.codemap.panda import dispatch as _dispatch
+from bamboo.codemap.panda import runnerargs as _runnerargs
 from bamboo.codemap.panda import sql as _sql
 from bamboo.codemap.panda import writes as _writes
 from bamboo.codemap.panda.bindfills import BindFills as BindFills
@@ -197,6 +199,9 @@ from bamboo.codemap.sql.view import whole_where as whole_where
 WRITE_PREMISES = _writes.PREMISES
 #: Writers.statements_open's names, in their order.
 STATEMENT_CAUSES = _writes.STATEMENT_CAUSES
+
+# the calls that run a statement are laid out on a reader's trees as on the build's
+_trees.register_corpus_rule(_runnerargs.lay)
 
 # the dated MCP premise's rule: a dump's reader drops MCP's dispatch stops where the build's status for it is held
 _view.register_premise_rule(_dispatch.MCP_DATED, _dispatch.is_mcp_stop)

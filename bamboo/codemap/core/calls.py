@@ -52,7 +52,7 @@ from typing import (
     cast,
 )
 
-from bamboo.codemap.core import callfacts, pathcond, stdlib_facts, types_mypy
+from bamboo.codemap.core import callfacts, pathcond, stdlib_facts, trees, types_mypy
 from bamboo.codemap.core.astwalk import walk
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, NotFound, span_of
 from bamboo.codemap.core.keys import Corpus, DefKey, Module, OutsideType, Span
@@ -252,7 +252,7 @@ def parsed(path: Path) -> Optional[tuple[str, ast.Module]]:
     if key not in _PARSED:
         try:
             source = path.read_text(errors="replace")
-            tree = ast.parse(source, filename=str(path))
+            tree = trees.parse(source, filename=str(path))
         except (OSError, SyntaxError, ValueError):
             _PARSED[key] = None
         else:
@@ -544,6 +544,13 @@ def own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
             found = _OWN[scope] = tuple(_own_nodes(scope, []))
         return iter(found)
     return iter(_own_nodes(scope, []))
+
+
+def forget_own_nodes(tree: ast.AST) -> None:
+    """Drop what :func:`own_nodes` holds of the scopes under *tree*, which was changed for good."""
+    for node in ast.walk(tree):
+        if isinstance(node, (*_NESTED, ast.Module)):
+            _OWN.pop(node, None)
 
 
 def _own_nodes(scope: ast.AST, into: list[ast.AST]) -> list[ast.AST]:

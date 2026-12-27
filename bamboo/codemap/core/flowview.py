@@ -52,7 +52,7 @@ if TYPE_CHECKING:
     from bamboo.codemap.core.models import DistributionStamp
 
 from bamboo.codemap.core import calls as _calls
-from bamboo.codemap.core import flagways
+from bamboo.codemap.core import flagways, trees
 from bamboo.codemap.core.calls import is_test_module, left_out
 from bamboo.codemap.core.corpus import KEY_ATTRIBUTE, DefIndex, span_of
 from bamboo.codemap.core.expr import Builder as ExprBuilder
@@ -290,7 +290,8 @@ def read_pin(root: Path, distributions: Iterable[Union[Mapping[str, Any], Distri
                 file = f"{package}/{path.relative_to(base).as_posix()}"
                 if is_test_module(file) or left_out(file):
                     continue
-                modules.append((Module(corpus, file), ast.parse(path.read_bytes(), filename=file)))
+                modules.append((Module(corpus, file), trees.parse(path.read_bytes(), filename=file)))
+    trees.laid({module.path: tree for module, tree in modules})
     return DefIndex(modules)
 
 

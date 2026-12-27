@@ -2130,8 +2130,12 @@ def runners() -> dict[str, Runner]:
 
 
 def _corpus_runners(types) -> dict[str, Runner]:
-    trees = (types.tree(file) for file in types.corpus_files())
-    return runners_over(tree for tree in trees if tree is not None)
+    """:func:`runners` of the corpus of *types*, whose trees are laid out as the build's are: a reading that reads no
+    whole build comes to its runner calls through here."""
+    from bamboo.codemap.panda import runnerargs
+
+    held = ((file, types.tree(file)) for file in types.corpus_files())
+    return runnerargs.lay({file: tree for file, tree in held if tree is not None}).runners
 
 
 def runners_over(trees: Iterable[ast.AST]) -> dict[str, Runner]:
@@ -2146,15 +2150,10 @@ def runners_over(trees: Iterable[ast.AST]) -> dict[str, Runner]:
         for func in walk(tree):
             if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            parameters = {
-                argument.arg
-                for argument in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)
-            }
             made = []
             for node in own_nodes(func):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args:
-                    named = any(isinstance(one, ast.Name) and one.id in parameters for one in walk(node.args[0]))
-                    made.append((node.func.attr, named and _runs_a_parameter(func, node)))
+                    made.append((node.func.attr, parameter_run(func, node) is not None))
             if made:
                 calling.append((func.name, made))
     found = dict(_CURSOR)
@@ -2176,11 +2175,14 @@ def runners_over(trees: Iterable[ast.AST]) -> dict[str, Runner]:
     return found
 
 
-def _runs_a_parameter(func: ast.AST, call: ast.Call) -> bool:
-    """Whether *call* hands on, as its statement, a parameter of *func* -- the head :func:`executions` reads."""
+def parameter_run(func: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call) -> Optional[str]:
+    """The parameter of *func* that *call* hands on as its statement -- the head :func:`executions` reads; or None."""
+    parameters = {one.arg for one in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)}
+    if not call.args or not any(isinstance(one, ast.Name) and one.id in parameters for one in walk(call.args[0])):
+        return None
     statement, _fillers, _spelling = _call_site_fill(func, call.args[0])  # type: ignore[arg-type]
     head = _concatenated(statement)[0]
-    return isinstance(head, ast.Name) and _is_parameter(func, head.id)
+    return head.id if isinstance(head, ast.Name) and _is_parameter(func, head.id) else None
 
 
 #: ``RETURNING <column> INTO <bind>``, either side a comma list: the binds the

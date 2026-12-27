@@ -284,14 +284,15 @@ class Context:
     """What the rules read beyond a function's own text: how a run comes by the value of a column (panda.keyorigins;
     None where not read), the calls into a definition (module path, qualname, ordinal) -- (path, line, col) each; None where not every one is known --, the
     definitions a call at (path, line, col) may run -- (path, qualname) each; None where not every one is placed --,
-    each module's text by path, its calls that may end their function's transaction (:class:`Through`), and the WHERE of
-    each text a run may run (Statement.where; None: it has none, or the code fills a part of it, which may be an ``OR``:
-    ``AND`` binds tighter); empty where not every text is read."""
+    a tree of each module by path, new at each call, as the reader puts stops into it, its calls that may end their
+    function's transaction (:class:`Through`), and the WHERE of each text a run may run
+    (Statement.where; None: it has none, or the code fills a part of it, which may be an ``OR``: ``AND`` binds tighter);
+    empty where not every text is read."""
 
     chain: Callable[[SiteKey, str], Optional[Chain]]
     callers: Callable[[str, str, int], Optional[list[tuple[str, int, int]]]]
     callees: Callable[[str, int, int], Optional[list[tuple[str, str]]]]
-    text_of: Callable[[str], Optional[str]]
+    tree_of: Callable[[str], Optional[ast.Module]]
     through: Callable[[str], Iterable[Through]]
     wheres: Callable[[SiteKey], Sequence[Optional[Mapping[str, Any]]]] = lambda _site: ()
 
@@ -364,8 +365,7 @@ class _Reader:
 
     def tree_of(self, path: str) -> Optional[ast.Module]:
         if path not in self._trees:
-            text = self.ctx.text_of(path)
-            tree = ast.parse(text) if text is not None else None
+            tree = self.ctx.tree_of(path)
             if tree is not None:
                 pathcond.attach_parents(tree)
                 lay_through(tree, self.ctx.through(path))
@@ -758,10 +758,9 @@ class _Candidate:
         if (rule, line) not in self.opened:
             self.opened.append((rule, line))
 
-    def read(self, text: Optional[str]) -> Move:
+    def read(self, tree: Optional[ast.Module]) -> Move:
         func: Optional[_Function] = None
-        if text is not None:
-            tree = ast.parse(text)
+        if tree is not None:
             pathcond.attach_parents(tree)
             lay_through(tree, self.reader.ctx.through(self.insert.path))
             func = _function(tree, self.insert)
@@ -986,12 +985,12 @@ class _Candidate:
         return False
 
 
-def _reached(reader: _Reader, text: Optional[str], deletes: Sequence[Run],
+def _reached(reader: _Reader, path: str, deletes: Sequence[Run],
              inserts: Sequence[Run]) -> dict[Run, list[Run]]:  # fmt: skip
     """*R(I)* for each INSERT run (module docstring), left out where empty; every DELETE on its family where the text
     is not read."""
     out: dict[Run, list[Run]] = {}
-    tree = ast.parse(text) if text is not None else None
+    tree = reader.ctx.tree_of(path)
     if tree is not None:
         pathcond.attach_parents(tree)
     for insert in inserts:
@@ -1034,8 +1033,7 @@ def build(writes: Iterable[Mapping[str, Any]], records: Iterable[Any], ctx: Cont
             inserts = [one for one in runs if one.kind in INSERT_KINDS]
             if not deletes or not inserts:
                 continue
-            text = ctx.text_of(path)
-            reached = _reached(reader, text, deletes, inserts)
+            reached = _reached(reader, path, deletes, inserts)
             paired: list[tuple[list[Run], Run, bool]] = []
             for insert, held in reached.items():
                 wanted = reader.identity_of(insert)
@@ -1055,7 +1053,7 @@ def build(writes: Iterable[Mapping[str, Any]], records: Iterable[Any], ctx: Cont
                     if matched.get(one, 0) > 1:
                         candidate.open(PAIRED_TWICE, one.line)
                 in_candidate.update(chosen)
-                moves.append(candidate.read(text))
+                moves.append(candidate.read(ctx.tree_of(path)))
             for one in deletes:
                 targets = [insert.site for insert, held in reached.items() if one in held]
                 if one not in in_candidate and targets:
