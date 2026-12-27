@@ -52,6 +52,7 @@ from bamboo.codemap.core.view import (
 )
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
+from bamboo.querier.callerline import CallerLines
 from bamboo.querier.entry import Entry
 from bamboo.querier.laidrows import FREE, TIME_RULE, WITHHOLD
 from bamboo.querier.origin import Origin
@@ -275,6 +276,21 @@ class PinViews:
     def bind_prints(self) -> PV.BindPrints:
         """Which prints show the binds a statement's run is handed, and what a line of one says."""
         return PV.BindPrints.of_fragment(self.fragment, self.sites)
+
+    @cached_property
+    def cursor_prints(self) -> PV.CursorPrints:
+        """The prints inside the cursor's own runners, and what a line of one says of the statement that ran."""
+        return PV.CursorPrints(self.flow, self.fragment.print_sites)
+
+    @cached_property
+    def caller_lines(self) -> CallerLines:
+        return CallerLines(self)
+
+    @cached_property
+    def statement_runs(self) -> frozenset[SiteKey]:
+        """Every call that runs a statement."""
+        found = (from_json(one["site"], "SiteKey") for one in self.fragment.statement_runs)
+        return frozenset(one for one in found if isinstance(one, SiteKey))
 
     @cached_property
     def own_lines(self) -> OwnLines:

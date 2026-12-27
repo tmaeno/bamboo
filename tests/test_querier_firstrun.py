@@ -752,6 +752,18 @@ def test_the_one_statement_left_is_told_and_so_is_what_leaves_each_other_one(
         assert got.candidate == {0: {}, 1: {"a line": 1}, 2: {"not asked": 1, "a line": 1}}[len(brought.left)]
 
 
+@pytest.mark.parametrize(("rests", "ended"), [
+    ("host-clocks-in-step", F.NAMED_WRITTEN), ("log-lines-not-lost", F.WRITTEN_WITHHELD)])
+def test_a_statement_named_by_the_cursors_line_is_told_so(
+        pin: Pin, monkeypatch: pytest.MonkeyPatch, rests: str, ended: str) -> None:  # fmt: skip
+    named = replace(_named(STATEMENT, ((rests, "assumed"),)), brought=Brought(None, None, LEFT, 2, ()), by_line=True)
+    got = _by_history(pin, monkeypatch, named).of(_asked())
+    assert got.ended == ended and ended in F.ENDS and got.statement == "pkg/m.py:12"
+    # and why these lines name none is told beside the end, whichever it is
+    got = _by_history(pin, monkeypatch, replace(named, statement=None, by_line=False, written="a line is not read")).of(_asked())
+    assert got.ended == F.NOT_NAMED and "a line is not read" in got.question
+
+
 def test_a_premise_that_holds_from_a_day_on_is_read_from_the_first_line_looked_for(
         pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     """status-log-records-commits is listed from 2026-11-12 20:20 on; and a census key is judged by its census."""

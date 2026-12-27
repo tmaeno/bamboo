@@ -273,7 +273,7 @@ class BindPrints:
             return None
         if shown.text is None:
             hole = HoleKey(site.key, False, shown.hole)
-            binds = _by_key(found[hole]) if hole in sole_holes(site.template, message, site.key) else None
+            binds = printed_binds(found[hole]) if hole in sole_holes(site.template, message, site.key) else None
             return None if binds is None else Shown(binds, None, None)
         for end in _ends(site.template, message):
             for start in _starts(site.template, shown.text, message[:end]):
@@ -360,7 +360,8 @@ def _joined(parts: Sequence[Part]) -> str:
     return "".join(one.text for one in parts if isinstance(one, E.Literal))
 
 
-def _by_key(text: str) -> Optional[dict[str, object]]:
+def printed_binds(text: str) -> Optional[dict[str, object]]:
+    """The binds that *text*, a dict as ``str`` writes one and nothing else, shows by their names; None for any other text."""
     read = sqltext.cut(text)
     return _strings(read[1]) if read is not None and not read[0].strip() else None
 

@@ -89,9 +89,12 @@ NAMED_WITHHELD = "named by the history, and a premise withholds"
 #: and where no call of the recorder names one: by what every statement is said to have done (bringer).  Of this report
 #: alone: no result.json says them
 NAMED_LEFT, LEFT_WITHHELD = "named as the only one left", "named as the only one left, and a premise withholds"
+NAMED_WRITTEN = "named by the line of the cursor that ran it"
+WRITTEN_WITHHELD = "named by the line of the cursor that ran it, and a premise withholds"
 NONE_CAN = "no statement can have written it, so a premise is false"
 #: every way a question ends, by its words before a colon; a control counts the ends that are none
-ENDS = frozenset({NAMED_BY, NOT_NAMED, NAMED_WITHHELD, NAMED_LEFT, LEFT_WITHHELD, NONE_CAN, D.SETTLED, D.POSSIBILITIES,
+ENDS = frozenset({NAMED_BY, NOT_NAMED, NAMED_WITHHELD, NAMED_LEFT, LEFT_WITHHELD, NAMED_WRITTEN,
+                  WRITTEN_WITHHELD, NONE_CAN, D.SETTLED, D.POSSIBILITIES,
                   D.WRITERS_OPEN, D.NONE_LEFT, D.CARRIER, ANOTHER_KIND, DEADLINE, NO_ROWS, NO_READ_TIME, NO_IDENTITY,
                   WITHHELD, INTAKE_STOPS})  # fmt: skip
 NO_END = "questions with no named end"
@@ -410,6 +413,10 @@ class FirstRun:
                 NAMED_LEFT if stand.stands else LEFT_WITHHELD)  # fmt: skip
         elif brought is not None:
             back.append(brought)
+        if got.by_line:
+            ended = NAMED_WRITTEN if stand.stands else WRITTEN_WITHHELD
+        elif isinstance(got.written, str):
+            back.append(got.written)
         back += [f"{PREMISE}: {key}" for key, _ in stand.withheld]
         return Found(asked.name, kind, ended, left, away, dict(held), tuple(back), asks=len(got.asks.asks),
                      lines=got.lines, stay=(BEGINS, *dict.fromkeys(map(_name, lacks(got.stayed.recorded)))),

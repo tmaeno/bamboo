@@ -123,11 +123,12 @@ def value_holes(print_: Any, holds: TargetHolds, column: Any) -> list[E.Hole]:
 class Wanted:
     """Prints whose lines a reading wants together (design 3.15.143): of each, the values by which its lines show the
     row's id (*holds*), and the names of the binds that hold it where they show a statement's (*binds*).  *needed*:
-    whether the reading is of no use without them."""
+    whether the reading is of no use without them.  *plain*: prints that name no row, wanted by their constant text."""
 
     holds: Mapping[Any, tuple[TargetHolds, ...]]
     binds: Mapping[Any, tuple[str, ...]]
     needed: bool = True
+    plain: frozenset[Any] = frozenset()
 
 
 def _region(template: Any, hole: _Hole) -> list[E.Hole]:

@@ -1511,3 +1511,12 @@ def test_the_one_recorder_puts_every_row_of_the_history_there(tmp_path: Path, pi
     assert not _recorders(pin.views(born=UPDATE)).one_recorder
     note = "\n        def note(self, key):\n            self.cur.execute(\"COPY2\", {\":id\": key})\n"
     assert not _recorders(Pin(tmp_path, RECORD + note).views()).one_recorder
+
+
+def test_the_row_said_the_value_where_every_row_of_the_history_copies_it(tmp_path: Path) -> None:
+    """What the cursor's own lines are read by (byhistory): one handed its value may be told what the row never said."""
+    got = _recorders(Pin(tmp_path / "copy").views())
+    assert got.copies is not None and (stayed.HISTORY_ROWS, "assumed") in got.copies
+    assert _recorders(Pin(tmp_path / "handed").views(copy=VALUES)).copies is None
+    assert _recorders(Pin(tmp_path / "none").views(), SimpleNamespace(table=SK.TableKey("elsewhere"), row_key=HISTORY.row_key)
+                      ).copies is None  # fmt: skip

@@ -73,7 +73,7 @@ def test_the_runner_s_text_says_that_it_may_commit() -> None:
 
 @pytest.mark.parametrize(("name", "sha256"), [
     ("outside_returns_outside", "0799f3809c6714d265cc12ffecc158e45e08fe39ef0ba6c500139b84c42676a0"),
-    ("runner_runs_only_sql", "b01a40e196edd3db332d033e6c42be5aaacff5f4f4c6a6a1ed877314398e7f8b"),
+    ("runner_runs_only_sql", "97cbbc1296f3b273ea278031778f1cc732b590842855058de6f22ce568735a85"),
     ("driver_talks_only_to_db", "ddf3631b4ce365d165cecb68c8211759f41f905b86d618c074872c007f602628"),
 ])  # fmt: skip
 def test_the_approved_texts_of_the_keys_are_held_word_for_word(name: str, sha256: str) -> None:

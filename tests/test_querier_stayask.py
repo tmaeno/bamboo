@@ -142,3 +142,12 @@ def test_what_was_searched_is_told_print_by_print_of_all_its_texts(pin: Any, tmp
     assert gaps(silent=["':id': '7"]) == {ONE: (f"a.log: {R.NO_MACHINE}",), TWO: ()}
     short = gaps(short=["g < id=7"])
     assert short[ONE] == () and short[TWO] and all(one.startswith("a.log: m1: ") for one in short[TWO])
+
+
+def test_a_print_that_names_no_row_is_asked_for_by_the_text_it_begins_with(pin: Any) -> None:
+    pin.logs.records[THREE], pin.logs.records[FOUR] = [_said("failed to tell: ", OTHER)], [_said(OTHER, " failed")]
+    got = _asks(pin, _want(ONE), Wanted({}, {}, plain=frozenset({THREE, FOUR})))
+    assert got.texts == {ONE: ("f < id=7",), THREE: ("failed to tell:",)} and got.not_asked == (FOUR,)
+    # two texts of one print: neither is on every line of it
+    pin.logs.records[THREE] += [_said("other")]
+    assert THREE in _asks(pin, Wanted({}, {}, plain=frozenset({THREE}))).not_asked

@@ -294,3 +294,13 @@ def test_how_many_prints_the_loggers_name_drops_is_kept_of_a_line(pin: PinViews)
     got.pin = views
     (one,) = got.held()
     assert one.unnamed > 0 and one.placed == () and ("seen", "holds") in one.removed
+
+
+def test_the_records_that_may_stand_at_a_print_are_given_with_the_id_or_without(pin: PinViews) -> None:
+    got = _held(pin, _ask((1, [_head(1, "<jediTaskID=7> done")]), (2, [_head(2, "<jediTaskID=8> done")])))
+    sites = {site: _heads(got.standing([site])) for site in pin.logs.records}
+    assert ["<jediTaskID=7> done"] in ([one for one in each if "7" in one] for each in sites.values())
+    for site, each in sites.items():
+        assert set(each) >= {one.record.head.split("     ", 1)[1] for one in got.at([site])}
+        assert ("<jediTaskID=7> done" in each) == ("<jediTaskID=8> done" in each)
+    assert got.standing(()) == []

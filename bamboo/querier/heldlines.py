@@ -129,6 +129,11 @@ class HeldLines:
             self._at[asked] = tuple(number for number in found if not self._line(number).sites.isdisjoint(asked))
         return [self._line(number) for number in self._at[asked]]
 
+    def standing(self, sites: Collection[SiteKey]) -> list[Record]:
+        """The records that may stand at one of the prints *sites*, whether they hold the id or not."""
+        prints = [one for site in sites for one in self.pin.logs.records.get(site, ())]
+        return [record for record in (*self.without_id, *self.lines) if self._among(record, prints, [])[0]]
+
     def _line(self, number: int) -> Held:
         one = self._placed.get(number)
         if one is None:

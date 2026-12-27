@@ -243,6 +243,12 @@ class Recorders:
             places = dict.fromkeys(one.at for one in inserts if not one.aside)
             self.own_targets += [self._target(def_, at, value, only) for at in places]
             self.recordings += [self._recording(caller, def_, inserts, value) for caller in callers.calls]
+        every = [one for inserts in found.values() for one in inserts]
+        #: where every row of the history is a copy of the row it is of, so that this one said the value then: what that
+        #: rests on; None where one may be handed its value
+        self.copies: Optional[tuple[PremisePair, ...]] = tuple(dict.fromkeys(
+            [(HISTORY_ROWS, CENSUS_ASSUMED), *writers.statements_assumed, *(pair for one in every for pair in one.rests)]
+        )) if self.listed and every and all(one.picked_by is not None for one in every) else None  # fmt: skip
         #: how a call's def says itself that it recorded: read where no pass of a recorder is matched with the row
         self._says = self._own_says(found)
         #: the prints a line is looked for at: a target whose row is not named reads none
