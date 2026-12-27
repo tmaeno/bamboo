@@ -2,8 +2,8 @@
 about PanDA's code, and the texts a runner call runs in the shape the statement records read.
 
 - The text a runner call runs: its first argument (or a stored statement's, :class:`sqleval.DeferredCall`), less a
-  tracing tag it ends in -- ``execute(sql + comment)`` runs ``sql`` (today's ``conventions["tracing_tag"]``, read
-  where the tag carries no SQL: only holes, comments and blanks).
+  tracing tag it ends in -- ``execute(sql + comment)`` runs ``sql`` where ``comment`` can be nothing but
+  a comment (:meth:`TextsReader.tail_rests`), and the whole argument where it may be more.
 - The IN-list helper's placeholders (today's ``sql.in_lists`` / ``all_in_lists``): a name the run's function holds
   the helper's placeholders in reads as the placeholder bind (``:stat__in``), and a list written out by hand reads
   its ``",".join(...)`` as its own; each a literal at the statement that builds it.
@@ -46,10 +46,7 @@ from bamboo.codemap.core.keys import (
 )
 from bamboo.codemap.panda import columnmethods, sql, sqleval
 from bamboo.codemap.panda.movers import FILLED_STAYS
-from bamboo.codemap.panda.tagvalues import Origins, TagValues
-
-#: What a tracing tag may hold besides holes: comments and blanks (today's sqleval._SQL_COMMENT).
-_SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
+from bamboo.codemap.panda.tagvalues import Origins, TagValues, only_comment
 
 
 class Built(NamedTuple):
@@ -152,21 +149,15 @@ class TextsReader:
         text = call.args[0] if call.args else None
         if text is None:
             return [], False, ("a runner call with no text argument",)
-        stmt = self.view.statement_of(span_of(module, call)) if not isinstance(call, sqleval.DeferredCall) else (
-            self.view.statement_of(span_of(module, text)))  # fmt: skip
-        run = self.view.function_of(stmt)
-        lists = sql.in_lists(func)
-        joins = {id(one.join): one for one in sql.all_in_lists(func) if one.join is not None}
-        hooks = Hooks(run, self._callees, self._known_calls(joins), self._known_name(lists), self._known_unpacked(lists),
-                      self._name_types)  # fmt: skip
-        kept = self._untagged(text, module, hooks)
-        hooks = self._reading_tags(hooks)
+        at = span_of(module, call if not isinstance(call, sqleval.DeferredCall) else text)
+        hooks = self._hooks(func, at)
+        kept, rests = self._untagged(text, module, hooks)
         if isinstance(kept, list):  # an f-string's head, less its tag: each part read, then run together
             assert isinstance(text, ast.JoinedStr)  # _untagged gives a head only for an f-string
             found = self._head(kept, text, module, hooks)
         else:
             found = renderings(self.view, span_of(module, kept), hooks)
-        built = [_built_of(one) for one in found.templates]
+        built = [_built_of(one, rests) for one in found.templates]
         self.zero_passes = [_built_of(one) for one in found.zero_passes]
         #: The last texts_at's templates and zero-pass templates (a reader matching texts by structure: the checks).
         self.templates, self.zero_templates = list(found.templates), list(found.zero_passes)
@@ -203,15 +194,9 @@ class TextsReader:
         text = call.args[0] if call.args else None
         if text is None:
             return [], False, ("a runner call with no text argument",)
-        stmt = self.view.statement_of(span_of(module, call)) if not isinstance(call, sqleval.DeferredCall) else (
-            self.view.statement_of(span_of(module, text)))  # fmt: skip
-        run = self.view.function_of(stmt)
-        lists = sql.in_lists(func)
-        joins = {id(one.join): one for one in sql.all_in_lists(func) if one.join is not None}
-        hooks = Hooks(run, self._callees, self._known_calls(joins), self._known_name(lists), self._known_unpacked(lists),
-                      self._name_types)  # fmt: skip
-        kept = self._untagged(text, module, hooks)
-        hooks = self._reading_tags(hooks)
+        at = span_of(module, call if not isinstance(call, sqleval.DeferredCall) else text)
+        hooks = self._hooks(func, at)
+        kept, rests = self._untagged(text, module, hooks)
         if isinstance(kept, list):
             assert isinstance(text, ast.JoinedStr)  # _untagged gives a head only for an f-string
             found = self._head_cover(kept, text, module, hooks)
@@ -219,7 +204,7 @@ class TextsReader:
             found = cover(self.view, span_of(module, kept), hooks)
         self.covered = found
         self.templates, self.zero_templates, self.zero_passes = list(found.templates), [], []
-        return [_built_of(one) for one in found.templates], False, found.why
+        return [_built_of(one, rests) for one in found.templates], False, found.why
 
     def _head_cover(self, parts: list, fstring: ast.JoinedStr, module: Module, hooks: Hooks) -> Covered:
         """An f-string head's parts, each part's cover side by side: the k-th text takes each part's k-th text (its
@@ -274,9 +259,13 @@ class TextsReader:
 
     # --- the hooks ---
 
-    def _reading_tags(self, hooks: Hooks) -> Hooks:
-        """*hooks* with the question whether a value put in from outside can only be a comment.  :meth:`_untagged` is asked
-        without it: the tag a runner call ends in is left out as before."""
+    def _hooks(self, func: ast.AST, at: Span) -> Hooks:
+        """What the renderings ask of the build when they read a text of *func* run at *at*: the lists its IN-list helper
+        makes, the column methods, and whether a value put in from outside can only be a comment."""
+        lists = sql.in_lists(func)
+        joins = {id(one.join): one for one in sql.all_in_lists(func) if one.join is not None}
+        hooks = Hooks(self.view.function_of(self.view.statement_of(at)), self._callees, self._known_calls(joins),
+                      self._known_name(lists), self._known_unpacked(lists), self._name_types)  # fmt: skip
         return hooks if self._tags is None else replace(hooks, only_comment=self._tags.only_comment)
 
     def _name_types(self, span: Span) -> Optional[tuple[str, ...]]:
@@ -354,8 +343,27 @@ class TextsReader:
 
     # --- the tracing tag ---
 
-    def _untagged(self, text: ast.expr, module: Module, hooks: Hooks) -> Any:
-        """``X + tag`` -> X where the tag carries no SQL (today's Ref.stated with the tracing_tag convention)."""
+    def tail_rests(self, func: ast.AST, text: ast.expr, module: Module) -> Optional[tuple[str, ...]]:
+        """The premises it rests on that the last part of *text*, a runner call's argument in *func*, is nothing but a
+        comment; None where that is not shown, and the argument is run whole.  The one answer for every reader: the
+        texts here, and sqleval's runs (sql.tails_kept)."""
+        kept, rests = self._untagged(text, module, self._hooks(func, span_of(module, text)))
+        return rests if kept is not text else None
+
+    def added(self, func: ast.AST, text: ast.expr, module: Module) -> Optional[tuple[str, ...]]:
+        """The premises it rests on that *text*, the argument by which *func* runs a statement it is handed, is that
+        statement and nothing but comments after it; None where that is not shown (handedruns.added_by_name)."""
+        got = renderings(self.view, span_of(module, text), self._hooks(func, span_of(module, text)))
+        told = [only_comment(T.SqlTemplate(one.parts[1:]))
+                if one.parts and isinstance(one.parts[0], T.Hole) else None
+                for one in got.templates]  # fmt: skip
+        if not got.complete or not told or None in told:
+            return None
+        return tuple(sorted({key for one in told for key in one or ()}))
+
+    def _untagged(self, text: ast.expr, module: Module, hooks: Hooks) -> tuple[Any, tuple[str, ...]]:
+        """``X + tag`` -> X, and what leaving the tag out rests on, where every value of the tag is known to be only a
+        comment (tagvalues.only_comment); else *text* itself: what is not known may be a condition."""
         tag_node: Optional[ast.expr] = None
         kept: Any = None
         if isinstance(text, ast.BinOp) and isinstance(text.op, ast.Add):
@@ -371,15 +379,17 @@ class TextsReader:
                 kept, tag_node = list(text.values[: interpolated[-1]]), last.value
         if tag_node is not None:
             tag = renderings(self.view, span_of(module, tag_node), hooks)
-            if tag.templates and all(_no_sql(one) for one in tag.templates):
-                return kept
-        return text
+            told = [only_comment(one) for one in tag.templates]
+            if tag.complete and told and None not in told:
+                return kept, tuple(sorted({key for one in told for key in one or ()}))
+        return text, ()
 
 
-def _built_of(template: T.SqlTemplate) -> Built:
-    """*template* in the shape the statement records read."""
+def _built_of(template: T.SqlTemplate, rests: tuple[str, ...] = ()) -> Built:
+    """*template* in the shape the statement records read.  *rests*: what leaving out the tag after it stands on."""
     holes = tuple(part.why for part in template.parts if isinstance(part, T.Hole))
-    return _settled(T.reading(template), holes, _comment_rests(template.parts))
+    built = _settled(T.reading(template), holes, _comment_rests(template.parts))
+    return built._replace(rests=tuple(sorted({*built.rests, *rests}))) if rests else built
 
 
 def _comment_rests(parts: tuple[T.Part, ...]) -> set[str]:
@@ -433,9 +443,3 @@ def _settled(read: T.Reading, holes: tuple[str, ...], comment_rests: set[str]) -
         return Built(read.text, tuple((one.start, one.end, one.kind, one.span) for one in read.pieces), read.via, holes)
     return Built(changed, tuple(pieces), read.via, tuple(one for one in told if one) if all(told) else (),
                  tuple(sorted(rests)))  # fmt: skip
-
-
-def _no_sql(template: T.SqlTemplate) -> bool:
-    """Whether the text is only holes, comments and blanks: a tracing tag, not part of a statement."""
-    text = "".join(part.text for part in template.parts if isinstance(part, T.Literal))
-    return not _SQL_COMMENT.sub("", text).strip()

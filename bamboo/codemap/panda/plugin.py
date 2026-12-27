@@ -338,6 +338,14 @@ def _schema_stamp(root: Path, schema: dict[str, frozenset[str]], keys: dict[str,
     return f"{root}: {len(schema)} table(s), {len(keys)} key(s), {digest.hexdigest()[:16]}"
 
 
+class _MayHoldSql(Exception):
+    """Runner calls read without the last part of their argument, where that part is not shown to be only a comment."""
+
+    def __init__(self, places: dict[str, frozenset[sql.Place]]) -> None:
+        self.places = places
+        super().__init__(places)
+
+
 class _Lap:
     """How long each stage of a build took, logged as it ends: what to make faster is chosen from where the time
     goes, and a profiler's shares are not a run's (tmaeno, 2026-10-27: the build's time is the bottleneck)."""
@@ -465,6 +473,11 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                                                        corpora.PANDA_CORPORA["pandacommon"])  # fmt: skip
         censusbuild.refuse_broken_facts(self._table_hits)
         self._version = self._resolve_version(source_root)
+        self._parse()
+        return self._version
+
+    def _parse(self) -> None:
+        """The corpus's trees, each call that runs a statement laid out by its def's parameters."""
         self._modules, self._skipped_tests = self._parse_modules(self._roots)
         logger.info(
             "PandaCodeMapPlugin: parsed %d module(s) from %s",
@@ -478,7 +491,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             len(self._laid.changed), self._laid.changed[:20], len(self._laid.handed), self._laid.answered,
             len(self._laid.unnamed),
         )  # fmt: skip
-        return self._version
 
     def run(self) -> MapFragment:
         """Extract the fragment.  Requires :meth:`prepare` to have run.
@@ -486,9 +498,29 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         Every slice reads statements through the corpus's calls (see
         :func:`sql.across_calls`), so that two slices reading one statement
         read the same text.
+
+        What a last part of a statement may hold is known only once the calls are placed (:meth:`_run`), after the
+        first statements are read: where one may hold SQL, the corpus is read again from its files, told which.
         """
         if not self._modules:
             raise RuntimeError("prepare() must be called before run()")
+        kept: dict[str, frozenset[sql.Place]] = {}
+        while True:
+            try:
+                with sql.tails_kept(kept):
+                    return self._read()
+            except _MayHoldSql as more:
+                logger.warning("PandaCodeMapPlugin: read again, statements run with a last part that may hold SQL: %s",
+                               [f"{path}:{at[0]}" for path, places in sorted(more.places.items()) for at in sorted(places)])  # fmt: skip
+                if all(places <= kept.get(path, frozenset()) for path, places in more.places.items()):
+                    raise RuntimeError(f"a last part that may hold SQL is left out all the same: {more.places}") from more
+                kept = {path: kept.get(path, frozenset()) | more.places.get(path, frozenset())
+                        for path in {*kept, *more.places}}  # fmt: skip
+            self._calls = None
+            self._parse()
+
+    def _read(self) -> MapFragment:
+        """One reading of the corpus's trees."""
         lap = _Lap()
         self._calls = sqlwrite.corpus_calls(self._modules, self._roots, self._recorded)
         lap("the corpus's calls")
@@ -905,6 +937,18 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             # the column-method census, for the value readers' get-time and flush transforms below (R851)
             self._columns = rendered.columns
             run_list = list(sqlruns.corpus_runs(self._modules, index, sql.executions))
+            # every statement is read by now, some before the calls were placed: the last parts left out as tracing
+            # comments are asked of here, once for all their readers
+            may_hold: dict[str, set[sql.Place]] = {}
+            for source in self._modules:
+                module = index.module_at(source.rel_path)
+                for func in walk(source.tree) if isinstance(module, Module) else ():
+                    for place, text in sql.left_out(func).items():
+                        if rendered.tail_rests(func, text, module) is None:
+                            may_hold.setdefault(source.rel_path, set()).add(place)
+            if may_hold:
+                raise _MayHoldSql({path: frozenset(places) for path, places in may_hold.items()})
+            comments_added = handedruns.added_by_name(self._modules, index, rendered.added)
             # The columns each spec attribute lives in (spec 1.4 SpecColumn; M3 row 1, panda.speccolumns): by the DDL
             # and the classes, a side table's own columns told from the class's -- the statements' subjects,
             # writers_of's tables and the stores' flush tables read them, one rule for the three.
@@ -924,7 +968,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             hole_whys: dict[Any, Any] = {}
             statements, statement_runs, statement_counts = sqlruns.statement_records(
                 flow_view, iter(run_list), rendered.records_texts, self._spec_columns.attribute_of,
-                lambda column: self._spec_columns.attribute_of(column, written=True), hole_whys,
+                lambda column: self._spec_columns.attribute_of(column, written=True), hole_whys, comments_added,
             )  # fmt: skip
             # the bulk tie (M2 step 5, panda.bulktie): each deferred put's run, the keys each run runs, and the puts
             # whose binds may differ at their run (the positive list: mypy's receivers for a fresh answer, a forward

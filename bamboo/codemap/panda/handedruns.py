@@ -13,14 +13,16 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable, Iterable
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from bamboo.codemap.core import astwalk
 from bamboo.codemap.core.calls import own_nodes
 from bamboo.codemap.core.callsites import Target
+from bamboo.codemap.core.declared import bound_in
 from bamboo.codemap.core.flowview import FlowView
-from bamboo.codemap.core.keys import DefKey, SiteKey, Span
+from bamboo.codemap.core.keys import DefKey, Module, SiteKey, Span
 from bamboo.codemap.core.view import Sites
+from bamboo.codemap.panda import sql
 from bamboo.codemap.panda.leads import Leads
 from bamboo.codemap.panda.runnerargs import Handed, UnreadRunnerCalls
 
@@ -126,3 +128,103 @@ def _parameter(func: ast.AST, call: ast.Call, given: ast.expr, bound: bool) -> O
             return names[place] if place < len(names) else None
     word = next((key.arg for key in call.keywords if key.value is given), None)
     return word if word in names or word in {one.arg for one in func.args.kwonlyargs} else None
+
+
+#: What may stand between a run and the statement handed in: the text's ends only.
+_STRIPS = {"strip", "lstrip", "rstrip"}
+
+
+def added_by_name(
+    modules: Iterable[Any], index: Any, added: Callable[[ast.AST, ast.expr, Module], Optional[tuple[str, ...]]]
+) -> dict[str, tuple[str, ...]]:
+    """What the statements run by each def's name rest on besides their own text: a def of the corpus that runs a statement
+    it is handed may add comments to it, and the statement is read at the callers (``sql.runners``), where nothing says so.
+    *added*: the premises on which a call's argument is what the def was handed and comments, or None
+    (``renderedtexts.TextsReader.added``).  Where a def adds anything else, or changes the statement, the build stops:
+    the callers' statements would be said to be read whole without it."""
+    names = sql.runners()
+    rests: dict[str, set[str]] = {}
+    through: dict[str, set[str]] = {}
+    refused = []
+    for source in modules:
+        module = index.module_at(source.rel_path)
+        for func in astwalk.walk(source.tree) if isinstance(module, Module) else ():
+            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or func.name not in names:
+                continue
+            if func.name in sql.CURSOR_RUNNERS:  # a call by a cursor's name lands in the driver
+                continue
+            for call in own_nodes(func):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in names
+                        and (handed := sql.parameter_run(func, call))):  # fmt: skip
+                    continue
+                told = added(func, call.args[0], module) if _as_handed(func, call.args[0], handed) else None
+                if told is None:
+                    refused.append(f"{source.rel_path}:{call.lineno} {func.name} changes the statement it is handed")
+                    continue
+                rests.setdefault(func.name, set()).update(told)
+                through.setdefault(func.name, set()).add(call.func.attr)
+    if refused:
+        raise UnreadRunnerCalls(refused)
+    grown = True
+    while grown:  # a def that hands it on to another's name rests on what that one adds
+        grown = False
+        for name, called in through.items():
+            more = set().union(*(rests.get(one, set()) for one in called)) - rests[name]
+            grown = grown or bool(more)
+            rests[name] |= more
+    return {name: tuple(sorted(held)) for name, held in rests.items() if held}
+
+
+def _as_handed(func: ast.AST, text: ast.expr, handed: str) -> bool:
+    """Whether the parameter *handed* goes into *text* as it came, its ends' blanks aside: added to, put into an f-string,
+    given another name or chosen, and through nothing else that may change it; and whether no name that holds it on one way
+    holds something else on another, or is bound in a form not read here."""
+    #: What each plain target is given, and whether it is added to what the name held.
+    plain: dict[int, tuple[ast.expr, bool]] = {}
+    for node in own_nodes(func):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            plain.update((id(one), (node.value, False)) for one in (node.targets if isinstance(node, ast.Assign) else [node.target]))
+        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
+            plain[id(node.target)] = (node.value, True)
+    given: dict[str, list[Optional[tuple[ast.expr, bool]]]] = {}
+    for name, bindings in bound_in(func).items():
+        handed_in = [] if name == handed else [(ast.Constant(None), False)]  # a parameter: what a caller gives it
+        given[name] = [one for node in bindings for one in (handed_in if isinstance(node, ast.arg) else [plain.get(id(node))])]
+
+    def reached(node: ast.AST) -> set[str]:
+        """Every name whose value *node* may hold, through the names it is given."""
+        found: set[str] = set()
+        ahead = [node]
+        while ahead:
+            for one in ast.walk(ahead.pop()):
+                if isinstance(one, ast.Name) and one.id not in found:
+                    found.add(one.id)
+                    ahead += [value[0] for value in given.get(one.id, ()) if value is not None]
+        return found
+
+    seen: set[str] = set()
+
+    def kept(node: ast.expr) -> bool:
+        if isinstance(node, ast.Name):
+            if node.id in seen:
+                return True
+            seen.add(node.id)
+            holds = handed in reached(node)
+            return all(one is not None and kept(one[0]) and (one[1] or not holds or handed in reached(one[0]))
+                       for one in given.get(node.id, ()))  # fmt: skip
+        if handed not in reached(node):
+            return True
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return kept(node.left) and kept(node.right)
+        if isinstance(node, ast.JoinedStr):
+            return all(map(kept, node.values))
+        if isinstance(node, ast.FormattedValue):
+            return node.conversion == -1 and node.format_spec is None and kept(node.value)
+        if isinstance(node, ast.IfExp):
+            return all(handed in reached(one) and kept(one) for one in (node.body, node.orelse))
+        if isinstance(node, ast.NamedExpr):
+            return kept(node.value)
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _STRIPS
+                and not node.args and not node.keywords and kept(node.func.value))  # fmt: skip
+
+    return kept(text)

@@ -54,6 +54,7 @@ from typing import (
     Callable,
     Iterable,
     Iterator,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
@@ -317,6 +318,44 @@ def across_calls(calls: Optional["Calls"]) -> Iterator[None]:
     finally:
         _CALLS = previous
         sqleval.use_runners(held)
+
+
+#: Where an expression is in its file: its first and last line and column (:func:`sqleval._place`).
+Place = tuple[int, int, int, int]
+
+#: The runner calls' arguments whose last part is not shown to be only a comment, by file: read whole.
+_KEPT_TAILS: Mapping[str, frozenset[Place]] = {}
+
+
+@contextlib.contextmanager
+def tails_kept(places: Mapping[str, frozenset[Place]]) -> Iterator[None]:
+    """Read, for the length of the block, the runner calls' arguments at *places* with the last part they end in.
+
+    ``execute(sql + x)`` runs ``sql`` tagged ``x`` only where ``x`` can be nothing but a comment.  What a caller
+    hands in is known once the calls are placed, which is after the first statements are read: the build reads with
+    no place here, asks of every last part it left out (:func:`left_out`), and where one may hold SQL reads again.
+    """
+    global _KEPT_TAILS
+    previous, _KEPT_TAILS = _KEPT_TAILS, places
+    try:
+        yield
+    finally:
+        _KEPT_TAILS = previous
+
+
+def _kept_in(func: ast.AST) -> frozenset[Place]:
+    """The places of *func*'s file; those of every file where its file is not known: read whole rather than left out."""
+    if not _KEPT_TAILS:
+        return frozenset()
+    file = _CALLS.types.file_of(func) if _CALLS is not None else None
+    return _KEPT_TAILS.get(file, frozenset()) if file is not None else frozenset().union(*_KEPT_TAILS.values())
+
+
+def left_out(func: ast.AST) -> dict[Place, ast.expr]:
+    """The arguments of *func*'s runner calls that its runs in this context read without their last part, by place."""
+    key = (id(_CALLS), _kept_in(func))
+    held: dict[Place, ast.expr] = getattr(func, "_tails_left_out", {}).get(key, {})
+    return held
 
 
 def _corpus_keys(func: ast.AST, name: str) -> Optional[frozenset[str]]:
@@ -1893,6 +1932,9 @@ def _call_site_fill(
     statement, and until now all three were read as though the name were part
     of the text -- which for ``%s`` meant no statement at all, because the
     table pattern does not accept a ``%``.
+
+    For the head's name and the spelling only: the texts are :mod:`sqleval`'s, which reads the last operand where it
+    may hold SQL (:func:`tails_kept`).
     """
     glued = _gluing_fstring(expression)
     if glued is not None and sum(1 for value in glued if not _is_literal(value)) > 1:
@@ -2299,13 +2341,15 @@ def reading_context() -> tuple:
     The calls the statements are read across (:func:`across_calls`), and
     under :func:`at_call` the function read and the constants handed to it:
     every call handing the same constants is read the same way, and the
-    reader reads each one.
+    reader reads each one.  And the calls read whole (:func:`tails_kept`).
     """
+    kept = frozenset(_KEPT_TAILS.items())
     if _AT_CALL is None:
-        return (id(_CALLS),)
+        return (id(_CALLS), kept)
     func, values = _AT_CALL
     return (
         id(_CALLS),
+        kept,
         id(func),
         tuple(sorted((name, repr(value)) for name, value in values.items())),
     )
@@ -3668,7 +3712,7 @@ def _evaluation(func: ast.FunctionDef | ast.AsyncFunctionDef) -> "sqleval.Readin
     (function, constants) pairs -- and running it is the whole cost.
     """
     constants = dict(_AT_CALL[1]) if _AT_CALL is not None and _AT_CALL[0] is func else {}
-    key = (id(_CALLS), tuple(sorted((name, repr(value)) for name, value in constants.items())))
+    key = (id(_CALLS), _kept_in(func), tuple(sorted((name, repr(value)) for name, value in constants.items())))
     held = getattr(func, "_sqleval_held", None)
     if held is None:
         held = func._sqleval_held = {}  # type: ignore[union-attr]
@@ -3685,6 +3729,10 @@ def _conventions(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict:
     """What a run of *func* is told besides the code: the in-list helper, the lists it builds, the tracing tag."""
     lists = in_lists(func)
     spelled = inlists.told_apart(func, _in_list_types())
+    kept = _kept_in(func)
+    tails = getattr(func, "_tails_left_out", None)
+    if tails is None:
+        tails = func._tails_left_out = {}  # type: ignore[union-attr]
     return {
         "in_list_helper": IN_LIST_HELPER,
         "globals": {name: sqleval.lit(one.bind, one.site) for name, one in lists.items()},
@@ -3698,6 +3746,9 @@ def _conventions(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict:
         "joins": {id(one.join): one.bind for one in all_in_lists(func) if one.join is not None},
         # ``execute(sqlU + comment)``: the tag the call appends is not the statement (:func:`_call_site_fill`).
         "tracing_tag": True,
+        # The arguments read whole all the same, and where the run notes those it read without their last part.
+        "kept_tails": kept,
+        "left_out": tails.setdefault((id(_CALLS), kept), {}),
     }
 
 

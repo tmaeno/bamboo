@@ -1315,6 +1315,11 @@ def _subscripted(target: ast.expr) -> Optional[str]:
 _SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
 
 
+def _place(node: ast.expr) -> tuple[int, int, int, int]:
+    """Where *node* is in its file: the same for a copy of its tree."""
+    return (node.lineno, node.col_offset, node.end_lineno or 0, node.end_col_offset or 0)
+
+
 def _no_sql(value) -> bool:
     """Whether every text *value* can be is holes, comments and whitespace: a tracing tag, not part of a statement.
     A value with no text at all is one too -- what a tag the run cannot read renders to."""
@@ -3248,14 +3253,16 @@ class Ref:
             named = self.names_at.setdefault(line, {})
             inside = [name for name in _names(text) if name in self.text_names]
             statement, tag = self.stated(call, text)
+            kept, left_out = self.conventions.get("kept_tails", ()), self.conventions.get("left_out", {})
             self._for_text = True
             try:
                 for env in envs:
                     run = text
-                    if tag is not None and all(
+                    if tag is not None and _place(text) not in kept and all(
                         _no_sql(one) for one in self.ev(tag, env)
                     ):
                         run = statement
+                        left_out[_place(text)] = text
                     for value in self.ev(run, env):
                         held[value] = None
                         for name in inside:
@@ -3279,6 +3286,11 @@ class Ref:
         whitespace.  The tag is left out where it carries no SQL (:func:`_no_sql`)
         -- a reader of ``SET a=:a`` reads `` /* DBProxy.x */`` after it as part
         of the value.  Otherwise the whole argument, and no tag.
+
+        A tag of no text known here is left out too, as this run cannot tell a handed comment from a handed condition.
+        Each argument whose tag was left out goes into ``conventions["left_out"]``, by its place; the build asks of
+        each whether it can only be a comment (renderedtexts.TextsReader.tail_rests), and one that is not shown to be
+        is read whole: its place is in ``conventions["kept_tails"]``.
         """
         expression = call.args[0] if text is None else text
         if not self.conventions.get("tracing_tag"):

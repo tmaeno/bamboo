@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core.callsites import CallSite
@@ -677,6 +678,7 @@ def statement_records(
     subject_of: Callable[[sql_keys.ColumnKey], Any],
     written_of: Callable[[sql_keys.ColumnKey], Any],
     whys: Optional[dict[sql_keys.StatementKey, dict[TextSpan, str]]] = None,
+    added: Mapping[str, tuple[str, ...]] = MappingProxyType({}),
 ) -> tuple[list[Statement], list[StatementRun], dict[str, int]]:
     """Every statement each call of *runs* runs, read off its texts, and each call's run record.  *texts_at* gives a
     call's rendered texts (panda.renderedtexts' Built: each stretch ``(start, end, kind, span)``, its kind a literal
@@ -687,7 +689,8 @@ def statement_records(
     condition tests it / where a write sets it (:func:`bamboo.codemap.sql.statement.read_statement`); both are asked
     for, so no caller reads a side table's key as a written attribute by leaving one out (R1635).  *whys*, where given,
     is filled with why the code fills each hole of a text (Built.holes), by the hole's place; a hole that two builds of
-    one text give two whys, and a text with a hole in a part a loop repeats, say none."""
+    one text give two whys, and a text with a hole in a part a loop repeats, say none.  *added*: what the statements run
+    by a def's name rest on besides (panda.handedruns.added_by_name)."""
     digests = sql_keys.Digests()
     statements: dict[sql_keys.StatementKey, Statement] = {}
     records: list[StatementRun] = []
@@ -712,11 +715,13 @@ def statement_records(
         counts[source] += 1
         keys: list[sql_keys.StatementKey] = []
         via: dict[sql_keys.StatementKey, tuple[StmtKey, ...]] = {}
-        for reading, pieces, carried, rests in builds:
+        by_name = added.get(call.func.attr, ()) if isinstance(call.func, ast.Attribute) else ()
+        for reading, pieces, carried, own in builds:
+            rests = {*own, *by_name}
             key = digests.key(site, reading)
             if key not in statements:
                 statements[key] = read_statement(key, reading, pieces, subject_of, written_of)
-            if not set(rests) <= set(statements[key].rests):  # two ways to one text: what either stands on
+            if not rests <= set(statements[key].rests):  # two ways to one text: what either stands on
                 statements[key] = replace(statements[key], rests=tuple(sorted({*statements[key].rests, *rests})))
             if key not in via:
                 keys.append(key)

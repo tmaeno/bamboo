@@ -120,6 +120,9 @@ ADDINGS: dict[str, tuple[str, ...]] = {
     "stripped": ("given = sql + comment.strip()", "self.cur.execute(given, held)"),
 }  # fmt: skip
 
+#: The ways that end the call's own argument in the tag: read, it is left out of the statement's text.
+IN_THE_CALL = ("sum in the call", "f-string in the call", "sum of three")
+
 #: The ways in which no statement is read at all, with a comment written out just as with one made elsewhere.
 NO_STATEMENT: dict[str, tuple[str, ...]] = {
     "join": ('self.cur.execute(" ".join([sql, comment]), held)',),
@@ -172,12 +175,11 @@ def test_however_a_comment_is_made_and_added_the_where_is_read(every, making, ad
     assert found
     for one in found:
         assert one.whole and one.text.startswith((SET + WHERE).strip()) and "{}" not in one.text, one
-        # a call's last part that is only a comment is left out of the text, so nothing rests on it
-        if "/*" in one.text:
+        if "/*" in one.text or adding in IN_THE_CALL:  # left out as the call's last part, it is stood on all the same
             assert set(one.rests) == {*MAKINGS[making][5], *((CALLERS_SEEN,) if handed else ())}, one
         else:
             assert one.rests == (), one
-    if adding not in ("sum in the call", "f-string in the call", "sum of three"):
+    if adding not in IN_THE_CALL:
         assert any("/*" in one.text for one in found)
 
 
