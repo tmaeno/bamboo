@@ -154,6 +154,7 @@ from bamboo.codemap.panda.movers import columns_of as columns_of
 from bamboo.codemap.panda.movers import identity_unique as identity_unique
 from bamboo.codemap.panda.movers import identity_unique_answer as identity_unique_answer
 from bamboo.codemap.panda.movers import moving_off as moving_off
+from bamboo.codemap.panda.movers import text_rests as text_rests
 from bamboo.codemap.panda.movers import values_of as values_of
 from bamboo.codemap.panda.newrows import NewRow as NewRow
 from bamboo.codemap.panda.newrows import NewRowsMissing as NewRowsMissing

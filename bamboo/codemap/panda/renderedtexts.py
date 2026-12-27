@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import re
+from dataclasses import replace
 from typing import Any, NamedTuple, Optional
 
 from bamboo.codemap.core import expr as E
@@ -44,6 +45,8 @@ from bamboo.codemap.core.keys import (
     StmtKey,
 )
 from bamboo.codemap.panda import columnmethods, sql, sqleval
+from bamboo.codemap.panda.movers import FILLED_STAYS
+from bamboo.codemap.panda.tagvalues import Origins, TagValues
 
 #: What a tracing tag may hold besides holes: comments and blanks (today's sqleval._SQL_COMMENT).
 _SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
@@ -51,12 +54,21 @@ _SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.S)
 
 class Built(NamedTuple):
     """One text a call runs, in the shape of the texts stand-in's ``Build`` (gone at the trim) plus each stretch's
-    kind, and why each hole is one."""
+    kind, why each hole is one, and the premises that reading its comments stands on (panda.tagvalues)."""
 
     reading: str
     pieces: tuple[tuple[int, int, str, Optional[Span]], ...]
     via: tuple[StmtKey, ...]
     holes: tuple[str, ...] = ()
+    rests: tuple[str, ...] = ()
+
+
+#: How a part that can only be a comment is written, and what the code fills inside a comment: neither is a hole of the
+#: statement's, so no reader of the text looks for one there.
+COMMENT, INSIDE = "/*...*/", "..."
+IN_QUOTES = "a comment's text where no comment stands"
+#: A quoted text, a comment to the line's end, a closed comment, a quote left open.
+_REGION = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"|--[^\n]*|/\*.*?\*/|['\"].*", re.S)
 
 
 #: What may come before a statement's leading keyword: blanks and comments.
@@ -98,12 +110,15 @@ class TextsReader:
     """The texts each runner call of the corpus runs, read by core's renderings over one FlowView and the CallSite
     records."""
 
-    def __init__(self, view: Any, sites: Any, types: Optional[Any] = None, order: Optional[Any] = None) -> None:
+    def __init__(self, view: Any, sites: Any, types: Optional[Any] = None, order: Optional[Any] = None,
+                 origins: Optional[Origins] = None) -> None:  # fmt: skip
         """*types*: the build's mypy answers (``Types.receiver_classes``: a Span to the classes of its value), which
         decide whether a Name atom keeps one key across two tests (R294 / R295); without them no Name atom does.
         *order*: the classes' orders as the build reads them (``core.bases.ClassBases.order``), for the column
-        census."""
+        census.  *origins*: where a value handed into a def, or read off its module or object, was put; without it no such
+        value is read as a comment."""
         self.view = view
+        self._tags = TagValues(origins, self._callees) if origins is not None else None
         self._types = types
         #: The last texts_at's readings of a loop at zero passes, never drawn (3.3): the Python check's exemption.
         self.zero_passes: list[Built] = []
@@ -145,13 +160,14 @@ class TextsReader:
         hooks = Hooks(run, self._callees, self._known_calls(joins), self._known_name(lists), self._known_unpacked(lists),
                       self._name_types)  # fmt: skip
         kept = self._untagged(text, module, hooks)
+        hooks = self._reading_tags(hooks)
         if isinstance(kept, list):  # an f-string's head, less its tag: each part read, then run together
             assert isinstance(text, ast.JoinedStr)  # _untagged gives a head only for an f-string
             found = self._head(kept, text, module, hooks)
         else:
             found = renderings(self.view, span_of(module, kept), hooks)
-        built = [self._built(one) for one in found.templates]
-        self.zero_passes = [self._built(one) for one in found.zero_passes]
+        built = [_built_of(one) for one in found.templates]
+        self.zero_passes = [_built_of(one) for one in found.zero_passes]
         #: The last texts_at's templates and zero-pass templates (a reader matching texts by structure: the checks).
         self.templates, self.zero_templates = list(found.templates), list(found.zero_passes)
         return built, found.complete, found.why
@@ -195,6 +211,7 @@ class TextsReader:
         hooks = Hooks(run, self._callees, self._known_calls(joins), self._known_name(lists), self._known_unpacked(lists),
                       self._name_types)  # fmt: skip
         kept = self._untagged(text, module, hooks)
+        hooks = self._reading_tags(hooks)
         if isinstance(kept, list):
             assert isinstance(text, ast.JoinedStr)  # _untagged gives a head only for an f-string
             found = self._head_cover(kept, text, module, hooks)
@@ -202,7 +219,7 @@ class TextsReader:
             found = cover(self.view, span_of(module, kept), hooks)
         self.covered = found
         self.templates, self.zero_templates, self.zero_passes = list(found.templates), [], []
-        return [self._built(one) for one in found.templates], False, found.why
+        return [_built_of(one) for one in found.templates], False, found.why
 
     def _head_cover(self, parts: list, fstring: ast.JoinedStr, module: Module, hooks: Hooks) -> Covered:
         """An f-string head's parts, each part's cover side by side: the k-th text takes each part's k-th text (its
@@ -256,6 +273,11 @@ class TextsReader:
         return Rendered(tuple(found.values()), True, tuple(notes))
 
     # --- the hooks ---
+
+    def _reading_tags(self, hooks: Hooks) -> Hooks:
+        """*hooks* with the question whether a value put in from outside can only be a comment.  :meth:`_untagged` is asked
+        without it: the tag a runner call ends in is left out as before."""
+        return hooks if self._tags is None else replace(hooks, only_comment=self._tags.only_comment)
 
     def _name_types(self, span: Span) -> Optional[tuple[str, ...]]:
         """The classes of the value at *span* by qualified name (a class outside the corpus by its name, a corpus class
@@ -353,13 +375,64 @@ class TextsReader:
                 return kept
         return text
 
-    # --- today's Build shape ---
 
-    @staticmethod
-    def _built(template: T.SqlTemplate) -> Built:
-        read = T.reading(template)
-        holes = tuple(part.why for part in template.parts if isinstance(part, T.Hole))
+def _built_of(template: T.SqlTemplate) -> Built:
+    """*template* in the shape the statement records read."""
+    holes = tuple(part.why for part in template.parts if isinstance(part, T.Hole))
+    return _settled(T.reading(template), holes, _comment_rests(template.parts))
+
+
+def _comment_rests(parts: tuple[T.Part, ...]) -> set[str]:
+    """The premises that *parts*' comments not read rest on."""
+    rests: set[str] = set()
+    for part in parts:
+        if isinstance(part, T.Repeat):
+            for one in (*part.first, *part.alternatives):
+                rests |= _comment_rests(one)
+        elif isinstance(part, T.Literal):
+            rests.update(part.comment or ())
+    return rests
+
+
+def _settled(read: T.Reading, holes: tuple[str, ...], comment_rests: set[str]) -> Built:
+    """*read* as the records hold it.  A part that can only be a comment is :data:`COMMENT` where the statement takes one,
+    and the hole it was in a quoted text, after a ``--`` or inside another comment, which its end would close.  A hole inside a
+    closed comment of the text is :data:`INSIDE`: no part of the statement, while it does not end the comment."""
+    regions = [one.span() for one in _REGION.finditer(read.text)]
+    closed = [(start, end) for start, end in regions if read.text.startswith("/*", start)
+              and T.COMMENT not in read.text[start:end]]  # fmt: skip
+
+    def inside(piece: T.Piece, stretches: list[tuple[int, int]]) -> bool:
+        return any(start < piece.end and piece.start < end for start, end in stretches)
+
+    whys = iter(holes if len(holes) == sum(piece.kind == "hole" for piece in read.pieces) else ())
+    text, at, moved = "", 0, 0
+    pieces: list[tuple[int, int, str, Optional[Span]]] = []
+    told: list[Optional[str]] = []
+    rests: set[str] = set()
+    for piece in read.pieces:
+        written, kind, span = read.text[piece.start : piece.end], piece.kind, piece.span
+        why = next(whys, None) if kind == "hole" else None
+        if kind == "comment" and inside(piece, regions):
+            written, kind, span, why = T.HOLE, "hole", None, IN_QUOTES if holes else None
+        elif kind == "comment":
+            written, kind = COMMENT, "literal"
+            rests |= comment_rests
+        elif kind == "hole" and inside(piece, closed):
+            written, kind = INSIDE, "literal"
+            rests.add(FILLED_STAYS)
+        text += read.text[at : piece.start] + written
+        start = piece.start + moved
+        moved += len(written) - (piece.end - piece.start)
+        pieces.append((start, piece.end + moved, kind, span))
+        at = piece.end
+        if kind == "hole":
+            told.append(why)
+    changed = text + read.text[at:]
+    if changed == read.text:
         return Built(read.text, tuple((one.start, one.end, one.kind, one.span) for one in read.pieces), read.via, holes)
+    return Built(changed, tuple(pieces), read.via, tuple(one for one in told if one) if all(told) else (),
+                 tuple(sorted(rests)))  # fmt: skip
 
 
 def _no_sql(template: T.SqlTemplate) -> bool:

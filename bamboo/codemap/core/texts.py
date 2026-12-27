@@ -36,6 +36,9 @@ HOLE = "{}"
 #: Where a repeat part's passes open and close in a text (sqltext.REPEAT_OPEN / REPEAT_CLOSE).
 REPEAT_OPEN = ""
 REPEAT_CLOSE = ""
+#: How a part that can only be an SQL comment reads (:attr:`Literal.comment`): a mark of its own, never :data:`HOLE`, so
+#: two readings that differ in it alone stay two.  The panda layer writes it out (renderedtexts).
+COMMENT = "\ue002"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +52,9 @@ class Literal:
     #: The name that put it into a name last (today's Via.name), None before any or after a callee's return: a
     #: statement putting it into the same name again carries nothing new (today's sqleval.carried).
     holder: Optional[str] = None
+    #: Where the part is a value read at run time that can only be an SQL comment (Hooks.only_comment), the premises that
+    #: rests on, and ``text`` is :data:`COMMENT`; None for text the source wrote.
+    comment: Optional[tuple[str, ...]] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +102,8 @@ class SqlTemplate:
 
 
 class Piece(NamedTuple):
-    """One stretch of a reading: ``[start, end)``, its kind (``literal`` / ``hole``) and, for a literal, its Span."""
+    """One stretch of a reading: ``[start, end)``, its kind (``literal`` / ``hole`` / ``comment``, a :data:`COMMENT`) and,
+    for all but a hole, its Span."""
 
     start: int
     end: int
@@ -171,7 +178,9 @@ def reading(template: SqlTemplate) -> Reading:
             if carry and not (isinstance(part, Literal) and not part.text):
                 # a literal with no text puts no piece, so nothing carries it (today's: an empty write is no way)
                 via.update(dict.fromkeys(part.via))
-            if isinstance(part, Literal):
+            if isinstance(part, Literal) and part.comment is not None:
+                put(part.text, "comment", part.at)
+            elif isinstance(part, Literal):
                 put(part.text, "literal", part.at, (part.at, part.via))
             elif isinstance(part, Hole):
                 put(HOLE, "hole", None)

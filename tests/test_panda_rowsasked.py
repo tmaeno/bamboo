@@ -19,6 +19,7 @@ from bamboo.codemap.panda import rowsasked as RA
 from bamboo.codemap.panda.dispatch import MCP_STOP
 from bamboo.codemap.panda.renderedtexts import TextsReader
 from bamboo.codemap.panda.sqlruns import run_json, statement_records
+from bamboo.codemap.panda.tagvalues import Origins
 from bamboo.codemap.panda.view import AskedRows, RowsAsked
 from bamboo.codemap.sql.statement import Deferred, statement_json
 from tests.codemap_roots import FIXTURE
@@ -33,12 +34,13 @@ TABLES = [SimpleNamespace(name="tasks", key=["taskid"], identity=["taskid"], fam
 
 
 def _read(source: str, stops: Optional[dict[str, tuple[str, ...]]] = None, complete: bool = True,
-          closed: tuple[str, ...] = (), status: Optional[dict[str, str]] = None, seen: Optional[str] = None
-          ) -> tuple[AskedRows, list[SiteKey]]:  # fmt: skip
+          closed: tuple[str, ...] = (), status: Optional[dict[str, str]] = None, seen: Optional[str] = None,
+          tagged: bool = False          ) -> tuple[AskedRows, list[SiteKey]]:  # fmt: skip
     """The answers over *source* as the build renders its statements, and the ``cur.execute`` calls by place.  A call
     ``x.name(..)`` or ``name(..)`` of a def of the source runs it; *stops*, by a def's name, leave its callers' list
     open, less those that a premise of *status* drops; a call ``other.name(..)`` of one spelled so is *closed* by those
-    rules, and ``either.name(..)`` may run P's or the Buffer's.  *seen*: the census's verdict of callers-seen."""
+    rules, and ``either.name(..)`` may run P's or the Buffer's.  *seen*: the census's verdict of callers-seen.
+    *tagged*: a value handed into a def is asked whether it can only be a comment."""
     text = textwrap.dedent(source)
     view = FlowView(read_modules([(M, text.encode())]))
     known = {key.qualname.rsplit(".", 1)[-1]: key for key, one in view.index.records.items() if one.kind == "function"}
@@ -62,7 +64,7 @@ def _read(source: str, stops: Optional[dict[str, tuple[str, ...]]] = None, compl
     held = Sites(sites, view.index, unheld={})
     held.premise_status = status or {}
     held.unnamed = {known[name]: why for name, why in (stops or {}).items()}
-    reader = TextsReader(view, held)
+    reader = TextsReader(view, held, origins=Origins(view, held, lambda cls: (cls,)) if tagged else None)
 
     def texts_at(func: Any, call: Any, module: Module) -> tuple[list[Any], bool, str]:
         built, whole, _why = reader.texts_at(func, call, module)
@@ -525,3 +527,21 @@ def test_a_repeated_part_in_another_is_not_read() -> None:
 def test_a_run_the_build_holds_no_text_of() -> None:
     answers, runs = _read("def f(cur):\n    cur.execute('DELETE FROM ATLAS.tasks WHERE taskID=:t')\n")
     assert answers.of(runs[0]).identity and answers.of(SiteKey(runs[0].span, "handed")).why == RA.TEXTS
+
+
+def test_what_reading_a_text_s_comments_stands_on_is_a_premise_too() -> None:
+    """A tag that every caller hands as a comment is read so on callers-seen, by the verdict the build recorded."""
+    source = """\
+        class P:
+            def run(self, cur, binds, comment):
+                given = "UPDATE tasks SET a=:a WHERE taskID=:t AND b=:b" + comment
+                cur.execute(given, binds)
+
+        def g(p, cur):
+            p.run(cur, {}, " /* a */")
+    """
+    answers, runs = _read(source, seen="holds", tagged=True)
+    asked = answers.of(runs[0])
+    assert asked.identity and asked.premises == (("callers-seen", "holds"), STAMPED)
+    bare, runs = _read(source, seen="holds")
+    assert bare.of(runs[0]).why == RA.FILLED

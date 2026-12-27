@@ -1910,6 +1910,16 @@ def _one_of_each(tree: _Tree) -> _Tree:
     return tree
 
 
+def _tree(text: str, **how: Any) -> Any:
+    """*text* parsed, without its comments: the database runs nothing of one, and the parser hangs it on the part beside
+    it, which is then spelled with it (``taskID=:t /* a */`` would compare with ``:t /* a */``)."""
+    tree = sqlglot.parse_one(text, read=_dialect(), **how)
+    if "/*" in text or "--" in text:
+        for node in tree.walk() if tree is not None else ():
+            node.comments = None
+    return tree
+
+
 @functools.lru_cache(maxsize=None)
 def parsed(sql: str) -> Parsed:
     """*sql* as a tree, its holes read as names.
@@ -1939,11 +1949,11 @@ def parsed(sql: str) -> Parsed:
             int(number) for part in _REPEATED.finditer(marked) for number in _HOLE_NUMBER.findall(part.group(0))
         )
         try:
-            return Parsed(_one_of_each(sqlglot.parse_one(text, read=_dialect())), "", "", text, regions, repeated)
+            return Parsed(_one_of_each(_tree(text)), "", "", text, regions, repeated)
         except ParseError as error:
             said = [one.get("description") or "" for one in error.errors]
             if said and all(_REQUIRED in one for one in said):
-                tree = sqlglot.parse_one(text, read=_dialect(), error_level=ErrorLevel.IGNORE)
+                tree = _tree(text, error_level=ErrorLevel.IGNORE)
                 if tree is not None and _holes_stand_for_what_is_missing(tree):
                     return Parsed(_one_of_each(tree), "", "", text, regions, repeated)
                 return failed(said[0], " ".join(text.split()[-8:]))
@@ -3366,7 +3376,7 @@ def clock_of(text: str) -> Optional[Side]:
     ``CURRENT_DATE-1/24``, ``SYSDATE-:days`` -- as the database's clock plus an amount, read as a term's side is
     (:func:`_clock_side`); ``None`` where it is no such amount."""
     try:
-        tree = sqlglot.parse_one(text, read=_dialect())
+        tree = _tree(text)
     except SqlglotError:
         return None
     return _clock_side(tree, text) if isinstance(tree, exp.Expression) else None
@@ -4227,7 +4237,7 @@ def order_items(order: str) -> tuple[OrderItem, ...]:
         columns: tuple[str, ...] = ()
         if not blanked:
             try:
-                tree = sqlglot.parse_one(expression, read=_dialect())
+                tree = _tree(expression)
             except SqlglotError:
                 tree = None
             if tree is not None:

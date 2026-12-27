@@ -221,6 +221,9 @@ class Statement:
     #: M2b step 8 (panda.sqlqueue): the topic of the queue the statement is handed to, to run later at the topic's
     #: runner (``Write.runs_at``); "?" where the queue census opens the call; None for any other statement.
     queued: Optional[str] = None
+    #: v0.45.57: the premises that reading the text's comments stands on (panda.tagvalues), in the keys' order: that a
+    #: value the code puts in can only be a comment, or that what it fills inside one ends none.
+    rests: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.op not in OPS:
@@ -624,8 +627,8 @@ def read_statement(
 _RECORDS = (TextSpan, Piece, UsedTable, Pair, Value, Rows, Cond, Limit, SetItem, Item, BindUse, Deferred, Statement)
 #: Fields added after a form was fixed: written only where they differ from their default, read as the default where
 #: absent, so no record without them moves (SetItem.may, spec v0.45.3; Statement.deferred, v0.45.11;
-#: Statement.queued, M2b step 8).
-_ADDITIVE = {(SetItem, "may"), (Statement, "deferred"), (Statement, "queued")}
+#: Statement.queued, M2b step 8; Statement.rests, v0.45.57).
+_ADDITIVE = {(SetItem, "may"), (Statement, "deferred"), (Statement, "queued"), (Statement, "rests")}
 _CORE_KEYS = {Span: "Span", AttributeKey: "AttributeKey"}
 _SQL_KEYS = {TableKey: "TableKey", ColumnKey: "ColumnKey", StatementKey: "StatementKey"}
 

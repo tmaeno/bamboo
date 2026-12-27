@@ -719,3 +719,23 @@ def test_the_tables_a_run_puts_a_row_of_a_new_id_into() -> None:
     assert said(("u", newrows.BY_BIND), ("u",)) == frozenset()  # one of the table's texts is not by a sequence
     assert said(("t",), (None, newrows.NO_TABLE)) == frozenset()  # it may be any table
     assert said(ops=("insert", "update")) == said(whole=False) == frozenset()  # a text that is none, or not known
+
+
+def test_a_where_read_whole_rests_on_what_its_comments_are_read_on(pin: Pin) -> None:
+    """Statement.rests and a part the code fills, each with its verdict: a census's is the one the build recorded."""
+    stamp = C.CensusStamp(C.UNHELD_REFERENCES, C.OVER[C.UNHELD_REFERENCES], U.FORMS, C.BOUNDARIES[C.UNHELD_REFERENCES],
+                          0, (), premises=(C.Verdict(C.CALLERS_SEEN, C.HOLDS),))  # fmt: skip
+    views = V.opened([pin.dump("rests.json", censuses=[C.census_json(stamp)])], pin.root, keys=HERE)
+    site = pin.runs["straight"]
+
+    def rests(text: str, *held: str) -> Any:
+        read = read_statement(SK.StatementKey(site, SK.digest(text)), text, (), lambda column: None)
+        return views.whole_where(replace(read, rests=held))
+
+    stays = (V.PV.FILLED_STAYS, "assumed")
+    assert rests("UPDATE t SET a=:a WHERE id=:id") == ()
+    assert rests("UPDATE {}.t SET a=:a WHERE id=:id") == (stays,)
+    assert rests("UPDATE t SET a=:a WHERE id=:id /*...*/", C.CALLERS_SEEN) == ((C.CALLERS_SEEN, "holds"),)
+    assert rests("UPDATE {}.t SET a=:a WHERE id=:id /* ... */", C.CALLERS_SEEN, V.PV.FILLED_STAYS) == (
+        stays, (C.CALLERS_SEEN, "holds"))  # fmt: skip
+    assert rests("UPDATE t SET a=:a WHERE id=:id {}", C.CALLERS_SEEN) is None

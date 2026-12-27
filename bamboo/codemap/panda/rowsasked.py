@@ -46,16 +46,15 @@ from bamboo.codemap.core.keys import DefKey, SiteKey, from_json
 from bamboo.codemap.core.reaching import is_the_builtin, reaching
 from bamboo.codemap.core.view import Sites
 from bamboo.codemap.panda.movers import (
-    FILLED_STAYS,
     _on_chain,
     identity_unique_answer,
+    text_rests,
 )
 from bamboo.codemap.sql import text as sqltext
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.codemap.sql.statement import (
     Statement,
     _leaves,
-    filled_at_all,
     read_statement,
     statement_from_json,
     where_is_filled,
@@ -182,8 +181,9 @@ class AskedRows:
             raise _Open(TABLE, here)
         table = TableKey(named)
         columns = frozenset.intersection(*(found for one in texts for found in self._asked(run, one, table, rests)))
-        if any(filled_at_all(one) for one in texts):
-            rests.premises.add((FILLED_STAYS, ASSUMED))
+        for one in texts:
+            rests.premises.update((key, self._callers_seen if key == CALLERS_SEEN else verdict)
+                                  for key, verdict in text_rests(one))  # fmt: skip
         record = self._tables.get(table.name)
         by = {str(one).lower() for one in getattr(record, "identity", None) or ()}
         identity, unique = bool(by) and by <= {column.column for column, _bind in columns}, None

@@ -5641,7 +5641,10 @@ DUMP_FORMAT_PUTS = 2
 #: (panda.bindvalues.with_fill_values).
 #: 0.45.56: a table's ``spellings`` are those of the statements that name it, and its ``creation`` is read off the Writes
 #: (panda.creation), where both were read off the old map's records.
-KEYS_SCHEMA = "0.45.56"
+#: 0.45.57: a text's part that can only be an SQL comment reads ``/*...*/`` and a part the code fills inside a comment
+#: ``...``, not ``{}``; Statement.rests, the premises that reading stands on, written only where there are any
+#: (panda.tagvalues; read as none on the older versions, which had no such reading).
+KEYS_SCHEMA = "0.45.57"
 
 
 def dump_parts(raw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:

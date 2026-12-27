@@ -56,7 +56,7 @@ _BEGINS = re.compile(r"\s*(?:/\*.*?\*/\s*)*(?:select|insert|update|delete|merge|
 _COMMENT = re.compile(r"\s*/\*[^*]*\*/\s*$")
 #: What stands for any text in the record's, beside a repeated part: a part the code fills, and the one bind an ``IN``
 #: list is spelled as (``type IN (:type___in)``, where a run writes ``:type_input,:type_pseudo_input``).
-_ANY = re.compile(r"\{\d*\}|:\w+" + sqltext.IN_LIST_SUFFIX + r"\b")
+_ANY = re.compile(r"\{\d*\}|\.\.\.(?!\.)|:\w+" + sqltext.IN_LIST_SUFFIX + r"\b")
 
 
 @dataclass(frozen=True)

@@ -103,7 +103,7 @@ def test_a_map_whose_records_name_what_it_holds_passes() -> None:
 
 
 @pytest.mark.parametrize(("parts", "asked"), [
-    ({"keys_schema": "0.45.56"}, True), ({"writes": [_write(4, "a")]}, True), ({"statements": [{"key": {"site": _site(2), "text": "a"}}]}, True),
+    ({"keys_schema": "0.45.57"}, True), ({"writes": [_write(4, "a")]}, True), ({"statements": [{"key": {"site": _site(2), "text": "a"}}]}, True),
     ({}, False)])  # fmt: skip
 def test_the_gate_looks_at_every_map_built_with_these_records(parts: dict[str, Any], asked: bool) -> None:
     ran = {one.gate: one.passed for one in gates.run_all(_fragment(**parts))}

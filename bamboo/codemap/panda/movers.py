@@ -30,7 +30,7 @@ from bamboo.codemap.core.keys import AttributeKey
 from bamboo.codemap.panda import ddlwriters
 from bamboo.codemap.panda import persisted as PR
 from bamboo.codemap.panda import writes as W
-from bamboo.codemap.sql.statement import filled_at_all, filled_where
+from bamboo.codemap.sql.statement import Statement, filled_at_all, filled_where
 
 #: The types a value fit closes on (R1076 / R1077): any other opens the set.
 FIVE_TYPES = (bool, str, int, float, type(None))
@@ -65,7 +65,8 @@ PREMISE_TEXTS = {
                                "of that object (assumed)",
     FILLED_STAYS: "Where the code fills a part of an SQL text -- a schema's name anywhere in it, or a part outside"
                   " its WHERE -- the part stays in its place: a schema's name, a column's name or a bind's name is"
-                  " a name, and what a SET item is given ends no SET (it adds no WHERE or other clause). On both "
+                  " a name, and what a SET item is given ends no SET (it adds no WHERE or other clause); "
+                  "what the code fills inside a comment holds no `*/`. On both "
                   "pins every schema name the code fills comes from the deployment's configuration "
                   "(panda_config.schema*, jedi_config.db.schemaJEDI); what the configuration holds is not checked."
                   " What fills the other parts outside a WHERE (42 writes on each pin: a SET's column names, bind "
@@ -209,7 +210,7 @@ class Verdict:
 
     value: Optional[bool]
     reasons: tuple[str, ...] = ()
-    premises: tuple[tuple[str, str], ...] = ()
+    premises: tuple[tuple[str, Optional[str]], ...] = ()
 
 
 def _literal(text: str) -> tuple[bool, object]:
@@ -362,12 +363,20 @@ def chain_truth(statement: Any, env: Mapping[Any, object], binds: Optional[Mappi
             falses.append(f"{said} with {value!r}")
     if falses and filled_where(statement):
         return Verdict(None, (*undecided, *(f"{one}: {FILLED}" for one in falses)))
-    stays = [(FILLED_STAYS, ASSUMED)] if filled_at_all(statement) else []
+    stays = text_rests(statement)
     if falses:
         return Verdict(False, tuple(falses), tuple(dict.fromkeys((*false_premises, *stays))))
     if trues and not undecided and trues == _chain_size(where):
         return Verdict(True, (), tuple(dict.fromkeys((*true_premises, *stays))))
     return Verdict(None, tuple(undecided))
+
+
+def text_rests(statement: Statement) -> list[tuple[str, Optional[str]]]:
+    """What it rests on that *statement*'s text says what it runs, as (key, verdict): filled-part-stays-in-place where
+    the code fills a part of it, and what reading its comments stood on (Statement.rests).  A census key's verdict is
+    the build's to say (core.census.premise_of): None here."""
+    filled = [FILLED_STAYS] if filled_at_all(statement) else []
+    return [(one, ASSUMED if one == FILLED_STAYS else None) for one in dict.fromkeys((*filled, *statement.rests))]
 
 
 def _chain_size(where: Any) -> int:
@@ -449,7 +458,7 @@ class Movers:
     #: nothing of what it runs under
     conditions_read: bool = False
     #: the assumptions, as (key, verdict) pairs: writers_of's, a dropped Write's and a False can_run's
-    assumed: tuple[tuple[str, str], ...] = ()
+    assumed: tuple[tuple[str, Optional[str]], ...] = ()
     #: writers_of's: the tables whose rows some other client writes
     written_outside: tuple[str, ...] = ()
     #: the windows of A's tables: a job of the database may take the row away.  No mover: it writes no value.  None: the
@@ -467,7 +476,7 @@ class Movers:
         return not self.statements_open
 
     @property
-    def statements_assumed(self) -> tuple[tuple[str, str], ...]:
+    def statements_assumed(self) -> tuple[tuple[str, Optional[str]], ...]:
         """The pairs of *assumed* a claim of which statement moved the row rests on: it rests on no store."""
         return tuple(one for one in self.assumed if one[0] not in W.STORE_KEYS)
 
@@ -512,7 +521,7 @@ def moving_off(writers: W.Writers, writes: Iterable[W.Write], attribute: Attribu
                and W.on_tables(one, tables, writers.undeclared) in (True, None)]  # fmt: skip
     unread = [one for one in deletes if W.on_tables(one, tables, writers.undeclared) is None]
     complete = writers.complete and not unread
-    assumed: list[tuple[str, str]] = list(writers.assumed)
+    assumed: list[tuple[str, Optional[str]]] = list(writers.assumed)
     movers: list[Mover] = []
     dropped: list[W.Write] = []
     for write in (*writers.writes, *deletes):

@@ -49,7 +49,6 @@ from typing import Any, Optional
 from bamboo.codemap.core import expr as E
 from bamboo.codemap.core.evaluator import Env, truth
 from bamboo.codemap.core.keys import DefKey, StmtKey
-from bamboo.codemap.core.view import CENSUS_ASSUMED
 from bamboo.codemap.panda import view as PV
 from bamboo.codemap.sql.keys import ColumnKey
 from bamboo.querier.path import premises_of
@@ -83,8 +82,7 @@ class OwnValues:
             sets = [one for one in text.sets if one.column in self.columns]
             if text.op != "update" or not sets or any(one.kind != "bind" or one.may or one.value is None for one in sets):
                 return None
-            if PV.filled_at_all(text):
-                rests.append((PV.FILLED_STAYS, CENSUS_ASSUMED))
+            rests += self.pin.judged(PV.text_rests(text))
             at = self.pin.flow.statement_of(text.key.site.span)
             for one in sets:
                 fills = self.pin.fills_of(text, text.text[one.value.start : one.value.end])

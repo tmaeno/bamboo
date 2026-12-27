@@ -24,6 +24,7 @@ from bamboo.codemap.core.keys import (
 from bamboo.codemap.core.models import KEYS_SCHEMA
 from bamboo.codemap.panda import view
 from bamboo.codemap.sql import keys as K
+from bamboo.codemap.sql import statement as sql_statement
 from bamboo.codemap.sql import view as sql_view
 from bamboo.codemap.sql.statement import (
     Cond,
@@ -406,3 +407,16 @@ def test_whole_where_refuses_a_dump_whose_trees_leave_parts_out():
     for older in ("0.45.34", None):
         with pytest.raises(view.WhereNotKept):
             view.whole_where(SimpleNamespace(keys_schema=older), statement)
+
+
+@pytest.mark.parametrize("comment", [" /* a */", "/*...*/", " /* a */ /* b */"])
+@pytest.mark.parametrize(
+    "where, says",
+    [("taskID=:t%s", [":t"]), ("taskID=:t%s AND status=:o", [":t", ":o"]), ("status='x'%s", ["'x'"]), ("taskID=%s:t", [":t"]), ("taskID%s=:t", [":t"]),
+     ("taskID IN (:a%s,:b)", [":a", ":b"])],
+)  # fmt: skip
+def test_a_comment_beside_a_value_is_no_part_of_it(where, says, comment):
+    """The parser hangs a comment on the node beside it, and the value spelled with it stood nowhere in the text."""
+    read = _read("UPDATE tasks SET status=:s WHERE " + where % comment)
+    values = [value for _path, leaf in sql_statement._leaves(read.where) for value in leaf.values]
+    assert [read.text[value.at.start : value.at.end] for value in values] == says

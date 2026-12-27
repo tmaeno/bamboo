@@ -637,7 +637,10 @@ def cannot(world: World, monkeypatch: pytest.MonkeyPatch) -> Any:
         return SimpleNamespace(fills=world.lines(text.name)[0], whole=whole[0], premises=(("the fills", "holds"),))
 
     monkeypatch.setattr(world, "fills_of", fills_of, raising=False)
-    monkeypatch.setattr(ownvalue.PV, "filled_at_all", lambda text: text.name == "guarded")
+    monkeypatch.setattr(world, "judged", lambda pairs: tuple((key, verdict or "holds") for key, verdict in pairs),
+                        raising=False)
+    monkeypatch.setattr(ownvalue.PV, "text_rests", lambda text: [] if text.name != "guarded" else [
+        (ownvalue.PV.FILLED_STAYS, "assumed"), ("callers-seen", None)])  # fmt: skip
 
     def ask(*texts: Any, value: Any = "failed") -> Any:
         return ownvalue.OwnValues(world, [COLUMN]).cannot(texts, value)
@@ -648,7 +651,8 @@ def cannot(world: World, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def test_every_text_and_every_fill_has_to_shut_the_value_out(world: World, cannot: Any) -> None:
     guarded, early = _text(world, "guarded"), _text(world, "early")
-    assert cannot(guarded) == [(ownvalue.PV.FILLED_STAYS, "assumed"), ("the fills", "holds")]
+    assert cannot(guarded) == [
+        (ownvalue.PV.FILLED_STAYS, "assumed"), ("callers-seen", "holds"), ("the fills", "holds")]  # fmt: skip
     assert cannot(early, value="done") == [("the fills", "holds")]
     assert cannot(guarded, early) is None and cannot(guarded, early, value="done") is None
     assert cannot(_text(world, "another_turn")) is None

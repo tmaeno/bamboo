@@ -84,9 +84,12 @@ class Reached:
     #: answer is then complete only for the stores the instance-stores census sees -- the record premise
     #: instance-stores-seen (design_iss d4).
     through_attribute: bool = False
+    #: The expressions a walk ended at that asks where a value was put and not who made it (panda.tagvalues).
+    ends: list[Span] = field(default_factory=list)
 
     def add(self, other: Reached) -> None:
         self.makers.extend(one for one in other.makers if one not in self.makers)
+        self.ends.extend(one for one in other.ends if one not in self.ends)
         self.reasons.extend(one for one in other.reasons if one not in self.reasons)
         self.handed.extend(one for one in other.handed if one not in self.handed)
         self.through_global = self.through_global or other.through_global

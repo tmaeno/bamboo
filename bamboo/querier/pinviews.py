@@ -63,7 +63,7 @@ from bamboo.querier.place import PremisePair, PrintIndex
 from bamboo.querier.tieholds import TieHolds
 
 #: The keys versions of a dump these parts read (B.14).  One: it moves with the map's builds, by a commit here.
-KEYS = frozenset({"0.45.56"})
+KEYS = frozenset({"0.45.57"})
 #: why a dump is refused
 NO_DUMP, SECOND_DUMP, NO_PIN = "no dump", "a second dump", "the dump names no pin"
 ANOTHER_PIN, ANOTHER_KEYS = "the dump was built on another pin", "the dump's keys version is not read here"
@@ -124,17 +124,18 @@ class PinViews:
     def columns_of(self, attribute: AttributeKey) -> Sequence[ColumnKey]:
         return self.columns.columns_of(attribute)
 
-    def whole_where(self, statement: Any) -> Optional[tuple[tuple[str, str], ...]]:
+    def whole_where(self, statement: Any) -> Optional[tuple[PremisePair, ...]]:
         """What it rests on that the WHERE tree of *statement* says all it asks of a row; None where it does not, and on
         a dump whose trees leave parts out unsaid.  A part the code fills may stand in the text all the same (a schema's
-        name), and that none is filled with more than it looks like is a premise of its own."""
+        name), and that none is filled with more than it looks like is a premise of its own; so is what reading its comments
+        stands on."""
         try:
             whole = PV.whole_where(self.fragment, statement)
         except PV.WhereNotKept:
             return None
         if not whole:
             return None
-        return ((PV.FILLED_STAYS, CENSUS_ASSUMED),) if PV.filled_at_all(statement) else ()
+        return self.judged(PV.text_rests(statement))
 
     def histories_of(self, spec_class: str) -> Sequence[Any]:
         return self.histories.of_class(spec_class)

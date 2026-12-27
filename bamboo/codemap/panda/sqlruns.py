@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import ast
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence, Union
 
 from bamboo.codemap.core.callsites import CallSite
@@ -695,27 +695,29 @@ def statement_records(
     for func, call, module in runs:
         site = SiteKey(span_of(module, call), "call")
         literal = one_literal(view, site, call)
-        builds: list[tuple[str, tuple[Piece, ...], tuple[StmtKey, ...]]] = []
+        builds: list[tuple[str, tuple[Piece, ...], tuple[StmtKey, ...], tuple[str, ...]]] = []
         if literal is not None:
             complete, source = True, "literal"
             for text, at, written in literal:
-                builds.append((text, (Piece(TextSpan(0, len(sql_keys.normalized(text))), "literal", at),), written))
+                builds.append((text, (Piece(TextSpan(0, len(sql_keys.normalized(text))), "literal", at),), written, ()))
         else:
             drawn, complete, source = texts_at(func, call, module)
             for one in drawn:
                 pieces = tuple(
                     Piece(_moved(one.reading, start, end), kind, span) for start, end, kind, span in one.pieces
                 )
-                builds.append((one.reading, pieces, one.via))
+                builds.append((one.reading, pieces, one.via, getattr(one, "rests", ())))
                 if whys is not None:
                     _tell_whys(whys, digests.key(site, one.reading), pieces, getattr(one, "holes", ()))
         counts[source] += 1
         keys: list[sql_keys.StatementKey] = []
         via: dict[sql_keys.StatementKey, tuple[StmtKey, ...]] = {}
-        for reading, pieces, carried in builds:
+        for reading, pieces, carried, rests in builds:
             key = digests.key(site, reading)
             if key not in statements:
                 statements[key] = read_statement(key, reading, pieces, subject_of, written_of)
+            if not set(rests) <= set(statements[key].rests):  # two ways to one text: what either stands on
+                statements[key] = replace(statements[key], rests=tuple(sorted({*statements[key].rests, *rests})))
             if key not in via:
                 keys.append(key)
                 via[key] = carried

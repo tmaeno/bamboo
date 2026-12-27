@@ -91,6 +91,9 @@ class Hooks:
     #: build's types: "builtins.str", "builtins.None", ...), or None where no type is known (Any, unchecked) -- what
     #: decides whether a Name atom keeps one key across two tests (R294 / R295).
     name_types: Callable[[Span], Optional[tuple[str, ...]]] = lambda span: None
+    #: Whether a value the reader does not read (a parameter's binding, or a name or an attribute whose value was put
+    #: outside the function) can only be an SQL comment: the premises that rests on, or None where that is not shown.
+    only_comment: Callable[[Union[E.Expr, Binding]], Optional[tuple[str, ...]]] = lambda value: None
 
 
 @dataclass(frozen=True)
@@ -229,6 +232,12 @@ class _Reader:
     def hole(self, value: Optional[E.Expr], why: str) -> T.SqlTemplate:
         return T.SqlTemplate((T.Hole(value, why),))
 
+    def comment(self, value: Union[E.Expr, Binding], at: Optional[StmtKey]) -> Optional[T.SqlTemplate]:
+        """The part for a *value* the reader does not read, met at *at*, where it can only be an SQL comment
+        (:attr:`Hooks.only_comment`); None where that is not shown."""
+        rests = self.hooks.only_comment(value) if at is not None else None
+        return None if rests is None or at is None else T.SqlTemplate((T.Literal(T.COMMENT, at, comment=rests),))
+
     def _along(self, at: StmtKey, name: str) -> Optional[list]:
         """values_along's writes of the local *name* at *at* (no arm), or None where the view's scope stop says it
         cannot place them -- a lambda or a comprehension of the statement binds or defers the name, a nested scope
@@ -278,7 +287,7 @@ class _Reader:
             key = ("if-expression", node.span if node.span is not None else id(node), node.test.span, depth, id(params))
             return self.text(self.choose(key, (node.body, node.orelse)), depth, params)
         if isinstance(node, E.Attribute):
-            return self.hole(node, "an attribute")
+            return self.comment(node, self.statement(node.span)) or self.hole(node, "an attribute")
         return self.hole(node, f"an expression not modeled: {type(node).__name__}")
 
     def fstring(self, node: E.Template, depth: int, params: dict) -> T.SqlTemplate:
@@ -310,7 +319,9 @@ class _Reader:
         if not bindings:
             # a name the run's function does not bind: the reader's (an IN list imported from elsewhere), else a hole
             known = self.hooks.known_name(node) if depth == 0 else None
-            return known if known is not None else self.hole(node, "a name no local binding reaches")
+            if known is not None:
+                return known
+            return self.comment(node, read_at) or self.hole(node, "a name no local binding reaches")
         if read_at is not None:
             self.reads.append((node.id, read_at, bindings[0], id(params), self.pass_now(), len(self.taken)))
         return self.bound(bindings[0], depth, params)
@@ -443,6 +454,8 @@ class _Reader:
                     self.took[("item", binding, id(params))] = (item.value, len(self.taken))
                 # the item is where the display wrote it; the for statement carries nothing (today's way)
                 return T.carried(self.text(item, depth, params), None, binding.name)
+            if value.kind == "parameter" and (tag := self.comment(binding, stmt)) is not None:
+                return self.carry(tag, stmt, binding.name)
             if value.kind == "parameter" and depth == 0:
                 default = next((one.default for one in self.view.params_of(self.hooks.run)  # type: ignore[attr-defined]
                                 if one.name == binding.name), None)  # fmt: skip
@@ -968,8 +981,10 @@ class _Reader:
         assert isinstance(node.func, E.Attribute)
         plain: list[str] = []
         argument_texts: list[T.SqlTemplate] = []
-        for arg in node.args:
+        for index, arg in enumerate(node.args):
             got_arg = self.text(arg, depth, params)
+            if method != "replace" or index != 1:
+                got_arg = _uncommented(got_arg)  # a text looked for or cut by: not known
             if not all(isinstance(part, T.Literal) for part in got_arg.parts):
                 return self.hole(node, "a str method with an argument not known")
             written = "".join(part.text for part in got_arg.parts)  # type: ignore[union-attr]
@@ -978,6 +993,9 @@ class _Reader:
             plain.append(written)
             argument_texts.append(got_arg)
         got = self.text(node.func.value, depth, params)
+        if not (method in ("upper", "lower", "strip", "lstrip", "rstrip") and not plain
+                or method == "replace" and not any(one in text for text in plain for one in ("*", "/", T.COMMENT))):  # fmt: skip
+            got = _uncommented(got)  # the change may take the ends off a comment not read
         if any(isinstance(part, T.Repeat) for part in got.parts):
             return self.hole(node, "a str method over a repeat part")
         s = T.reading(got).text
@@ -1020,7 +1038,7 @@ class _Reader:
         time and takes no field (today's reading, and Python's while the value holds no brace: noted as assumed); a
         repeat part the same (F4), unless its own text holds a brace -- then the whole is a hole."""
         named = named or {}
-        written = self.text(template, depth, params)
+        written = _uncommented(self.text(template, depth, params))  # a brace in it would take a field
         repeats = [part for part in written.parts if isinstance(part, T.Repeat)]
         if any(_braced(part) for part in repeats):
             return self.hole(template, "a format over a repeat part whose text holds a brace")
@@ -1028,7 +1046,8 @@ class _Reader:
             # spec 7.6 v0.43.2 (F4): a repeat part is read as a hole is -- the fields read in the literal parts only,
             # the part kept whole -- while its value holds no brace (Python's format would read one as a field)
             self.noted.append(ASSUMED + "a format's text holds a repeat part whose value holds no brace")
-        if any(isinstance(part, T.Hole) for part in written.parts):
+        if any(isinstance(part, T.Hole) or isinstance(part, T.Literal) and part.comment is not None
+               for part in written.parts):  # fmt: skip
             self.noted.append(ASSUMED + "a format's text holds a hole whose value holds no brace")
         pieces: list[T.SqlTemplate] = []
         auto = 0
@@ -1071,7 +1090,7 @@ class _Reader:
             # sequence today reads its items -- no run on s / d / j does, left until a case needs it)
             via = self.carriers(join_at) if join_at is not None else ()
             return T.SqlTemplate((T.Hole(node, "a join of a comprehension's items", via, made=True),))
-        separator = self.text(sep, depth, params)
+        separator = _uncommented(self.text(sep, depth, params))
         display = items
         if isinstance(display, E.Name) and len(display.bindings) == 1 and display.id not in params:
             value = self.view.value_of(display.bindings[0])  # type: ignore[attr-defined]
@@ -1201,7 +1220,7 @@ class _Reader:
         if not (isinstance(pattern, E.Constant) and isinstance(pattern.value, str)
                 and isinstance(repl, E.Constant) and isinstance(repl.value, str)):  # fmt: skip
             return self.hole(node, "a re.sub not written with constants")
-        got = self.text(value, depth, params)
+        got = _uncommented(self.text(value, depth, params))
         if any(isinstance(part, T.Repeat) for part in got.parts):
             return self.hole(node, "a re.sub over a repeat part")
         s = T.reading(got).text
@@ -1317,7 +1336,7 @@ class _Reader:
         """``text[:-k]`` / ``text[k:]`` with constant ints: the text's end / start cut by k characters."""
         index = node.index
         assert isinstance(index, E.Slice)
-        got = self.text(node.value, depth, params)
+        got = _uncommented(self.text(node.value, depth, params))
         if index.step is not None:
             return self.hole(node, "a slice with a step")
         lower = _int(index.lower)
@@ -1360,6 +1379,21 @@ def _slice(template: T.SqlTemplate, start: int, stop: int) -> Optional[T.SqlTemp
         if position >= stop:
             break
     return T.SqlTemplate(tuple(parts))
+
+
+def _uncommented(template: T.SqlTemplate) -> T.SqlTemplate:
+    """*template* for a reader that may cut or change its characters: a part known only to be a comment is a hole, as
+    what is left of it need not be one."""
+
+    def opened(part: T.Part) -> T.Part:
+        if isinstance(part, T.Repeat):
+            return replace(part, alternatives=tuple(tuple(map(opened, one)) for one in part.alternatives),
+                           first=tuple(tuple(map(opened, one)) for one in part.first))  # fmt: skip
+        if isinstance(part, T.Literal) and part.comment is not None:
+            return T.Hole(None, "a comment cut or changed")
+        return part
+
+    return T.SqlTemplate(tuple(map(opened, template.parts)))
 
 
 def _mapped(template: T.SqlTemplate, method: str) -> Optional[T.SqlTemplate]:

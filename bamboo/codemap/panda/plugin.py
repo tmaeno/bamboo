@@ -156,6 +156,7 @@ from bamboo.codemap.panda import (
     sqlruns,
     sqlwrites,
     streamfiles,
+    tagvalues,
     timing,
     transactions,
     turncarry,
@@ -869,8 +870,28 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                        "PandaCodeMapPlugin: %d base clause(s) that are not surely one class: %s", len(not_sure),
                        not_sure)  # fmt: skip
             flow_view = FlowView(index)
+            related = loggerbuild.related_of(self._calls.typed, index)
+            # the stores a walk does not read (core.instancestores; design_attrstop d2, design_iss d4): an attribute
+            # step whose object one may reach stops, in both walks below
+            instances = instancestores.census(
+                index.trees.items(), lambda node: (held.key if (held := index.record_of(node)) is not None else None),
+                [key for key, one in index.records.items() if one.kind == "class"], self._calls.typed.mro,
+                instancestores.receivers_of(self._calls.typed),
+                instancestores.constant_of(settle.declared_of(self._calls)),
+                self._calls.typed.metaclass_of,
+            )
+            logger.info("PandaCodeMapPlugin: the instance-stores census by form %s; classes marked %s; "
+                        "names marked %s; classes whose order is not read %d", dict(sorted(instances.counts.items())),
+                        sorted(f"{key.module.path}:{key.qualname}" for key in instances.classes),
+                        sorted(instances.names), len(instances.unordered))  # fmt: skip
+            if instances.every_name:
+                logger.warning("PandaCodeMapPlugin: a store by a computed name on a receiver of no type read, its name "
+                               "not a constant display's: every attribute step stops: %s", instances.every_name)
+            # where a value handed into a def was put, for the texts' tracing comments (panda.tagvalues): a walk of its own
+            origins = tagvalues.Origins(flow_view, view.of(fragment).sites, related, stores=module_stores,
+                                        unheld=unheld_forms, instances=instances)  # fmt: skip
             rendered = renderedtexts.TextsReader(flow_view, view.of(fragment).sites, self._calls.typed.receiver_classes,
-                                                 self._bases.order)  # fmt: skip
+                                                 self._bases.order, origins)  # fmt: skip
             # the column-method census, for the value readers' get-time and flush transforms below (R851)
             self._columns = rendered.columns
             run_list = list(sqlruns.corpus_runs(self._modules, index, sql.executions))
@@ -1037,23 +1058,6 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: chosen-name loads: corpus %s, walked past %s; WSGI scripts %s",
                         [(m.path, line, form) for m, line, form in corpus_loads],
                         [(m.path, line, form) for m, line, form in past_loads], sorted(wsgi))  # fmt: skip
-            related = loggerbuild.related_of(self._calls.typed, index)
-            # the stores a walk does not read (core.instancestores; design_attrstop d2, design_iss d4): an attribute
-            # step whose object one may reach stops, in both walks below
-            instances = instancestores.census(
-                index.trees.items(), lambda node: (held.key if (held := index.record_of(node)) is not None else None),
-                [key for key, one in index.records.items() if one.kind == "class"], self._calls.typed.mro,
-                instancestores.receivers_of(self._calls.typed),
-                instancestores.constant_of(settle.declared_of(self._calls)),
-                self._calls.typed.metaclass_of,
-            )
-            logger.info("PandaCodeMapPlugin: the instance-stores census by form %s; classes marked %s; "
-                        "names marked %s; classes whose order is not read %d", dict(sorted(instances.counts.items())),
-                        sorted(f"{key.module.path}:{key.qualname}" for key in instances.classes),
-                        sorted(instances.names), len(instances.unordered))  # fmt: skip
-            if instances.every_name:
-                logger.warning("PandaCodeMapPlugin: a store by a computed name on a receiver of no type read, its name "
-                               "not a constant display's: every attribute step stops: %s", instances.every_name)
             wraps_walk = loggerbuild.WrapsWalk(flow_view, view.of(fragment).sites, related, stores=module_stores,
                                                unheld=unheld_forms, instances=instances)  # fmt: skip
             # Where each attribute store reaches its row (spec 11.1 Write.persisted_by / persisted_open, v0.45.12; the
@@ -1170,6 +1174,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
             logger.info("PandaCodeMapPlugin: the callers guard over the tie / print / handed / unread builds (%.1f s): "
                         "%d callers read(s) of %d definition(s), every one named", time.perf_counter() - started,
                         len(callers_watch.reads), len(set(callers_watch.reads)))  # fmt: skip
+            walked = walked | origins.read_callers  # the texts' tracing comments rest on callers-seen too
             logger.info("PandaCodeMapPlugin: unheld references (%s) over %d walked definition(s): %s", unheld_figures,
                         len(walked), unheld.counts(unheld_hits, walked))  # fmt: skip
             # The stamp's censuses (spec 1.5 / 11.1, M1 step 4a): the five this stage ran, with the verdicts of the

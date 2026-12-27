@@ -85,6 +85,7 @@ def test_only_a_write_that_names_the_column_hides_what_was_before_it():
 def _whole(statement: Any, version: str = KEYS_SCHEMA) -> Any:
     """PinViews.whole_where, over a dump of a keys *version*."""
     pin: Any = SimpleNamespace(fragment=SimpleNamespace(keys_schema=version))
+    pin.judged = lambda premises: PinViews.judged(pin, premises)
     return PinViews.whole_where(pin, statement)
 
 

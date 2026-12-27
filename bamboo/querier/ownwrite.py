@@ -47,7 +47,7 @@ COUNTED, BY_IDENTITY = "the row count", "the identity alone"
 #: the kinds of a Write that puts a value into a column it names
 _SETS = frozenset({"update", "insert"})
 #: a premise's key and its verdict
-_Pair = tuple[str, str]
+_Pair = tuple[str, Optional[str]]
 #: what it rests on that a statement's WHERE is read whole; None where it is not (PinViews.whole_where)
 WholeWhere = Callable[[Any], Optional[tuple[_Pair, ...]]]
 
