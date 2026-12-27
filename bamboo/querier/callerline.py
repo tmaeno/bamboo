@@ -93,6 +93,15 @@ class CallerLines:
                 found[up] = Place(file, int(line), said.get((up, NAME)))
         return found
 
+    def as_shown(self, value: Any, up: int, place: Place) -> Optional[str]:
+        """The text that *value*, a hole's, holds where the frame *up* above the print's def is at *place*; None where it
+        shows another frame as well, or not the file and the line."""
+        parts = self._read(value) or ()
+        said = {NAME: place.name, FILE: place.file, LINE: str(place.line)}
+        shown = [one if isinstance(one, str) else said.get(one.kind) if one.up == up else None for one in parts]
+        kinds = {one.kind for one in parts if isinstance(one, Part)}
+        return "".join(map(str, shown)) if {FILE, LINE} <= kinds and None not in shown else None
+
     def _read(self, value: Any) -> Optional[Parts]:
         """The parts of *value*, a hole's; None where it shows no frame."""
         span = getattr(value, "span", None)

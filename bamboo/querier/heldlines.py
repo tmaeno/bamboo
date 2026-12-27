@@ -105,6 +105,7 @@ class HeldLines:
         self.without_id = tuple(one for one in timed if not self._holds_id(one))
         self._placed: dict[int, Held] = {}
         self._at: dict[frozenset[SiteKey], tuple[int, ...]] = {}
+        self._beside: dict[frozenset[SiteKey], list[Held]] = {}
 
     def _holds_id(self, record: Record) -> bool:
         printed = "\n".join((*(message for _, _, message in record.cuts), *record.continuation))
@@ -134,14 +135,26 @@ class HeldLines:
         prints = [one for site in sites for one in self.pin.logs.records.get(site, ())]
         return [record for record in (*self.without_id, *self.lines) if self._among(record, prints, [])[0]]
 
+    def beside(self, sites: Collection[SiteKey]) -> list[Held]:
+        """The lines without the id that may stand at one of the prints *sites*, each placed at every print it may come
+        from."""
+        asked = frozenset(sites)
+        if asked not in self._beside:
+            prints = [one for site in asked for one in self.pin.logs.records.get(site, ())]
+            held = (self._hold(record) for record in self.without_id if self._among(record, prints, [])[0])
+            self._beside[asked] = [one for one in held if not one.sites.isdisjoint(asked)]
+        return self._beside[asked]
+
     def _line(self, number: int) -> Held:
         one = self._placed.get(number)
         if one is None:
-            record = self.lines[number]
-            removed: list[PremisePair] = list(self.pin.pool.removed(record))
-            placed, unnamed = self._among(record, self.pin.pool.pool(record), removed)
-            one = self._placed[number] = Held(record, placed, tuple(dict.fromkeys(removed)), unnamed)
+            one = self._placed[number] = self._hold(self.lines[number])
         return one
+
+    def _hold(self, record: Record) -> Held:
+        removed: list[PremisePair] = list(self.pin.pool.removed(record))
+        placed, unnamed = self._among(record, self.pin.pool.pool(record), removed)
+        return Held(record, placed, tuple(dict.fromkeys(removed)), unnamed)
 
     def _among(self, record: Record, prints: Iterable[Any],
                removed: list[PremisePair]) -> tuple[tuple[Placed, ...], int]:  # fmt: skip

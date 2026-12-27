@@ -304,3 +304,11 @@ def test_the_records_that_may_stand_at_a_print_are_given_with_the_id_or_without(
         assert set(each) >= {one.record.head.split("     ", 1)[1] for one in got.at([site])}
         assert ("<jediTaskID=7> done" in each) == ("<jediTaskID=8> done" in each)
     assert got.standing(()) == []
+
+
+def test_a_line_without_the_id_is_given_where_it_may_stand_at_a_print(pin: PinViews) -> None:
+    got = _held(pin, _ask((1, [_head(1, "<jediTaskID=7> done")]), (2, [_head(2, "<jediTaskID=8> done")]), (3, [_head(3, "of no print")])))
+    (one,) = got.held()
+    (beside,) = got.beside(one.sites)
+    assert beside.record.offset == 2 and beside.sites == one.sites and got.beside(set(one.sites)) == [beside]
+    assert got.beside([]) == []

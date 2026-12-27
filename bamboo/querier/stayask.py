@@ -8,7 +8,8 @@ writes excepted from the history's word (aside.Asides.looked_for).
   id's hole and the id (ask.row_string); and where it shows a statement's binds, the id under its bind as a dict is
   printed, as a number and as a text.  Both rest on assumed.ID_DIGITS.  A print with no such text is not asked for, and
   nothing is read from its missing line.
-- **By its text alone** is a print asked for that names no row (Wanted.plain): the constant text it begins with.
+- **By its text alone** is a print asked for that names no row (Wanted.plain): the constant text it begins with; and by
+  a text that the reading gives (Wanted.texts), whatever row it is of.
 - **A text that many defs' lines hold** is not asked by: one that stands within another print's.  Where the reading goes
   on without the prints that have only such a one, they are left out; where it does not, the text is asked by.
 - **One ask a text and file.**  A line goes through a logger of one of the names it may have, and stands in every file
@@ -74,7 +75,7 @@ def stay_asks(pin: PinViews, wanted: Iterable[Wanted], row: str, start: datetime
     files: dict[SiteKey, tuple[str, ...]] = {}
     groups = []
     for group in wanted:
-        texts = {site: _texts(pin, site, group, row) for site in dict.fromkeys((*group.holds, *group.binds, *sorted(group.plain, key=str)))}
+        texts = {site: _texts(pin, site, group, row) for site in dict.fromkeys((*group.holds, *group.binds, *sorted(group.plain, key=str), *group.texts))}
         for site in texts:
             landing = landing_of(pin, site)
             files[site] = () if landing is None else tuple(dict.fromkeys(
@@ -105,6 +106,7 @@ def _texts(pin: PinViews, site: SiteKey, group: Wanted, row: str) -> list[str]:
     for holds in group.holds.get(site, ()):
         said = [row_string(one.template, value_holes(one, holds, None), row) for one in records]
         found += [one for one in said if one is not None] if None not in said else []
+    found += group.texts.get(site, ())
     if site in group.plain:
         begins = {str(getattr((*one.template.prefix, *one.template.parts, None)[0], "text", "")).strip() for one in records}
         found += begins if len(begins) == 1 and "" not in begins else []

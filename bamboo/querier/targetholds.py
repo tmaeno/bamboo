@@ -26,7 +26,7 @@ of a run on this row or on another, by the value the target takes its row by, wi
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from bamboo.codemap.core import expr as E
@@ -123,12 +123,14 @@ def value_holes(print_: Any, holds: TargetHolds, column: Any) -> list[E.Hole]:
 class Wanted:
     """Prints whose lines a reading wants together (design 3.15.143): of each, the values by which its lines show the
     row's id (*holds*), and the names of the binds that hold it where they show a statement's (*binds*).  *needed*:
-    whether the reading is of no use without them.  *plain*: prints that name no row, wanted by their constant text."""
+    whether the reading is of no use without them.  *plain*: prints that name no row, wanted by their constant text.
+    *texts*: of a print, more texts that a line wanted of it may hold in place of the row's id."""
 
     holds: Mapping[Any, tuple[TargetHolds, ...]]
     binds: Mapping[Any, tuple[str, ...]]
     needed: bool = True
     plain: frozenset[Any] = frozenset()
+    texts: Mapping[Any, tuple[str, ...]] = field(default_factory=dict)
 
 
 def _region(template: Any, hole: _Hole) -> list[E.Hole]:

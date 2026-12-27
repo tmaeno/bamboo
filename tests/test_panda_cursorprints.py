@@ -14,7 +14,7 @@ from bamboo.codemap.core.corpus import read_modules, span_of
 from bamboo.codemap.core.flowview import FlowView
 from bamboo.codemap.core.keys import DefKey, Module, SiteKey
 from bamboo.codemap.core.prints import PrintKey, PrintSite, print_site_json
-from bamboo.codemap.core.texts import match
+from bamboo.codemap.core.texts import match, sole_holes
 from bamboo.codemap.panda.view import CursorPrint, CursorPrints, named_binds
 from bamboo.codemap.sql.text import REPEAT_CLOSE, REPEAT_OPEN
 from tests.codemap_roots import FIXTURE
@@ -228,6 +228,9 @@ def test_a_call_hands_its_statement_to_the_method_it_names() -> None:
 
 def test_the_binds_a_text_names_are_told_with_whether_they_are_every_one() -> None:
     assert named_binds("UPDATE t SET a=:a,b=':x' WHERE id=:id") == (frozenset({":a", ":id"}), True)
+    # one whose name is filled in is none of those written, and there may be any
+    for filled in (":{}", ":b{}", ":{}_b"):
+        assert named_binds(f"UPDATE t SET {{}}={filled} WHERE id=:id") == (frozenset({":id"}), False)
     assert not named_binds(f"UPDATE t SET a=:a WHERE id IN ({REPEAT_OPEN}:id{{}},{REPEAT_CLOSE})")[1]
 
 
@@ -238,3 +241,102 @@ def test_a_line_with_two_dicts_that_may_be_the_binds_is_not_read() -> None:
     # what else a line shows is said to be sure only where it is
     beside = _read(tell=TELL.replace("wrote by={by} n={cur.rowcount} {shown(binds)}", "{by} {by} {shown(binds)}"))
     assert len(_line(beside, "owner", "f g {':id': 7}").sole) == 2 and not _line(beside, "owner", "f g h {':id': 7}").sole
+
+
+TRAN_TELL = TELL.replace("n={cur.rowcount}", "tran={self.tran} n={cur.rowcount}")
+END = """\
+
+def told(self, how):
+    tran, self.tran = self.tran, None
+    if tran is not None:
+        log.debug(f"ended tran={tran} how={how}")
+"""
+
+
+def _ended(end: str = END, tell: str = TRAN_TELL) -> CursorPrints:
+    return _read(tell=tell + end)
+
+
+def test_the_end_of_a_transaction_is_told_by_the_name_that_a_write_shows() -> None:
+    found = _ended()
+    (end,) = found.ends
+    one = _one(found)
+    assert one.transaction is not None and _line(found, "o", "wrote by=f:m.py:7 tran=12-3 n=1 {':id': 7}").transaction == "12-3"
+    (template,) = found._templates[end.site]
+    captures = match(template, "ended tran=12-3 how=commit", "o")
+    assert captures is not None and end.said(captures, sole_holes(template, "ended tran=12-3 how=commit", "o"), "o") == ("12-3", "commit")
+    assert end.said(captures, frozenset(), "o") is None
+
+
+@pytest.mark.parametrize("end, told", [
+    (END.replace("    tran, self.tran = self.tran, None\n", "    tran = self.tran\n"), 1),
+    (END.replace("tran={tran}", "tran={self.tran}"), 1),
+    (END.replace("{how}", "{how!s}"), 1),
+    (END.replace("{how}", "{self.how}"), 0),
+    (END.replace("told(self, how)", "told(self, how, why)").replace("{how}", "{how} {why}"), 0),
+    (END.replace("    if tran", "    how = 'commit'\n    if tran"), 0),
+    (END.replace("    if tran", "    tran = other()\n    if tran"), 0),
+    (END.replace("tran={tran}", "tran={self.other}"), 0),
+    (END.replace("told(self, how)", "told(self, how, why)").replace("how={how}", "why={why} how={how}"), 0),
+    ("", 0),
+], ids=["kept", "by-itself", "as-text", "no-word-handed", "two-words", "word-changed", "name-changed", "another-attribute", "two-words-apart", "none"])  # fmt: skip
+def test_an_end_is_read_only_where_it_shows_that_name_and_the_word_handed(end: str, told: int) -> None:
+    assert len(_ended(end).ends) == told
+
+
+def test_no_end_is_told_where_the_writes_show_no_name() -> None:
+    assert _ended(tell=TELL).ends == () and _one(_ended(tell=TELL)).transaction is None
+
+
+SETTING = 'MODE = getattr(config, "write_log", "all")\n' + HEAD.replace("def wanted(sql):\n", 'def wanted(sql):\n    if MODE == "off":\n        return False\n')
+
+
+def test_a_setting_is_read_as_the_value_it_has_where_nothing_sets_it() -> None:
+    one = _one(_read(head=SETTING))
+    assert [one.surely_of(text) for text, _ in STATEMENTS] == [says for _, says in STATEMENTS]
+    assert one.settings == (("write_log", "all"),) and _one(_read()).settings == ()
+    assert not any(_one(_read(head=SETTING.replace('"all"', '"off"'))).surely_of(text) for text, _ in STATEMENTS)
+    for other in ('getattr(config, "write_log")', 'getattr(config, NAME, "all")', 'getattr(config(), "write_log", "all")'):
+        assert not any(one.surely_of(STATEMENTS[0][0]) for one in _read(head=SETTING.replace('getattr(config, "write_log", "all")', other)).prints)
+
+
+SHOWN = """\
+def shown(binds):
+    return {key: val for key, val in binds.items() if asked}
+"""
+INSERTS, UPDATES = STATEMENTS[1][0], STATEMENTS[0][0]
+LACKS = {
+    "for-every": ("if val is None:\n            continue", (True, True)),
+    "for-a-form": ("if drop and val is None:\n            continue", (True, False)),
+    "turned": ("if not (val is not None or not drop):\n            continue", (True, False)),
+    "not-read": ("if other() and val is None:\n            continue", (True, True)),
+    "none": ("if key is None:\n            continue", (False, False)),
+}
+
+
+@pytest.mark.parametrize("test, lacks", LACKS.values(), ids=LACKS)
+def test_a_bind_left_out_as_none_is_told_by_the_handed_text(test: str, lacks: tuple[bool, bool]) -> None:
+    head = HEAD.replace("def shown(binds):", "def shown(binds, drop=False):").replace("in binds.items():\n", f"in binds.items():\n        {test}\n")
+    one = _one(_read(head=head, tell=TELL.replace("shown(binds)", "shown(binds, 'INSERT ' in sql)")))
+    assert (one.may_lack(INSERTS), one.may_lack(UPDATES)) == lacks
+    assert one.shows(":id") == ("key is" not in test) and not one.shows(":name") and not one.shows_every
+
+
+@pytest.mark.parametrize("head, every", [
+    (SHOWN.replace("if asked", "if True"), True), (SHOWN.replace("if asked", 'if MODE == "all" or "id" in key'), True),
+    (SHOWN.replace("if asked", 'if MODE != "all" or "id" in key'), False), (SHOWN.replace("if asked", 'if "SECRET" not in key'), False),
+], ids=["no-test", "by-a-setting", "not-by-it", "but-some"])  # fmt: skip
+def test_a_line_shows_every_bind_where_no_test_asks_a_name(head: str, every: bool) -> None:
+    one = _one(_read(head=SETTING.split("\n", 1)[0] + "\n" + HEAD[:HEAD.index("def shown")] + head))
+    assert one.shows_every == every and one.shows(":id")
+
+
+def test_a_transaction_not_told_from_what_stands_beside_it_is_none() -> None:
+    found = _ended(tell=TRAN_TELL.replace("tran={self.tran}", "tran={self.tran} {by}"))
+    assert _line(found, "o", "wrote by=f:m.py:7 tran=12-3 f:m.py:7 n=1 {':id': 7}").transaction == "12-3"
+    got = _line(found, "o", "wrote by=f:m.py:7 tran=12-3 f x n=1 {':id': 7}")
+    assert got is None or got.transaction is None
+    # the count is told, and the name may be one of two
+    found = _ended(tell=TRAN_TELL.replace("tran={self.tran} n={cur.rowcount}", "n={cur.rowcount} tran={self.tran} {by}"))
+    got = _line(found, "o", "wrote by=f:m.py:7 n=1 tran=12-3 f x {':id': 7}")
+    assert got is not None and got.count == 1 and got.transaction is None

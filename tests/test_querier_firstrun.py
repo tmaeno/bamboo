@@ -31,6 +31,7 @@ from bamboo.querier import ran as R
 from bamboo.querier.aims import ELSEWHERE, Aim, NoAim, Telling
 from bamboo.querier.bringer import Brought
 from bamboo.querier.ran import MAY_BE_THIS_ROW, THIS_ROW
+from bamboo.querier.writtenline import Unnamed
 from tests.test_querier_stayed import DECLARED, LOG, STATUS, M, Pin
 
 AT = datetime.datetime(2026, 12, 1, 12)
@@ -794,3 +795,54 @@ def test_a_premise_that_holds_from_a_day_on_is_read_from_the_first_line_looked_f
     monkeypatch.setattr(pinviews.PV, "census_premise_of", lambda fragment, key: "holds")
     broken = _by_history(pin, monkeypatch, _named(STATEMENT, (("callers-seen", "broken"),))).of(_asked())
     assert broken.ended == F.NAMED_WITHHELD and f"{F.PREMISE}: callers-seen" in broken.question
+
+
+# --- by the cursor's lines alone (design any-column) --------------------------------------------------------------------
+
+
+class _LinesWay(_Way):
+    """ByLines' face."""
+
+    def more(self, row: Any, read: Any, never: Any) -> Any:
+        return "more", row, read
+
+
+def _by_lines(pin: Pin, monkeypatch: pytest.MonkeyPatch, answer: Any = "a reason: of its own", prints: Any = ("a print",)) -> F.FirstRun:
+    """A run whose class is followed, asked of an attribute that no history keeps."""
+    monkeypatch.setattr(F, "ByLines", type("Way", (_LinesWay,), {"made": [], "answer": answer}))
+    monkeypatch.setattr(F, "Born", lambda pin, attribute: ("born by", attribute))
+    run = _by_history(pin, monkeypatch)
+    monkeypatch.setattr(type(run.pin), "cursor_prints", SimpleNamespace(prints=prints), raising=False)
+    opened = run._opened
+    monkeypatch.setattr(run, "_opened", lambda *given: got if isinstance(got := opened(*given), F.Found) else replace(got, history=None))
+    return run
+
+
+def test_a_column_no_history_keeps_is_read_by_the_cursors_lines(pin: Pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _by_lines(pin, monkeypatch)
+    said, row = cast(Any, run.asks(_asked()))
+    assert said == "asks" and [one.value for one in row.history.rows] == ["running", "done"]  # those of the class's followed one
+    assert cast(Any, run.more(_asked()))[0] == "more" and run.of(_asked()).stay == ("a reason",)
+    ((views, attribute, born, skew, stands_from),) = F.ByLines.made  # type: ignore[attr-defined]
+    assert views is run.pin and attribute == STATUS and (skew, stands_from) == (run.skew, run.stands_from) and born[0] == "born by"
+    assert run.more(_asked("late")) == F.ANOTHER_KIND and run.more(replace(_asked(), rows=None)) == F.NO_ROWS
+    assert run.more(_asked(key="8")) == "INTAKE stops: row-missing"
+    none = _by_lines(pin, monkeypatch, prints=())
+    assert none.asks(_asked()) == none.more(_asked()) == stays.NOT_FOLLOWED
+    monkeypatch.setattr(type(run.pin), "cursor_prints", SimpleNamespace(prints=("a print",)))
+    monkeypatch.setattr(none, "_followed", lambda spec: None)
+    assert none.asks(_asked()) == stays.NOT_FOLLOWED
+
+
+@pytest.mark.parametrize(("written", "statement", "rests", "ended", "left", "said"), [
+    (None, STATEMENT, (("host-clocks-in-step", "assumed"),), F.NAMED_WRITTEN, 0, ()),
+    (None, STATEMENT, (("log-lines-not-lost", "assumed"),), F.WRITTEN_WITHHELD, 0, (f"{F.PREMISE}: log-lines-not-lost",)),
+    (Unnamed("two may have", frozenset({"a", "b"})), None, (), F.NOT_NAMED, 2, ("two may have",)),  # type: ignore[arg-type]
+    ("a line is not read", None, (), F.NOT_NAMED, 0, ("a line is not read",)),
+], ids=["named", "withheld", "two", "why"])  # fmt: skip
+def test_what_the_cursors_lines_alone_say_is_told(pin: Pin, monkeypatch: pytest.MonkeyPatch, written: Any, statement: Any, rests: Any,
+                                                  ended: str, left: int, said: tuple[str, ...]) -> None:  # fmt: skip
+    asks: Any = SimpleNamespace(asks={1: {}, 2: {}})
+    got = _by_lines(pin, monkeypatch, F.NamedByLines(written, asks, 5, AT, statement, rests)).of(_asked())
+    assert got.ended == ended and got.question == (F.NO_RECORDS, *said) and got.left == left
+    assert (got.asks, got.lines, got.statement) == (2, 5, "pkg/m.py:12" if statement else None)

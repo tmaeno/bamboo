@@ -151,3 +151,9 @@ def test_a_print_that_names_no_row_is_asked_for_by_the_text_it_begins_with(pin: 
     # two texts of one print: neither is on every line of it
     pin.logs.records[THREE] += [_said("other")]
     assert THREE in _asks(pin, Wanted({}, {}, plain=frozenset({THREE}))).not_asked
+
+
+def test_a_reading_may_give_more_texts_a_line_holds_in_place_of_the_id(pin: Any) -> None:
+    got = _asks(pin, Wanted({ONE: (HOLDS,)}, {}, texts={ONE: ("f:m.py:7",), FOUR: ("of all rows",)}))
+    assert got.texts == {ONE: ("f < id=7", "f:m.py:7"), FOUR: ("of all rows",)} and got.not_asked == ()
+    assert {file for text, file in got.asks if text == "of all rows"} == {"a.log", "b.log"}

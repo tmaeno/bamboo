@@ -96,3 +96,27 @@ def test_a_frame_shown_in_two_ways_is_not_said(tmp_path: Path) -> None:
 ], ids=["a-name", "another-sys", "two-returns", "one-more-return", "not-a-place", "no-line", "two-values"])
 def test_a_form_that_is_not_read_says_nothing(tmp_path: Path, source: str, shown: str) -> None:
     assert _said(tmp_path, source, shown, "7") == {}
+
+
+def _shown(at: Path, source: str, *places: tuple[int, Place]) -> list[Any]:
+    """What each hole of the module's one log call would show, for each of *places*, a frame's."""
+    package = at / "pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "m.py").write_text(source)
+    calls = calls_mod.Calls(calls_mod.Types(fixture_roots({"pkg": package}), {}))
+    flow = FlowView(calls.index)
+    pin: Any = SimpleNamespace(flow=flow, sites=Sites(Builder(calls, calls.index).build(), calls.index, unheld={}))
+    (call,) = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call) and ast.unparse(node.func) == "log.debug"]
+    template: Any = flow.expr_of(span_of(M, call.args[0]))
+    lines = CallerLines(pin)
+    return [[lines.as_shown(part.value, up, place) for part in template.parts if hasattr(part, "value")] for up, place in places]
+
+
+def test_a_place_is_written_as_the_print_would_show_it(tmp_path: Path) -> None:
+    run = Place("a.py", 41, "run")
+    for n, helper in enumerate(HELPERS.values()):
+        assert _shown(tmp_path / f"h{n}", IMPORTS + helper + HELD, (1, run), (2, run)) == [["run:a.py:41", None], [None, None]]
+    # shown in three holes, none says the place alone
+    assert _shown(tmp_path / "x", IMPORTS + IN_PLACE, (1, run), (2, run)) == [["run:a.py:41", None, None, None, None], [None] * 5]
+    assert _shown(tmp_path / "y", IMPORTS + HELPER + HELD, (1, Place("a.py", 41, None))) == [[None, None]]

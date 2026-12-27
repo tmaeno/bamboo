@@ -7,7 +7,7 @@ import datetime
 from collections.abc import Sequence
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import pytest
 
@@ -15,6 +15,7 @@ from bamboo.codemap.core.keys import Module, SiteKey, Span
 from bamboo.codemap.sql import keys as K
 from bamboo.querier import aside, stays
 from bamboo.querier import byhistory as B
+from bamboo.querier import bylines as L
 from bamboo.querier.bringer import BESIDE, Brought
 from bamboo.querier.laidrows import HistoryRow, HistoryRows, Laid, RawValue, RowsToken
 from bamboo.querier.stays import Pass
@@ -94,14 +95,14 @@ class Fixture:
         asks: Any = SimpleNamespace(covered=lambda read: {START: {"a.log": f"of {read}"}}, answered=lambda read: f"its own of {read}")
         monkeypatch.setattr(B, "stay_asks", lambda pin, wanted, row, start, end: (
             self.handed.update(asks=(wanted, row, start, end)), asks)[1])  # fmt: skip
-        monkeypatch.setattr(B, "HeldLines", lambda pin, read, identity, values, until: SimpleNamespace(
+        monkeypatch.setattr(L, "HeldLines", lambda pin, read, identity, values, until: SimpleNamespace(
             read=read, identity=identity, until=until, lines=("a line", "another")))  # fmt: skip
         #: what the cursor's lines are said to tell, and what they were handed
-        self.says: Any = SimpleNamespace(why=B.NO_PRINT, looked_for=lambda: ())
+        self.says: Any = SimpleNamespace(why=B.NO_PRINT, pin=None, looked_for=lambda cannot: (), ends_looked_for=lambda lines, since: ())
         monkeypatch.setattr(B, "WrittenLines", lambda pin, attribute: self.says)
         self.landing: Any = ({"a": ("a.log",)}, (("landed", "holds"),))
-        monkeypatch.setattr(B, "landing_of", lambda pin, site: self.landing)
-        monkeypatch.setattr(B, "Expected", SimpleNamespace(of_print=lambda site, files, covered, rests: SimpleNamespace(
+        monkeypatch.setattr(L, "landing_of", lambda pin, site: self.landing)
+        monkeypatch.setattr(L, "Expected", SimpleNamespace(of_print=lambda site, files, covered, rests: SimpleNamespace(
             left_none=lambda span: (("a gap",) if span[1] > AT else (), (*rests, (f"{covered[site]['a.log']}, {span[0]}", "assumed"))))))
         self.judged: list[Any] = []
 
@@ -281,7 +282,7 @@ def _told(monkeypatch: pytest.MonkeyPatch, says: Any, copies: Any = None, rows: 
         return says
 
     fixture.says.of = of
-    fixture.says.looked_for = lambda: ("the cursor's prints",)
+    fixture.says.looked_for = lambda cannot: ("the cursor's prints",)
     fixture.way.recorders.copies = copies  # type: ignore[misc]
     got = fixture.way.of(_row({BORN: AT - 5 * HOUR}) if rows is None else _row(rows=rows), {}, NONE)
     assert fixture.handed["asks"][0][-1] == "the cursor's prints"
@@ -324,16 +325,13 @@ def test_the_cursors_lines_are_read_from_when_the_row_said_another_value(monkeyp
     copies = (("a copy", "assumed"),)
     known = (HistoryRow("ready", AT - 2 * HOUR, TOKEN, "host"), (("its maker", "assumed"),))
     # a history that copies the row: from its row before the stay's, and the row said the value at the stay's
-    (_value, _lines, since, stay, until, skew, cannot, missing, others) = _told(monkeypatch, "none", copies)[1]
-    assert (since, stay, until, skew, cannot) == (Since(AT - HOUR, copies), (AT, copies), AT + HOUR, SKEW, {})
-    assert missing({START}, AT + SKEW)[0] == ("a gap",) and others is None
-    left = Brought(None, None, {WRITE: ("why",)}, 3, (("away", "assumed"),))
-    assert _told(monkeypatch, "none", one=None, brought=left)[1][-1] == ((WRITE,), left.rests)
+    (_value, _lines, since, table, until, skew, cannot, missing) = _told(monkeypatch, "none", copies)[1]
+    assert (since, table, until, skew, cannot) == (Since(AT - HOUR, copies), None, AT + HOUR, SKEW, {})
+    assert missing({START}, AT + SKEW)[0] == ("a gap",)
     # one that is handed its value: from the newest row whose maker is shown, or from the row's birth
-    assert _told(monkeypatch, "none", one=None, known=known)[1][2:4] == (Since(AT - 2 * HOUR, known[1]), (AT, None))
+    assert _told(monkeypatch, "none", one=None, known=known)[1][2] == Since(AT - 2 * HOUR, known[1])
     assert _told(monkeypatch, "none", known=known)[1][2] == Since(AT - 2 * HOUR, known[1])  # whether the history names one or not
-    since, stay = _told(monkeypatch, "none")[1][2:4]
-    assert since == Since(AT - 5 * HOUR) and stay[1] == ((HISTORY.followed, "assumed"), ("the pass", "assumed"))
+    assert _told(monkeypatch, "none")[1][2] == Since(AT - 5 * HOUR)
     assert _told(monkeypatch, "none", copies, rows=(("done", AT),))[1][2] == Since(AT)
 
 
@@ -342,3 +340,20 @@ def test_a_pin_whose_cursor_prints_nothing_is_read_as_before(monkeypatch: pytest
     fixture = Fixture(monkeypatch, known=same)
     got = fixture.way.of(_row(), {}, NONE)
     assert isinstance(got, B.Named) and got.written is None and not got.by_line and "but" not in fixture.handed
+
+
+def test_how_the_transactions_ended_is_asked_in_a_second_round_over_the_same_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    fixture = Fixture(monkeypatch)
+    handed: list[Any] = []
+
+    def ends_asked(*given: Any) -> str:
+        handed.append(given)
+        return "the ends"
+
+    monkeypatch.setattr(B, "ends_asked", ends_asked)
+    monkeypatch.setattr(B, "HeldLines", lambda pin, read, identity, values, until: (read, until))
+    assert fixture.way.more(_row(), cast(Any, "the records"), NONE) == "the ends"
+    ((written, row, lines, since, end),) = handed
+    assert written is fixture.way.written and row.id == "7" and lines == ("its own of the records", AT + HOUR + SKEW)
+    assert (since, end) == (AT - HOUR - DAY, AT + HOUR + SKEW)
+    assert fixture.way.more(_row(ids=None), {}, NONE) == B.NO_ID

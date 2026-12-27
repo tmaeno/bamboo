@@ -34,41 +34,30 @@ from bamboo.codemap.core.keys import SiteKey
 from bamboo.codemap.core.view import CENSUS_ASSUMED
 from bamboo.codemap.sql.keys import ColumnKey, TableKey
 from bamboo.querier import stays
-from bamboo.querier.aims import landing_of
 from bamboo.querier.aside import DAY, Answer, Asides, ForRow, Stretch
 from bamboo.querier.bringer import BESIDE, Bringers, Brought, Never
+from bamboo.querier.bylines import (
+    BEFORE_THE_CODE,
+    NO_ID,
+    Born,
+    Row,
+    both_rounds,
+    ends_asked,
+    gaps_of,
+    table_of,
+)
 from bamboo.querier.heldlines import HeldLines
-from bamboo.querier.intake import Question
-from bamboo.querier.laidrows import HistoryRow, HistoryRows, RawValue
+from bamboo.querier.laidrows import HistoryRow
 from bamboo.querier.logrecords import RecordLine
 from bamboo.querier.pinviews import PinViews
-from bamboo.querier.place import printed_text
-from bamboo.querier.ran import FILES_HOW, Covered, Expected, PremisePair
+from bamboo.querier.place import PremisePair
 from bamboo.querier.stayask import StayAsks, stay_asks
 from bamboo.querier.stayed import Recorders, Stayed
 from bamboo.querier.targetholds import Wanted
 from bamboo.querier.writtenline import NO_PRINT, Since, Unnamed, WrittenLines, Wrote
 
-BEFORE_THE_CODE = "the row was made before every machine ran the pin's code"
-NO_ID = "the row's id is no one text"
 TWO_NAMED = "the history and the cursor's lines name two statements"
 NOT_BORNE_OUT = "the cursor's lines do not bear out the name"
-
-
-@dataclass(frozen=True)
-class Row:
-    """The row a *question* asks about: its *laid* value and the *history*'s rows (laidrows), its *identity* columns and
-    their *values* (laidrows.key_values), with what the identity being one row's rests on (*keys*); the fetched row's
-    *time* in a column, None where it is not laid or is no time; and when it was *fetched*."""
-
-    question: Question
-    laid: RawValue
-    history: HistoryRows
-    identity: Sequence[ColumnKey]
-    values: Any
-    keys: Sequence[PremisePair]
-    time: Callable[[ColumnKey], Optional[datetime.datetime]]
-    fetched: datetime.datetime
 
 
 @dataclass(frozen=True)
@@ -107,15 +96,12 @@ class ByHistory:
         self.stands_from = stands_from
         self.written = WrittenLines(pin, history.attribute)
         self._looked_for: dict[tuple[frozenset[ColumnKey], frozenset[SiteKey]], tuple[Wanted, ...]] = {}
-        tables = {column.table for column in pin.columns_of(history.attribute)}
-        self._clocked = tuple(dict.fromkeys(
-            column for one in pin.writes.writes if one.statement is not None and one.kind == "insert" and one.table in tables
-            and one.value.clock == "db" and one.value.offset is None for column in one.columns))  # fmt: skip
+        self.born = Born(pin, history.attribute)
 
     def _wanted(self, identity: frozenset[ColumnKey], never: frozenset[SiteKey]) -> tuple[Wanted, ...]:
         if (identity, never) not in self._looked_for:
             self._looked_for[identity, never] = (self.asides.looked_for(identity), *self.recorders.looked_for(),
-                                                 self.bringers.looked_for(never, identity), *self.written.looked_for())  # fmt: skip
+                                                 self.bringers.looked_for(never, identity), *self.written.looked_for(never))  # fmt: skip
         return self._looked_for[identity, never]
 
     def asks(self, row: Row, never: Never) -> Union[StayAsks, str]:
@@ -126,11 +112,18 @@ class ByHistory:
         since = self._made(row) - DAY
         if since < self.stands_from:
             return BEFORE_THE_CODE
-        laid = [row.values.value(column) for column in row.identity]
-        text = printed_text(laid[0].value) if len(laid) == 1 and laid[0] is not None else None
-        return NO_ID if text is None else stay_asks(
-            self.pin, self._wanted(frozenset(row.identity), frozenset(never(row.question.value))), text, since,
+        return NO_ID if row.id is None else stay_asks(
+            self.pin, self._wanted(frozenset(row.identity), frozenset(never(row.question.value))), row.id, since,
             row.fetched + self.skew)  # fmt: skip
+
+    def more(self, row: Row, read: Mapping[str, RecordLine], never: Never) -> Union[StayAsks, str]:
+        """The second round's asks, by what the first brought: how the transactions ended that the cursor's lines name."""
+        asks = self.asks(row, never)
+        if isinstance(asks, str):
+            return asks
+        since, end = self._made(row) - DAY, row.fetched + self.skew
+        lines = HeldLines(self.pin, asks.answered(read), row.identity, row.values, until=end)
+        return ends_asked(self.written, row, lines, since, end)
 
     def of(self, row: Row, read: Mapping[str, RecordLine], never: Never) -> Union[Named, str]:
         """What *read*, a case's records, say of *row*; *never*: per value, the writes that can write none of it, each
@@ -139,17 +132,17 @@ class ByHistory:
         if isinstance(asks, str) or isinstance(begins, str):
             return str(asks)
         made, covered = self._made(row), asks.covered(read)
-        lines = HeldLines(self.pin, asks.answered(read), row.identity, row.values, until=row.fetched + self.skew)
+        lines = both_rounds(self.written, row, asks, read, made - DAY, row.fetched + self.skew)
         searched: list[PremisePair] = []
 
         def missing(prints: frozenset[SiteKey], until: datetime.datetime) -> Sequence[str]:
-            gaps, on = self._gaps(prints, covered, (made - DAY, until))
+            gaps, on = gaps_of(self.pin, prints, covered, (made - DAY, until))
             searched.extend(on)
             return gaps
 
         def wrote(named: Named, other: Optional[tuple[HistoryRow, tuple[PremisePair, ...]]]) -> Named:
-            return self._with_written(named, row, begins, lines, other, cannot, lambda prints, until: self._gaps(
-                prints, covered, (made - DAY, until)))  # fmt: skip
+            return self._with_written(named, row, begins, lines, other, cannot, lambda prints, until: gaps_of(
+                self.pin, prints, covered, (made - DAY, until)))  # fmt: skip
 
         cannot = never(row.question.value)
         got = self.recorders.of_row(begins, lines, self.skew, row.keys, ruled_out=cannot, missing=missing)
@@ -193,9 +186,7 @@ class ByHistory:
             since = Since(begins.rows[begins.n - 1].time, copies)  # the row said it when it was copied
         else:
             since = Since(self._made(row)) if other is None else Since(other[0].time, other[1])
-        said_then = copies if copies is not None else named.stayed.premises if named.stayed.recorded.one is not None else None
-        got = self.written.of(row.question.value, lines, since, (begins.row.time, said_then), row.fetched, self.skew, cannot,
-                              missing, (tuple(by.left), by.rests) if isinstance(by := named.brought, Brought) else None)  # fmt: skip
+        got = self.written.of(row.question.value, lines, since, table_of(row), row.fetched, self.skew, cannot, missing)
         if isinstance(got, Unnamed):
             its_call = named.stayed.recorded.one is not None
             if named.statement is None or its_call and named.statement in got.may:
@@ -216,9 +207,10 @@ class ByHistory:
                                born=self._made(row), stands_from=self.stands_from)  # fmt: skip
 
     def _made(self, row: Row) -> datetime.datetime:
-        """When the row was made, or before."""
-        clocked = [time for column in self._clocked if (time := row.time(column)) is not None]
-        return min([row.history.rows[0].time, *clocked])
+        """When the row was made, or before; asked where the history has a row."""
+        made = self.born.of(row)
+        assert made is not None
+        return made
 
     def _table(self, row: Row, one: Any) -> Optional[TableKey]:
         """The table the row was read from, where *one*, the statement that made the stay's row, writes that table alone and
@@ -226,19 +218,5 @@ class ByHistory:
         kept = row.history.kept_from
         if one is None or row.laid.table is None or kept is None or kept > self._made(row):
             return None
-        table = TableKey(row.laid.table.lower())
+        table = table_of(row)
         return table if {write.table for write in self.recorders.writes_at(one)} == {table} else None
-
-    def _gaps(self, prints: frozenset[SiteKey], covered: Covered, span: tuple[datetime.datetime, datetime.datetime]
-              ) -> tuple[tuple[str, ...], list[PremisePair]]:  # fmt: skip
-        """Why a line of one of *prints* in *span* may not be among those held, () where every one is; and what that they
-        are rests on."""
-        gaps: list[str] = []
-        rests: list[PremisePair] = []
-        for site in sorted(prints, key=lambda one: (one.span.module.path, one.span.line, one.span.col)):
-            landing = landing_of(self.pin, site)
-            why, on = ((f"{FILES_HOW}: none",), ()) if landing is None else Expected.of_print(
-                site, landing[0], covered, landing[1]).left_none(span)  # fmt: skip
-            gaps += why
-            rests += on
-        return tuple(dict.fromkeys(gaps)), rests

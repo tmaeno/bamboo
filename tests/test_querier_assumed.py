@@ -17,6 +17,8 @@ from bamboo.codemap.panda import view as PV
 from bamboo.querier import assumed, firstrun, positive, stayask, stays
 
 HERE = Path(assumed.__file__).parent
+#: the assumptions that no version lists yet
+NOT_LISTED = (assumed.END_LINES_TELL, assumed.ALL_IS_PRINTED)
 #: the first run's modules and what they read by: those that say of a premise that it is assumed
 SAYING = sorted(path.stem for path in HERE.glob("*.py")
                 if "ASSUMED)" in path.read_text(encoding="utf-8") and path.stem != "rerun")  # fmt: skip
@@ -30,15 +32,18 @@ SAYING = sorted(path.stem for path in HERE.glob("*.py")
     ("log-lines-in-order", "2d7b538ba5c80758ec41b92ee58544ccecadab513c8954c88f3dcaf3cbfe6d76"),
     ("failed-statement-changes-nothing", "3d51d9d74583bd06c5511b033ad69756108375bf8cb43b01c15c3702e7b108fb"),
     ("job-status-recording-on", "4a9397cd03140cfe4d0ef170bc8b10ad5416a67322403b72b246a5a9affc135e"),
+    # asked of no one yet
+    ("transaction-ends-as-printed", "1a12e8145044f065b05a5296bfeba3c7f27595bc585ca6dc8ef13dfb3197818b"),
+    ("row-writes-all-printed", "39db5eb002cff5d083211a827c42d7f074d5a35766e68f9584665be9e89ea86e"),
 ])  # fmt: skip
 def test_the_words_are_those_the_question_is_asked_in(key: str, words: str) -> None:
     """An answer is given for the words: a text that moves needs a new answer, and then a new hash here."""
     assert hashlib.sha256(assumed.TEXTS[key].encode("utf-8")).hexdigest() == words
-    assert len(assumed.TEXTS) == 7
+    assert len(assumed.TEXTS) == 9
 
 
 def test_each_is_listed_from_its_version_on_and_those_on_the_files_and_the_setting_from_a_day_on() -> None:
-    pairs = [(key, "assumed") for key in assumed.TEXTS]
+    pairs = [(key, "assumed") for key in assumed.TEXTS if key not in NOT_LISTED]
     raised = (assumed.RAISED_DID_NOTHING, positive.UNLISTED_ASSUMED)
     switched = (assumed.RECORDING_ON, positive.UNLISTED_ASSUMED)
     files = (assumed.LINES_KEPT, assumed.MACHINES_LISTED, assumed.LINES_IN_ORDER)
@@ -64,6 +69,12 @@ def test_each_is_listed_from_its_version_on_and_those_on_the_files_and_the_setti
     # a passage is cut by the order of a file's lines: under v0.10.16 what says so by its key is withheld
     assert stand(on, "0.10.16").withheld == ((assumed.LINES_IN_ORDER, positive.UNLISTED_ASSUMED), raised, switched)
     assert stand(on, "0.10.15").withheld == tuple((key, positive.UNLISTED_ASSUMED) for key, _ in pairs)
+
+
+def test_what_rests_on_what_no_one_was_asked_is_withheld() -> None:
+    for key in NOT_LISTED:
+        assert all(positive.stand([(key, "assumed")], None, {}, version).withheld == ((key, positive.UNLISTED_ASSUMED),)
+                   for version in positive.LISTED)  # fmt: skip
 
 
 def test_what_rests_on_a_statement_that_raised_stands_from_the_version_that_lists_it() -> None:

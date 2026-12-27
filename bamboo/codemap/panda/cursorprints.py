@@ -10,7 +10,11 @@ the prints that are read so, each with:
   ``str`` that change nothing, slices by constants, and defs of the module made of these;
 - **which binds it shows** (:meth:`CursorPrint.shows`): the hole that holds the handed dict whole, or a copy of it made
   entry by entry, under a test on the name;
+  An entry may be left out where its value is None, and then a missing one says that (:meth:`CursorPrint.may_lack`);
 - **how many rows** the statement changed: the hole of the ``rowcount`` of the cursor that ran it;
+- **which transaction** it ran in: the hole of an attribute of the cursor, whose name another print of the class shows
+  with a word it is handed, how the transaction ended (:attr:`CursorPrints.ends`).  That such a line is written at every
+  end, and by its word, is not read here;
 - **how far up** the place it was handed from is: the frames above the def that prints (:attr:`CursorPrint.frames`).
 
 **The line is there whenever the statement ran.**  From the driver's call every way to the end of the method comes to the
@@ -18,6 +22,9 @@ print: no other test stands on it, a loop on it goes over the handed sets of bin
 line of its own whatever is raised (:attr:`CursorPrint.failed`).  A print with no such ``try`` is not read: what it raises
 is taken by the statement's caller for the statement's own failure, and the row was changed with no line.
 Of arms on ``self.backend`` the one for Oracle is read (runner-runs-only-sql).
+
+A test may ask a setting, ``getattr(config, name, value)`` in a constant of the module: it is read as the *value* it has
+where nothing sets it, and :attr:`CursorPrint.settings` names it.
 
 Any other form is not read, and :attr:`CursorPrints.unread` says where.  What a line does not say: that the change was
 committed; and of ``executemany``, how many rows each set of binds changed: the count is of them all.
@@ -27,7 +34,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
@@ -92,6 +99,33 @@ class CursorLine:
     template: E.Template
     captures: Mapping[HoleKey, str]
     sole: frozenset[HoleKey]
+    #: the name of the transaction, None where none is shown, or not told from what stands beside it
+    transaction: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class CursorEnd:
+    """A print of the cursor's class that says how a transaction ended: the holes of its template that show the
+    transaction's name (*transaction*) and the word it is handed (*word*), by their numbers."""
+
+    site: SiteKey
+    transaction: int
+    word: int
+
+    def said(self, captures: Mapping[HoleKey, str], sole: frozenset[HoleKey], owner: object) -> Optional[tuple[str, str]]:
+        """The transaction a line names and the word it says of it; None where they are not told from what stands beside."""
+        keys = [HoleKey(owner, False, one) for one in (self.transaction, self.word)]
+        return (captures[keys[0]], captures[keys[1]]) if sole.issuperset(keys) else None
+
+
+@dataclass(frozen=True)
+class _Copy:
+    """What a dict shows of the handed binds: whether that of a name (*shows*), and whether one that is None may be left
+    out, the handed text being so (*lacks*); *every*: whether it shows those of all names."""
+
+    shows: Callable[[str], bool]
+    lacks: Callable[[str], bool]
+    every: bool
 
 
 @dataclass(frozen=True)
@@ -110,6 +144,10 @@ class CursorPrint:
     _tests: tuple[_Test, ...] = field(repr=False, compare=False)
     _keys: Any = field(repr=False, compare=False)
     _reader: Any = field(repr=False, compare=False)
+    #: the hole that shows the transaction's name, None where none does
+    transaction: Optional[int] = None
+    #: the settings its tests may ask, each with the value it is read as
+    settings: tuple[tuple[str, object], ...] = ()
 
     def surely_of(self, text: str) -> bool:
         """Whether a run of a statement whose text is *text*, as the map writes one, surely writes this line.  The map's
@@ -123,10 +161,18 @@ class CursorPrint:
     def shows(self, bind: str) -> bool:
         """Whether the line shows the bind of this name, where the statement is handed one."""
         try:
-            return bool(self._keys(bind))
+            return bool(self._keys.shows(bind))
         except _Unread:
             return False
 
+    @property
+    def shows_every(self) -> bool:
+        """Whether the line shows every bind, whatever its name."""
+        return bool(self._keys.every)
+
+    def may_lack(self, text: str) -> bool:
+        """Whether a line of a statement whose text is *text* may lack a bind it shows else, handed as None."""
+        return bool(self._keys.lacks(text))
 
     def said(self, template: E.Template, captures: Mapping[HoleKey, str], owner: object) -> Optional[CursorLine]:
         """What a line says that *template*, the print's, matched with *captures*; None where it can be read in two ways,
@@ -145,12 +191,18 @@ class CursorPrint:
                 if binds is None or one is None or shown is None:
                     continue
                 sole = sole_holes(one, text, owner)
-                at = None if self.count is None else HoleKey(owner, False, self.count - (self.count > self.binds))
+                at = self._key(self.count, owner)
                 count = shown[at] if at in sole else None
                 if at is not None and (count is None or not re.fullmatch(r"-?\d+|None", count)):
                     continue
-                found.append(CursorLine(int(count) if count not in (None, "None") else None, binds, one, shown, sole))
+                named = self._key(self.transaction, owner)
+                found.append(CursorLine(int(count) if count not in (None, "None") else None, binds, one, shown, sole,
+                                        shown[named] if named in sole else None))  # fmt: skip
         return found[0] if len(found) == 1 else None
+
+    def _key(self, number: Optional[int], owner: object) -> Any:
+        """The hole of this number, in the template with the binds written into it."""
+        return None if number is None else HoleKey(owner, False, number - (number > self.binds))
 
     @staticmethod
     def _filled(template: E.Template, held: Mapping[int, str]) -> E.Template:
@@ -164,10 +216,11 @@ class CursorPrint:
 
 def named_binds(text: str) -> tuple[frozenset[str], bool]:
     """The names of the binds written in a statement's *text*, and whether they are every one: a part that is written
-    once for each of a list's entries has more."""
+    once for each of a list's entries has more, and so has one with a name that the code fills in."""
     if sqltext.repeated_parts(text):
         return frozenset(), False
-    return frozenset(re.findall(r":\w+", re.sub(r"'[^']*'", "''", text))), True
+    bare = re.sub(r"'[^']*'", "''", text)
+    return frozenset(re.findall(r":\w+(?![\w{])", bare)), re.search(r":\w*\{", bare) is None
 
 
 def _keyed(parts: Mapping[str, list[Any]], owner: object) -> Iterable[tuple[Any, Optional[HoleKey]]]:
@@ -191,6 +244,7 @@ class CursorPrints:
         #: why a print of a cursor's method is not read, by where it stands
         self.unread: dict[SiteKey, str] = {}
         self.prints: tuple[CursorPrint, ...] = tuple(self._found())
+        self.ends: tuple[CursorEnd, ...] = tuple(self._told_ends())
 
     def of(self, site: SiteKey) -> tuple[CursorPrint, ...]:
         """The prints of the cursor's method that the call *site* hands its statement to: the one it names, else execute."""
@@ -213,6 +267,17 @@ class CursorPrints:
             if owner in callfacts.DRIVER_CLASSES and name in sql.CURSOR_RUNNERS:
                 yield from _Method(self, key, name).prints()
 
+    def _told_ends(self) -> Iterable[CursorEnd]:
+        """The prints that say how a transaction ended, of those a print of a runner names."""
+        index = self.flow.index
+        assert index is not None
+        named = {(one.method.module, one.method.qualname.rpartition(".")[0], at) for one in self.prints
+                 if (at := one._reader.shown_of_self(one.site, one.transaction)) is not None}  # fmt: skip
+        for module, owner, attribute in sorted(named, key=str):
+            for key in sorted(index.records, key=str):
+                if key.module == module and key.qualname.rpartition(".")[0] == owner and key.qualname.rpartition(".")[2] not in sql.CURSOR_RUNNERS:
+                    yield from _Method(self, key, "").ends(attribute)
+
 
 class _Method:
     """One runner of the cursor's class, read from its first statement on."""
@@ -229,6 +294,11 @@ class _Method:
         self.methods = {one.name: one for one in holder.body if isinstance(one, _Function)}
         self.sites = {(at.span.line, at.span.col, at.span.end_line, at.span.end_col): at
                       for at in over._templates if at.span.module == key.module}  # fmt: skip
+        #: the constants that hold a setting, by their name: the setting's, and the value it is read as
+        self.settings = {name: (str(node.args[1].value), node.args[2].value) for name, node in self.constants.items()
+                         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                         and len(node.args) == 3 and isinstance(node.args[0], ast.Name) and not node.keywords
+                         and isinstance(node.args[1], ast.Constant) and isinstance(node.args[2], ast.Constant)}  # fmt: skip
         self.ran: Optional[str] = None
         self.out: list[CursorPrint] = []
 
@@ -238,6 +308,45 @@ class _Method:
         if len(names) >= 3:
             self._block(func.body, {names[1]: _SQL, names[2]: _SETS if self.many else _BINDS}, 1, (), None)
         return self.out
+
+    def ends(self, attribute: str) -> Iterable[CursorEnd]:
+        """The prints of this method that show *attribute* of the cursor, or a name that took it, and a parameter."""
+        func = self.methods.get(self.key.qualname.rpartition(".")[2])
+        if func is None:
+            return
+        handed = {one.arg for one in func.args.args[1:]}
+        stored = {node.id for node in ast.walk(func) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+        took = [to.id for node in ast.walk(func) if isinstance(node, ast.Assign) and len(node.targets) == 1
+                for to, value in _pairs(node.targets[0], node.value) if isinstance(to, ast.Name) and self._of_self(value) == attribute]  # fmt: skip
+        names = {one for one in took if sum(isinstance(node, ast.Name) and node.id == one and isinstance(node.ctx, ast.Store)
+                                            for node in ast.walk(func)) == 1}  # fmt: skip
+        for node in ast.walk(func):
+            site = self._site(node) if isinstance(node, ast.Call) else None
+            if site is None or len(self.over._templates[site]) != 1:
+                continue
+            shown = self._hole_nodes(site)
+            tran = [at for at, one in shown.items() if self._of_self(one) == attribute or isinstance(one, ast.Name) and one.id in names]
+            word = [at for at, one in shown.items() if isinstance(one, ast.Name) and one.id in handed - stored]
+            if len(tran) == 1 and len(word) == 1:
+                yield CursorEnd(site, tran[0], word[0])
+
+    @staticmethod
+    def _of_self(node: Optional[ast.expr]) -> Optional[str]:
+        return node.attr if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self" else None
+
+    def shown_of_self(self, site: SiteKey, number: Optional[int]) -> Optional[str]:
+        """The attribute of the cursor that the hole of this *number* shows."""
+        return None if number is None else self._of_self(self._hole_nodes(site).get(number))
+
+    def _hole_nodes(self, site: SiteKey) -> dict[int, ast.expr]:
+        """What stands in the holes of the message of the print at *site*, by their number, where it is shown as it is."""
+        found = {}
+        for number, hole in enumerate(one for one in self.over._templates[site][0].parts if isinstance(one, E.Hole)):
+            span = getattr(hole.value, "span", None)
+            node = self.over.flow._expr(span) if span is not None else None
+            if isinstance(node, ast.expr) and hole.conversion in (None, "s", "r") and hole.spec is None:
+                found[number] = node
+        return found
 
     # --- the way to a print ---
 
@@ -420,21 +529,19 @@ class _Method:
         if failed is None or len(templates) != 1:
             self.over.unread[site] = "what it raises is told by no line" if failed is None else "more than one text"
             return
-        binds, count, keys = [], [], None
-        holes = [one for one in templates[0].parts if isinstance(one, E.Hole)]
-        for number, hole in enumerate(holes):
-            span = getattr(hole.value, "span", None)
-            node = self.over.flow._expr(span) if span is not None else None
-            if not isinstance(node, ast.expr) or hole.conversion not in (None, "s", "r") or hole.spec is not None:
-                continue
+        binds, count, named, keys = [], [], [], None
+        for number, node in self._hole_nodes(site).items():
             if isinstance(node, ast.Attribute) and node.attr == "rowcount" and self._same(node.value, env) == self.ran:
                 count.append(number)
+            elif self._of_self(node) is not None:
+                named.append(number)
             elif (got := self._copy(node, env)) is not None:
                 binds.append(number)
                 keys = got
         if len(binds) == 1:
             self.out.append(CursorPrint(site, self.key, frames, binds[0], count[0] if len(count) == 1 else None, failed,
-                                        self.many, tests, keys, self))  # fmt: skip
+                                        self.many, tests, keys, self, named[0] if len(named) == 1 else None,
+                                        tuple(self.settings.values())))  # fmt: skip
         else:
             self.over.unread[site] = "no one hole shows the binds"
 
@@ -462,7 +569,7 @@ class _Method:
         """The test of a bind's name under which *node* holds its entry, where it is the handed dict or a copy of its
         entries; None where it is neither."""
         if self._role(node, env) == _BINDS:
-            return lambda _name: True
+            return _Copy(lambda _name: True, lambda _text: False, True)
         if isinstance(node, ast.Name) and (role := env.get(node.id)) is not None and role.node is not None:
             return self._copy(role.node, role.env)
         if isinstance(node, ast.DictComp) and len(node.generators) == 1:
@@ -471,7 +578,7 @@ class _Method:
             if names is None or not (isinstance(node.key, ast.Name) and node.key.id == names[0]) \
                     or not _is_entry(node.value, names[1]):  # fmt: skip
                 return None
-            return lambda name: all(self.value(test, {}, "", {names[0]: name}) for test in one.ifs)
+            return self._entry_tests([(test, True) for test in one.ifs], names, env)
         if not isinstance(node, ast.Call):
             return None
         if isinstance(node.func, ast.Name) and node.func.id in _SPELLED and node.func.id not in self.defs and len(node.args) == 1:
@@ -507,8 +614,36 @@ class _Method:
         if names is None or not isinstance(target, ast.Name) or target.id != given.id or loops[0].orelse:
             return None
         tests = _stored(loops[0].body, given.id, names)
-        return None if tests is None else lambda name: all(
-            bool(self.value(test, {}, "", {names[0]: name})) == holds for test, holds in tests)  # fmt: skip
+        return None if tests is None else self._entry_tests(tests, names, env)
+
+    def _entry_tests(self, tests: Iterable[tuple[ast.expr, bool]], names: tuple[str, str], env: _Env) -> _Copy:
+        """The copy that stores an entry *names* where each of *tests* holds, or does not, as it says.  A test that keeps
+        out no entry but one whose value is None is no test of the name."""
+        of_name: list[tuple[ast.expr, bool]] = []
+        of_none: list[list[tuple[ast.expr, bool]]] = []
+        for test, holds in tests:
+            rest = _keeps_out_none(test, holds, names[1])
+            if rest is None:
+                of_name.append((test, holds))
+            else:
+                of_none.append(rest)
+
+        def shows(name: str) -> bool:
+            return all(bool(self.value(test, {}, "", {names[0]: name})) == holds for test, holds in of_name)
+
+        def every() -> bool:
+            try:  # the name is not told, so a test that asks it is not read
+                return all(bool(self.value(test, {}, "", {})) == holds for test, holds in of_name)
+            except _Unread:
+                return False
+
+        def may_be(test: ast.expr, holds: bool, text: str) -> bool:
+            try:
+                return bool(self.value(test, env, text)) == holds
+            except _Unread:
+                return True
+
+        return _Copy(shows, lambda text: any(all(may_be(*one, text) for one in rest) for rest in of_none), every())
 
     # --- the tests, run ---
 
@@ -554,6 +689,8 @@ class _Method:
             return text
         if role is not None and role.node is not None:
             return self.value(role.node, role.env, text, {}, left - 1)
+        if role is None and name in self.settings:
+            return self.settings[name][1]
         if role is None and name in self.constants:
             return self.value(self.constants[name], {}, "", {}, left - 1)
         raise _Unread
@@ -596,6 +733,30 @@ class _Method:
             else:
                 raise _Unread
         raise _Unread
+
+
+def _keeps_out_none(test: ast.expr, holds: bool, value: str) -> Optional[list[tuple[ast.expr, bool]]]:
+    """Where an entry is kept only if *test* comes out as *holds*, and it is kept out only if its *value* is None: what
+    else has to be so for that, each a test with its side.  None where another value may be kept out."""
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        return _keeps_out_none(test.operand, not holds, value)
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or if holds else ast.And):
+        for number, one in enumerate(test.values):
+            rest = _keeps_out_none(one, holds, value)
+            if rest is not None:
+                return [*rest, *((other, not holds) for at, other in enumerate(test.values) if at != number)]
+        return None
+    asks = isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.left, ast.Name) and test.left.id == value \
+        and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value is None  # fmt: skip
+    return [] if asks and isinstance(test.ops[0], ast.IsNot if holds else ast.Is) else None  # type: ignore[attr-defined]
+
+
+def _pairs(target: ast.expr, value: ast.expr) -> list[tuple[ast.expr, ast.expr]]:
+    """What an assignment stores where, each part of a written tuple by itself."""
+    if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple) and len(target.elts) == len(value.elts) \
+            and not any(isinstance(one, ast.Starred) for one in (*target.elts, *value.elts)):  # fmt: skip
+        return list(zip(target.elts, value.elts, strict=True))
+    return [(target, value)]
 
 
 def _is_entry(node: ast.expr, value: str) -> bool:

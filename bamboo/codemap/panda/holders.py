@@ -12,7 +12,6 @@ from typing import Any, Iterable
 
 from bamboo.codemap.core.keys import DefKey, SiteKey, from_json
 
-
 #: The keys-schema versions this reads.  An older dump's reader is StandIn.
 HOLDERS_KEYS = ("0.45.53", "0.45.54", "0.45.55", "0.45.56", "0.45.57")
 

@@ -110,6 +110,7 @@ from bamboo.codemap.panda.changedsets import ChangedSets as ChangedSets
 from bamboo.codemap.panda.changedsets import ChangedSetsMissing as ChangedSetsMissing
 from bamboo.codemap.panda.commitarms import arms_where_committed as arms_where_committed
 from bamboo.codemap.panda.commitarms import prints_where_raised as prints_where_raised
+from bamboo.codemap.panda.cursorprints import CursorEnd as CursorEnd
 from bamboo.codemap.panda.cursorprints import CursorPrint as CursorPrint
 from bamboo.codemap.panda.cursorprints import CursorPrints as CursorPrints
 from bamboo.codemap.panda.cursorprints import named_binds as named_binds

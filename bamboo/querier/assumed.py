@@ -1,7 +1,7 @@
 """The assumptions of the querier's own that its readings rest on, each in whole sentences.
 
 A claim that rests on one stands only where the output contract lists its key (positive.LISTED; design 3.15.144): from
-v0.10.16 on the first four, from v0.10.17 on the fifth, from v0.10.18 on the sixth and from v0.10.19 on the seventh; the
+v0.10.16 on the first four, from v0.10.17 on the fifth, from v0.10.18 on the sixth and from v0.10.19 on the seventh (the eighth and the ninth are not listed); the
 three on the log files and the one on a setting for what is read from a day on.
 The sentences are what is asked of the one who can say whether they hold, and an answer is given for the very words:
 so a text that changes needs a new answer, and a test holds each to its hash.
@@ -30,7 +30,10 @@ RAISED_DID_NOTHING = "failed-statement-changes-nothing"
 #: a process may be started with the recording of a job's status switched off (design 3.15.149).  Its words name a time,
 #: and the answer speaks of the settings up to when it was given: for rows read later, ask whether one has changed
 RECORDING_ON = "job-status-recording-on"
-#: the tables that its words name
+#: how a transaction ended is told by the cursor's own line of it, which the code's one way to end a transaction makes it
+#: write; and that the setting of what is printed was the widest (design "any-column", d3).  Neither is listed yet
+END_LINES_TELL, ALL_IS_PRINTED = "transaction-ends-as-printed", "row-writes-all-printed"
+#: the tables that RAISED_DID_NOTHING's words name
 RAISED_TABLES = frozenset({"jedi_tasks", "jobsdefined4", "jobsactive4", "jobsarchived4", "jobsarchived",
                            "tasks_statuslog", "jobs_statuslog"})  # fmt: skip
 
@@ -70,4 +73,14 @@ TEXTS: Mapping[str, str] = {
                   "and has had it since 2026-12-23 00:00 UTC. So a job's status changed by code that calls "
                   "record_job_status_change with its default arguments leaves a row in jobs_StatusLog, or the "
                   "transaction is not committed.",
+    END_LINES_TELL: "Where a process of PanDA wrote rows of JEDI_Tasks, jobsDefined4, jobsActive4, jobsArchived4 or "
+                    "ATLAS_PANDAARCH.jobsArchived and its log has a line \"row write end\" with the name of that "
+                    "transaction, the transaction was committed if the line says commit, and undone if it says rollback, "
+                    "before the line was written and after every line \"row write\" that has the same name.  So no "
+                    "such transaction is ended but by the methods _commit and _rollback of PanDA's database proxy, not "
+                    "by a call on the connection itself nor by a statement that ends one, and no two transactions "
+                    "whose lines are kept at one time on one machine have the same name.",
+    ALL_IS_PRINTED: "On every machine that runs the PanDA server or JEDI for ATLAS, every process that may write a task "
+                    "or a job was started, since the code that has the setting row_write_log runs there, with no other "
+                    "value for it than \"all\", its default.",
 }  # fmt: skip
