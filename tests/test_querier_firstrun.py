@@ -760,6 +760,9 @@ def test_a_statement_named_by_the_cursors_line_is_told_so(
     named = replace(_named(STATEMENT, ((rests, "assumed"),)), brought=Brought(None, None, LEFT, 2, ()), by_line=True)
     got = _by_history(pin, monkeypatch, named).of(_asked())
     assert got.ended == ended and ended in F.ENDS and got.statement == "pkg/m.py:12"
+    # and with it, what is not known of the line at the time of the change, or that there is none
+    got = _by_history(pin, monkeypatch, replace(named, then="its end is not found")).of(_asked())
+    assert got.ended == ended and "its end is not found" in got.question
     # and why these lines name none is told beside the end, whichever it is
     got = _by_history(pin, monkeypatch, replace(named, statement=None, by_line=False, written="a line is not read")).of(_asked())
     assert got.ended == F.NOT_NAMED and "a line is not read" in got.question

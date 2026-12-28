@@ -14,6 +14,15 @@ say it themselves: their statement is V's where neither reading above names one,
 Nor is one that no line may be of.  And where the lines are of more, the one that the recorder's call names stays, by a
 line of its own pass, but not the one left: that no other wrote V is what the lines speak against.
 
+**At its time.**  What a name goes by has to stand at the time of R.  A pass of the recorder near R does, and so does the run
+that says itself that it made R; where a call names the statement, it is by one of these.  A line of the cursor's does
+where R's time lies between it and its transaction's end: the transaction holds the row until then.  So the name by the
+cursor's lines needs one of its own statement that does, and so does the one left where these lines are read; a pass of
+the recorder does not do in its place, as the line of the statement that truly wrote is missing then.  Where the
+cursor's lines are not read, the one left needs a pass of the recorder, be it not told which of two near each other
+(stays.Match.stands).  Without it lines are missing, and none is named.  Where the code does not surely print either,
+nothing is said.
+
 **From when.**  All this reads lines from a day before the row was made: a run of a def may begin before it, and may be
 open long after.  The row was made at the history's first row, or at the earliest of the times by the database's clock
 that an INSERT gives its table's columns, where one of these is laid and earlier.  And the lines are read as the pin's
@@ -58,6 +67,8 @@ from bamboo.querier.writtenline import NO_PRINT, Since, Unnamed, WrittenLines, W
 
 TWO_NAMED = "the history and the cursor's lines name two statements"
 NOT_BORNE_OUT = "the cursor's lines do not bear out the name"
+#: why a name is not given, though the lines held leave one
+NONE_THEN = "no line held stands at the time of the change for the name"
 
 
 @dataclass(frozen=True)
@@ -79,6 +90,8 @@ class Named:
     written: Union[Wrote, str, None] = None
     #: whether *statement* is had by these lines alone
     by_line: bool = False
+    #: why no line at the time of the change bears a name out, or what is not known of the one that does
+    then: Optional[str] = None
 
 
 class ByHistory:
@@ -141,8 +154,8 @@ class ByHistory:
             return gaps
 
         def wrote(named: Named, other: Optional[tuple[HistoryRow, tuple[PremisePair, ...]]]) -> Named:
-            return self._with_written(named, row, begins, lines, other, cannot, lambda prints, until: gaps_of(
-                self.pin, prints, covered, (made - DAY, until)))  # fmt: skip
+            return self._then(self._with_written(named, row, begins, lines, other, cannot, lambda prints, until: gaps_of(
+                self.pin, prints, covered, (made - DAY, until))), begins.row)  # fmt: skip
 
         cannot = never(row.question.value)
         got = self.recorders.of_row(begins, lines, self.skew, row.keys, ruled_out=cannot, missing=missing)
@@ -198,6 +211,18 @@ class ByHistory:
             return replace(named, statement=None, written=TWO_NAMED)
         return replace(named, statement=got.statement, written=got, rests=tuple(dict.fromkeys(
             (*got.rests, *row.keys, *BESIDE))), by_line=True)  # fmt: skip
+
+    def _then(self, named: Named, made: HistoryRow) -> Named:
+        """*named*, without its statement where nothing that it goes by stands at the time *made* was (module docstring)."""
+        if named.statement is None or named.stayed.recorded.one is not None and not named.by_line:  # its call names it
+            return named
+        if isinstance(named.written, Wrote):
+            span = named.written.at(made.time, stays.made_by(made), self.skew)
+            if span is not None:
+                return named if span.open is None else replace(named, then=span.open)
+        elif not self.recorders.surely_prints or named.stayed.match is not None and named.stayed.match.stands:
+            return named
+        return replace(named, statement=None, by_line=False, then=NONE_THEN)
 
     def _begins(self, row: Row) -> Union[stays.Beginning, str]:
         """The history's row that begins the stay, or why it is not had; its premise is asked for the question."""

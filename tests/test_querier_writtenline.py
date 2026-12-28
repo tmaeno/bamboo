@@ -8,7 +8,7 @@ import datetime
 import itertools
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 
 import pytest
 
@@ -195,6 +195,46 @@ def test_the_one_statement_whose_line_made_it_say_the_value_is_named() -> None:
     for site in (MADE, MAYBE):
         assert _ask(_written(), _of(site, 100)).statement == site
     assert _ask(_written(), _of(LATER, 100), table=OLD).statement == LATER
+
+
+SECOND = datetime.timedelta(seconds=1)
+
+
+def test_each_of_its_lines_stands_from_its_write_to_its_transaction_s_end() -> None:
+    def spans(*lines: Any, **more: Any) -> list[tuple[float, Optional[float], Optional[str]]]:
+        got = _ask(_written(**more), *lines)
+        assert isinstance(got, W.Wrote)
+        return [((one.start - AT).total_seconds(), one.end and (one.end - AT).total_seconds(), one.open) for one in got.spans]
+
+    assert spans(_of(TWO, 100), _of(TWO, 200, ended=("commit", 60))) == [(100, 101, None), (200, 260, None)]
+    # one rolled back is none, nor is one of another value, or another statement's
+    assert spans(_of(ONE, 10), _of(TWO, 80, "running"), _of(TWO, 90, ended=("rollback", 1)), _of(TWO, 100)) == [(100, 101, None)]
+    assert spans(_of(TWO, 100, ended=None)) == [(100, None, W.END_NOT_FOUND)]
+    assert spans(_of(TWO, 100), ends=False) == [(100, None, W.END_NOT_FOUND)]
+    assert spans(_of(TWO, 100, ended=("unknown", 1))) == [(100, 101, W.END_NOT_TOLD)]
+    # two ends of one name
+    assert spans(_of(TWO, 100, tran="same"), _of(TWO, 200, tran="same")) == [(100, None, W.END_NOT_TOLD), (200, None, W.END_NOT_TOLD)]
+    # an end whose line has no time
+    write: Any = SimpleNamespace(start=AT, transaction="its")
+    assert W.WrittenLines._span(write, {"its": (None, True)}) == W.Stood(AT, None, W.END_NOT_TOLD)
+
+
+def test_a_time_lies_in_a_span_up_to_the_skew_on_each_side() -> None:
+    def at(*spans: Any, first: float = 0, last: float = 0) -> Optional[W.Stood]:
+        wrote = W.Wrote("its", 1, (), spans)  # type: ignore[arg-type]
+        return wrote.at(AT + first * SECOND, AT + last * SECOND, 5 * SECOND)
+
+    def stood(start: float, end: Optional[float], why: Optional[str] = None) -> W.Stood:
+        return W.Stood(AT + start * SECOND, None if end is None else AT + end * SECOND, why)
+
+    for start, end, within in ((-9, -5, True), (-9, -5.1, False), (5, 9, True), (5.1, 9, False), (-9, 9, True), (-9, None, True),
+                               (5, None, True), (5.1, None, False)):  # fmt: skip
+        assert (at(stood(start, end)) is not None) == within
+    # the time is any between the two
+    assert at(stood(6, 9), last=1) == stood(6, 9) and at(stood(-9, -6), first=-1) == stood(-9, -6)
+    assert at(stood(-9, -6), stood(6, 9)) is None and at() is None
+    # one whose end is known comes before others
+    assert at(stood(-9, None, "open"), stood(-1, 1)) == stood(-1, 1) == at(stood(-1, 1), stood(-9, None, "open"))
 
 
 @pytest.mark.parametrize("line", [

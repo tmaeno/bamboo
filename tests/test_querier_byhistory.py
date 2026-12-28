@@ -19,7 +19,7 @@ from bamboo.querier import bylines as L
 from bamboo.querier.bringer import BESIDE, Brought
 from bamboo.querier.laidrows import HistoryRow, HistoryRows, Laid, RawValue, RowsToken
 from bamboo.querier.stays import Pass
-from bamboo.querier.writtenline import Since, Unnamed, Wrote
+from bamboo.querier.writtenline import END_NOT_FOUND, Since, Stood, Unnamed, Wrote
 from tests.codemap_roots import FIXTURE
 
 M = Module(FIXTURE, "pkg/m.py")
@@ -64,7 +64,7 @@ class Fixture:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, one: Any = "the statement", known: Any = None, holds: str = "assumed",
                  writes: Any = None, stands_from: datetime.datetime = AT - 9 * DAY, shown: bool = False,
-                 brought: Any = "no such row", other: Any = None) -> None:  # fmt: skip
+                 brought: Any = "no such row", other: Any = None, match: Any = None, prints: bool = True) -> None:  # fmt: skip
         self.asked: list[Any] = []
         self.handed: dict[str, Any] = {}
         made = SimpleNamespace(by=Pass("def", AT, AT)) if one is not None or shown else stays.NOT_RUN
@@ -73,7 +73,8 @@ class Fixture:
         def of_row(begins: Any, lines: Any, skew: Any, keys: Any, *, ruled_out: Any, missing: Any) -> Any:
             self.handed["of_row"] = begins, lines, skew, keys, ruled_out
             self.gaps = missing({START}, AT)
-            self.stayed = SimpleNamespace(recorded=recorded, premises=((HISTORY.followed, "assumed"), ("the pass", "assumed")))
+            self.stayed = SimpleNamespace(recorded=recorded, premises=((HISTORY.followed, "assumed"), ("the pass", "assumed")),
+                                          match=stays.Match(Pass("def", AT, AT), ()) if match is None else match or None)
             return self.stayed
 
         def newest_shown(begins: Any, lines: Any, skew: Any, keys: Any, missing: Any, but: Any = None) -> Any:
@@ -114,7 +115,7 @@ class Fixture:
             columns_of=lambda attribute: (STATUS,), writes=SimpleNamespace(writes=[_write(BORN)] if writes is None else writes),
             record_holds=record_holds)  # fmt: skip
         recorders: Any = SimpleNamespace(of_row=of_row, newest_shown=newest_shown,
-                                         looked_for=lambda: ["the recorder's", "a def's"],
+                                         looked_for=lambda: ["the recorder's", "a def's"], surely_prints=prints,
                                          made_after=lambda got, missing: (got, missing({START}, AT + SKEW)))  # fmt: skip
         asides: Any = SimpleNamespace(of=aside_of, looked_for=looked_for)
         bringers: Any = SimpleNamespace(
@@ -290,7 +291,7 @@ def _told(monkeypatch: pytest.MonkeyPatch, says: Any, copies: Any = None, rows: 
 
 
 def test_the_cursors_lines_name_the_statement_where_the_history_names_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    wrote = Wrote("the written one", 2, (("its lines", "assumed"),))  # type: ignore[arg-type]
+    wrote = Wrote("the written one", 2, (("its lines", "assumed"),), (Stood(AT, AT),))  # type: ignore[arg-type]
     got, asked = _told(monkeypatch, wrote, one=None)
     assert (got.statement, got.by_line, got.written) == ("the written one", True, wrote)
     assert got.rests == (*wrote.rests, *KEYS, *BESIDE)
@@ -319,6 +320,57 @@ def test_a_name_the_cursors_lines_do_not_bear_out_is_not_given(monkeypatch: pyte
             ("the statement", False, why) if held else (None, False, f"{B.NOT_BORNE_OUT}: {why}"))
     got, _asked = _told(monkeypatch, Unnamed("two", frozenset()), one=None)
     assert (got.statement, got.written) == (None, "two")  # there was no name
+
+
+NO_PASS, TWO_PASSES = (stays.Match(None, (), why) for why in (stays.FEWER, stays.MORE))
+LATE = (Stood(AT - HOUR, AT - HOUR / 2),)
+
+
+@pytest.mark.parametrize("spans, then", [
+    ((Stood(AT, AT + HOUR),), None), ((Stood(AT - HOUR, AT + HOUR),), None), ((Stood(AT + SKEW, AT + HOUR),), None),
+    ((Stood(AT - HOUR, AT - SKEW),), None), ((Stood(AT + 1.3 * SKEW, AT + HOUR),), B.NONE_THEN),
+    ((Stood(AT - HOUR, AT - 1.1 * SKEW),), B.NONE_THEN), (LATE, B.NONE_THEN), ((), B.NONE_THEN),
+    ((*LATE, Stood(AT + HOUR / 2, AT + HOUR)), B.NONE_THEN),  # the time lies between two
+    ((Stood(AT - HOUR, None, END_NOT_FOUND),), END_NOT_FOUND), ((Stood(AT + HOUR, None, END_NOT_FOUND),), B.NONE_THEN),
+    ((Stood(AT - HOUR, None, END_NOT_FOUND), Stood(AT, AT)), None), ((*LATE, Stood(AT, AT, "unsaid")), "unsaid"),
+], ids=["at-once", "within", "just-after", "just-before", "after", "before", "long-before", "undone", "between", "no-end", "no-end-after",
+        "one-with-an-end", "not-told"])  # fmt: skip
+def test_a_name_by_the_cursors_lines_needs_one_at_the_time_of_the_change(
+        monkeypatch: pytest.MonkeyPatch, spans: Any, then: Optional[str]) -> None:  # fmt: skip
+    wrote, named = Wrote("the one", 1, (), spans), then != B.NONE_THEN  # type: ignore[arg-type]
+    left = Brought("the one", None, {WRITE: ("why",)}, 3, ())  # type: ignore[arg-type]
+    for how in ({}, {"brought": left}):  # a pass of the recorder's is there, and does not do in its place
+        got, _asked = _told(monkeypatch, wrote, one=None, **how)
+        assert (got.statement, got.by_line, got.then) == ("the one" if named else None, named and not how, then)
+    got, _asked = _told(monkeypatch, "a line is not read", one=None, match=NO_PASS)
+    assert (got.statement, got.then) == (None, None)  # there was no name
+    # where a call names it, a pass that holds the recorder's made the change
+    got, _asked = _told(monkeypatch, replace(wrote, statement="the statement"))  # type: ignore[arg-type]
+    assert (got.statement, got.then) == ("the statement", None)
+    # but not where the history's premise does not hold, and the cursor's lines alone name it
+    got, _asked = _told(monkeypatch, wrote, holds="broken")
+    assert (got.statement, got.then) == ("the one" if named else None, then)
+
+
+def test_the_history_s_second_is_any_time_of_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    whole = AT.replace(microsecond=0)
+    second = datetime.timedelta(seconds=1)
+    wrote = Wrote("the one", 1, (), (Stood(whole + SKEW + second, None, None),))  # type: ignore[arg-type]
+    for time, named in ((whole, True), (whole + second / 2, False)):
+        got, _asked = _told(monkeypatch, wrote, one=None, rows=(("running", AT - HOUR), ("done", time)))
+        assert (got.statement is not None) == named
+
+
+def test_the_one_left_needs_a_pass_of_the_recorder_where_the_cursor_says_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    left = Brought("the one", None, {WRITE: ("why",)}, 3, ())  # type: ignore[arg-type]
+    for match, prints, named in ((None, True, True), (NO_PASS, True, False), (NO_PASS, False, True), (False, True, False),
+                                 (False, False, True), (TWO_PASSES, True, True)):  # fmt: skip
+        how: dict[str, Any] = {"one": None, "brought": left, "match": match, "prints": prints}
+        silent = Fixture(monkeypatch, **how).way.of(_row(), {}, NONE)
+        unread, _asked = _told(monkeypatch, "a line is not read", **how)
+        for got in (silent, unread):
+            assert isinstance(got, B.Named) and got.brought is left
+            assert (got.statement, got.then) == (("the one", None) if named else (None, B.NONE_THEN))
 
 
 def test_the_cursors_lines_are_read_from_when_the_row_said_another_value(monkeypatch: pytest.MonkeyPatch) -> None:

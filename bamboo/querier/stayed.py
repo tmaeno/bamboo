@@ -236,6 +236,7 @@ class Recorders:
         self.listed = bool(writers.statements_complete) and not outside and not self.unread
         #: whether every row of the history is put there by one statement, where it stands: a pass of the one recorder
         self.one_recorder = self.listed and [one.aside for inserts in found.values() for one in inserts] == [False]
+        self._put_aside = any(one.aside for inserts in found.values() for one in inserts)
         for def_, inserts in found.items():
             callers = pin.sites.callers_of(def_)
             value, only, rests = self._row_value(inserts)
@@ -274,6 +275,12 @@ class Recorders:
                 if said is not None:
                     out[one.site] = said
         return out
+
+    @property
+    def surely_prints(self) -> bool:
+        """Whether every pass that writes a row of the history prints a line before it that names the row: none is put there
+        by an INSERT that is put aside to run later."""
+        return bool(self.own_targets) and not self._put_aside and all(one.named & one.before for one in self.own_targets)
 
     def surely_writes(self, statement: StmtKey) -> bool:
         """Whether every text that *statement* may run sets the attribute, in the run itself."""

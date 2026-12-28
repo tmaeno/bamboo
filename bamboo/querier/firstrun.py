@@ -435,6 +435,8 @@ class FirstRun:
             ended = NAMED_WRITTEN if stand.stands else WRITTEN_WITHHELD
         elif isinstance(got.written, str):
             back.append(got.written)
+        if got.then is not None:
+            back.append(got.then)
         back += [f"{PREMISE}: {key}" for key, _ in stand.withheld]
         return Found(asked.name, kind, ended, left, away, dict(held), tuple(back), asks=len(got.asks.asks),
                      lines=got.lines, stay=(BEGINS, *dict.fromkeys(map(_name, lacks(got.stayed.recorded)))),

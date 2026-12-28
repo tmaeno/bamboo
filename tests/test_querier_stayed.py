@@ -291,6 +291,10 @@ def test_a_recorder_and_the_parameter_that_names_its_row_are_found_by_form(pin: 
     # no def writes the table: no recorder, and no call
     other = SimpleNamespace(table=SK.TableKey("elsewhere"), row_key=HISTORY.row_key)
     assert _recorders(pin.views(), other).recordings == []
+    # a pass surely prints where each target has a named print before it, and there is one
+    assert got.surely_prints and not _recorders(pin.views(), other).surely_prints
+    got.own_targets.append(replace(target, named=target.past))
+    assert not got.surely_prints
 
 
 def test_a_target_has_the_prints_before_it_and_those_past_it(pin: Pin) -> None:
@@ -338,7 +342,10 @@ def test_an_insert_put_aside_has_no_say_in_what_names_the_row_of_the_others(tmp_
             self.cur.execute("COPY2", {":id": 3})
             log.info("R2")
 """))
-    assert _value(_recorders(made.views(aside="COPY2")).own_targets[0]) == ("key", None)
+    got = _recorders(made.views(aside="COPY2"))
+    assert _value(got.own_targets[0]) == ("key", None)
+    # but where it runs nothing is known of a print, though the other's is sure
+    assert got.own_targets[0].named & got.own_targets[0].before and not got.surely_prints
     assert {_value(one) for one in _recorders(made.views()).own_targets} == {None}
 
 

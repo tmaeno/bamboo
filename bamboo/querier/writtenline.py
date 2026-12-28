@@ -69,6 +69,8 @@ TWO = "the lines are more than one statement's"
 RULED_OUT = "the one statement can write no such value"
 NO_TABLE = "the table of the row is not known"
 TOO_MANY = "the lines leave too many orders"
+END_NOT_FOUND = "no line held says how the transaction of the write ended"
+END_NOT_TOLD = "when and how the transaction of the write ended is not told"
 #: that the cursor's class does no more than it is read to
 RUNS_ONLY: PremisePair = ("runner-runs-only-sql", CENSUS_ASSUMED)
 #: the words by which a transaction's end is told
@@ -91,12 +93,30 @@ class Since:
 
 
 @dataclass(frozen=True)
+class Stood:
+    """The time from a write's line to its transaction's *end*, during which the row was the transaction's; None where the
+    end is not known, and then *open* says why."""
+
+    start: datetime.datetime
+    end: Optional[datetime.datetime]
+    open: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class Wrote:
-    """*statement*: the one that wrote the value, by *lines* lines of its own; *rests*: what that rests on."""
+    """*statement*: the one that wrote the value, by *lines* lines of its own; *rests*: what that rests on.  *spans*: of each
+    line of its that may have written the value, but where it was rolled back."""
 
     statement: StmtKey
     lines: int
     rests: tuple[PremisePair, ...]
+    spans: tuple[Stood, ...] = ()
+
+    def at(self, first: datetime.datetime, last: datetime.datetime, skew: datetime.timedelta) -> Optional[Stood]:
+        """The span of a write that a time between *first* and *last* by the database's clock may lie in, one whose end is
+        known before others; None for none.  Two spans are never made one: what lies between them lies in none."""
+        held = [one for one in self.spans if one.start - skew <= last and (one.end is None or first <= one.end + skew)]
+        return min(held, key=lambda one: one.open is not None, default=None)
 
 
 @dataclass(frozen=True)
@@ -399,8 +419,16 @@ class WrittenLines:
             return Unnamed(NO_LINE if not sites else TWO if len(sites) > 1 else RULED_OUT, frozenset(
                 self.pin.flow.statement_of(one.span) for one in sites - set(cannot)))  # fmt: skip
         (site,) = sites
-        return Wrote(self.pin.flow.statement_of(site.span), sum(one.by == site and one.same is not False for one in writes),
-                     tuple(dict.fromkeys(rests)))  # fmt: skip
+        its = [one for one in writes if one.by == site and one.same is not False]
+        return Wrote(self.pin.flow.statement_of(site.span), len(its), tuple(dict.fromkeys(rests)), tuple(
+            self._span(one, ends) for one in its if one.done is not False))  # fmt: skip
+
+    @staticmethod
+    def _span(one: RowWrite, ends: Mapping[Any, tuple[Optional[datetime.datetime], Optional[bool]]]) -> Stood:
+        if one.transaction not in ends:
+            return Stood(one.start, None, END_NOT_FOUND)
+        end, done = ends[one.transaction]
+        return Stood(one.start, end, END_NOT_TOLD if end is None or done is None else None)
 
     def _held(self, lines: HeldLines, since: datetime.datetime, open_: Collection[SiteKey]) -> list[Held]:
         """The lines of the cursor's from *since* on, in the order they were written: those that hold the row's id, and

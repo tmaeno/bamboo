@@ -200,6 +200,18 @@ def test_a_pass_that_wrote_no_row_or_one_not_held_leaves_no_match():
     assert _match(begun, ()) == S.Match(None, (), S.NONE_NEAR)
 
 
+def test_a_pass_stands_where_lines_are_not_missing_though_none_is_matched():
+    """A write rolled back and made again within seconds: two passes, one row, and every line held."""
+    begun, again = _begun(), _cut(("start", -1.8), ("done", -1.7), ("start", 0), ("done", 0.1))
+    crossed = (S.Pass("recorder", _at(-0.5), _at(1.5)), S.Pass("recorder", _at(0), _at(0.5)))
+    for got, why in ((_match(begun, again[1:]), None), (_match(begun, again), S.MORE), (_match(_begun((1, "m3")), crossed), S.OVERLAP),
+                     (_match(begun, (), [_at(0)]), S.MAY_BE_ONE), (_match(begun, again, [_at(1)]), S.MAY_BE_ONE)):  # fmt: skip
+        assert (got.why, got.stands) == (why, True)
+    for got, why in ((_match(begun, ()), S.NONE_NEAR), (_match(_begun((-3, "m3")), again[1:]), S.FEWER),
+                     (S.Match(None, (), S.NOT_ITS_TIME), S.NOT_ITS_TIME)):  # fmt: skip
+        assert (got.why, got.stands) == (why, False)
+
+
 def test_one_pass_missing_and_one_not_committed_make_a_wrong_match():
     """R1734 1: equal numbers, and the pass matched is not the row's.  Nothing here can see it, so a match rests on
     every pass being held, and says only "may be it" until that is shown."""

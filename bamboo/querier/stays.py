@@ -223,6 +223,12 @@ class Match:
     why: Optional[str] = None
     until: Optional[datetime.datetime] = None
 
+    @property
+    def stands(self) -> bool:
+        """Whether a pass stands at R's time, be it not told which of them wrote R; a line that may be of one counts as it.
+        Where none does, or fewer do than rows, lines are missing."""
+        return self.why not in (NONE_NEAR, FEWER, NOT_ITS_TIME)
+
 
 def _pass(by_def: Any, held: Sequence[Placement], past: Optional[Placement] = None) -> Pass:
     """The pass whose lines before the target are *held*, and whose first line past it is *past*."""
