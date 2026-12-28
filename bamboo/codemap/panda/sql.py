@@ -2097,9 +2097,13 @@ def _skip_without_text(
     ``WrappedCursor.execute(sql, ...)``, ``getClobObj(sql, varMap)`` -- runs
     what its callers wrote, and they are where it is read (:data:`SKIP_CALLERS`).
     """
+    if (handed := _callers_statement(func, call)) is not None:
+        return Skip(call.lineno, SKIP_CALLERS, handed, call)
     if isinstance(head, ast.Name):
         if _is_parameter(func, head.id):
-            return Skip(call.lineno, SKIP_CALLERS if func.name in runners() else SKIP_HANDED_IN, head.id, call)
+            # said to be the callers' only as :func:`runners_over` has it: else no caller is read, and the run is not
+            by_name = SKIP_HANDED_IN if parameter_run(func, call) is not None else SKIP_UNRENDERED
+            return Skip(call.lineno, SKIP_CALLERS if func.name in runners() else by_name, head.id, call)
         # ``sql = sql1_0 % (JobSpec.columnNames(), table) + sql1_1`` binds the
         # name to something no rendering here follows -- a different fact from
         # a name that came from nowhere in this function, and a different
@@ -2110,6 +2114,13 @@ def _skip_without_text(
         )
         return Skip(call.lineno, SKIP_UNREAD_NAME if bound else SKIP_UNBOUND, head.id, call)
     return Skip(call.lineno, SKIP_UNRENDERED, _clipped(_unparsed(head)), call)
+
+
+def _callers_statement(func: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call) -> Optional[str]:
+    """The parameter by which *func*, a runner, is handed the statement *call* runs, with what *func* adds to it: that is
+    read at the callers (:mod:`panda.handedruns`).  None for a def of a cursor's name, whose callers' statements are said to
+    be what they write."""
+    return parameter_run(func, call) if func.name in runners() and func.name not in CURSOR_RUNNERS else None
 
 
 def _is_parameter(func: ast.AST, name: str) -> bool:
@@ -2218,13 +2229,113 @@ def runners_over(trees: Iterable[ast.AST]) -> dict[str, Runner]:
 
 
 def parameter_run(func: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call) -> Optional[str]:
-    """The parameter of *func* that *call* hands on as its statement -- the head :func:`executions` reads; or None."""
-    parameters = {one.arg for one in (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)}
-    if not call.args or not any(isinstance(one, ast.Name) and one.id in parameters for one in walk(call.args[0])):
+    """The parameter of *func* that *call* hands on as its statement -- what the text it runs starts with, past comments,
+    under any name of *func*'s that starts with it on every way (:func:`_starts_with`); or None."""
+    if not call.args or not _reaches_a_parameter(func, call.args[0]):
         return None
-    statement, _fillers, _spelling = _call_site_fill(func, call.args[0])  # type: ignore[arg-type]
-    head = _concatenated(statement)[0]
-    return head.id if isinstance(head, ast.Name) and _is_parameter(func, head.id) else None
+    found = _starts_with(func, call.args[0], set())
+    return next(iter(found)) if found is not None and len(found) == 1 else None
+
+
+def _reaches_a_parameter(func: ast.FunctionDef | ast.AsyncFunctionDef, text: ast.expr) -> bool:
+    """Whether *text* names a parameter of *func*, or a name given one: asked of every call of a corpus, before the form."""
+    names = {one.id for one in walk(text) if isinstance(one, ast.Name)}
+    if any(_is_parameter(func, one) for one in names):
+        return True
+    ahead = list(names) if names else []
+    given = given_to(func) if names else {}
+    while ahead:
+        for one in given.get(ahead.pop(), ()):
+            for name in (node.id for node in walk(one[0]) if isinstance(node, ast.Name)) if one is not None else ():
+                if name in names:
+                    continue
+                if _is_parameter(func, name):
+                    return True
+                names.add(name)
+                ahead.append(name)
+    return False
+
+
+#: The blanks and comments, each closed, that a text begins with.  To be matched by itself: with more behind it, what fails
+#: is tried again with every other split of the blanks.
+_COMMENTS = re.compile(r"(?:\s+|/\*.*?\*/|--[^\n]*\n)*", re.DOTALL)
+
+
+def _past_comments(text: str) -> str:
+    """*text* from behind the blanks and comments it begins with."""
+    found = _COMMENTS.match(text)
+    return text[found.end() :] if found is not None else text
+
+
+def _begins_open(text: str) -> bool:
+    """Whether *text* begins with a hole, past blanks and comments."""
+    return _HOLE.match(_past_comments(text)) is not None
+
+
+def _parts_of(text: ast.expr) -> list[ast.expr]:
+    """*text*'s parts put one behind the other, by ``+`` or in an f-string, in whatever form."""
+    if isinstance(text, ast.BinOp) and isinstance(text.op, ast.Add):
+        return _parts_of(text.left) + _parts_of(text.right)
+    if isinstance(text, ast.JoinedStr):
+        return [part for one in text.values for part in (
+            _parts_of(one.value) if isinstance(one, ast.FormattedValue) else [one])]  # fmt: skip
+    return [text]
+
+
+def _starts_with(func: ast.FunctionDef | ast.AsyncFunctionDef, text: ast.expr, seen: set[str]) -> Optional[set[str]]:
+    """The parameters of *func* that *text* starts with, one on each way; None where on some way it starts with none.
+    Read through the forms by which a statement is handed on as it came (:mod:`panda.handedruns`), and those that fill it
+    in or write it otherwise, which that stops at.  *seen*: the names gone through, of which one adds no way of its own
+    (``given += x``)."""
+    parts = [one for one in _parts_of(text) if not (
+        isinstance(one, ast.Constant) and isinstance(one.value, str) and not _past_comments(one.value))]  # fmt: skip
+    head = parts[0] if parts else None
+    if isinstance(head, ast.BinOp) and isinstance(head.op, ast.Mod):
+        return _starts_with(func, head.left, seen)
+    if isinstance(head, ast.NamedExpr):
+        return _starts_with(func, head.value, seen)
+    if isinstance(head, ast.IfExp):
+        ways = [_starts_with(func, one, seen) for one in (head.body, head.orelse)]
+        return None if None in ways else set().union(*(one for one in ways if one is not None))
+    if isinstance(head, ast.Call) and isinstance(head.func, ast.Attribute) and (
+            head.func.attr in STRIPS and not head.args or head.func.attr == "format"):  # fmt: skip
+        return _starts_with(func, head.func.value, seen)
+    if not isinstance(head, ast.Name):
+        return None
+    if _is_parameter(func, head.id):
+        return {head.id}
+    if head.id in seen:
+        return set()
+    seen.add(head.id)
+    # what is added to the name stands behind what it held, and starts no text
+    given = [one for one in given_to(func).get(head.id, [None]) if one is None or not one[1]]
+    ways = [_starts_with(func, one[0], seen) if one is not None else None for one in given]
+    return None if None in ways else set().union(*(one for one in ways if one is not None))
+
+
+#: What may stand between a run and the statement handed in: the text's ends only.
+STRIPS = frozenset({"strip", "lstrip", "rstrip"})
+
+
+def given_to(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, list[Optional[tuple[ast.expr, bool]]]]:
+    """What each name of *func* is given at each place it is bound, and whether that is added to what the name held; None
+    for a form that is not read, a parameter's own place among them."""
+    from bamboo.codemap.core.calls import own_nodes
+    from bamboo.codemap.core.declared import bound_in
+
+    held: Optional[dict[str, list[Optional[tuple[ast.expr, bool]]]]] = getattr(func, "_given_to", None)
+    if held is not None:
+        return held
+    plain: dict[int, tuple[ast.expr, bool]] = {}
+    for node in own_nodes(func):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            for one in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                plain[id(one)] = (node.value, False)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
+            plain[id(node.target)] = (node.value, True)
+    held = {name: [plain.get(id(one)) for one in bindings] for name, bindings in bound_in(func).items()}
+    func._given_to = held  # type: ignore[union-attr]
+    return held
 
 
 #: ``RETURNING <column> INTO <bind>``, either side a comma list: the binds the
@@ -4023,7 +4134,7 @@ def _column_stops(reading: str, line: int, unresolved: tuple[Stop, ...]) -> tupl
     )
 
 
-def _own_walk(func: ast.AST) -> Iterator[ast.AST]:
+def read_in(func: ast.AST) -> Iterator[ast.AST]:
     """*func*'s nodes in :func:`ast.walk`'s order, without the bodies of the functions and classes it defines.
 
     Those run elsewhere and are read as their own owners (:func:`bamboo.codemap.core.calls.own_nodes` reads the same
@@ -4054,7 +4165,7 @@ def _executions_read(
     deferred = {id(call): spelled for call, spelled in stored}
     enqueued = sqleval.queued_calls(func)
     queued = {id(call): spelled for call, spelled in enqueued}
-    candidates = [*_own_walk(func), *(call for call, _spelled in stored), *(call for call, _spelled in enqueued)]
+    candidates = [*read_in(func), *(call for call, _spelled in stored), *(call for call, _spelled in enqueued)]
     for node in candidates:
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
@@ -4089,6 +4200,8 @@ def _executions_read(
             for one, heads in drawn
             if not _says_nothing(_fragments_out(one, func).text)
         ]
+        if any(_begins_open(one.text) for one, _heads in drawn) and _callers_statement(func, node) is not None:
+            drawn = [(one, heads) for one, heads in drawn if not _begins_open(one.text)]
         if not drawn:
             skip = _skip_without_text(func, node, operands[0])
             if overflow and (skip is None or skip.reason not in (SKIP_CALLERS, SKIP_HANDED_IN)):

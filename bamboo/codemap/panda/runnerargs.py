@@ -15,8 +15,14 @@ What cannot be laid out stops the build with its place (:class:`UnreadRunnerCall
 the statement or the binds may stand, a keyword no method takes, a def called through its class (its first argument is
 the object), an order of evaluation the laid out call would turn round, a runner by another name -- taken as a value,
 in its class's body, by ``getattr``, ``methodcaller``, ``attrgetter`` or ``__getattribute__`` with its name written --
-a method that runs a statement handed to it past its first argument, as every reader takes its calls' first, and a
-plain function that runs a statement it is handed, whose calls no reader looks for.
+a method that runs a statement handed to it past its first argument, as every reader takes its calls' first, a
+plain function that runs a statement it is handed, whose calls no reader looks for, and a call in no function's own
+body -- a lambda's, a class's, a module's -- as a statement is read where a function runs it.
+
+A def that adds to the statement it is handed (:func:`handedruns.added_by_name`) runs more than its callers write.  Told
+of its name, the build reads the corpus again with a part of no known value behind the statement of every call by that
+name (:func:`_open_ended`): ``self.go(sql)`` is read as ``self.go(sql + " " + <not known>)``, as such a part written there
+is.  No reader changes for this either.
 
 Let by, and counted (:class:`Laid`): a runner handed to a call as an argument, which :mod:`panda.handedruns` follows
 once the calls are placed; ``return object.__getattribute__(self, "my_execute")`` in a ``__getattribute__``, the
@@ -29,7 +35,7 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Iterator, Mapping, NamedTuple, Optional, Union
+from typing import Collection, Iterator, Mapping, NamedTuple, Optional, Union
 
 from bamboo.codemap.core import astwalk
 from bamboo.codemap.core.calls import bound_defs, forget_own_nodes, own_nodes
@@ -85,9 +91,10 @@ class _Method(NamedTuple):
         return cls(names if static else names[1:], func.args.kwarg is not None, static)
 
 
-def lay(trees: Mapping[str, ast.Module]) -> Laid:
+def lay(trees: Mapping[str, ast.Module], adding: Collection[str] = ()) -> Laid:
     """Lay out every call of *trees*, one corpus's by their files, that runs a statement; raise
-    :class:`UnreadRunnerCalls` for what cannot be.  Laying out trees laid out before changes nothing."""
+    :class:`UnreadRunnerCalls` for what cannot be.  *adding*: the names of the defs that add to the statement they are
+    handed, whose calls' statements get an open end.  Laying out trees laid out before changes nothing."""
     methods, unbound = _methods(trees)
     changed: list[str] = []
     while True:
@@ -111,7 +118,42 @@ def lay(trees: Mapping[str, ast.Module]) -> Laid:
         refused += [f"{path}:{line} ({why})" for line, why in _Module(path, tree, found, methods, unbound, classes).refused()]
     if refused:
         raise UnreadRunnerCalls(refused)
+    for tree in trees.values() if adding else ():
+        ended = [_open_ended(node) for node in astwalk.of_kinds(tree, (ast.Call,)) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Attribute) and node.func.attr in adding]  # fmt: skip
+        if any(ended):
+            astwalk.forget(tree)
+            forget_own_nodes(tree)
     return found
+
+
+#: The name of what a def adds to the statement it is handed: none that Python code can bind.
+ADDED = "<added to the statement>"
+
+
+def _open_ended(call: ast.Call) -> bool:
+    """Put a part of no known value behind the statement of *call*, past a blank; False where it stands there, or no
+    statement does.  The new nodes stand behind the statement's end, each at a place of its own."""
+    if not call.args:
+        return False
+    text = call.args[0]
+    if isinstance(text, ast.BinOp) and isinstance(text.right, ast.Name) and text.right.id == ADDED:
+        return False
+    line, end = text.end_lineno or text.lineno, text.end_col_offset or text.col_offset
+
+    def placed(node: ast.expr, start: Optional[int], stop: int) -> ast.expr:
+        node.lineno, node.col_offset = (text.lineno, text.col_offset) if start is None else (line, end + start)
+        node.end_lineno, node.end_col_offset = line, end + stop
+        return node
+
+    blank = placed(ast.Constant(" "), 0, 1)
+    inner = placed(ast.BinOp(text, ast.Add(), blank), None, 1)
+    more = placed(ast.Name(ADDED, ast.Load()), 1, 2)
+    call.args[0] = outer = placed(ast.BinOp(inner, ast.Add(), more), None, 2)
+    if hasattr(text, "parent"):
+        for child, parent in ((text, inner), (blank, inner), (inner, outer), (more, outer), (outer, call)):
+            child.parent = parent  # type: ignore[attr-defined]
+    return True
 
 
 def _is_run(node: ast.AST, runners: Mapping[str, object]) -> bool:
@@ -222,6 +264,7 @@ class _Module:
             called.add(id(node.func))
             handed.update((id(one), node) for one in (*node.args, *(key.value for key in node.keywords)))
         answers = set(self._answers())
+        yield from self._in_no_def()
         for node in astwalk.walk(self.tree):
             if isinstance(node, ast.Attribute) and node.attr in self.found.runners and id(node) not in called:
                 if id(node) in handed:
@@ -235,6 +278,16 @@ class _Module:
             elif isinstance(node, ast.ClassDef):
                 yield from self._names_in_body(node)
         yield from self._defs()
+
+    def _in_no_def(self) -> Iterator[tuple[int, str]]:
+        """The calls that run a statement in no function's own body: every reader goes by the functions' bodies, and a
+        def's header (its defaults, decorators and annotations) runs where the def stands."""
+        owned = {id(one) for func in astwalk.of_kinds(self.tree, _DEFS) for part in func.body
+                 if not isinstance(part, (*_DEFS, ast.ClassDef)) for one in sql.read_in(part)}  # fmt: skip
+        for node in astwalk.of_kinds(self.tree, (ast.Call,)):
+            if _is_run(node, self.found.runners) and id(node) not in owned:
+                assert isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                yield node.lineno, f"{node.func.attr} called in the body of no function: a lambda's, a class's, a def's header or the module's"
 
     def _call(self, call: ast.Call, answers: set[int]) -> Optional[str]:
         if _is_run(call, self.found.runners):

@@ -371,6 +371,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._version: str = ""
         self._modules: list[SourceModule] = []
         self._calls: Optional[calls_mod.Calls] = None
+        #: The defs that add to the statement they are handed, which the trees were laid out told of (:meth:`run`).
+        self._adding: frozenset[str] = frozenset()
         #: A scope's spelling for the interim view (step 5; deleted at step 9).
         self._spell: Optional[Any] = None
         self._stop_disagreements: list[str] = []
@@ -476,15 +478,17 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         self._parse()
         return self._version
 
-    def _parse(self) -> None:
-        """The corpus's trees, each call that runs a statement laid out by its def's parameters."""
+    def _parse(self, adding: frozenset[str] = frozenset()) -> None:
+        """The corpus's trees, each call that runs a statement laid out by its def's parameters, and told which defs run
+        more than the statement they are handed (*adding*)."""
         self._modules, self._skipped_tests = self._parse_modules(self._roots)
         logger.info(
             "PandaCodeMapPlugin: parsed %d module(s) from %s",
             len(self._modules),
             self._version,
         )
-        self._laid = runnerargs.lay({one.rel_path: one.tree for one in self._modules})
+        self._laid = runnerargs.lay({one.rel_path: one.tree for one in self._modules}, adding)
+        self._adding = adding
         logger.info(
             "PandaCodeMapPlugin: calls running a statement: %d laid out by their def's parameters %s; runners handed to "
             "a call: %d; answered by a __getattribute__: %s; lookups by a name not written, which may be a runner's: %d",
@@ -500,7 +504,8 @@ class PandaCodeMapPlugin(CodeMapPlugin):
         read the same text.
 
         What a last part of a statement may hold is known only once the calls are placed (:meth:`_run`), after the
-        first statements are read: where one may hold SQL, the corpus is read again from its files, told which.
+        first statements are read: where one may hold SQL, the corpus is read again from its files, told which.  And so
+        it is where a def adds to the statement it is handed (:class:`handedruns.AddsMore`).
         """
         if not self._modules:
             raise RuntimeError("prepare() must be called before run()")
@@ -516,8 +521,14 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                     raise RuntimeError(f"a last part that may hold SQL is left out all the same: {more.places}") from more
                 kept = {path: kept.get(path, frozenset()) | more.places.get(path, frozenset())
                         for path in {*kept, *more.places}}  # fmt: skip
+            except handedruns.AddsMore as more:
+                logger.warning("PandaCodeMapPlugin: read again, statements run with what the def they are handed to adds: %s",
+                               sorted(more.names))  # fmt: skip
+                if more.names <= self._adding:
+                    raise RuntimeError(f"defs that add to a statement are read as adding nothing all the same: {more}") from more
+                self._adding |= more.names
             self._calls = None
-            self._parse()
+            self._parse(self._adding)
 
     def _read(self) -> MapFragment:
         """One reading of the corpus's trees."""
@@ -948,7 +959,7 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                             may_hold.setdefault(source.rel_path, set()).add(place)
             if may_hold:
                 raise _MayHoldSql({path: frozenset(places) for path, places in may_hold.items()})
-            comments_added = handedruns.added_by_name(self._modules, index, rendered.added)
+            comments_added = handedruns.added_by_name(self._modules, index, rendered.added, self._adding)
             # The columns each spec attribute lives in (spec 1.4 SpecColumn; M3 row 1, panda.speccolumns): by the DDL
             # and the classes, a side table's own columns told from the class's -- the statements' subjects,
             # writers_of's tables and the stores' flush tables read them, one rule for the three.
@@ -970,6 +981,9 @@ class PandaCodeMapPlugin(CodeMapPlugin):
                 flow_view, iter(run_list), rendered.records_texts, self._spec_columns.attribute_of,
                 lambda column: self._spec_columns.attribute_of(column, written=True), hole_whys, comments_added,
             )  # fmt: skip
+            if rendered.beginning:
+                raise sqlqueue.UnreadRunRefused([f"{place} (a statement may begin at a hole of its text: {text})"
+                                                 for place, text in sorted(rendered.beginning.items())])  # fmt: skip
             # the bulk tie (M2 step 5, panda.bulktie): each deferred put's run, the keys each run runs, and the puts
             # whose binds may differ at their run (the positive list: mypy's receivers for a fresh answer, a forward
             # and the spread, the column-method census for the def each runs) -- read once, here, for the statements,

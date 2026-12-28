@@ -33,6 +33,8 @@ from sqlglot import exp
 from sqlglot.errors import ErrorLevel, ParseError, SqlglotError
 from sqlglot.optimizer.scope import Scope, ScopeType, traverse_scope
 
+from bamboo.codemap.sql import holes
+
 # ``UPDATE [/*+ hint */] <schema>.<table> [alias] SET <assignments> [WHERE ...]``.
 # The schema is usually an f-string placeholder, which the reading leaves as
 # ``{}``.  The optimizer hint and the table alias are both optional and both
@@ -1377,6 +1379,8 @@ def unread_columns(sql: str) -> list[tuple[str, str]]:
         passed: list[tuple[str, str]] = []
         if isinstance(node, exp.Update):
             _update_pairs(node, sql, tokens, passed)
+            # behind a value that is whole the parser reads a hole as empty: it may set other columns
+            passed += [("SET {}", SET_ITEM_IS_A_HOLE) for one in holes.loose(plain(sql)) if one.sets]
         else:
             _insert_pairs(node, sql, tokens, passed)
         found.update(dict.fromkeys(passed))
@@ -3878,6 +3882,10 @@ def _where_read(sql: str, held: bool) -> tuple[tuple[_Read, ...], tuple[Twin, ..
             ctes[cte.alias_or_name.lower()] = cte.this
     found: list[_Read] = []
     reads, left = required(read.tree)
+    if any(one.rows for one in holes.loose(plain(sql))):
+        # a hole behind a table, a value or an order that is whole may say which rows are meant: read as empty, or as a
+        # table's other name, it is in no clause above
+        left.append(_unread())
     for one, twin, at in reads:
         same = [index for index, read in enumerate(found) if read[0] == one]
         if same:

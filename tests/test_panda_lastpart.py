@@ -211,7 +211,7 @@ def test_each_reading_is_of_new_trees_and_told_all_that_was_found(tmp_path: Path
     told, trees = [], []
     plugin = PandaCodeMapPlugin()
     plugin._modules = [object()]  # type: ignore[list-item]
-    monkeypatch.setattr(plugin, "_parse", lambda: setattr(plugin, "_modules", [object()]))
+    monkeypatch.setattr(plugin, "_parse", lambda _adding: setattr(plugin, "_modules", [object()]))
 
     def read() -> Any:
         told.append(dict(sql._KEPT_TAILS))
@@ -260,8 +260,6 @@ def test_what_a_def_adds_is_stood_on_through_every_name_it_is_handed_on_by(tmp_p
 
 
 @pytest.mark.parametrize("run, before", [
-    ('sql + " AND a=1" + " /* a */"', ""), ("sql + y", ""), ("sql + tag", "        tag = other(held)\n"),
-    ("sql", '        sql += " AND a=1"\n'), ("sql", '        if held:\n            sql = sql + " AND a=1"\n'),
     ("sql", "        sql = other(sql)\n"), ("sql", "        sql = sql.replace('id=:id', '1=1')\n"),
     ("sql.replace('id=:id', '1=1')", ""), ("sql.format(held)", ""), ("sql % held", ""), ("sql.strip('a')", ""),
     ('sql + " /* a */"', "        if held:\n            sql = self.text\n"),
@@ -308,19 +306,6 @@ def test_a_run_of_which_not_every_text_is_known_stops_the_build(tmp_path: Path, 
     monkeypatch.setattr(renderedtexts.TextsReader, "added", cut)
     with pytest.raises(UnreadRunnerCalls, match="go changes the statement"):
         _build(tmp_path, _through("sql"))
-
-
-@pytest.mark.parametrize("run, before, more", [
-    ("sql + x", "", {}), ("sql + x", "", {"takes": 'x=" /* a */"', "handed": ""}), ("sql.strip()", "", {}),
-    ("sql", '        if held:\n            sql = sql + " /* a */"\n', {}), ("sql", '        sql += " /* a */"\n', {}),
-], ids=("the caller's", "by default", "stripped in the call", "on one way", "added to it"))  # fmt: skip
-def test_a_harmless_change_that_is_not_read_stops_the_build_too(
-    tmp_path: Path, run: str, before: str, more: dict[str, str]
-) -> None:
-    """The limits.  The calls by a runner's name are runs, held as no def's callers: what they hand beside the statement
-    is not known."""
-    with pytest.raises((UnreadRunnerCalls, UnreadRunRefused)):
-        _build(tmp_path, _through(run, before, **more))
 
 
 def test_a_def_s_own_statements_and_a_cursor_s_wrapper_may_be_put_together(tmp_path: Path) -> None:

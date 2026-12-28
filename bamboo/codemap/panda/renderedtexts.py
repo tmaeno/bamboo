@@ -47,6 +47,7 @@ from bamboo.codemap.core.keys import (
 from bamboo.codemap.panda import columnmethods, sql, sqleval
 from bamboo.codemap.panda.movers import FILLED_STAYS
 from bamboo.codemap.panda.tagvalues import Origins, TagValues, only_comment
+from bamboo.codemap.sql.holes import begins_at
 
 
 class Built(NamedTuple):
@@ -58,6 +59,14 @@ class Built(NamedTuple):
     via: tuple[StmtKey, ...]
     holes: tuple[str, ...] = ()
     rests: tuple[str, ...] = ()
+
+
+class Added(NamedTuple):
+    """What a def adds to the statement it is handed (:meth:`TextsReader.added`): comments, which stand on *rests*, and
+    *more* where something else may stand behind it."""
+
+    rests: tuple[str, ...]
+    more: bool
 
 
 #: How a part that can only be a comment is written, and what the code fills inside a comment: neither is a hole of the
@@ -119,6 +128,8 @@ class TextsReader:
         self._types = types
         #: The last texts_at's readings of a loop at zero passes, never drawn (3.3): the Python check's exemption.
         self.zero_passes: list[Built] = []
+        #: The runner calls with a text in which a statement may begin at a hole, by place, and that text.
+        self.beginning: dict[str, str] = {}
         self.templates: list[T.SqlTemplate] = []
         self.zero_templates: list[T.SqlTemplate] = []
         #: The last cover_at's answer (its texts and the pairs counted three ways, R309 1).
@@ -175,15 +186,25 @@ class TextsReader:
         left out, and the answer is short of every text.  Kept, it was a statement of no table and nothing
         unresolved, in a run said complete (``_read_unprocessed_inputs``' three ``{}`` and
         ``get_job_statistics_per_site_label_resource``'s ``{} /* ... */`` on each pin; the calls R699 reads as
-        runs)."""
+        runs).
+
+        A text with a hole where a statement may begin (:func:`bamboo.codemap.sql.holes.begins_at`) may run one that is
+        said nowhere: its place goes into :attr:`beginning`, at which the build stops."""
         built, complete, why = self.texts_at(func, call, module)
+        self._begun(built, call, module)
         said = [one for one in built if says_text(one)]
         if complete and len(said) == len(built):
             return built, True, "rendered"
         if SET_BOUND in why:
             covering, _complete, _why = self.cover_at(func, call, module)
+            self._begun(covering, call, module)
             return [one for one in covering if says_text(one)], False, "rendered covering"
         return said, False, "rendered incomplete"
+
+    def _begun(self, built: list[Built], call: ast.Call, module: Module) -> None:
+        for one in built:
+            if begins_at(one.reading) is not None:
+                self.beginning.setdefault(f"{module.path}:{call.lineno}", " ".join(one.reading.split())[:120])
 
     def cover_at(self, func: ast.AST, call: ast.Call, module: Module) -> tuple[list[Built], bool, tuple[str, ...]]:
         """The covering texts of *call* past set-bound (b1c; switch (1) asks for them after texts_at answers
@@ -350,16 +371,23 @@ class TextsReader:
         kept, rests = self._untagged(text, module, self._hooks(func, span_of(module, text)))
         return rests if kept is not text else None
 
-    def added(self, func: ast.AST, text: ast.expr, module: Module) -> Optional[tuple[str, ...]]:
-        """The premises it rests on that *text*, the argument by which *func* runs a statement it is handed, is that
-        statement and nothing but comments after it; None where that is not shown (handedruns.added_by_name)."""
+    def added(self, func: ast.AST, text: ast.expr, module: Module) -> Optional[Added]:
+        """What *func* adds to the statement it is handed, which *text*, the argument it runs, starts with past comments
+        (handedruns.added_by_name): the premises it rests on that only comments stand around it, and whether something
+        else may stand behind it.  None where something else may stand before it, or that is not shown."""
         got = renderings(self.view, span_of(module, text), self._hooks(func, span_of(module, text)))
-        told = [only_comment(T.SqlTemplate(one.parts[1:]))
-                if one.parts and isinstance(one.parts[0], T.Hole) else None
-                for one in got.templates]  # fmt: skip
-        if not got.complete or not told or None in told:
+        if not got.complete or not got.templates:
             return None
-        return tuple(sorted({key for one in told for key in one or ()}))
+        rests: set[str] = set()
+        more = False
+        for one in got.templates:
+            at = next((n for n, part in enumerate(one.parts) if isinstance(part, T.Hole)), None)
+            if at is None or only_comment(T.SqlTemplate(one.parts[:at])) is None:  # a comment filled in is not told apart
+                return None
+            behind = only_comment(T.SqlTemplate(one.parts[at + 1 :]))
+            more |= behind is None
+            rests.update(behind or ())
+        return Added(tuple(sorted(rests)), more)
 
     def _untagged(self, text: ast.expr, module: Module, hooks: Hooks) -> tuple[Any, tuple[str, ...]]:
         """``X + tag`` -> X, and what leaving the tag out rests on, where every value of the tag is known to be only a
