@@ -269,13 +269,41 @@ def _quoted(name: str) -> str:
     return f'"{name}"'
 
 
+def _always_a_row(node: exp.Expression) -> bool:
+    """Whether it adds rows up without a GROUP BY: one row comes back though none is met."""
+    return (
+        isinstance(node, exp.Select)
+        and not node.args.get("group")
+        and any(e.find(exp.AggFunc) for e in node.expressions)
+    )
+
+
+def _loosen(outcome: Outcome) -> None:
+    """What stands in a SELECT whose rows are not needed for the outer row to come back says nothing of that row."""
+    for one in outcome.selects():
+        one.state, one.empty = "open", []
+        for condition in one.conditions:
+            condition.met = condition.failed = 0
+            condition.why = condition.why or (
+                "text",
+                "it takes no row away by itself",
+            )
+    outcome.state = "open"
+
+
 class Worked:
     """One statement worked out with the values known, on one question's rows."""
 
     def __init__(
-        self, statement: Statement, known: Mapping[str, Any], rows: Rows, view: View
+        self,
+        statement: Statement,
+        known: Mapping[str, Any],
+        rows: Rows,
+        view: View,
+        written: frozenset[str],
     ):
         self.statement, self.rows, self.view = statement, rows, view
+        self.written = written
         self.known = {k.lower(): v for k, v in known.items()}
         self.columns, self.db = view.database(statement)
         self._shown = 0
@@ -321,6 +349,12 @@ class Worked:
         for col in condition.find_all(exp.Column):
             of, name = col.table.lower(), col.name.lower()
             table = names.get(of)
+            if any(
+                w.rsplit(".", 1)[-1] == name
+                and (table is None or w.rsplit(".", 1)[0] == table)
+                for w in self.written
+            ):
+                return "written", f"the same run writes {col.name} before it"
             if table is None and (
                 of in inside or not of and len(inside) == 1 and not alias
             ):
@@ -415,6 +449,7 @@ class Worked:
         inside: set[str] = set()
         out = Outcome("open")
         added_up = False
+        outer = any(j.side for j in joins)
         for source in sources:
             name = source.name.lower() if isinstance(source, exp.Table) else ""
             if name and name not in self.statement.named:
@@ -427,13 +462,14 @@ class Worked:
             if not isinstance(source, (exp.Table, exp.Subquery)):
                 raise ValueError(f"a source not read: {type(source).__name__}")
             made = self.statement.named[name] if name else source.this
-            out.inner.append(
-                Outcome("open", "seen") if name in self._entered else self._node(made)
-            )
+            got = Outcome("open", "seen") if name in self._entered else self._node(made)
+            out.inner.append(got)
             if name:
                 self._entered.add(name)
             inside.add(source.alias_or_name.lower())
             base = _inside(made)
+            if outer or _always_a_row(base):
+                _loosen(got)
             added_up = (
                 added_up or bool(base.find(exp.AggFunc)) or bool(base.args.get("group"))
             )
@@ -446,7 +482,6 @@ class Worked:
             for c in conjuncts(j.args["on"])
         ]
         self._shown += len(everything)
-        outer = any(j.side for j in joins)
         beside: list[tuple[str, str]] = []
         for word, part in (("having", None), ("connect", "connect")):
             clause = node.args.get(word)
@@ -475,20 +510,25 @@ class Worked:
             blind = ("text", "it reads rows that are added up inside")
         elif any(k.state != "picked" for k in out.inner):
             blind = ("value", "the SELECT inside is not settled")
-        sets: list[tuple[int, int]] = []
+        whys = [blind or self._lack(c, alias, inside) for c in conditions]
+        sets: dict[int, tuple[int, int]] = {}
         if not blind and not out.empty:
+            read = [i for i, why in enumerate(whys) if why is None or why[0] == "value"]
             try:
-                sets, out.pairings = self._sets(
-                    conditions, sources, joins if left else [], bool(out.inner)
+                found, out.pairings = self._sets(
+                    [conditions[i] for i in read],
+                    sources,
+                    joins if left else [],
+                    bool(out.inner),
                 )
+                sets = dict(zip(read, found, strict=True))
             except sqlite3.Error as err:
                 blind = ("text", f"SQLite does not take it: {str(err)[:60]}")
             except OverflowError:
                 blind = ("row", "too many row pairings to work out")
         for i, one in enumerate(conditions):
-            out.conditions.append(
-                self._condition(one, alias, inside, blind, sets[i] if sets else (0, 0))
-            )
+            why = blind or whys[i]
+            out.conditions.append(self._condition(one, alias, why, sets.get(i, (0, 0))))
         out.conditions += [
             Condition(f"{word} {text}", why=("text", word)) for text, word in beside
         ]
@@ -513,13 +553,11 @@ class Worked:
         self,
         one: exp.Expression,
         alias: Mapping[str, str],
-        inside: set[str],
-        blind: Why | None,
+        why: Why | None,
         sets: tuple[int, int],
     ) -> Condition:
         binds = _placeholders(one)
         unknown = sorted(binds - set(self.known))
-        why = blind or self._lack(one, alias, inside)
         met, failed = (0, 0) if why else sets
         now = {}
         for col in one.find_all(exp.Column):
@@ -537,11 +575,11 @@ class Worked:
 
     @staticmethod
     def _state(out: Outcome, outer: bool, blind: Why | None) -> str:
+        if outer:
+            return "open"
         inner = [k.state for k in out.inner]
         if any(s in ("not", "empty") for s in inner):
             return "not" if "not" in inner else "empty"
-        if outer:
-            return "open"
         if out.empty:
             return "empty"
         if blind:
@@ -648,13 +686,22 @@ def _not_known(names: list[str]) -> str:
     return f"the value of {', '.join(names)} is not known"
 
 
-def worked(reader: Reader, text: str, known: Mapping[str, Any], rows: Rows) -> Outcome:
-    """The outcome of a text; where a part of it is not read, one open condition that is the whole text."""
+def worked(
+    reader: Reader,
+    text: str,
+    known: Mapping[str, Any],
+    rows: Rows,
+    written: frozenset[str] = frozenset(),
+) -> Outcome:
+    """The outcome of a text; where a part of it is not read, one open condition that is the whole text.
+
+    written: ``table.column`` that the same run writes before the SELECT.  What the rows hold there now says nothing.
+    """
     said: Exception
     got = reader.read(text)
     if isinstance(got, Statement):
         try:
-            return Worked(got, known, rows, rows.view(text)).outcome
+            return Worked(got, known, rows, rows.view(text), written).outcome
         except (ValueError, KeyError, AttributeError, sqlite3.Error) as err:
             said = err
     else:

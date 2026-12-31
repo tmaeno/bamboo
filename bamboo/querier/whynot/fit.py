@@ -124,14 +124,20 @@ def _way(caller: str, outcomes: Sequence[Outcome]) -> Way:
     )
 
 
-def fit(end: str, forms: Sequence[Form], reader: Reader, rows: Rows) -> Fit:
-    """What the SELECT at *end* does with the rows, over every caller's *forms*."""
+def fit(
+    end: str,
+    forms: Sequence[Form],
+    reader: Reader,
+    rows: Rows,
+    written: frozenset[str] = frozenset(),
+) -> Fit:
+    """What the SELECT at *end* does with the rows, over every caller's *forms*.  *written*: see :func:`worked`."""
     done: dict[tuple, Outcome] = {}
     by: dict[str, list[Outcome]] = {}
     for form in forms:
         key = (form.text, repr(sorted(form.known.items())))
         if key not in done:
-            done[key] = worked(reader, form.text, form.known, rows)
+            done[key] = worked(reader, form.text, form.known, rows, written)
         by.setdefault(form.caller, []).append(done[key])
     ways = [_way(caller, outcomes) for caller, outcomes in by.items()]
     states = {w.state for w in ways}

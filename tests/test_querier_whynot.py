@@ -24,7 +24,7 @@ from bamboo.querier.whynot.statement import Reader
 
 SCHEMA = {
     "jedi_tasks": {"jeditaskid", "status", "vo", "modificationtime"},
-    "jedi_datasets": {"jeditaskid", "datasetid", "type", "status"},
+    "jedi_datasets": {"jeditaskid", "datasetid", "type", "status", "site"},
 }
 TASK = {
     "jeditaskid": 1,
@@ -34,8 +34,9 @@ TASK = {
 }
 
 
-def laid(text, rows, **known):
-    return fit("a.py:1", [Form("caller", text, known)], Reader(SCHEMA), Rows(rows))
+def laid(text, rows, written=frozenset(), **known):
+    forms = [Form("caller", text, known)]
+    return fit("a.py:1", forms, Reader(SCHEMA), Rows(rows), written)
 
 
 def dataset(number, kind, status):
@@ -286,3 +287,56 @@ def test_a_left_join_of_a_table_not_read_is_not_taken_as_empty():
     )
     assert laid(text, {"jedi_tasks": [TASK]}).says != PICKED
     assert laid(text, {"jedi_tasks": [TASK], "jedi_datasets": []}).says == PICKED
+
+
+T1 = {"jedi_tasks": [TASK]}
+
+
+def one_dataset(**more):
+    return T1 | {"jedi_datasets": [{"jeditaskid": TASK["jeditaskid"], **more}]}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "SELECT t.jediTaskID FROM JEDI_Tasks t LEFT JOIN (SELECT jediTaskID FROM JEDI_Datasets WHERE type='zz') s "
+        "ON s.jediTaskID=t.jediTaskID",
+        "SELECT t.jediTaskID FROM JEDI_Tasks t,(SELECT COUNT(*) n FROM JEDI_Datasets WHERE type='zz') s",
+        "SELECT t.jediTaskID FROM JEDI_Tasks t,JEDI_Datasets d WHERE t.jediTaskID=d.jediTaskID(+) AND d.type(+)='zz'",
+        "WITH s AS (SELECT jediTaskID FROM JEDI_Datasets WHERE type='zz') SELECT t.jediTaskID FROM JEDI_Tasks t "
+        "LEFT JOIN s ON s.jediTaskID=t.jediTaskID",
+    ],
+)
+def test_what_takes_no_row_away_never_says_not_picked(text):
+    assert laid(text, one_dataset(type="input")).says == DEPENDS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "SELECT t.jediTaskID FROM JEDI_Tasks t JOIN JEDI_Datasets d USING(jediTaskID)",
+        "SELECT t.jediTaskID FROM JEDI_Tasks t NATURAL JOIN JEDI_Datasets d",
+        "SELECT t.jediTaskID FROM JEDI_Tasks t WHERE t.jediTaskID IN "
+        "(SELECT jediTaskID FROM JEDI_Datasets WHERE type='zz' AND rownum<=1)",
+    ],
+)
+def test_a_join_or_a_cut_that_is_not_read_never_says_picked(text):
+    rows = T1 | {"jedi_datasets": [{"jeditaskid": -1, "type": "input"}]}
+    assert laid(text, rows).says == DEPENDS
+
+
+def test_a_use_of_rownum_not_read_leaves_the_other_conditions_read():
+    text = "SELECT jediTaskID FROM JEDI_Tasks WHERE status='zz' AND (rownum<=1 OR jediTaskID=1)"
+    assert laid(text, T1).says == NOT_PICKED
+
+
+SITE = "SELECT t.jediTaskID FROM JEDI_Tasks t,JEDI_Datasets d WHERE t.jediTaskID=d.jediTaskID AND d.type='in' AND d.site='A'"
+
+
+@pytest.mark.parametrize("site", ["A", None])
+def test_a_column_the_run_writes_first_leaves_its_condition_open(site):
+    rows = one_dataset(type="in", site=site)
+    rows["jedi_datasets"] += one_dataset(type="log", site="A")["jedi_datasets"]
+    got = laid(SITE, rows, written=frozenset({"jedi_datasets.site"}))
+    assert got.says == DEPENDS
+    assert {o.kind for w in got.ways for o in w.open} == {"written"}

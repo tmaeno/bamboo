@@ -67,6 +67,11 @@ class Answerer:
         return _Asked(self.book, self.reader, question).answer()
 
 
+def _kinds(got: Fit) -> set[str]:
+    """What kinds of things leave the SELECT open."""
+    return {o.kind for w in got.ways for o in w.open}
+
+
 class _Asked:
     """One question being answered: each SELECT is laid on the rows once."""
 
@@ -75,11 +80,19 @@ class _Asked:
         self.entity: Entity = ENTITIES[question.entity]
         self.rows = Rows(question.rows)
         self._fits: dict[str, Fit] = {}
+        given = {t.lower().split(".")[-1] for t in question.rows}
+        lack = sorted({t for t, _ in question.asked if t not in given})
+        if lack:
+            raise ValueError(f"asked for, but no rows given: {', '.join(lack)}")
 
     def fit(self, end: str) -> Fit:
         if end not in self._fits:
             self._fits[end] = fit(
-                end, self.book.forms.get(end, []), self.reader, self.rows
+                end,
+                self.book.forms.get(end, []),
+                self.reader,
+                self.rows,
+                frozenset(c.lower() for c in self.book.own_writes.get(end, [])),
             )
         return self._fits[end]
 
@@ -117,26 +130,20 @@ class _Asked:
             return {"column": entity.column, "value": status, "callers": len(callers)}
         return None
 
-    def _said(self, end: str) -> tuple[str, list[str]]:
-        """What is said of the SELECT, and the columns the run itself writes first where only those fail."""
-        got, own = self.fit(end), self._own(end)
-        if got.says == NOT_PICKED and own:
-            for way in got.ways:
-                if way.fails and all(
-                    f.now and {_last(c) for c in f.now} <= own for f in way.fails
-                ):
-                    return DEPENDS, sorted(own)
+    def _said(self, end: str) -> str:
+        """What is said of the SELECT, by its conditions and by the map's word on the status."""
+        got = self.fit(end)
         may = got.says in (PICKED, DEPENDS) or got.says == CANNOT_SAY and got.unread
         if may and self._status_shuts(end):
-            return NOT_PICKED, []
-        return got.says, []
+            return NOT_PICKED
+        return got.says
 
     # ------------------------------------------------------------------------------------- the callers and their ids
 
     def _when_called(self, end: str) -> list[dict[str, Any]]:
         """The callers for whom all that is open is ``column = :value`` with the row's own value known: called with
         that value, the row is picked."""
-        own, by = self._own(end), defaultdict(list)
+        by = defaultdict(list)
         ways = self.fit(end).ways
         for way in ways:
             if (
@@ -154,7 +161,7 @@ class _Asked:
                     and now[0][0] is not None
                     and not isinstance(now[0][0], dict)
                 )
-                if one.kind != "value" or not m or not known or _last(m[1]) in own:
+                if one.kind != "value" or not m or not known:
                     values = None
                     break
                 values[m[1]] = now[0][0]
@@ -209,7 +216,7 @@ class _Asked:
             columns = {k: {c.lower() for c in v} for k, v in source["cols"].items()}
             parent = any("parent" in c for cs in columns.values() for c in cs)
             for one in source["select"]:
-                says[one] = said = self._said(one)[0]
+                says[one] = said = self._said(one)
                 tables = self.book.reads.get(one, {}).get("tables", [])
                 lack = {
                     f"{t} by {name} id"
@@ -227,11 +234,7 @@ class _Asked:
                     held[
                         "picks" if same and not self._others_decide(one) else "open"
                     ].add(one)
-                elif (
-                    said in (NOT_PICKED, NO_ROW)
-                    or said == CANNOT_SAY
-                    and self.fit(one).unread
-                ):
+                elif said in (NOT_PICKED, NO_ROW):
                     held["none" if same and tables and not lack else "other"].add(one)
                 else:
                     held["open"].add(one)
@@ -283,16 +286,17 @@ class _Asked:
             out["no_row"] = sorted({t for w in got.ways for t in w.no_row})
         if got.unread:
             out["not_read"] = got.unread
-        says, own = self._said(at)
+        says = self._said(at)
         if says == CANNOT_SAY:
             return out
-        if own:
-            out["written_first"] = own
-        elif says != got.says:
+        written = _kinds(got) & {"written"}
+        if written:
+            out["written_first"] = sorted(self._own(at))
+        if says != got.says:
             out["map_says"] = self._status_shuts(at)
         out["says"] = says
         facts = self.book.facts.get(at, {})
-        if says in (PICKED, DEPENDS) and not own and facts.get("nowait"):
+        if says in (PICKED, DEPENDS) and not written and facts.get("nowait"):
             out["nowait"] = True
         if facts.get("unplaced"):
             out["callers_missing"] = facts["unplaced"]
@@ -320,10 +324,10 @@ class _Asked:
                     {c for callers in handing.values() for c in callers}
                 )
                 tie["other_callers"] = without
-        elif any(w.open for w in got.ways):
-            out["no_tie"] = "not-by-id"
+        elif _kinds(got) == {"written"}:
+            out["no_tie"] = "written-first"
         else:
-            out["no_tie"] = "written-first" if self._own(at) else "not-read"
+            out["no_tie"] = "not-by-id" if _kinds(got) else "not-read"
         calls = self._when_called(at)
         if calls and (without or not handing):
             out["when_called"] = [

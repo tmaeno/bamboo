@@ -250,7 +250,39 @@ def conditions_in(query: exp.Expression) -> int:
 
 
 def is_limit(condition: exp.Expression) -> bool:
-    return any(c.name.lower() == "rownum" for c in condition.find_all(exp.Column))
+    """``ROWNUM < n`` and its like, standing alone: a cut by number, no word on the row.  Any other use of ROWNUM is a
+    condition that is not read."""
+    if not isinstance(condition, (exp.LT, exp.LTE, exp.EQ)):
+        return False
+    value = condition.expression
+    if isinstance(condition, exp.EQ) and value.sql() != "1":
+        return False
+    return _is_rownum(condition.this) and isinstance(
+        value, (exp.Literal, exp.Placeholder)
+    )
+
+
+def _is_rownum(node: exp.Expression) -> bool:
+    return isinstance(node, exp.Column) and node.name.lower() == "rownum"
+
+
+def _joins_read(query: exp.Expression) -> None:
+    """The ways of joining that are read: a comma or CROSS JOIN, a JOIN with ON, and one with a side and ON, which
+    :mod:`.conditions` works out or leaves open.  Any other raises."""
+    for one in query.find_all(exp.Join):
+        side, on = one.side, one.args.get("on")
+        kind = (one.kind or "").upper()
+        if (
+            one.args.get("using")
+            or one.args.get("method")
+            or kind not in ("", "INNER", "OUTER", "CROSS")
+            or bool(side) != (on is not None)
+            and (side or kind == "CROSS")
+        ):
+            raise NotRead(f"a join not read: {one.sql('oracle')[:60]}")
+    for col in query.find_all(exp.Column):
+        if col.args.get("join_mark"):
+            raise NotRead(f"a join not read: {col.sql('oracle')}")
 
 
 class Statement:
@@ -263,6 +295,7 @@ class Statement:
         )
         self.text = text
         self.query = _parsed(filled(unread_columns_apart(text)))
+        _joins_read(self.query)
         self.own = _qualify(self.query, schema)
         self.conditions = conditions_in(self.query)
         self.named = {c.alias.lower(): c.this for c in self.query.find_all(exp.CTE)}
