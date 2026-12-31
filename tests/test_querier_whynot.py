@@ -340,3 +340,59 @@ def test_a_column_the_run_writes_first_leaves_its_condition_open(site):
     got = laid(SITE, rows, written=frozenset({"jedi_datasets.site"}))
     assert got.says == DEPENDS
     assert {o.kind for w in got.ways for o in w.open} == {"written"}
+
+
+JOB = {"pandaid": 9, "jeditaskid": 1, "jobstatus": "defined"}
+OF_A_JOB = "SELECT PandaID FROM {}.jobsDefined4 WHERE jediTaskID=:id"
+
+
+def of_a_job(earlier, facts, **more):
+    """A question on a job whose SELECT takes the task's id from an earlier one over the tasks."""
+    made = book(
+        ways={"job": {"closed": [{"end": "select", "why": WRITER, "src": "const"}]}},
+        forms={
+            WRITER: [Form("c", OF_A_JOB, {})],
+            EARLIER: [Form("c", earlier, {})],
+        },
+        facts={EARLIER: facts},
+        schema={
+            **{t: sorted(c) for t, c in SCHEMA.items()},
+            "jobsdefined4": sorted(JOB),
+        },
+        **more,
+    )
+    rows = {"jedi_tasks": [TASK], "jobsdefined4": [JOB]}
+    pairs = frozenset({("jedi_tasks", "task"), ("jobsdefined4", "job")})
+    return Answerer(made).answer(Question("job", "closed", rows, pairs))["ways"][0][
+        "tie"
+    ]
+
+
+OF_A_STATUS = "SELECT jediTaskID FROM {}.JEDI_Tasks WHERE status=:doing"
+SHUT = {"restricts": {"JediTaskSpec.status": ["aborting"]}, "refuses": {}}
+
+
+def test_an_earlier_select_is_held_to_the_status_of_the_entity_it_hands_on():
+    tie = of_a_job(OF_A_STATUS, SHUT)
+    assert tie["kind"] == PICKS_NONE and tie["earlier"] == {EARLIER: NOT_PICKED}
+    # the task's own status is one the SELECT may bring
+    may = {"restricts": {"JediTaskSpec.status": ["ready"]}, "refuses": {}}
+    assert of_a_job(OF_A_STATUS, may)["earlier"] == {EARLIER: DEPENDS}
+
+
+@pytest.mark.parametrize(
+    "text, more",
+    [
+        # which of the two rows the status is asked of, the map does not say
+        (
+            "SELECT a.jediTaskID FROM {}.JEDI_Tasks a, {}.JEDI_Tasks b "
+            "WHERE b.jediTaskID=a.jediTaskID AND a.status=:doing",
+            {},
+        ),
+        (OF_A_STATUS, {"own_writes": {EARLIER: ["jedi_tasks.status"]}}),
+    ],
+)
+def test_that_status_is_not_used_where_it_may_be_another_rows_or_another_times(
+    text, more
+):
+    assert of_a_job(text, SHUT, **more)["earlier"] == {EARLIER: DEPENDS}

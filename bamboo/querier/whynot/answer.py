@@ -101,21 +101,39 @@ class _Asked:
     def _own(self, end: str) -> set[str]:
         return {_last(c) for c in self.book.own_writes.get(end, [])}
 
-    def _status_shuts(self, end: str) -> dict[str, Any] | None:
-        """The map's word that no row of this status comes back from the SELECT.  Not where the run writes the status
-        itself first."""
-        facts, entity = self.book.facts.get(end, {}), self.entity
-        held = {
-            str(v)
-            for table, rows in self.question.rows.items()
+    def _status_of(self, end: str, entity: Entity) -> str | None:
+        """The one status of the entity's own row; None where the run writes it itself before the SELECT."""
+        rows = [
+            {c.lower(): v for c, v in row.items()}
+            for table, held in self.question.rows.items()
             if table.lower().split(".")[-1] in entity.tables
-            for row in rows
-            for col, v in row.items()
-            if col.lower() == entity.column
-        }
+            for row in held
+        ]
+        held = {str(row[entity.column]) for row in rows if entity.column in row}
         if len(held) != 1 or entity.column in self._own(end):
             return None
-        status = held.pop()
+        if entity is not self.entity:
+            ids = {str(row.get(entity.id.lower())) for row in rows}
+            if len(ids) != 1 or self._twice(end, entity):
+                return None
+        return held.pop()
+
+    def _twice(self, end: str, entity: Entity) -> bool:
+        """Whether a text names the entity's tables more than once: a status it asks for may be another row's."""
+        names = "|".join(entity.tables)
+        return any(
+            len(re.findall(rf"(?i)\b({names})\b", form.text)) > 1
+            for form in self.book.forms.get(end, [])
+        )
+
+    def _status_shuts(
+        self, end: str, entity: Entity | None = None
+    ) -> dict[str, Any] | None:
+        """The map's word that no row of this status comes back from the SELECT."""
+        entity = entity or self.entity
+        facts, status = self.book.facts.get(end, {}), self._status_of(end, entity)
+        if status is None:
+            return None
 
         def shuts(facts: Mapping[str, Any]) -> bool:
             only = facts.get("restricts", {}).get(entity.status)
@@ -130,11 +148,16 @@ class _Asked:
             return {"column": entity.column, "value": status, "callers": len(callers)}
         return None
 
-    def _said(self, end: str) -> str:
-        """What is said of the SELECT, by its conditions and by the map's word on the status."""
+    def _said(self, end: str, handed: Entity | None = None) -> str:
+        """What is said of the SELECT, by its conditions and by the map's word on the status.
+
+        handed: the entity whose own id the SELECT hands on, where that is known; its status counts too
+        """
         got = self.fit(end)
         may = got.says in (PICKED, DEPENDS) or got.says == CANNOT_SAY and got.unread
-        if may and self._status_shuts(end):
+        if may and (
+            self._status_shuts(end) or handed and self._status_shuts(end, handed)
+        ):
             return NOT_PICKED
         return got.says
 
@@ -216,7 +239,6 @@ class _Asked:
             columns = {k: {c.lower() for c in v} for k, v in source["cols"].items()}
             parent = any("parent" in c for cs in columns.values() for c in cs)
             for one in source["select"]:
-                says[one] = said = self._said(one)
                 tables = self.book.reads.get(one, {}).get("tables", [])
                 lack = {
                     f"{t} by {name} id"
@@ -228,6 +250,7 @@ class _Asked:
                     c.rsplit(".", 1)[-1] in ENTITIES[name].ids for c in columns[one]
                 )
                 same = bool(from_own) and not parent
+                says[one] = said = self._said(one, ENTITIES[name] if same else None)
                 if not same and not parent:
                     held["column_not_read"].add(one)
                 if said == PICKED:
