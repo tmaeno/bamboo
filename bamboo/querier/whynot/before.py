@@ -34,6 +34,8 @@ class Write(NamedTuple):
     #: a SELECT of the rows it takes; None where it takes them all
     takes: Optional[str]
     known: Mapping[str, Any]
+    #: the entity whose id fixes its rows, and the SELECTs of the same def that are all the id comes from
+    by: Optional[tuple[str, tuple[str, ...]]] = None
 
     def cut(self, sets: Mapping[str, str]) -> Write:
         """The same with these columns alone, and the values they and the rows it takes need."""

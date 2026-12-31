@@ -96,13 +96,21 @@ def made(records: Record, pin: Any, dump: str) -> Book:
                 facts[at] = said
     texts = Texts(pin)
     forms = _forms(records, texts, wanted)
+    own_writes = others.own_writes(records, forms, texts)
+    # the SELECTs that hand those UPDATEs their ids are laid on the rows too
+    more = {
+        at for writes in own_writes.values() for w in writes if w.by for at in w.by[1]
+    }
+    added = _forms(records, texts, sorted(more - {*forms}))
+    own_writes |= others.own_writes(records, added, texts)
+    forms |= added
     return Book(
         dump=dump,
         ways=ways,
         forms=forms,
         earlier=earlier,
         between={at: Between(walk.code, at, puts[at]).to_json() for at in sorted(puts)},
-        own_writes=others.own_writes(records, forms, texts),
+        own_writes=own_writes,
         reads=others.reads(records["read_sites"]),
         other_rows={
             at: said

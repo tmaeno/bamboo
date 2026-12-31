@@ -16,7 +16,7 @@ from .forms import forms_of
 from .messages import Send
 from .texts import Texts
 from .values import place_of as read_at
-from .walk import Code, place_of
+from .walk import Code, id_terms, place_of
 
 Record = Mapping[str, Any]
 
@@ -251,6 +251,7 @@ def own_writes(
     statements = by_place(s for s in records["statements"] if s["op"] == "update")
     made: dict[str, list[Write]] = {}
     out: dict[str, list[Write]] = {}
+    handed = _handed_ids(records["key_froms"])
     for site in records["read_sites"]:
         at = read_at(site)
         if at not in forms:
@@ -273,7 +274,10 @@ def own_writes(
             of_def.get((file, name.split(".")[-1]), {}).items(), key=lambda p: p[1]
         ):
             if place not in made:
-                made[place] = _updates(place, statements.get(place, {}), texts)
+                made[place] = [
+                    w._replace(by=handed.get(place))
+                    for w in _updates(place, statements.get(place, {}), texts)
+                ]
             mine = [w for w in made[place] if w.table in words]
             if its < line:
                 found += mine
@@ -295,6 +299,51 @@ def own_writes(
                     kept.append(cut)
             out[at] = kept
     return out
+
+
+def _handed_ids(keys: Iterable[Record]) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Statement -> the entity whose id fixes its rows, and the SELECTs on earlier lines of its own def that hand it
+    that id; only where the id comes from nowhere else, as a row those SELECTs leave out is then never written.
+    """
+    of: dict[str, list[Record]] = defaultdict(list)
+    for one in keys:
+        of[f"{one['owner'].split('::')[0]}:{one['statement']}"].append(one)
+    out = {}
+    for at, its in of.items():
+        for name, entity in ENTITIES.items():
+            terms = id_terms(its, name)
+            sources = [s for k in terms for s in k["sources"]]
+            if sources and all(
+                k["sources"]
+                and not k["unread"]
+                and all(_own_row(k, s, entity.ids) for s in k["sources"])
+                for k in terms
+            ):
+                file = at.rpartition(":")[0]
+                froms = sorted({f"{file}:{s['site_line']}" for s in sources})
+                out[at] = (name, tuple(froms))
+                break
+    return out
+
+
+def _own_row(key: Record, source: Record, ids: frozenset[str]) -> bool:
+    """Whether the source is the id column of a row an earlier SELECT of the same def gave."""
+    return (
+        source["kind"] == "rows"
+        and source["site_owner"] == key["owner"]
+        and int(source["site_line"]) < int(key["statement"])
+        and source["column"].split(".")[-1].lower() in ids
+        and not any(
+            source.get(k)
+            for k in (
+                "column_unread",
+                "steps",
+                "via",
+                "through_hand_ons",
+                "reaches_open",
+            )
+        )
+    )
 
 
 def _updates(at: str, statements: Mapping[str, Record], texts: Texts) -> list[Write]:

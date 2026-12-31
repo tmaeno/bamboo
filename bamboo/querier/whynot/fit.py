@@ -95,6 +95,8 @@ def _way(caller: str, outcomes: Sequence[Outcome]) -> Way:
         unread |= {t for s in selects if s.state == "open" for t in s.unread}
         only = only and not any(s.state == "open" and not s.unread for s in selects)
         for select in selects:
+            if select.state == "not" and (together := _together(select)):
+                fails.setdefault(together.text, together)
             if select.state == "empty":
                 no_row |= set(select.empty)
             every = (1 << select.pairings) - 1
@@ -123,6 +125,20 @@ def _way(caller: str, outcomes: Sequence[Outcome]) -> Way:
         sorted(unread),
         only and bool(unread),
     )
+
+
+def _together(select: Any) -> Fails | None:
+    """The conditions that leave out each pairing of the rows, where no single one leaves out them all."""
+    every = (1 << select.pairings) - 1
+    some = [c for c in select.conditions if c.failed]
+    left_out = 0
+    for one in some:
+        left_out |= one.failed
+    if not every or left_out != every or any(c.failed == every for c in some):
+        return None
+    now = {column: held for c in some for column, held in c.now.items()}
+    text = "no one row meets both " if len(some) == 2 else "no one row meets all of "
+    return Fails(text + " AND ".join(f"({c.text})" for c in some), now, [{}])
 
 
 def _merged(outcomes: Sequence[Outcome], columns: str) -> Outcome:

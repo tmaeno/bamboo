@@ -93,9 +93,10 @@ def test_two_conditions_met_on_different_rows_pick_nothing():
         text, {"jedi_tasks": [TASK], "jedi_datasets": apart}, t="input", s="ready"
     )
     assert got.says == NOT_PICKED
-    assert (
-        got.ways[0].fails == []
-    )  # neither condition fails on every row, and no row meets both
+    # neither condition fails on every row, and no row meets both
+    assert [f.text for f in got.ways[0].fails] == [
+        "no one row meets both (d.type = :t) AND (d.status = :s)"
+    ]
     both = [*apart, dataset(3, "input", "ready")]
     assert (
         laid(
@@ -316,6 +317,32 @@ def test_an_open_id_is_tied_to_the_select_it_comes_from():
         {EARLIER: PICKED},
     )
     assert asked(book(), {**TASK, "vo": "cms"})["ways"][0]["tie"]["kind"] == PICKS_NONE
+
+
+def test_a_write_whose_id_comes_from_a_select_that_leaves_the_row_out_does_not_run():
+    write = Write(
+        "w.py:9",
+        "jedi_tasks",
+        {"status": ":new"},
+        None,
+        {"new": "x"},
+        ("task", (EARLIER,)),
+    )
+    first = Write("e.py:19", "jedi_tasks", {"vo": ":vo"}, None, {"vo": "atlas"})
+    cms = {**TASK, "vo": "cms"}
+
+    def says(made, task, **more):
+        return asked(made, task, **more)["ways"][0].get("written_first")
+
+    made = book(own_writes={WRITER: [write]})
+    assert says(made, TASK) == ["jedi_tasks.status"]
+    assert says(made, cms) is None
+    assert says(made, cms, whole=False)  # another row of the task may be taken
+    # the def may have made the row one that SELECT takes
+    assert says(book(own_writes={WRITER: [write], EARLIER: [first]}), cms)
+    # nor is anything said where a later line writes
+    late = first._replace(at="e.py:21", by=("task", (EARLIER,)))
+    assert says(book(own_writes={WRITER: [write], EARLIER: [late]}), cms)
 
 
 def test_no_way_is_shut_by_rows_that_were_not_all_asked_for():

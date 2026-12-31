@@ -14,7 +14,7 @@ from .before import Write
 from .fit import Form
 
 #: Moves when what the book holds, or how it is made, changes.
-VERSION = "2"
+VERSION = "3"
 
 
 #: The status that stands for every status no place spells out: only the writes that are handed one can write it.
@@ -23,6 +23,11 @@ ANY = "(any other)"
 
 class BookMismatch(ValueError):
     """The book was not made from this dump, or not by this code."""
+
+
+def _write(*held: Any) -> Write:
+    one = Write(*held)
+    return one._replace(by=(one.by[0], tuple(one.by[1]))) if one.by else one
 
 
 @dataclass
@@ -79,7 +84,7 @@ class Book:
             )
         forms = {end: [Form(*f) for f in forms] for end, forms in data["forms"].items()}
         writes = {
-            end: [Write(*w) for w in ws] for end, ws in data["own_writes"].items()
+            end: [_write(*w) for w in ws] for end, ws in data["own_writes"].items()
         }
         return cls(**{**data, "forms": forms, "own_writes": writes})
 

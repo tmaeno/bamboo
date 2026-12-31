@@ -86,6 +86,20 @@ class Proxy:
             self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:closed WHERE jediTaskID=:jediTaskID", varMap)
         self.commit()
 
+    def reopen(self):
+        self.conn.begin()
+        self.cur.execute("SELECT jediTaskID,vo FROM ATLAS_PANDA.JEDI_Tasks WHERE vo=:mine", {":mine": "atlas"})
+        res = self.cur.fetchall()
+        for jediTaskID, vo in res:
+            varMap = {":exhausted": "exhausted", ":jediTaskID": jediTaskID}
+            self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:exhausted WHERE jediTaskID=:jediTaskID", varMap)
+        self.cur.execute("SELECT jediTaskID,oldStatus FROM ATLAS_PANDA.JEDI_Tasks WHERE status=:held", {":held": "exhausted"})
+        res = self.cur.fetchall()
+        for jediTaskID, oldStatus in res:
+            varMap = {":opened": "opened", ":jediTaskID": jediTaskID}
+            self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:opened WHERE jediTaskID=:jediTaskID", varMap)
+        self.commit()
+
     def countAll(self):
         self.conn.begin()
         self.cur.execute("SELECT COUNT(*) FROM ATLAS_PANDA.JEDI_Tasks WHERE vo='x'", {})
@@ -108,6 +122,10 @@ def pause(conn, cur, taskID):
 
 def finish(conn, cur):
     Proxy(conn, cur).finish()
+
+
+def reopen(conn, cur):
+    Proxy(conn, cur).reopen()
 """
 
 SCHEMA = """\
@@ -203,6 +221,24 @@ def test_what_the_def_writes_before_its_select_counts(book, status, says):
     assert way.get("written_first") == (
         ["jedi_tasks.status"] if says == "depends" else None
     )
+
+
+@pytest.mark.parametrize("vo, says", [("atlas", "depends"), ("lhcb", "not-picked")])
+def test_an_update_by_the_id_of_an_earlier_select_runs_only_for_its_rows(
+    book, vo, says
+):
+    rows = {"jedi_tasks": [{"jeditaskid": 7, "status": "ready", "vo": vo}]}
+    asked = frozenset({("jedi_tasks", "task")})
+    answer = Answerer(book).answer(Question("task", "opened", rows, asked))
+    line = next(
+        n
+        for n, one in enumerate(PROXY.splitlines(), 1)
+        if '":held": "exhausted"' in one
+    )
+    (way,) = [w for w in answer["ways"] if w["at"] == f"pandaserver/proxy.py:{line}"]
+    assert way["says"] == says
+    (write,) = book.own_writes[way["at"]]
+    assert write.by == ("task", (at("WHERE vo=:mine"),))
 
 
 def test_a_status_no_place_spells_out_has_only_the_handed_ways(book):

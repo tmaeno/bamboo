@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .before import changed, states
+from .before import Write, changed, states
 from .book import ANY, Book
 from .conditions import CHANGED, Rows
 from .entity import ENTITIES, Entity
@@ -90,10 +90,30 @@ class _Asked:
     def states(self, end: str) -> list[Rows]:
         """The rows as they are now, first, and as the SELECT's own def may leave them before it."""
         if end not in self._states:
-            self._states[end] = states(
-                self.rows, self.book.own_writes.get(end, []), self.reader
-            )
+            writes = [
+                w for w in self.book.own_writes.get(end, []) if not self._never(w)
+            ]
+            self._states[end] = states(self.rows, writes, self.reader)
         return self._states[end]
+
+    def _never(self, write: Write) -> bool:
+        """Whether the SELECTs the write takes its id from all leave this entity out, so that it does not run for it.
+        Said only where nothing of their def changes the rows before them, and of tables read whole for the entity.
+        """
+        if write.by is None:
+            return False
+        name, froms = write.by
+        return all(self._leaves_out(at, name) for at in froms)
+
+    def _leaves_out(self, at: str, name: str) -> bool:
+        tables = self.book.reads.get(at, {}).get("tables")
+        if not tables or any((t, name) not in self.question.asked for t in tables):
+            return False
+        writes = self.book.own_writes.get(at, [])
+        # only to earlier lines, so that this comes to an end
+        if not all(_line(w.at) < _line(at) and self._never(w) for w in writes):
+            return False
+        return self.fit(at).says in (NOT_PICKED, NO_ROW)
 
     def fit(self, end: str, state: int | None = None) -> Fit:
         """On one state of the rows, or over all of them."""
@@ -450,6 +470,10 @@ class _Asked:
             "src": message["src"],
             "ifs": sent.get("ifs"),
         }
+
+
+def _line(at: str) -> int:
+    return int(at.rpartition(":")[2])
 
 
 def _unread_column(text: str) -> str:
