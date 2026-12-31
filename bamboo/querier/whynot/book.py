@@ -1,0 +1,81 @@
+"""What the map fixes once per dump for "why does it not go to B": the ways back from each status write, the texts
+each SELECT is sent with, and where the ids they take come from.  Nothing here hangs on a row.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .fit import Form
+
+#: Moves when what the book holds, or how it is made, changes.
+VERSION = "1"
+
+
+class BookMismatch(ValueError):
+    """The book was not made from this dump, or not by this code."""
+
+
+@dataclass
+class Book:
+    """Every place is ``path.py:line``.
+
+    ways: entity -> status -> the ends of the ways back from the places that write it, as the walk found them
+    forms: SELECT -> the texts its callers send, with the values known
+    earlier: SELECT -> entity -> where the id it takes comes from (SELECTs, messages, API calls, stops)
+    between: SELECT -> the ifs between a row picked and the row handed on
+    own_writes: SELECT -> columns the same run writes before it
+    reads: SELECT -> the tables it reads, and whether the map read it whole
+    other_rows: SELECT -> entity -> how rows other than this one decide whether it comes back
+    facts: SELECT -> the statuses its rows can hold, NOWAIT, callers the map could not place
+    marks: a place the walk could not go on from -> what kind of place it is
+    defs: SELECT -> its def
+    messages: ``sends`` (place -> type, ifs) and ``by`` ("entity status" -> the sends on its ways)
+    by_value: entity -> places that write a status handed over by a caller
+    schema: table -> its columns"""
+
+    dump: str
+    ways: dict[str, dict[str, list[dict[str, Any]]]]
+    forms: dict[str, list[Form]]
+    earlier: dict[str, dict[str, dict[str, Any]]]
+    between: dict[str, dict[str, Any]]
+    own_writes: dict[str, list[str]]
+    reads: dict[str, dict[str, Any]]
+    other_rows: dict[str, dict[str, dict[str, Any]]]
+    facts: dict[str, dict[str, Any]]
+    marks: dict[str, dict[str, Any]]
+    defs: dict[str, str]
+    messages: dict[str, dict[str, Any]]
+    by_value: dict[str, list[str]]
+    schema: dict[str, list[str]]
+    version: str = field(default=VERSION)
+
+    def to_json(self) -> dict[str, Any]:
+        out = dict(vars(self))
+        out["forms"] = {
+            end: [list(f) for f in forms] for end, forms in self.forms.items()
+        }
+        return out
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> Book:
+        if data.get("version") != VERSION:
+            raise BookMismatch(
+                f"the book is version {data.get('version')}, this code reads {VERSION}"
+            )
+        forms = {end: [Form(*f) for f in forms] for end, forms in data["forms"].items()}
+        return cls(**{**data, "forms": forms})
+
+    @classmethod
+    def opened(cls, path: Path, dump: str) -> Book:
+        """The book at *path*, refused where it was not made from the dump whose sha256 is *dump*."""
+        book = cls.from_json(json.loads(Path(path).read_text()))
+        if book.dump != dump:
+            raise BookMismatch(
+                f"the book was made from the dump {book.dump}, not {dump}"
+            )
+        return book

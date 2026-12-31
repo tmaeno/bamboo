@@ -1,0 +1,288 @@
+"""Why a task or a job does not go on to a status: the conditions laid on the rows, and the tie to the earlier SELECT."""
+
+import pytest
+
+from bamboo.querier.whynot.answer import (
+    OTHER_ROWS,
+    PICKS,
+    PICKS_NONE,
+    Answerer,
+    Question,
+)
+from bamboo.querier.whynot.book import Book, BookMismatch
+from bamboo.querier.whynot.conditions import Rows
+from bamboo.querier.whynot.fit import (
+    CANNOT_SAY,
+    DEPENDS,
+    NO_ROW,
+    NOT_PICKED,
+    PICKED,
+    Form,
+    fit,
+)
+from bamboo.querier.whynot.statement import Reader
+
+SCHEMA = {
+    "jedi_tasks": {"jeditaskid", "status", "vo", "modificationtime"},
+    "jedi_datasets": {"jeditaskid", "datasetid", "type", "status"},
+}
+TASK = {
+    "jeditaskid": 1,
+    "status": "ready",
+    "vo": "atlas",
+    "modificationtime": {"ago": 60},
+}
+
+
+def laid(text, rows, **known):
+    return fit("a.py:1", [Form("caller", text, known)], Reader(SCHEMA), Rows(rows))
+
+
+def dataset(number, kind, status):
+    return {"jeditaskid": 1, "datasetid": number, "type": kind, "status": status}
+
+
+JOINED = "SELECT t.jediTaskID FROM {}.JEDI_Tasks t,{}.JEDI_Datasets d WHERE t.jediTaskID=d.jediTaskID "
+
+
+@pytest.mark.parametrize(
+    "where, known, says",
+    [
+        ("status=:s", {"s": "ready"}, PICKED),
+        ("status=:s", {"s": "done"}, NOT_PICKED),
+        ("status=:s", {}, DEPENDS),
+        (
+            "status=:s AND vo=:vo",
+            {"s": "done"},
+            NOT_PICKED,
+        ),  # one that fails settles it
+        ("status IN (:a,:b)", {"a": "done", "b": "ready"}, PICKED),
+        ("modificationTime<CURRENT_DATE-1", {}, NOT_PICKED),
+        ("modificationTime<CURRENT_DATE-INTERVAL '30' MINUTE", {}, PICKED),
+        (
+            "{}=:{} AND status=:s",
+            {"s": "ready"},
+            DEPENDS,
+        ),  # the column is the caller's: open alone
+        ("{}=:{} AND status=:s", {"s": "done"}, NOT_PICKED),
+        (
+            "modificationTime<CURRENT_DATE-1/48",
+            {},
+            DEPENDS,
+        ),  # a division is not read
+        ("status LIKE :s", {"s": "read%"}, PICKED),
+    ],
+)
+def test_one_row(where, known, says):
+    assert (
+        laid(
+            f"SELECT jediTaskID FROM {{}}.JEDI_Tasks WHERE {where}",
+            {"jedi_tasks": [TASK]},
+            **known,
+        ).says
+        == says
+    )
+
+
+def test_two_conditions_met_on_different_rows_pick_nothing():
+    text = JOINED + "AND d.type=:t AND d.status=:s"
+    apart = [dataset(1, "input", "done"), dataset(2, "output", "ready")]
+    got = laid(
+        text, {"jedi_tasks": [TASK], "jedi_datasets": apart}, t="input", s="ready"
+    )
+    assert got.says == NOT_PICKED
+    assert (
+        got.ways[0].fails == []
+    )  # neither condition fails on every row, and no row meets both
+    both = [*apart, dataset(3, "input", "ready")]
+    assert (
+        laid(
+            text, {"jedi_tasks": [TASK], "jedi_datasets": both}, t="input", s="ready"
+        ).says
+        == PICKED
+    )
+
+
+def test_a_condition_is_worked_out_once_for_all_texts():
+    rows = Rows({"jedi_tasks": [TASK], "jedi_datasets": [dataset(1, "input", "ready")]})
+    texts = [JOINED + "AND d.type=:t " + "AND d.status=:s " * n for n in range(4)]
+    fit(
+        "a.py:1",
+        [Form("c", t, {"t": "input", "s": "ready"}) for t in texts],
+        Reader(SCHEMA),
+        rows,
+    )
+    assert len([k for k in rows.pairings if k[-1] != "count"]) == 3
+
+
+def test_not_exists_is_one_condition():
+    inner = "(SELECT 1 FROM {}.JEDI_Datasets d WHERE d.jediTaskID=t.jediTaskID AND d.status=:s)"
+    text = f"SELECT jediTaskID FROM {{}}.JEDI_Tasks t WHERE NOT EXISTS {inner}"
+    rows = {
+        "jedi_tasks": [TASK],
+        "jedi_datasets": [dataset(1, "input", "ready"), dataset(2, "input", "done")],
+    }
+    got = laid(text, rows, s="ready")
+    assert got.says == NOT_PICKED and len(got.ways[0].fails) == 1
+    assert laid(text, rows, s="failed").says == PICKED
+    assert laid(text, rows).says == DEPENDS
+
+
+def test_a_left_join_keeps_the_row():
+    text = (
+        "SELECT t.jediTaskID FROM {}.JEDI_Tasks t LEFT JOIN {}.JEDI_Datasets d ON t.jediTaskID=d.jediTaskID "
+        "WHERE t.status=:s"
+    )
+    assert (
+        laid(text, {"jedi_tasks": [TASK], "jedi_datasets": []}, s="ready").says
+        == PICKED
+    )
+
+
+def test_what_was_not_read_is_said_open():
+    rows = {"jedi_tasks": [{k: v for k, v in TASK.items() if k != "vo"}]}
+    got = laid("SELECT jediTaskID FROM {}.JEDI_Tasks WHERE vo=:vo", rows, vo="atlas")
+    assert got.says == DEPENDS and got.ways[0].open[0].kind == "row"
+    assert (
+        laid(JOINED + "AND d.type=:t", {"jedi_tasks": [TASK]}, t="input").says
+        == CANNOT_SAY
+    )
+    rows = {"jedi_tasks": [TASK], "jedi_datasets": []}
+    assert laid(JOINED + "AND d.type=:t", rows, t="input").says == NO_ROW
+    whole = laid("SELECT jediTaskID FROM {}.JEDI_Tasks WHERE {}", rows)
+    assert whole.says == DEPENDS and whole.ways[0].open[0].text.startswith(
+        "(the whole text)"
+    )
+
+
+def test_too_many_pairings_are_not_worked_out(monkeypatch):
+    monkeypatch.setattr("bamboo.querier.whynot.conditions.MOST_PAIRINGS", 1)
+    rows = {
+        "jedi_tasks": [TASK],
+        "jedi_datasets": [dataset(1, "input", "ready"), dataset(2, "input", "ready")],
+    }
+    assert laid(JOINED, rows).says == DEPENDS
+
+
+# ---------------------------------------------------------------------------------------------------- whole answers
+
+WRITER, EARLIER = "w.py:10", "e.py:20"
+
+
+def book(**more):
+    source = {"select": [EARLIER], "cols": {EARLIER: ["jedi_tasks.jeditaskid"]}}
+    source |= {k: [] for k in ("message", "API", "newrow", "stop", "missed")}
+    given = {
+        "dump": "d",
+        "ways": {
+            "task": {"running": [{"end": "select", "why": WRITER, "src": "const"}]}
+        },
+        "forms": {
+            WRITER: [
+                Form(
+                    "c",
+                    "SELECT status FROM {}.JEDI_Tasks WHERE jediTaskID=:id AND status=:s",
+                    {"s": "ready"},
+                )
+            ],
+            EARLIER: [
+                Form(
+                    "c",
+                    "SELECT jediTaskID FROM {}.JEDI_Tasks WHERE vo=:vo",
+                    {"vo": "atlas"},
+                )
+            ],
+        },
+        "earlier": {WRITER: {"task": source}},
+        "between": {},
+        "own_writes": {},
+        "reads": {
+            end: {"tables": ["jedi_tasks"], "whole": True} for end in (WRITER, EARLIER)
+        },
+        "other_rows": {},
+        "facts": {},
+        "marks": {},
+        "defs": {},
+        "messages": {"sends": {}, "by": {}},
+        "by_value": {},
+        "schema": {t: sorted(c) for t, c in SCHEMA.items()},
+    }
+    return Book(**{**given, **more})
+
+
+def asked(made, task=TASK, whole=True):
+    pairs = frozenset({("jedi_tasks", "task")} if whole else ())
+    return Answerer(made).answer(
+        Question("task", "running", {"jedi_tasks": [task]}, pairs)
+    )
+
+
+def test_an_open_id_is_tied_to_the_select_it_comes_from():
+    way = asked(book())["ways"][0]
+    assert (way["says"], way["tie"]["kind"], way["tie"]["earlier"]) == (
+        DEPENDS,
+        PICKS,
+        {EARLIER: PICKED},
+    )
+    assert asked(book(), {**TASK, "vo": "cms"})["ways"][0]["tie"]["kind"] == PICKS_NONE
+
+
+def test_no_way_is_shut_by_rows_that_were_not_all_asked_for():
+    tie = asked(book(), {**TASK, "vo": "cms"}, whole=False)["ways"][0]["tie"]
+    assert tie["kind"] == OTHER_ROWS and tie["not_asked"] == ["jedi_tasks by task id"]
+
+
+def test_the_maps_word_on_the_status_shuts_a_select():
+    facts = {WRITER: {"restricts": {"JediTaskSpec.status": ["defined"]}, "refuses": {}}}
+    way = asked(book(facts=facts))["ways"][0]
+    assert way["says"] == NOT_PICKED and way["map_says"]["only"] == ["defined"]
+    # not where the run writes the status itself first
+    assert (
+        asked(book(facts=facts, own_writes={WRITER: ["jedi_tasks.status"]}))["ways"][0][
+            "says"
+        ]
+        == DEPENDS
+    )
+
+
+def test_the_whole_counts_only_ways_from_constants():
+    ways = {
+        "task": {
+            "running": [
+                {"end": "select", "why": WRITER, "src": "handed"},
+                {"end": "API", "why": "set"},
+            ]
+        }
+    }
+    says = asked(book(ways=ways))["says"]
+    assert says == {"open": False, "selects": 0, "not_read": 0, "waits_for_calls": 1}
+
+
+def test_a_select_without_a_text_cannot_be_said():
+    assert asked(book(forms={}))["ways"][0]["says"] == CANNOT_SAY
+
+
+def test_a_book_of_another_dump_is_refused(tmp_path):
+    import json
+
+    path = tmp_path / "book.json"
+    path.write_text(json.dumps(book().to_json()))
+    assert Book.opened(path, "d").forms == book().forms
+    with pytest.raises(BookMismatch):
+        Book.opened(path, "another")
+
+
+def test_a_not_exists_on_a_table_not_read_is_not_taken_as_met():
+    inner = "(SELECT 1 FROM {}.JEDI_Datasets d WHERE d.jediTaskID=t.jediTaskID)"
+    text = f"SELECT jediTaskID FROM {{}}.JEDI_Tasks t WHERE NOT EXISTS {inner}"
+    assert laid(text, {"jedi_tasks": [TASK]}).says == DEPENDS
+    assert laid(text, {"jedi_tasks": [TASK], "jedi_datasets": []}).says == PICKED
+
+
+def test_a_left_join_of_a_table_not_read_is_not_taken_as_empty():
+    text = (
+        "SELECT t.jediTaskID FROM {}.JEDI_Tasks t LEFT JOIN {}.JEDI_Datasets d "
+        "ON t.jediTaskID=d.jediTaskID WHERE d.datasetID IS NULL"
+    )
+    assert laid(text, {"jedi_tasks": [TASK]}).says != PICKED
+    assert laid(text, {"jedi_tasks": [TASK], "jedi_datasets": []}).says == PICKED
