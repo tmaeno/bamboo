@@ -158,7 +158,7 @@ def book(tmp_path_factory):
     plugin.prepare(root, root / "schema", older_records=True)
     fragment = plugin.run()
     records = records_of(json.loads(store.factored_json(fragment)))
-    return made(records, PinViews(fragment, root), "a dump")
+    return made(records, PinViews(fragment, root), "a dump", "a commit")
 
 
 def at(text):

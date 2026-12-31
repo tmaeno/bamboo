@@ -68,7 +68,7 @@ def records_of(dump: dict[str, Any]) -> Record:
     return dump
 
 
-def made(records: Record, pin: Any, dump: str) -> Book:
+def made(records: Record, pin: Any, dump: str, commit: str) -> Book:
     """records: :func:`records_of` a dump that holds the older records; pin: the same pin opened by pinviews"""
     walk = Walk(records, Path(pin.root))
     by_name = {name: _Entity(walk, records, e) for name, e in ENTITIES.items()}
@@ -90,7 +90,7 @@ def made(records: Record, pin: Any, dump: str) -> Book:
     facts = {}
     for site in records["read_sites"]:
         at = others.read_at(site)
-        if at in reached or at in before:
+        if at and (at in reached or at in before):
             said = others.facts(site, statements.get(at, ()), unplaced)
             if said:
                 facts[at] = said
@@ -104,14 +104,17 @@ def made(records: Record, pin: Any, dump: str) -> Book:
     added = _forms(records, texts, sorted(more - {*forms}))
     own_writes |= others.own_writes(records, added, texts)
     forms |= added
+    reads = others.reads(records["read_sites"])
     return Book(
         dump=dump,
+        pin=commit,
         ways=ways,
         forms=forms,
         earlier=earlier,
         between={at: Between(walk.code, at, puts[at]).to_json() for at in sorted(puts)},
         own_writes=own_writes,
-        reads=others.reads(records["read_sites"]),
+        reads=reads,
+        unlinked=others.unlinked(forms, reads),
         other_rows={
             at: said
             for at in wanted

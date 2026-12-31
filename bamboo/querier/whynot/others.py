@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .before import Write, write_of
-from .entity import ENTITIES, JOB, TASK
+from .entity import ENTITIES, JOB, LINKED, TASK, Link
 from .fit import Form
 from .forms import forms_of
 from .messages import Send
@@ -144,7 +144,9 @@ class Unplaced:
         missing = 0
         for stop in site["callers_stop"]:
             found = re.match(r"(\w+): (\d+) call\(s\) by its name not placed", stop)
-            defs = self._defs.get(found[1], []) if found else []
+            if not found:
+                continue
+            defs = self._defs.get(found[1], [])
             if defs and all(
                 any(f == file and first <= line <= last for f, line in places)
                 for file, first, last in defs
@@ -198,7 +200,7 @@ def marks(
                 f"{send.sender}:{send.line} (only where the configuration names it)"
             )
     out: dict[str, dict[str, Any]] = {}
-    for why in whys:
+    for why in sorted(whys):
         at = re.search(r"([\w/]+\.py):(\d+)$", why)
         taker = re.search(r"([\w/]+\.py::\w+)", why)
         out[why] = {"k": "open"}
@@ -253,17 +255,17 @@ def own_writes(
     out: dict[str, list[Write]] = {}
     handed = _handed_ids(records["key_froms"])
     for site in records["read_sites"]:
-        at = read_at(site)
-        if at not in forms:
+        read = read_at(site)
+        if read is None or read not in forms:
             continue
         file, name = site["owner"].split("::")[:2]
-        line = int(at.rpartition(":")[2])
-        said = " ".join({f.text for f in forms[at]}).lower()
+        here = int(read.rpartition(":")[2])
+        said = " ".join({f.text for f in forms[read]}).lower()
         words = set(re.findall(r"\w+", said))
         # a column named only in what a SELECT gives back hangs on nothing
         asked = set(re.findall(r"\w+", re.split(r"\bwhere\b", said, maxsplit=1)[-1]))
         # what is asked to be a value of the run that the code does not settle
-        settled = set.intersection(*(set(f.known) for f in forms[at]))
+        settled = set.intersection(*(set(f.known) for f in forms[read]))
         marks = {
             (column, f":{bind}")
             for column, bind in re.findall(r"(\w+)\s*=\s*:(\w+)", said)
@@ -279,7 +281,7 @@ def own_writes(
                     for w in _updates(place, statements.get(place, {}), texts)
                 ]
             mine = [w for w in made[place] if w.table in words]
-            if its < line:
+            if its < here:
                 found += mine
             else:  # another call of the run may have put its own mark there
                 found += [
@@ -297,7 +299,7 @@ def own_writes(
                 sets = {c: t for c, t in one.sets.items() if c in named}
                 if sets and (cut := one.cut(sets)) not in kept:
                     kept.append(cut)
-            out[at] = kept
+            out[read] = kept
     return out
 
 
@@ -379,3 +381,30 @@ def schema(statements: Iterable[Record]) -> dict[str, list[str]]:
         for part in ("sets", "items", "where", "pairs", "order_by"):
             look(statement[part])
     return {table: sorted(columns) for table, columns in sorted(out.items())}
+
+
+def unlinked(
+    forms: Mapping[str, Iterable[Form]], reads: Mapping[str, Record]
+) -> dict[str, list[str]]:
+    """SELECT -> its tables that are read by what other rows hold (:data:`~.entity.LINKED`), where a text of it does not
+    join them so: rows read for that join do not show what this SELECT finds."""
+    out: dict[str, list[str]] = {}
+    for end, its in forms.items():
+        for table in reads.get(end, {}).get("tables", ()):
+            link = LINKED.get(table)
+            if link and link.of and not all(_joins(f.text, table, link) for f in its):
+                out.setdefault(end, []).append(table)
+    return out
+
+
+def _joins(text: str, table: str, link: Link) -> bool:
+    said = " ".join(text.lower().split())
+    if not re.search(rf"\b{table}\b", said):
+        return True
+    key = rf"(?:\w+\.)?{link.column}"
+    for column in {c for _, c in link.of}:
+        other = rf"(?:\w+\.)?{column}"
+        inner = rf"{other} (?:not )?in \(select {key} from [\w{{}}.]*\b{table}\b"
+        if re.search(rf"\b{key} ?= ?{other}\b|\b{other} ?= ?{key}\b|\b{inner}", said):
+            return True
+    return False

@@ -44,6 +44,8 @@ READING = {DEFAULT: INTO, LATE: NOT_OUT, STUCK: NOT_OUT}
 #: INTAKE's STOP forms (B.16; the output contract's appendix A)
 SUBJECT_UNKNOWN, SUBJECT_AMBIGUOUS = "subject-unknown", "subject-ambiguous"
 ROW_MISSING, SINCE_NOT_FOUND = "row-missing", "since-not-found"
+#: and of a stuck question that says where the row should have gone (v0.10.21)
+TO_NOT_A_STATUS, TO_IS_HELD = "to-not-a-status", "to-is-held"
 SINCE_ON_STUCK, VALUE_NOT_HELD = "since-on-stuck", "value-not-held"
 
 #: what a rows ask would have to bring before the stop is final

@@ -8,7 +8,8 @@ from __future__ import annotations
 import functools
 import itertools
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
+from typing import Any
 
 import sqlglot
 from sqlglot import exp
@@ -136,8 +137,8 @@ def _parsed(text: str) -> exp.Expression:
     for one in query.find_all(exp.Select):
         for part in ("locks", "hint", "order"):
             one.set(part, None)
-    for one in query.find_all(exp.Table):
-        one.set("db", None)
+    for table in query.find_all(exp.Table):
+        table.set("db", None)
     return query.transform(_days)
 
 
@@ -163,7 +164,7 @@ def _scopes(node: exp.Expression) -> list[list[exp.Table]]:
 
 
 def _qualify(
-    query: exp.Expression, schema: Mapping[str, object]
+    query: exp.Expression, schema: Mapping[str, Collection[str]]
 ) -> dict[str, set[str]]:
     """Give each table only its own columns, and put a JSON field into one name; table -> the columns it is asked for."""
     for one in list(query.find_all(exp.Dot)):
@@ -225,6 +226,7 @@ def conditions_in(query: exp.Expression) -> int:
     """How many conditions have to be shown: every AND-part of every WHERE, ON, HAVING and CONNECT BY that stands in
     no other condition."""
     count = 0
+    said: Any
     for node in query.find_all(exp.Where, exp.Having, exp.Join, exp.Connect):
         parent, inside = node.parent, False
         while parent is not None:
@@ -239,13 +241,13 @@ def conditions_in(query: exp.Expression) -> int:
         if inside:
             continue
         if isinstance(node, exp.Join):
-            node = node.args.get("on")
+            said = node.args.get("on")
         elif isinstance(node, exp.Connect):
-            node = node.args.get("connect")
+            said = node.args.get("connect")
         else:
-            node = node.this
-        if node is not None:
-            count += len(conjuncts(node))
+            said = node.this
+        if said is not None:
+            count += len(conjuncts(said))
     return count
 
 
@@ -288,7 +290,7 @@ def _joins_read(query: exp.Expression) -> None:
 class Statement:
     """A text read once: its tree, the columns it asks of each table, its WITH names and how many conditions it has."""
 
-    def __init__(self, text: str, schema: Mapping[str, object]):
+    def __init__(self, text: str, schema: Mapping[str, Collection[str]]):
         text = _COMMENT.sub(" ", text)
         text = re.sub(
             r"'[^']*'|:(\w+)", lambda m: ":" + m[1].lower() if m[1] else m[0], text
@@ -309,7 +311,7 @@ class Statement:
 class Reader:
     """Statements of one map, each text read once."""
 
-    def __init__(self, schema: Mapping[str, object]):
+    def __init__(self, schema: Mapping[str, Collection[str]]):
         self.schema = schema
         self.read = functools.lru_cache(maxsize=None)(self._read)
 

@@ -125,7 +125,7 @@ class _Parts:
         blocks = (ast.If, ast.For, ast.While, ast.With, ast.Try, ast.FunctionDef)
         found = [
             n
-            for n in ast.walk(self.code)
+            for n in (ast.walk(self.code) if self.code else ())
             if isinstance(n, ast.stmt)
             and not isinstance(n, blocks)
             and n.lineno <= line <= (n.end_lineno or n.lineno)
@@ -176,7 +176,7 @@ def _with_values(form: Form, caller: Caller) -> Iterator[Form]:
     """The text once for each choice of the values the caller may hold; none where it needs a list that is empty."""
     choices = []
     for bind in sorted({b.lower() for b in re.findall(r":(\w+)", form.text)}):
-        values = caller.binds[bind].held if bind in caller.binds else ()
+        values = list(caller.binds[bind].held) if bind in caller.binds else []
         if bind in form.known or not values:
             continue
         lists = [isinstance(v, list) for v in values]

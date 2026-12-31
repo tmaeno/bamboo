@@ -81,11 +81,11 @@ class Texts:
         }
         self._constants = BindConstants(self._fills)
         self._named = Constants(calls)
-        self._ran: dict[tuple[str, int, str], list[Any]] = defaultdict(list)
+        self._ran: dict[tuple, list[Any]] = defaultdict(list)
         for site, statements in self._fills._statements.items():
             at = site.span.module.path, site.span.line
             for one in statements:
-                self._ran[(*at, one.op)].append(one)
+                self._ran[(at[0], at[1], one.op)].append(one)
         self._bound: dict[tuple, Optional[list]] = {}
         self._out: dict[tuple, bool] = {}
         self.sent = functools.lru_cache(maxsize=None)(self._sent)
@@ -188,7 +188,7 @@ class Texts:
         :data:`~.statement.NOW` stands on."""
         out: dict[str, Any] = {}
         ways = list(sent)
-        for name in {n.lower() for n in _binds(text)}:
+        for name in sorted({n.lower() for n in _binds(text)}):
             values = []
             for one in ways:
                 names = {n.lower(): n for n in _binds(one.statement.text)}
@@ -201,6 +201,7 @@ class Texts:
                 v is None or repr(v) != repr(values[0]) for v in values
             ):
                 continue
+            assert values[0] is not None  # none is
             value = values[0][0]
             if isinstance(value, Clock):
                 out[name] = value.day
@@ -339,8 +340,9 @@ class Texts:
         if got.said or got.needs and got.base:
             return None
         if got.base:
-            clock = said_values.is_clock(got.base) and got.offset is not None
-            return [Clock(got.offset)] if clock else None
+            if got.offset is None or not said_values.is_clock(got.base):
+                return None
+            return [Clock(got.offset)]
         if got.constant:
             return [None if got.constant == "None" else got.constant]
         if (

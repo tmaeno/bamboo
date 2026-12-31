@@ -154,7 +154,7 @@ def _step_of(key: str) -> str:
 
 
 def _where(source: Record) -> str:
-    return (source.get("at") or source.get("route") or ["?:0"])[0]
+    return str((source.get("at") or source.get("route") or ["?:0"])[0])
 
 
 def _change_key(change: Record) -> tuple:
@@ -829,7 +829,8 @@ class Walk:
     # One step back
 
     def _step(self, place: Place) -> _Step:
-        return getattr(self, f"_from_{place.kind}_place")(place)
+        step: _Step = getattr(self, f"_from_{place.kind}_place")(place)
+        return step
 
     def _names_id(self, term: str) -> bool:
         return bool(_ID_EQUALS[self.entity.name].search(term))
@@ -883,17 +884,17 @@ class Walk:
         some = self._from_message(place, step)
 
         def call_of(source: Record) -> Optional[str]:
-            return (source.get("route") or [None])[-1]
+            route: list[str] = source.get("route") or []
+            return route[-1] if route else None
 
-        known = place.via and any(
-            call_of(s) in place.via for one in found for s in one["sources"]
-        )
+        via = place.via or frozenset()
+        known = any(call_of(s) in via for one in found for s in one["sources"])
         for one in found:
             by_call: dict[Optional[str], list[Record]] = defaultdict(list)
             for source in one["sources"]:
                 by_call[call_of(source)].append(source)
             for call, sources in by_call.items():
-                if known and call not in place.via:
+                if known and call not in via:
                     continue
                 if part and not any(self._wanted(s, part) for s in sources):
                     step.stops.add(
@@ -905,8 +906,11 @@ class Walk:
             for source in one["sources"]:
                 some = True
                 call = call_of(source)
-                if known and call not in place.via:
-                    self._drop("another caller than the one come back through", call)
+                if known and call not in via:
+                    self._drop(
+                        "another caller than the one come back through",
+                        call or f"{file}:{one['line']}",
+                    )
                     continue
                 chain: Optional[tuple] = place.chain
                 if call:

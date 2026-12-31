@@ -129,7 +129,7 @@ def _written(rows: Rows, write: Write, reader: Reader) -> Iterator[Rows]:
 
 
 def _all_changed(rows: Rows, writes: Iterable[Write]) -> Rows:
-    given = dict(rows.given)
+    given: dict[str, list[dict[str, Any]]] = dict(rows.given)
     for write in writes:
         if write.table in given:
             given[write.table] = [

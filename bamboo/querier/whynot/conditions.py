@@ -16,7 +16,7 @@ import re
 import sqlite3
 import sys
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -110,22 +110,23 @@ def both_ways(
     NULL column keeps it NULL.  The condition alone where nothing is unknown, None where there are too many ways.
     """
 
-    def unknown(node: exp.Expression) -> bool:
+    def unknown(node: Any) -> bool:
         return any(b not in known for b in _placeholders(node))
 
     if not unknown(condition):
         return [condition]
     copy = exp.Paren(this=condition.copy())
-    compared = [
+    compared: list[Any] = [
         c
         for c in copy.find_all(*COMPARISONS)
         if unknown(c)
         and not any(unknown(x) for x in c.find_all(*COMPARISONS) if x is not c)
     ]
     # a value not known inside an inner SELECT: the whole EXISTS or IN round it is taken as met and as failed
-    taken: list[exp.Expression] = []
+    taken: list[Any] = []
     for one in compared:
-        top, node = None, one
+        top: Any = None
+        node = one
         while node.parent is not None:
             node = node.parent
             if isinstance(node, exp.Select):
@@ -161,7 +162,7 @@ def both_ways(
             )
             value = exp.Case(ifs=[null], default=value)
         one.replace(exp.Paren(this=value))
-    out = []
+    out: list[exp.Expression] = []
     for way in itertools.product((1, 0), repeat=len(taken)):
         made = copy.copy()
         for b in list(made.find_all(exp.Placeholder)):
@@ -185,7 +186,7 @@ class Rows:
     """The rows read for one question, ``{table: [row]}``; a time is ``{"ago": minutes}``.  A table that is not a key,
     or a column that is not a key of its row, was not read."""
 
-    def __init__(self, rows: Mapping[str, list[Mapping[str, Any]]]):
+    def __init__(self, rows: Mapping[str, Sequence[Mapping[str, Any]]]):
         self.given = {
             t.lower(): [{c.lower(): v for c, v in r.items()} for r in found]
             for t, found in rows.items()
@@ -362,10 +363,10 @@ class Worked:
                 names.setdefault(table.alias_or_name.lower(), table.name.lower())
         for col in condition.find_all(exp.Column):
             of, name = col.table.lower(), col.name.lower()
-            table = names.get(of)
-            if self._changed(table, name):
+            whose = names.get(of)
+            if self._changed(whose, name):
                 return "written", f"the same run writes {col.name} before it"
-            if table is None and (
+            if whose is None and (
                 of in inside or not of and len(inside) == 1 and not alias
             ):
                 if any(
@@ -375,19 +376,24 @@ class Worked:
                 ):
                     return "row", f"the column {col.name} was not read"
                 continue
-            if table is None:
+            if whose is None:
                 return "text", f"a column whose table is not read: {col.sql()}"
-            if any(name not in r for r in rows.get(table, [])):
-                return "row", f"the column {col.name} of {table} was not read"
-            if any(r.get(name) == "" for r in rows.get(table, [])):
+            if any(name not in r for r in rows.get(whose, [])):
+                return "row", f"the column {col.name} of {whose} was not read"
+            if any(r.get(name) == "" for r in rows.get(whose, [])):
                 return "row", f"{col.name} is an empty text, which Oracle reads as NULL"
-        for one in condition.find_all(*COMPARISONS):
-            if isinstance(one, exp.In):
-                sides = [one.this, *one.expressions]
-            elif isinstance(one, exp.Between):
-                sides = [one.this, one.args.get("low"), one.args.get("high")]
+        compared: Any
+        for compared in condition.find_all(*COMPARISONS):
+            if isinstance(compared, exp.In):
+                sides = [compared.this, *compared.expressions]
+            elif isinstance(compared, exp.Between):
+                sides = [
+                    compared.this,
+                    compared.args.get("low"),
+                    compared.args.get("high"),
+                ]
             else:
-                sides = [one.this, one.expression]
+                sides = [compared.this, compared.expression]
             if (
                 len(
                     set().union(
@@ -648,16 +654,17 @@ class Worked:
         else:
             pairs = ", ".join(s.sql("sqlite") for s in sources)
         tail = f" FROM {pairs}" + (f" ORDER BY {ids}" if ids else "")
-        of = (self.view.number, self.columns, self.statement.with_clause, tail)
+        of: tuple = (self.view.number, self.columns, self.statement.with_clause, tail)
         if (
             inner
         ):  # rows of a SELECT inside have no order of their own: all its conditions in one go, never shared
             of += (next(self.rows.alone),)
         known = self.rows.pairings
-        count = known.get((*of, "count"))
+        counted = (*of, "count")
+        count = known.get(counted)
         if count is None:
             count = len(self._run("1", tail))
-            known[(*of, "count")] = count
+            known[counted] = count
         keys, asked = [], {}
         for one in conditions:
             ways = [f"({w.sql('sqlite')})" for w in both_ways(one, self.known) or [one]]

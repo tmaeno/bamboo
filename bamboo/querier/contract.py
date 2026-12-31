@@ -25,7 +25,8 @@ from bamboo.codemap.core import keys as core_keys
 from bamboo.codemap.sql import keys as sql_keys
 
 #: The contract revision this module writes and reads (``result.json``'s ``contract``): the revision that last moved
-#: result.json's form or a reading rule (R1417) -- v0.10.19, which lists job-status-recording-on from a start on.
+#: result.json's form or a reading rule (R1417) -- v0.10.21, by which a stuck question may say where the row should
+#: have gone (``to``), and is answered in ``why_not``; v0.10.20 is kept free.  v0.10.19 listed job-status-recording-on.
 #: v0.10.18 listed failed-statement-changes-nothing; v0.10.17 listed log-lines-in-order, and reads a stated fact from
 #: the later of the listed start and the one its answers name for the pin; v0.10.16 listed the first four assumptions of
 #: assumed.TEXTS, the two on the log files from a start on; v0.10.15 listed three closing rules as assumed:
@@ -37,10 +38,10 @@ from bamboo.codemap.sql import keys as sql_keys
 #: listed three more assumed keys and four stated facts; v0.10.9 named a row by its family's tables and its attributes'
 #: values (RowRef and a reading's row), and added INTAKE's value-not-held, one assumed key and two facts; v0.10.8 listed
 #: five assumed keys; v0.10.6 added Step.premises' stated-fact item (T3 (a)).  A text-only revision does not move it.  A
-#: result of an earlier value ("0.9", "0.10.6", "0.10.8" .. "0.10.18") is that revision's form and reading, read by that
+#: result of an earlier value ("0.9", "0.10.6", "0.10.8" .. "0.10.19") is that revision's form and reading, read by that
 #: revision's reader and its frozen schema, not this one; v0.10.1 .. v0.10.5 take no value, since no rebuilt result was
 #: written under them (R1412; v0.10.8's contract line: the reader picks the schema and rules by this value).
-CONTRACT = "0.10.19"
+CONTRACT = "0.10.21"
 #: ``result.json``'s ``version``.
 VERSION = 5
 #: The case's own question's id (the contract's section 1); a hop's is :func:`question_id`.
@@ -185,6 +186,53 @@ def check_stated_facts(result: Mapping[str, Any], facts: Optional[Mapping[str, A
                 raise StatedFactMismatch(f"stated fact {key!r}: source, as_of or answers differ from the stamp's entry")
 
 
+# --- why the row does not go on to a status (v0.10.21) ---------------------------------------------------------------
+
+
+class WhyNotMismatch(ValueError):
+    """A ``why_not`` that says more than it shows, or is not of the form of v0.10.21: a contract error."""
+
+
+#: the END's form of a question with a ``to``: the rows were laid on every way, not that the reason is known
+WHY_NOT_LAID = "why-not-laid"
+#: what is said of a SELECT, what of the SELECTs its id comes from, and what became of a table
+WHY_NOT_SAYS = ("picked", "fits-others-decide", "depends", "not-picked", "no-row", "cannot-say")
+WHY_NOT_TIES = ("earlier-picks", "earlier-picks-none", "waits", "comes-with-other-rows", "earlier-unsettled", "not-found")
+WHY_NOT_TABLES = ("whole", "cut", "not-allowed", "not-read")
+WHY_NOT_KINDS = ("select", "by id", "call", "new-row", "mark")
+#: what every such answer is limited by, in words for a machine
+WHY_NOT_LIMITS = ("pin_checked", "config_values_seen", "clock", "outside_processes_seen", "earlier_writes")
+
+
+def check_why_not(result: Mapping[str, Any]) -> None:
+    """Raise :class:`WhyNotMismatch` unless *result*'s ``why_not``, where it has one, keeps v0.10.21's rules."""
+    said = result.get("why_not")
+    asked = result["question"].get("to") is not None
+    if said is None:
+        return
+
+    def must(holds: Any, why: str) -> None:
+        if not holds:
+            raise WhyNotMismatch(why)
+
+    must(asked and result["question"]["kind"] == "stuck", "why_not on a question that names no status to go to")
+    must(set(result.get("limits") or ()) == set(WHY_NOT_LIMITS), "limits: not each of them said")
+    must(all(t["state"] in WHY_NOT_TABLES for t in said["tables"]), "tables: a state that is none")
+    must(all(t["state"] == "whole" or t["why"] for t in said["tables"]), "tables: one not read whole, with no why")
+    must(not (said["rows_changed"] and said["ways"]), "ways said of rows that changed while they were read")
+    unread = {t["name"] for t in said["tables"] if t["state"] != "whole"}
+    for way in said["ways"]:
+        at = f"{way['kind']} {way['at']}"
+        must(way["kind"] in WHY_NOT_KINDS, f"{at}: a kind that is none")
+        if way["kind"] not in ("select", "by id"):
+            continue
+        must(way["says"] in WHY_NOT_SAYS, f"{at}: says {way['says']!r}")
+        must(way["says"] != "not-picked" or way.get("fails") or way.get("map_says"), f"{at}: not-picked, with no reason")
+        must(way["says"] != "depends" or way.get("open"), f"{at}: depends, with nothing open")
+        must(way["says"] != "no-row" or not unread & set(way["no_row"]), f"{at}: no row in a table that was not read")
+        must("tie" not in way or way["tie"]["kind"] in WHY_NOT_TIES, f"{at}: a tie that is none")
+
+
 # --- display (the contract's section 5) -----------------------------------------------------------------------------
 
 #: A key's fields, by kind: the map's JSON forms (core ``to_json``, sql ``to_json``).  No two kinds share a field set.
@@ -294,12 +342,35 @@ def chain(result: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [step for step in result["steps"] if step["id"] in seen]
 
 
+def why_not_lines(result: Mapping[str, Any]) -> list[str]:
+    """What a reader needs first: the statuses, when the rows were read, the counts; then each way in one line."""
+    said, held = result["why_not"], result["question"]["observed"]
+    whole = said["whole"]
+    lines = [f"to {said['to']}" + ("" if said["to_known"] else " (no place in the code spells it)")]
+    lines.append(f"rows as of {', '.join(said['as_of'])}")
+    if said["rows_changed"]:
+        return [*lines, f"the row changed while it was read, so nothing is said of why it is {held}"]
+    counts = ", ".join(f"{name} {n}" for name, n in {**whole["kinds"], **whole["says"]}.items())
+    lines += [f"ways {counts}", f"places not traced {whole['not_traced']}, SELECTs not said {whole['not_read']}"]
+    lines += [f"table {t['name']} {t['state']}: {t['why']}" for t in said["tables"] if t["state"] != "whole"]
+    for way in said["ways"]:
+        line = f"way {way['kind']} {way['at']}"
+        if "says" in way:
+            why = way.get("fails") if way["says"] == "not-picked" else way.get("open") if way["says"] == "depends" else ()
+            line += f" {way['says']}" + "".join(f"; {one['text'] or one['why']}" for one in why or ())
+            line += f"; id: {way['tie']['kind']}" if "tie" in way else ""
+        lines.append(line)
+    return lines
+
+
 def out_lines(result: Mapping[str, Any]) -> list[str]:
     """``out.txt``: made from *result* alone (section 0.2).  Refuses a result of another revision (section 5)."""
     check_contract(result)
     q = result["question"]
     outcome = result["outcome"]
     lines = [f"question {q['kind']} {q['subject']} {q['key']} observed {q['observed']}"]
+    if result.get("why_not") is not None:
+        lines += why_not_lines(result)
     lines += [f"hop {hop['id']} {value_text(hop['question'])}" for hop in result.get("hops", [])]
     lines += [step_text(step) for step in result["steps"]]
     lines.append(f"{outcome['kind'].upper()} {code_text(outcome['code'])} at {outcome['step']}")

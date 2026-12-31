@@ -14,7 +14,7 @@ from .before import Write
 from .fit import Form
 
 #: Moves when what the book holds, or how it is made, changes.
-VERSION = "3"
+VERSION = "4"
 
 
 #: The status that stands for every status no place spells out: only the writes that are handed one can write it.
@@ -47,9 +47,12 @@ class Book:
     messages: ``sends`` (place -> type, ifs) and ``by`` ("entity status" -> the sends on its ways)
     by_value: entity -> places that write a status handed to them, or the one their object has
     dropped: entity -> reason -> the number of places the walk left out on purpose
-    schema: table -> its columns"""
+    unlinked: SELECT -> its tables read by what other rows hold, which it does not join so: not read, for it
+    schema: table -> its columns
+    dump, pin: the sha256 of the map's dump, and the commit it was made of"""
 
     dump: str
+    pin: str
     ways: dict[str, dict[str, list[dict[str, Any]]]]
     forms: dict[str, list[Form]]
     earlier: dict[str, dict[str, dict[str, Any]]]
@@ -63,6 +66,7 @@ class Book:
     messages: dict[str, dict[str, Any]]
     by_value: dict[str, list[str]]
     dropped: dict[str, dict[str, int]]
+    unlinked: dict[str, list[str]]
     schema: dict[str, list[str]]
     version: str = field(default=VERSION)
 

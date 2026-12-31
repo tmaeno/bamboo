@@ -150,7 +150,7 @@ class Between:
                 out.append(node)
         return out
 
-    def _whose(self, node: ast.AST) -> str:
+    def _whose(self, node: ast.expr | ast.stmt) -> str:
         """Whether the line puts in a row of this SELECT: "mine", "other", or "?" where that was not traced."""
         if node in self._said:
             return self._said[node]
@@ -227,7 +227,7 @@ class Between:
                     and target.id in names
                     and self._same_loop(node)
                 ):
-                    said = f"{target.id} = {node.value.value}"
+                    said = f"{target.id} = {node.value.value!s}"
                     round_it = [t for t in self._tests(node) if t not in tests]
                     self.leaving[node.lineno] = [said, *round_it]
 
@@ -235,7 +235,7 @@ class Between:
         """Set inside a loop that also holds one of the lines, or outside every loop."""
         loops = list(self._loops(node))
         return not loops or any(
-            loop.lineno <= line <= loop.end_lineno
+            loop.lineno <= line <= (loop.end_lineno or loop.lineno)
             for loop in loops
             for line in self.lines
         )

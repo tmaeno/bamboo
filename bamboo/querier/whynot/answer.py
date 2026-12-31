@@ -19,7 +19,7 @@ from .book import ANY, Book
 from .conditions import CHANGED, Rows
 from .entity import ENTITIES, Entity
 from .fit import CANNOT_SAY, DEPENDS, NO_ROW, NOT_PICKED, PICKED, Fit, Way, fit
-from .statement import Reader
+from .statement import NOW, Reader
 
 #: The conditions fit, but other rows decide whether this one comes back.
 FITS_OTHERS_DECIDE = "fits-others-decide"
@@ -34,6 +34,9 @@ PICKS, PICKS_NONE, WAITS, OTHER_ROWS, UNSETTLED, NOT_FOUND = (
     "not-found",
 )
 
+#: Values of one column, and sets of values it was compared with, that an answer shows.
+MOST_SHOWN = 10
+
 _IS_VALUE = re.compile(
     r"([\w.]+) (?:= :\w+|IN \(:\w+\))"
 )  # any other comparison does not pick by the value
@@ -46,7 +49,7 @@ class Question:
 
     entity: str
     to: str
-    rows: Mapping[str, list[Mapping[str, Any]]]
+    rows: Mapping[str, Sequence[Mapping[str, Any]]]
     asked: frozenset[tuple[str, str]]
 
 
@@ -93,8 +96,15 @@ class _Asked:
             writes = [
                 w for w in self.book.own_writes.get(end, []) if not self._never(w)
             ]
-            self._states[end] = states(self.rows, writes, self.reader)
+            self._states[end] = states(self._rows_for(end), writes, self.reader)
         return self._states[end]
+
+    def _rows_for(self, end: str) -> Rows:
+        lacks = self.book.unlinked.get(end)
+        if not lacks:
+            return self.rows
+        given = self.rows.given
+        return Rows({t: rows for t, rows in given.items() if t not in lacks})
 
     def _never(self, write: Write) -> bool:
         """Whether the SELECTs the write takes its id from all leave this entity out, so that it does not run for it.
@@ -217,7 +227,7 @@ class _Asked:
                 or not way.open
             ):
                 continue
-            values: dict[str, Any] | None = {}
+            values: dict[str, Any] = {}
             for one in way.open:
                 m, now = _IS_VALUE.fullmatch(one.text), list(one.now.values())
                 known = (
@@ -227,7 +237,7 @@ class _Asked:
                     and not isinstance(now[0][0], dict)
                 )
                 if one.kind != "value" or not m or not known:
-                    values = None
+                    values = {}
                     break
                 values[m[1]] = now[0][0]
             if values:
@@ -337,8 +347,7 @@ class _Asked:
     def _select(self, end: dict[str, Any]) -> dict[str, Any]:
         at = end["why"]
         got = self.fit(at)
-        fails = sorted({f.text for w in got.ways for f in w.fails})
-        opens = sorted({_unread_column(o.text) for w in got.ways for o in w.open})
+        fails, opens = _failed(got), _opened(got)
         first = changed(self.states(at))
         out = {
             "kind": end["end"],
@@ -359,13 +368,14 @@ class _Asked:
         if first:
             out["written_first"] = first
         if says == DEPENDS and not opens:
-            out["open"] = [
-                (
-                    f"(the same run writes {', '.join(first)} before it)"
-                    if first
-                    else "(a caller sends one of several texts, and not all of them fit)"
-                )
-            ]
+            why = (
+                f"the same run writes {', '.join(first)} before it"
+                if first
+                else "a caller sends one of several texts, and not all of them fit"
+            )
+            out["open"] = [{"text": "", "now": {}, "kind": "texts", "why": why}]
+            if first:
+                out["open"][0]["kind"] = "written"
         if says != got.says and says == NOT_PICKED:
             states = range(len(self.states(at)))
             out["map_says"] = next(
@@ -470,6 +480,55 @@ class _Asked:
             "src": message["src"],
             "ifs": sent.get("ifs"),
         }
+
+
+def _failed(got: Fit) -> list[dict[str, Any]]:
+    """Each condition the rows do not meet, with what they hold and what that was compared with."""
+    out: dict[str, dict[str, Any]] = {}
+    for one in (f for w in got.ways for f in w.fails):
+        said = out.setdefault(
+            one.text, {"text": one.text, "now": _few(one.now), "against": []}
+        )
+        said["against"] += [
+            a for a in map(_said_values, one.against) if a and a not in said["against"]
+        ]
+    return [_cut(out[text]) for text in sorted(out)]
+
+
+def _opened(got: Fit) -> list[dict[str, Any]]:
+    """Each condition that is not known to be met, with what the rows hold and why."""
+    out: dict[str, dict[str, Any]] = {}
+    for one in (o for w in got.ways for o in w.open):
+        text = _unread_column(one.text)
+        said = {"text": text, "now": _few(one.now), "kind": one.kind, "why": one.why}
+        out.setdefault(text, said)
+    return [out[text] for text in sorted(out)]
+
+
+def _few(now: Mapping[str, Sequence[Any]]) -> dict[str, list[Any]]:
+    """What the rows hold in each column, each value once, and no more than :data:`MOST_SHOWN`."""
+    out = {}
+    for column, held in now.items():
+        once = list({repr(v): v for v in held}.values())
+        more = len(once) - MOST_SHOWN
+        out[column] = once[:MOST_SHOWN] + ([f"({more} more)"] if more > 0 else [])
+    return out
+
+
+def _cut(said: dict[str, Any]) -> dict[str, Any]:
+    more = len(said["against"]) - MOST_SHOWN
+    if more > 0:
+        said["against"] = said["against"][:MOST_SHOWN]
+        said["more"] = more
+    return said
+
+
+def _said_values(binds: Mapping[str, Any]) -> dict[str, Any]:
+    """The values with each time, which is a day of the clock, said as minutes before now."""
+    return {
+        name: {"ago": round((NOW - v) * 1440, 3)} if isinstance(v, float) else v
+        for name, v in binds.items()
+    }
 
 
 def _line(at: str) -> int:

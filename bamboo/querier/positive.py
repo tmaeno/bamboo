@@ -238,6 +238,8 @@ LISTED: Mapping[str, Listed] = {
                        **dict.fromkeys((LINES_KEPT, MACHINES_LISTED, LINES_IN_ORDER), _FILES_START),
                        RECORDING_ON: datetime.datetime(2026, 12, 23)}),
 }
+# v0.10.21 adds the answer to where a row should have gone, and lists the keys v0.10.19 does; v0.10.20 is kept free
+LISTED = {**LISTED, "0.10.21": LISTED["0.10.19"]}
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.
 DECLARED = CONTRACT

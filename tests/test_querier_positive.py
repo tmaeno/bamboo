@@ -42,7 +42,9 @@ def _stand(*premises: tuple[str, Optional[str]], facts: Optional[dict] = None, s
 def test_the_declared_version_has_an_entry_and_an_unknown_version_is_refused() -> None:
     """DECLARED is result.json's contract itself (R1429 2): the listed keys are a reading rule, so the two move
     together."""
-    assert POS.DECLARED is CT.CONTRACT == "0.10.19" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.19"]
+    assert POS.DECLARED is CT.CONTRACT == "0.10.21" and POS.listed(POS.DECLARED) is POS.LISTED["0.10.21"]
+    # v0.10.21 adds a form of answer and no key; v0.10.20 was never declared
+    assert POS.LISTED["0.10.21"] == POS.LISTED["0.10.19"] and "0.10.20" not in POS.LISTED
     with pytest.raises(POS.UnknownVersion):
         POS.listed("0.10.4")
 
@@ -77,7 +79,7 @@ def test_the_listed_keys_are_the_fixed_contracts_t3() -> None:
         "status-log-records-commits"}  # fmt: skip
     assert {version for version, one in POS.LISTED.items() if one.starts} == {
         "0.10.10", "0.10.11", "0.10.12", "0.10.13", "0.10.14", "0.10.15", "0.10.16", "0.10.17",
-        "0.10.18", "0.10.19"}  # fmt: skip
+        "0.10.18", "0.10.19", "0.10.21"}  # fmt: skip
     # v0.10.11 (R1753): the status log's key, and a start for it and for the archive facts
     last, log = POS.LISTED["0.10.11"], "status-log-records-commits"
     assert (last.assumed, last.facts) == (newest.assumed | {log}, newest.facts)

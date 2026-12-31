@@ -265,6 +265,7 @@ def book(**more):
     source |= {k: [] for k in ("message", "API", "newrow", "stop", "missed")}
     given = {
         "dump": "d",
+        "pin": "p",
         "ways": {
             "task": {"running": [{"end": "select", "why": WRITER, "src": "const"}]}
         },
@@ -297,6 +298,7 @@ def book(**more):
         "messages": {"sends": {}, "by": {}},
         "by_value": {},
         "dropped": {},
+        "unlinked": {},
         "schema": {t: sorted(c) for t, c in SCHEMA.items()},
     }
     return Book(**{**given, **more})

@@ -106,6 +106,8 @@ def _value(said: Record, parameters: Mapping[str, Any]) -> tuple[bool, Any]:
         if said["scale_seconds"] is not None and len(needs) == 1:
             handed = parameters.get(needs[0].split(".")[-1])
             try:
+                if handed is None:
+                    raise TypeError
                 return True, Clock(said["scale_seconds"] * float(handed))
             except (TypeError, ValueError):
                 pass

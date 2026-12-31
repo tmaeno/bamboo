@@ -103,6 +103,8 @@ class Run:
     possibilities: list[tuple[list[Step], list[str]]] = field(default_factory=list)
     next: list[Next] = field(default_factory=list)
     asks: list[Ask] = field(default_factory=list)
+    why_not: Optional[dict[str, Any]] = None  #: only of a stuck question with a ``to`` (v0.10.21), with its *limits*
+    limits: Optional[dict[str, Any]] = None
 
 
 def _outcome(run: Run, ids: dict[int, str]) -> dict[str, Any]:
@@ -163,6 +165,9 @@ def lay_out(run: Run) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[s
             for one in run.next
         ],
     }  # fmt: skip
+    if run.why_not is not None:
+        result |= {"why_not": run.why_not, "limits": run.limits}
+        C.check_why_not(result)
     return result, lines["ask"], lines["rows"]
 
 
