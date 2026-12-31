@@ -16,6 +16,10 @@ from .fit import Form
 VERSION = "1"
 
 
+#: The status that stands for every status no place spells out: only the writes that are handed one can write it.
+ANY = "(any other)"
+
+
 class BookMismatch(ValueError):
     """The book was not made from this dump, or not by this code."""
 
@@ -24,7 +28,7 @@ class BookMismatch(ValueError):
 class Book:
     """Every place is ``path.py:line``.
 
-    ways: entity -> status -> the ends of the ways back from the places that write it, as the walk found them
+    ways: entity -> status (or :data:`ANY`) -> the ends of the ways back from the places that write it, as the walk found them
     forms: SELECT -> the texts its callers send, with the values known
     earlier: SELECT -> entity -> where the id it takes comes from (SELECTs, messages, API calls, stops)
     between: SELECT -> the ifs between a row picked and the row handed on
@@ -35,7 +39,7 @@ class Book:
     marks: a place the walk could not go on from -> what kind of place it is
     defs: SELECT -> its def
     messages: ``sends`` (place -> type, ifs) and ``by`` ("entity status" -> the sends on its ways)
-    by_value: entity -> places that write a status handed over by a caller
+    by_value: entity -> places that write a status handed to them, or the one their object has
     schema: table -> its columns"""
 
     dump: str

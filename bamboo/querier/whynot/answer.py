@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .book import Book
+from .book import ANY, Book
 from .conditions import Rows
 from .entity import ENTITIES, Entity
 from .fit import CANNOT_SAY, DEPENDS, NO_ROW, NOT_PICKED, PICKED, Fit, Way, fit
@@ -337,9 +337,10 @@ class _Asked:
 
     def answer(self) -> dict[str, Any]:
         question, book = self.question, self.book
+        ways_to = book.ways[question.entity]
         ends = [
             e
-            for e in book.ways[question.entity][question.to]
+            for e in ways_to.get(question.to) or ways_to[ANY]
             if e["end"] != "not a path"
         ]
         ends.sort(
@@ -374,7 +375,9 @@ class _Asked:
             "ways": ways,
         }
         out["by_value"] = book.by_value.get(question.entity, [])
-        sends = book.messages["by"].get(f"{question.entity} {question.to}", [])
+        sends = book.messages["by"].get(
+            f"{question.entity} {question.to if question.to in ways_to else ANY}", []
+        )
         if sends:
             out["messages"] = [self._message(m) for m in sends]
         return out

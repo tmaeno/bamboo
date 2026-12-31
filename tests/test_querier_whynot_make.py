@@ -1,0 +1,294 @@
+"""The book of a small pin, made from its map as a real one is, and what it answers."""
+
+import json
+
+import pytest
+
+from bamboo.codemap.core import store
+from bamboo.codemap.panda.plugin import PandaCodeMapPlugin
+from bamboo.querier.pinviews import PinViews
+from bamboo.querier.whynot.answer import Answerer, Question
+from bamboo.querier.whynot.between import Between
+from bamboo.querier.whynot.book import ANY, Book, BookMismatch
+from bamboo.querier.whynot.entity import ENTITIES
+from bamboo.querier.whynot.make import made, records_of
+from bamboo.querier.whynot.starts import starts
+from bamboo.querier.whynot.values import read
+from bamboo.querier.whynot.walk import Code
+from tests.codemap_roots import write_pin_pyproject
+
+SPEC = """\
+class JediTaskSpec:
+    attributes = ("jediTaskID", "status", "oldStatus", "vo")
+    _attributes = attributes
+
+    def __init__(self):
+        for attr in self.attributes:
+            object.__setattr__(self, attr, None)
+"""
+
+PROXY = """\
+class Proxy:
+    def __init__(self, conn, cur):
+        self.conn, self.cur = conn, cur
+
+    def commit(self):
+        self.conn.commit()
+
+    def getReady(self, vo, simTasks=None):
+        self.conn.begin()
+        varMap = {":status": "ready"}
+        sql = "SELECT jediTaskID,oldStatus FROM ATLAS_PANDA.JEDI_Tasks WHERE status=:status "
+        if simTasks is None:
+            varMap[":vo"] = vo
+            sql += "AND vo=:vo "
+        self.cur.execute(sql, varMap)
+        res = self.cur.fetchall()
+        self.commit()
+        ret = []
+        for jediTaskID, oldStatus in res:
+            if oldStatus == "paused":
+                continue
+            ret.append(jediTaskID)
+        return ret
+
+    def setRunning(self, jediTaskID):
+        self.conn.begin()
+        varMap = {":newStatus": "running", ":jediTaskID": jediTaskID}
+        self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:newStatus WHERE jediTaskID=:jediTaskID", varMap)
+        self.commit()
+
+    def setStatus(self, jediTaskID, newStatus):
+        self.conn.begin()
+        varMap = {":status": newStatus, ":jediTaskID": jediTaskID}
+        self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:status WHERE jediTaskID=:jediTaskID", varMap)
+        self.commit()
+
+    def getTask(self, jediTaskID):
+        self.conn.begin()
+        self.cur.execute(
+            "SELECT jediTaskID,status,oldStatus,vo FROM ATLAS_PANDA.JEDI_Tasks WHERE jediTaskID=:jediTaskID", {":jediTaskID": jediTaskID}
+        )
+        res = self.cur.fetchone()
+        taskSpec = JediTaskSpec()
+        taskSpec.pack(res)
+        self.commit()
+        return taskSpec
+
+    def countAll(self):
+        self.conn.begin()
+        self.cur.execute("SELECT COUNT(*) FROM ATLAS_PANDA.JEDI_Tasks WHERE vo='x'", {})
+        self.commit()
+"""
+
+DAEMON = """\
+from pandaserver.proxy import Proxy
+
+
+def main(conn, cur):
+    proxy = Proxy(conn, cur)
+    for task in proxy.getReady("atlas"):
+        proxy.setRunning(task)
+
+
+def pause(conn, cur, taskID):
+    Proxy(conn, cur).setStatus(taskID, "paused")
+"""
+
+SCHEMA = """\
+CREATE TABLE "ATLAS_PANDA"."JEDI_TASKS"
+(
+    "JEDITASKID" NUMBER(11,0) NOT NULL,
+    "STATUS" VARCHAR2(64),
+    "OLDSTATUS" VARCHAR2(64),
+    "VO" VARCHAR2(16)
+);
+"""
+
+
+@pytest.fixture(scope="module")
+def book(tmp_path_factory):
+    root = tmp_path_factory.mktemp("pin")
+    package = root / "pandaserver"
+    package.mkdir()
+    for name, text in (
+        ("__init__", ""),
+        ("JediTaskSpec", SPEC),
+        ("proxy", PROXY),
+        ("daemon", DAEMON),
+    ):
+        (package / f"{name}.py").write_text(text)
+    (root / "schema").mkdir()
+    (root / "schema" / "own.sql").write_text(SCHEMA)
+    write_pin_pyproject(root)
+    plugin = PandaCodeMapPlugin()
+    plugin.prepare(root, root / "schema", older_records=True)
+    fragment = plugin.run()
+    records = records_of(json.loads(store.factored_json(fragment)))
+    return made(records, PinViews(fragment, root), "a dump")
+
+
+def at(text):
+    line = next(n for n, one in enumerate(PROXY.splitlines(), 1) if text in one)
+    return f"pandaserver/proxy.py:{line}"
+
+
+SELECT = at("self.cur.execute(sql, varMap)")
+
+
+def test_the_starts_and_the_ways_come_from_the_map(book):
+    ends = [(e["end"], e["why"], e["src"]) for e in book.ways["task"]["running"]]
+    assert ("select", SELECT, "const") in ends
+    handed = [e for e in book.ways["task"][ANY] if e["src"] == "handed"]
+    assert handed and all(e["why"] != SELECT for e in handed)
+    assert book.by_value["task"] == [at("SET status=:status")]
+    assert book.ways["job"] == {ANY: []}
+
+
+def test_a_caller_shuts_the_texts_its_values_do_not_make(book):
+    (form,) = book.forms[SELECT]
+    assert form.text.rstrip().endswith("AND vo=:vo")
+    assert form.known == {"status": "ready", "vo": "atlas"}
+
+
+def test_the_book_is_read_back_as_it_was_written(book):
+    assert Book.from_json(json.loads(json.dumps(book.to_json()))) == book
+
+
+@pytest.mark.parametrize(
+    "row, says",
+    [
+        ({"status": "ready", "vo": "atlas"}, "picked"),
+        ({"status": "ready", "vo": "lhcb"}, "not-picked"),
+        ({"status": "paused", "vo": "atlas"}, "not-picked"),
+    ],
+)
+def test_it_answers_from_the_row(book, row, says):
+    rows = {"jedi_tasks": [{"jeditaskid": 7, "oldstatus": None, **row}]}
+    asked = frozenset({("jedi_tasks", "task")})
+    answer = Answerer(book).answer(Question("task", "running", rows, asked))
+    way = next(w for w in answer["ways"] if w["at"] == SELECT)
+    assert way["says"] == says
+
+
+def test_a_status_no_place_spells_out_has_only_the_handed_ways(book):
+    rows = {"jedi_tasks": [{"jeditaskid": 7, "status": "ready", "vo": "atlas"}]}
+    answer = Answerer(book).answer(Question("task", "broken", rows, frozenset()))
+    assert answer["ways"] and {w["src"] for w in answer["ways"]} == {"handed"}
+
+
+def test_a_dump_without_the_older_records_is_refused():
+    with pytest.raises(BookMismatch, match="made without key_froms"):
+        records_of({"not_made": ["key_froms", "junctions"]})
+
+
+def _source(kind, name, *steps, column=""):
+    return {"kind": kind, "name": name, "steps": list(steps), "column": column}
+
+
+def _set(statement, *sources, value="bind"):
+    return {
+        "owner": "a.py::f",
+        "statement": statement,
+        "table": "JEDI_Tasks",
+        "column": "jedi_tasks.status",
+        "value": value,
+        "text": ":s",
+        "sources": list(sources),
+        "stops": [],
+    }
+
+
+def test_a_status_copied_to_another_row_is_handed_and_one_read_from_it_is_written_back():
+    own = {"attr": "JediTaskSpec.jediTaskID"}
+    records = {
+        "set_froms": [
+            _set(1, _source("constant", "'ready'"), _source("parameter", "status")),
+            _set(2, _source("parameter", "taskSpec", ".status")),
+            _set(3, _source("parameter", "taskSpec", ".status")),
+            _set(4, _source("rows", "a.py::f@9", column="jedi_tasks.status")),
+            _set(5, value="object"),
+        ],
+        "key_froms": [{"owner": "a.py::f", "statement": 2, "sources": [own]}],
+        "writes": [],
+        "write_froms": [],
+    }
+    found = starts(records, ENTITIES["task"])
+    assert dict(found.said) == {"ready": {"a.py:1"}}
+    assert found.handed == {"a.py:1", "a.py:3"}
+    assert found.by_value == {"a.py:2", "a.py:5"}
+    assert found.written_back == {"a.py:4"}
+
+
+BETWEEN = """\
+def f(self):
+    self.cur.execute(sql)
+    res = self.cur.fetchall()
+    kept = {}
+    for taskID, status in res:
+        skip = False
+        if status == "x":
+            skip = True
+        if skip:
+            continue
+        kept[taskID] = status
+    out = []
+    for taskID in kept:
+        try:
+            self.look(taskID)
+        except Exception:
+            continue
+        out.append(taskID)
+    return out
+"""
+
+
+def test_the_ifs_after_a_pick_are_listed_back_to_the_loop_over_its_rows(tmp_path):
+    (tmp_path / "a.py").write_text(BETWEEN)
+    said = Between(Code({"defs": []}, tmp_path), "a.py:2", {"a.py:18"}).to_json()
+    assert said["whole"]
+    assert said["lines"] == [[11, ["not (skip)"]], [18, []]]
+    flags = dict(said["flags"])
+    assert flags[8] == ["skip = True", "status == 'x'"]
+    assert flags[17][0].startswith("an error at 14 to 17, then continue")
+
+
+def test_a_list_is_taken_whole_only_where_the_def_makes_it():
+    leaf = {
+        "subject": "tab.status",
+        "values": [
+            {
+                "kind": "bind",
+                "text": ":s__in",
+                "constant": value,
+                "base": "",
+                "needs": [],
+                "said": "",
+            }
+            for value in ("ready", "running")
+        ],
+    }
+    site = {
+        "name": "panda:a.py::f@4",
+        "owner": "a.py::f",
+        "tables": ["T"],
+        "condition_trees": [leaf],
+        "unresolved": [],
+        "call_readings": [
+            {
+                "not_run": "",
+                "chain": ["b.py:1"],
+                "condition_trees": [leaf],
+                "as_statement": True,
+                "constants": {},
+                "tables": [],
+            }
+        ],
+    }
+    records = {"read_sites": [site], "parameter_froms": []}
+
+    def held(one_list):
+        return read(records, one_list)["a.py:4"].callers["b.py:1"].binds["s__in"].held
+
+    assert held({}) == (["ready"], ["running"])
+    assert held({"a.py:4": {"s__in"}}) == (["ready", "running"],)
