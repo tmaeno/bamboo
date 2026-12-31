@@ -10,10 +10,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .before import Write
 from .fit import Form
 
 #: Moves when what the book holds, or how it is made, changes.
-VERSION = "1"
+VERSION = "2"
 
 
 #: The status that stands for every status no place spells out: only the writes that are handed one can write it.
@@ -32,7 +33,7 @@ class Book:
     forms: SELECT -> the texts its callers send, with the values known
     earlier: SELECT -> entity -> where the id it takes comes from (SELECTs, messages, API calls, stops)
     between: SELECT -> the ifs between a row picked and the row handed on
-    own_writes: SELECT -> columns the same run writes before it
+    own_writes: SELECT -> the UPDATEs its def may have run on the same rows before it
     reads: SELECT -> the tables it reads, and whether the map read it whole
     other_rows: SELECT -> entity -> how rows other than this one decide whether it comes back
     facts: SELECT -> the statuses its rows can hold, NOWAIT, callers the map could not place
@@ -40,6 +41,7 @@ class Book:
     defs: SELECT -> its def
     messages: ``sends`` (place -> type, ifs) and ``by`` ("entity status" -> the sends on its ways)
     by_value: entity -> places that write a status handed to them, or the one their object has
+    dropped: entity -> reason -> the number of places the walk left out on purpose
     schema: table -> its columns"""
 
     dump: str
@@ -47,7 +49,7 @@ class Book:
     forms: dict[str, list[Form]]
     earlier: dict[str, dict[str, dict[str, Any]]]
     between: dict[str, dict[str, Any]]
-    own_writes: dict[str, list[str]]
+    own_writes: dict[str, list[Write]]
     reads: dict[str, dict[str, Any]]
     other_rows: dict[str, dict[str, dict[str, Any]]]
     facts: dict[str, dict[str, Any]]
@@ -55,6 +57,7 @@ class Book:
     defs: dict[str, str]
     messages: dict[str, dict[str, Any]]
     by_value: dict[str, list[str]]
+    dropped: dict[str, dict[str, int]]
     schema: dict[str, list[str]]
     version: str = field(default=VERSION)
 
@@ -62,6 +65,9 @@ class Book:
         out = dict(vars(self))
         out["forms"] = {
             end: [list(f) for f in forms] for end, forms in self.forms.items()
+        }
+        out["own_writes"] = {
+            end: [list(w) for w in writes] for end, writes in self.own_writes.items()
         }
         return out
 
@@ -72,7 +78,10 @@ class Book:
                 f"the book is version {data.get('version')}, this code reads {VERSION}"
             )
         forms = {end: [Form(*f) for f in forms] for end, forms in data["forms"].items()}
-        return cls(**{**data, "forms": forms})
+        writes = {
+            end: [Write(*w) for w in ws] for end, ws in data["own_writes"].items()
+        }
+        return cls(**{**data, "forms": forms, "own_writes": writes})
 
     @classmethod
     def opened(cls, path: Path, dump: str) -> Book:

@@ -14,8 +14,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .before import changed, states
 from .book import ANY, Book
-from .conditions import Rows
+from .conditions import CHANGED, Rows
 from .entity import ENTITIES, Entity
 from .fit import CANNOT_SAY, DEPENDS, NO_ROW, NOT_PICKED, PICKED, Fit, Way, fit
 from .statement import Reader
@@ -79,44 +80,53 @@ class _Asked:
         self.book, self.reader, self.question = book, reader, question
         self.entity: Entity = ENTITIES[question.entity]
         self.rows = Rows(question.rows)
-        self._fits: dict[str, Fit] = {}
+        self._fits: dict[tuple[str, int | None], Fit] = {}
+        self._states: dict[str, list[Rows]] = {}
         given = {t.lower().split(".")[-1] for t in question.rows}
         lack = sorted({t for t, _ in question.asked if t not in given})
         if lack:
             raise ValueError(f"asked for, but no rows given: {', '.join(lack)}")
 
-    def fit(self, end: str) -> Fit:
-        if end not in self._fits:
-            self._fits[end] = fit(
+    def states(self, end: str) -> list[Rows]:
+        """The rows as they are now, first, and as the SELECT's own def may leave them before it."""
+        if end not in self._states:
+            self._states[end] = states(
+                self.rows, self.book.own_writes.get(end, []), self.reader
+            )
+        return self._states[end]
+
+    def fit(self, end: str, state: int | None = None) -> Fit:
+        """On one state of the rows, or over all of them."""
+        held = self.states(end)
+        key = end, state if len(held) > 1 else None
+        if key not in self._fits:
+            self._fits[key] = fit(
                 end,
                 self.book.forms.get(end, []),
                 self.reader,
-                self.rows,
-                frozenset(c.lower() for c in self.book.own_writes.get(end, [])),
+                held if key[1] is None else [held[key[1]]],
+                ", ".join(changed(held)),
             )
-        return self._fits[end]
+        return self._fits[key]
 
     # ------------------------------------------------------------------------------------------- what the map says
 
-    def _own(self, end: str) -> set[str]:
-        return {_last(c) for c in self.book.own_writes.get(end, [])}
-
-    def _status_of(self, end: str, entity: Entity) -> str | None:
-        """The one status of the entity's own row; None where the run writes it itself before the SELECT."""
+    def _status_of(self, end: str, entity: Entity, state: int) -> str | None:
+        """The one status of the entity's own row; None where the run writes one that is not known."""
         rows = [
-            {c.lower(): v for c, v in row.items()}
-            for table, held in self.question.rows.items()
-            if table.lower().split(".")[-1] in entity.tables
+            row
+            for table, held in self.states(end)[state].given.items()
+            if table.split(".")[-1] in entity.tables
             for row in held
         ]
-        held = {str(row[entity.column]) for row in rows if entity.column in row}
-        if len(held) != 1 or entity.column in self._own(end):
+        held = [row[entity.column] for row in rows if entity.column in row]
+        if CHANGED in held or len(set(map(str, held))) != 1:
             return None
         if entity is not self.entity:
             ids = {str(row.get(entity.id.lower())) for row in rows}
             if len(ids) != 1 or self._twice(end, entity):
                 return None
-        return held.pop()
+        return str(held[0])
 
     def _twice(self, end: str, entity: Entity) -> bool:
         """Whether a text names the entity's tables more than once: a status it asks for may be another row's."""
@@ -127,11 +137,12 @@ class _Asked:
         )
 
     def _status_shuts(
-        self, end: str, entity: Entity | None = None
+        self, end: str, state: int = 0, entity: Entity | None = None
     ) -> dict[str, Any] | None:
         """The map's word that no row of this status comes back from the SELECT."""
         entity = entity or self.entity
-        facts, status = self.book.facts.get(end, {}), self._status_of(end, entity)
+        facts = self.book.facts.get(end, {})
+        status = self._status_of(end, entity, state)
         if status is None:
             return None
 
@@ -153,10 +164,21 @@ class _Asked:
 
         handed: the entity whose own id the SELECT hands on, where that is known; its status counts too
         """
-        got = self.fit(end)
+        states = range(len(self.states(end)))
+        says = {self._said_of(end, state, handed) for state in states}
+        if len(says) == 1:
+            return says.pop()
+        if says == {NOT_PICKED, NO_ROW}:
+            return NOT_PICKED
+        return CANNOT_SAY if CANNOT_SAY in says else DEPENDS
+
+    def _said_of(self, end: str, state: int, handed: Entity | None) -> str:
+        got = self.fit(end, state)
         may = got.says in (PICKED, DEPENDS) or got.says == CANNOT_SAY and got.unread
         if may and (
-            self._status_shuts(end) or handed and self._status_shuts(end, handed)
+            self._status_shuts(end, state)
+            or handed
+            and self._status_shuts(end, state, handed)
         ):
             return NOT_PICKED
         return got.says
@@ -297,6 +319,7 @@ class _Asked:
         got = self.fit(at)
         fails = sorted({f.text for w in got.ways for f in w.fails})
         opens = sorted({_unread_column(o.text) for w in got.ways for o in w.open})
+        first = changed(self.states(at))
         out = {
             "kind": end["end"],
             "src": end.get("src", "const"),
@@ -313,10 +336,21 @@ class _Asked:
         if says == CANNOT_SAY:
             return out
         written = _kinds(got) & {"written"}
-        if written:
-            out["written_first"] = sorted(self._own(at))
-        if says != got.says:
-            out["map_says"] = self._status_shuts(at)
+        if first:
+            out["written_first"] = first
+        if says == DEPENDS and not opens:
+            out["open"] = [
+                (
+                    f"(the same run writes {', '.join(first)} before it)"
+                    if first
+                    else "(a caller sends one of several texts, and not all of them fit)"
+                )
+            ]
+        if says != got.says and says == NOT_PICKED:
+            states = range(len(self.states(at)))
+            out["map_says"] = next(
+                filter(None, (self._status_shuts(at, i) for i in states))
+            )
         out["says"] = says
         facts = self.book.facts.get(at, {})
         if says in (PICKED, DEPENDS) and not written and facts.get("nowait"):
@@ -394,6 +428,7 @@ class _Asked:
         out = {
             "entity": question.entity,
             "to": question.to,
+            "to_known": question.to in ways_to,
             "says": _whole(ways),
             "ways": ways,
         }
@@ -424,8 +459,11 @@ def _unread_column(text: str) -> str:
 
 
 def _whole(ways: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """What is said of the status as a whole: only the ways from places that write it by a constant count."""
-    mine = [w for w in ways if w["src"] == "const"]
+    """What is said of the status as a whole.  Counted are the ways from places that write it by a constant; where no
+    place does, those from places that are handed a status, as the caller decides which.
+    """
+    said_by = "const" if any(w["src"] == "const" for w in ways) else "handed"
+    mine = [w for w in ways if w["src"] == said_by]
     selects = [w for w in mine if w["kind"] in ("select", "by id")]
     said = Counter(w["says"] for w in selects if w["kind"] == "select")
     not_read = (
@@ -433,6 +471,7 @@ def _whole(ways: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         + said[CANNOT_SAY]
     )
     return {
+        "status_from": "the code" if said_by == "const" else "the caller",
         "open": bool(said[PICKED] + said[DEPENDS] + said[FITS_OTHERS_DECIDE]),
         "selects": sum(said.values()),
         "not_read": not_read,

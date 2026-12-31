@@ -39,9 +39,11 @@ _WORKED_OUT = (
 )
 
 
-def forms_of(end: str, texts: Texts, read: Optional[Read]) -> list[Form]:
+def forms_of(
+    end: str, texts: Texts, read: Optional[Read], op: str = "select"
+) -> list[Form]:
     read = read or Read({}, [])
-    sent = texts.sent(end)
+    sent = texts.sent(end, op)
     by: dict[Optional[tuple[str, ...]], dict[str, list[Sent]]] = {}
     for one in sent:
         by.setdefault(one.caller, {}).setdefault(one.statement.text, []).append(one)

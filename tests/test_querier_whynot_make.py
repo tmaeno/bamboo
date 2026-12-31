@@ -75,6 +75,17 @@ class Proxy:
         self.commit()
         return taskSpec
 
+    def finish(self):
+        self.conn.begin()
+        varMap = {":old": "failed", ":new": "holding"}
+        self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:new WHERE status=:old", varMap)
+        self.cur.execute("SELECT jediTaskID,vo FROM ATLAS_PANDA.JEDI_Tasks WHERE status=:held", {":held": "holding"})
+        res = self.cur.fetchall()
+        for jediTaskID, vo in res:
+            varMap = {":closed": "closed", ":jediTaskID": jediTaskID}
+            self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:closed WHERE jediTaskID=:jediTaskID", varMap)
+        self.commit()
+
     def countAll(self):
         self.conn.begin()
         self.cur.execute("SELECT COUNT(*) FROM ATLAS_PANDA.JEDI_Tasks WHERE vo='x'", {})
@@ -93,6 +104,10 @@ def main(conn, cur):
 
 def pause(conn, cur, taskID):
     Proxy(conn, cur).setStatus(taskID, "paused")
+
+
+def finish(conn, cur):
+    Proxy(conn, cur).finish()
 """
 
 SCHEMA = """\
@@ -171,6 +186,25 @@ def test_it_answers_from_the_row(book, row, says):
     assert way["says"] == says
 
 
+@pytest.mark.parametrize(
+    "status, says",
+    [
+        ("failed", "depends"),  # the run itself makes it holding first
+        ("holding", "picked"),
+        ("ready", "not-picked"),  # its UPDATE does not take the row
+    ],
+)
+def test_what_the_def_writes_before_its_select_counts(book, status, says):
+    rows = {"jedi_tasks": [{"jeditaskid": 7, "status": status, "vo": "atlas"}]}
+    asked = frozenset({("jedi_tasks", "task")})
+    answer = Answerer(book).answer(Question("task", "closed", rows, asked))
+    (way,) = [w for w in answer["ways"] if w["at"] == at("WHERE status=:held")]
+    assert way["says"] == says
+    assert way.get("written_first") == (
+        ["jedi_tasks.status"] if says == "depends" else None
+    )
+
+
 def test_a_status_no_place_spells_out_has_only_the_handed_ways(book):
     rows = {"jedi_tasks": [{"jeditaskid": 7, "status": "ready", "vo": "atlas"}]}
     answer = Answerer(book).answer(Question("task", "broken", rows, frozenset()))
@@ -179,11 +213,25 @@ def test_a_status_no_place_spells_out_has_only_the_handed_ways(book):
 
 def test_a_dump_without_the_older_records_is_refused():
     with pytest.raises(BookMismatch, match="made without key_froms"):
-        records_of({"not_made": ["key_froms", "junctions"]})
+        records_of({"map_id": "m", "not_made": ["key_froms", "junctions"]})
+
+
+def test_a_dump_is_read_as_it_is_written_to_a_file():
+    source = {"kind": "field", "changes": [{"value_ref": "a"}]}
+    records = {"map_id": "m", "key_froms": [{"sources": [source]}]}
+    told = [{"kind": "constant", "name": "1"}]
+    got = records_of({"dump_format": 2, "fragment": records, "puts": {"a": told}})
+    assert got["key_froms"][0]["sources"][0]["changes"][0]["value"] == told
+    with pytest.raises(BookMismatch, match="no dump"):
+        records_of({"key_froms": []})
 
 
 def _source(kind, name, *steps, column=""):
     return {"kind": kind, "name": name, "steps": list(steps), "column": column}
+
+
+def _key(statement, *sources):
+    return {"owner": "a.py::f", "statement": statement, "sources": list(sources)}
 
 
 def _set(statement, *sources, value="bind"):
@@ -208,16 +256,25 @@ def test_a_status_copied_to_another_row_is_handed_and_one_read_from_it_is_writte
             _set(3, _source("parameter", "taskSpec", ".status")),
             _set(4, _source("rows", "a.py::f@9", column="jedi_tasks.status")),
             _set(5, value="object"),
+            _set(6, _source("rows", "panda:a.py::f@9", column="jedi_tasks.status")),
+            _set(7, _source("rows", "panda:a.py::f@9", column="jedi_tasks.status")),
         ],
-        "key_froms": [{"owner": "a.py::f", "statement": 2, "sources": [own]}],
+        "key_froms": [
+            _key(2, _source("parameter", "taskSpec") | own),
+            _key(3, _source("parameter", "childSpec") | own),
+            _key(4, _source("rows", "a.py::f@9") | own),
+            _key(6, _source("parameter", "childID")),
+            _key(7, _source("parameter", "taskID")),
+            _key(9, _source("parameter", "taskID")),
+        ],
         "writes": [],
         "write_froms": [],
     }
     found = starts(records, ENTITIES["task"])
     assert dict(found.said) == {"ready": {"a.py:1"}}
-    assert found.handed == {"a.py:1", "a.py:3"}
+    assert found.handed == {"a.py:1", "a.py:3", "a.py:6"}
     assert found.by_value == {"a.py:2", "a.py:5"}
-    assert found.written_back == {"a.py:4"}
+    assert found.written_back == {"a.py:4", "a.py:7"}
 
 
 BETWEEN = """\

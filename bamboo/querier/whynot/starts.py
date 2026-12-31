@@ -41,6 +41,73 @@ def places(ats: Iterable[str]) -> list[Place]:
     return out
 
 
+class _Ids:
+    """Whether a status comes from the object or the row whose id it is then written to."""
+
+    def __init__(self, records: Record, entity: Entity):
+        self.id = f"{entity.status.split('.')[0]}.{entity.id}"
+        #: statement -> the sources of its keys
+        self.keys: dict[str, list[Record]] = defaultdict(list)
+        #: SELECT, by its name among the sources -> the same
+        self.asked: dict[str, list[Record]] = defaultdict(list)
+        for one in records["key_froms"]:
+            self.keys[f"{one['owner'].split('::')[0]}:{one['statement']}"] += one[
+                "sources"
+            ]
+            self.asked[f"{one['owner']}@{one['statement']}"] += one["sources"]
+        #: object -> the names of what its id is set from
+        self.given: dict[tuple[str, Any], set[str]] = defaultdict(set)
+        by: dict[tuple[str, int], list[Record]] = defaultdict(list)
+        for one in records["write_froms"]:
+            if one["subject"] == self.id:
+                by[one["owner"], one["line"]].append(one)
+        for found in by.values():
+            names = {
+                s["name"] for f in found if f["role"] != "object" for s in f["sources"]
+            }
+            for one in found:
+                if one["role"] == "object":
+                    for source in one["sources"]:
+                        self.given[_object(source)] |= names
+
+    def of_object(self, at: str, status: Record) -> bool:
+        ids = {
+            s["name"]
+            for s in self.keys.get(at, ())
+            if s.get("attr") == self.id
+            and s["kind"] != "attribute"  # another word for a source beside it
+        }
+        mine = {status["name"]} | {
+            value["name"]
+            for change in status.get("changes") or ()
+            if change["key"] == "*"  # filled whole from a row
+            for value in change["value"] or ()
+        }
+        return bool(ids) and ids <= mine
+
+    def of_row(self, at: str, status: Record, of: Iterable[Record]) -> bool:
+        row = status["name"]
+        given: set[str] = set()
+        for one in of:
+            given |= self.given.get(_object(one), set())
+        if given:
+            return given == {row}
+        keys = _named(self.keys.get(at, ()))
+        if {name for _, name in keys} == {row}:
+            return True
+        # the row was read, and is written, by the same keys
+        read = _named(self.asked.get(row.split(":", 1)[-1], ()))
+        return bool(keys) and keys == read and all(k == "parameter" for k, _ in keys)
+
+
+def _object(source: Record) -> tuple[str, Any]:
+    return source["name"], (source.get("at") or [source.get("line")])[0]
+
+
+def _named(sources: Iterable[Record]) -> set[tuple[str, str]]:
+    return {(s["kind"], s["name"]) for s in sources}
+
+
 def starts(records: Record, entity: Entity) -> Starts:
     out = Starts()
     attribute = entity.status.split(".")[-1]
@@ -48,25 +115,22 @@ def starts(records: Record, entity: Entity) -> Starts:
         f"{table}.{entity.column}" for table in (*entity.tables, *entity.old_tables)
     }
 
-    own_id = f"{entity.status.split('.')[0]}.{entity.id}"
-    of_its_object = {
-        f"{one['owner'].split('::')[0]}:{one['statement']}"
-        for one in records["key_froms"]
-        if any(source.get("attr") == own_id for source in one["sources"])
-    }
+    ids = _Ids(records, entity)
 
-    def sort(at: str, sources: Iterable[Record]) -> None:
+    def sort(at: str, sources: Iterable[Record], of: Iterable[Record] = ()) -> None:
+        """of: the object a status is given to, where it is not put into a row"""
         for source in sources:
             if source["kind"] == "constant":
                 value = literal(source["name"])
                 if isinstance(value, str):
                     out.said[value].add(at)
-            elif at in of_its_object and source["steps"][-1:] == [f".{attribute}"]:
-                # a status copied to another object is handed over like any other
+            elif source["steps"][-1:] == [f".{attribute}"] and ids.of_object(
+                at, source
+            ):
                 out.by_value.add(at)
-            elif source["column"].lower() in columns:
+            elif source["column"].lower() in columns and ids.of_row(at, source, of):
                 out.written_back.add(at)
-            else:
+            else:  # a status copied from another object or row is handed over like any other
                 out.handed.add(at)
 
     for one in records["set_froms"]:
@@ -110,8 +174,9 @@ def starts(records: Record, entity: Entity) -> Starts:
         if len(said) == len(writes):
             continue
         values = [f for f in found if f["role"] != "object"]
+        of = [s for f in found if f["role"] == "object" for s in f["sources"]]
         for one in values:
-            sort(at, one["sources"])
+            sort(at, one["sources"], of)
         if not any(f["sources"] for f in values) or any(f["stops"] for f in values):
             out.handed.add(at)
     return out

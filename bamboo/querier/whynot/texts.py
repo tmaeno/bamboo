@@ -81,10 +81,11 @@ class Texts:
         }
         self._constants = BindConstants(self._fills)
         self._named = Constants(calls)
-        self._selects: dict[tuple[str, int], list[Any]] = defaultdict(list)
+        self._ran: dict[tuple[str, int, str], list[Any]] = defaultdict(list)
         for site, statements in self._fills._statements.items():
             at = site.span.module.path, site.span.line
-            self._selects[at] += [s for s in statements if s.op == "select"]
+            for one in statements:
+                self._ran[(*at, one.op)].append(one)
         self._bound: dict[tuple, Optional[list]] = {}
         self._out: dict[tuple, bool] = {}
         self.sent = functools.lru_cache(maxsize=None)(self._sent)
@@ -95,10 +96,10 @@ class Texts:
 
     # The texts
 
-    def _sent(self, end: str) -> list[Sent]:
-        """The texts of a SELECT, once for each way its def is called that can make them."""
+    def _sent(self, end: str, op: str = "select") -> list[Sent]:
+        """The texts of a SELECT (or of another *op*), once for each way its def is called that can make them."""
         file, line = end.rsplit(":", 1)
-        statements = self._selects.get((file, int(line)))
+        statements = self._ran.get((file, int(line), op))
         if not statements:
             return []
         at = self.flow.statement_of(statements[0].key.site.span)

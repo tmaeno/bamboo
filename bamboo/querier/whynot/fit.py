@@ -3,6 +3,7 @@ own values, and each text is laid on the rows read (:mod:`.conditions`)."""
 
 from __future__ import annotations
 
+import copy
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -124,20 +125,49 @@ def _way(caller: str, outcomes: Sequence[Outcome]) -> Way:
     )
 
 
+def _merged(outcomes: Sequence[Outcome], columns: str) -> Outcome:
+    """One text's outcome over the states the rows may be in.  Where they differ, the conditions that differ are open.
+
+    columns: what the run writes before the SELECT
+    """
+    now = outcomes[0]
+    states = {o.state for o in outcomes}
+    if len(outcomes) == 1 or states == {"picked"} or states <= {"not", "empty"}:
+        return now
+    out = copy.deepcopy(now)
+    out.state = "open"
+    for select, *others in zip(*(o.selects() for o in (out, *outcomes)), strict=True):
+        states = {o.state for o in others}
+        if len(states) > 1:
+            select.state = "open"
+        for one, *same in zip(
+            select.conditions, *(o.conditions for o in others), strict=True
+        ):
+            if len({(c.met, c.failed, c.why) for c in same}) > 1:
+                one.met = one.failed = 0
+                one.why = ("written", f"the same run writes {columns} before it")
+    return out
+
+
 def fit(
     end: str,
     forms: Sequence[Form],
     reader: Reader,
-    rows: Rows,
-    written: frozenset[str] = frozenset(),
+    held: Sequence[Rows],
+    columns: str = "",
 ) -> Fit:
-    """What the SELECT at *end* does with the rows, over every caller's *forms*.  *written*: see :func:`worked`."""
+    """What the SELECT at *end* does with the rows, over every caller's *forms*.
+
+    held: the rows as they are now, first, and as the same run may leave them before the SELECT; *columns*: what differs
+    """
     done: dict[tuple, Outcome] = {}
     by: dict[str, list[Outcome]] = {}
     for form in forms:
         key = (form.text, repr(sorted(form.known.items())))
         if key not in done:
-            done[key] = worked(reader, form.text, form.known, rows, written)
+            done[key] = _merged(
+                [worked(reader, form.text, form.known, rows) for rows in held], columns
+            )
         by.setdefault(form.caller, []).append(done[key])
     ways = [_way(caller, outcomes) for caller, outcomes in by.items()]
     states = {w.state for w in ways}

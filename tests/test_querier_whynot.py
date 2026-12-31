@@ -9,7 +9,8 @@ from bamboo.querier.whynot.answer import (
     Answerer,
     Question,
 )
-from bamboo.querier.whynot.book import Book, BookMismatch
+from bamboo.querier.whynot.before import MOST_STATES, Write, changed, states
+from bamboo.querier.whynot.book import ANY, Book, BookMismatch
 from bamboo.querier.whynot.conditions import Rows
 from bamboo.querier.whynot.fit import (
     CANNOT_SAY,
@@ -34,9 +35,9 @@ TASK = {
 }
 
 
-def laid(text, rows, written=frozenset(), **known):
+def laid(text, rows, **known):
     forms = [Form("caller", text, known)]
-    return fit("a.py:1", forms, Reader(SCHEMA), Rows(rows), written)
+    return fit("a.py:1", forms, Reader(SCHEMA), [Rows(rows)])
 
 
 def dataset(number, kind, status):
@@ -104,6 +105,93 @@ def test_two_conditions_met_on_different_rows_pick_nothing():
     )
 
 
+def update(sets, takes=None, **known):
+    if takes:
+        takes = f"SELECT 1 FROM jedi_tasks WHERE {takes}"
+    return Write("a.py:1", "jedi_tasks", sets, takes, known)
+
+
+HELD = "SELECT jediTaskID FROM {}.JEDI_Tasks WHERE status=:s"
+OLD = " AND modificationTime<CURRENT_DATE-INTERVAL '30' MINUTE"
+
+
+@pytest.mark.parametrize(
+    "text, writes, says",
+    [
+        # what the row holds now does not fit, and what the run makes of it does
+        (HELD, [update({"status": ":new"}, new="done")], DEPENDS),
+        (HELD, [update({"status": ":new"})], DEPENDS),
+        (HELD, [update({"status": ":new"}, new="failed")], NOT_PICKED),
+        (HELD, [update({"status": "NULL"})], NOT_PICKED),
+        (HELD, [update({"status": "vo"})], NOT_PICKED),
+        # its own WHERE keeps the write from this row
+        (HELD, [update({"status": ":new"}, "vo=:vo", new="done", vo="x")], NOT_PICKED),
+        (HELD, [update({"status": ":new"}, "vo=:vo", new="done")], DEPENDS),
+        # one write brings the row to where the next one takes it
+        (
+            HELD,
+            [
+                update({"status": "'done'"}, "vo='x'"),
+                update({"vo": "'x'"}),
+            ],
+            DEPENDS,
+        ),
+        # what is set together is seen together
+        (
+            HELD + OLD,
+            [
+                update(
+                    {"status": ":new", "modificationtime": "CURRENT_DATE"}, new="done"
+                )
+            ],
+            NOT_PICKED,
+        ),
+    ],
+)
+def test_a_select_leaves_a_row_out_only_if_it_does_so_after_the_runs_own_writes(
+    text, writes, says
+):
+    held = states(Rows({"jedi_tasks": [TASK]}), writes, Reader(SCHEMA))
+    forms = [Form("caller", text, {"s": "done"})]
+    got = fit("a.py:1", forms, Reader(SCHEMA), held, ", ".join(changed(held)))
+    assert got.says == says
+    if says == DEPENDS:
+        assert {o.kind for o in got.ways[0].open} == {"written"}
+
+
+def test_a_row_that_fits_now_may_not_after_the_runs_own_write():
+    held = states(
+        Rows({"jedi_tasks": [TASK]}), [update({"status": "'x'"})], Reader(SCHEMA)
+    )
+    forms = [Form("caller", HELD, {"s": "ready"})]
+    assert fit("a.py:1", forms, Reader(SCHEMA), held).says == DEPENDS
+
+
+def test_a_write_may_take_one_of_two_rows():
+    rows = {"jedi_tasks": [TASK]}
+    rows["jedi_datasets"] = [dataset(1, "input", "a"), dataset(2, "input", "a")]
+    has = "EXISTS (SELECT 1 FROM {}.JEDI_Datasets d WHERE d.jediTaskID=t.jediTaskID AND d.status='%s')"
+    text = (
+        f"SELECT t.jediTaskID FROM {{}}.JEDI_Tasks t WHERE {has % 'a'} AND {has % 'b'}"
+    )
+    for where, says in (("datasetID=:d", DEPENDS), ("jediTaskID=:id", NOT_PICKED)):
+        takes = f"SELECT 1 FROM jedi_datasets WHERE {where}"
+        write = Write("a.py:1", "jedi_datasets", {"status": "'b'"}, takes, {})
+        held = states(Rows(rows), [write], Reader(SCHEMA))
+        forms = [Form("caller", text, {})]
+        assert fit("a.py:1", forms, Reader(SCHEMA), held).says == says
+
+
+def test_past_a_number_of_states_the_columns_written_are_not_known():
+    writes = [update({"vo": f"'{n}'"}) for n in range(MOST_STATES + 1)]
+    held = states(Rows({"jedi_tasks": [TASK]}), writes, Reader(SCHEMA))
+    assert len(held) == 2 and changed(held) == ["jedi_tasks.vo"]
+    text = "SELECT jediTaskID FROM {}.JEDI_Tasks WHERE vo='z' AND status=:s"
+    for status, says in (("ready", DEPENDS), ("done", NOT_PICKED)):
+        forms = [Form("caller", text, {"s": status})]
+        assert fit("a.py:1", forms, Reader(SCHEMA), held).says == says
+
+
 def test_a_condition_is_worked_out_once_for_all_texts():
     rows = Rows({"jedi_tasks": [TASK], "jedi_datasets": [dataset(1, "input", "ready")]})
     texts = [JOINED + "AND d.type=:t " + "AND d.status=:s " * n for n in range(4)]
@@ -111,7 +199,7 @@ def test_a_condition_is_worked_out_once_for_all_texts():
         "a.py:1",
         [Form("c", t, {"t": "input", "s": "ready"}) for t in texts],
         Reader(SCHEMA),
-        rows,
+        [rows],
     )
     assert len([k for k in rows.pairings if k[-1] != "count"]) == 3
 
@@ -168,6 +256,7 @@ def test_too_many_pairings_are_not_worked_out(monkeypatch):
 # ---------------------------------------------------------------------------------------------------- whole answers
 
 WRITER, EARLIER = "w.py:10", "e.py:20"
+WRITE = Write("w.py:9", "jedi_tasks", {"status": ":new"}, None, {})
 
 
 def book(**more):
@@ -206,6 +295,7 @@ def book(**more):
         "defs": {},
         "messages": {"sends": {}, "by": {}},
         "by_value": {},
+        "dropped": {},
         "schema": {t: sorted(c) for t, c in SCHEMA.items()},
     }
     return Book(**{**given, **more})
@@ -239,9 +329,7 @@ def test_the_maps_word_on_the_status_shuts_a_select():
     assert way["says"] == NOT_PICKED and way["map_says"]["only"] == ["defined"]
     # not where the run writes the status itself first
     assert (
-        asked(book(facts=facts, own_writes={WRITER: ["jedi_tasks.status"]}))["ways"][0][
-            "says"
-        ]
+        asked(book(facts=facts, own_writes={WRITER: [WRITE]}))["ways"][0]["says"]
         == DEPENDS
     )
 
@@ -256,7 +344,21 @@ def test_the_whole_counts_only_ways_from_constants():
         }
     }
     says = asked(book(ways=ways))["says"]
-    assert says == {"open": False, "selects": 0, "not_read": 0, "waits_for_calls": 1}
+    assert says == {
+        "status_from": "the code",
+        "open": False,
+        "selects": 0,
+        "not_read": 0,
+        "waits_for_calls": 1,
+    }
+
+
+def test_where_no_constant_writes_the_status_the_handed_ways_count():
+    ways = {"task": {ANY: [{"end": "select", "why": WRITER, "src": "handed"}]}}
+    got = asked(book(ways=ways))
+    assert not got["to_known"]
+    assert got["says"]["status_from"] == "the caller"
+    assert got["says"]["open"] and got["says"]["selects"] == 1
 
 
 def test_a_select_without_a_text_cannot_be_said():
@@ -337,7 +439,10 @@ SITE = "SELECT t.jediTaskID FROM JEDI_Tasks t,JEDI_Datasets d WHERE t.jediTaskID
 def test_a_column_the_run_writes_first_leaves_its_condition_open(site):
     rows = one_dataset(type="in", site=site)
     rows["jedi_datasets"] += one_dataset(type="log", site="A")["jedi_datasets"]
-    got = laid(SITE, rows, written=frozenset({"jedi_datasets.site"}))
+    write = Write("a.py:1", "jedi_datasets", {"site": ":site"}, None, {})
+    held = states(Rows(rows), [write], Reader(SCHEMA))
+    forms = [Form("caller", SITE, {})]
+    got = fit("a.py:1", forms, Reader(SCHEMA), held)
     assert got.says == DEPENDS
     assert {o.kind for w in got.ways for o in w.open} == {"written"}
 
@@ -389,7 +494,7 @@ def test_an_earlier_select_is_held_to_the_status_of_the_entity_it_hands_on():
             "WHERE b.jediTaskID=a.jediTaskID AND a.status=:doing",
             {},
         ),
-        (OF_A_STATUS, {"own_writes": {EARLIER: ["jedi_tasks.status"]}}),
+        (OF_A_STATUS, {"own_writes": {EARLIER: [WRITE]}}),
     ],
 )
 def test_that_status_is_not_used_where_it_may_be_another_rows_or_another_times(

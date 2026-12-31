@@ -7,6 +7,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from bamboo.codemap.core.models import dump_parts
+
 from . import others
 from .between import Between
 from .book import ANY, Book, BookMismatch
@@ -43,12 +45,15 @@ def records_of(dump: dict[str, Any]) -> Record:
 
     A part the dump leaves out holds nothing.  A dump made without the older records is refused: the ways back stand on
     them."""
+    dump, beside = dump_parts(dump)
+    if "map_id" not in dump:
+        raise BookMismatch("this is no dump of a map")
     lacks = sorted({*PARTS} & {*dump.get("not_made", ())})
     if lacks:
         raise BookMismatch(f"the dump was made without {', '.join(lacks)}")
     for name in PARTS:
         dump.setdefault(name, [])
-    puts = dump.get("puts") or {}
+    puts = beside or dump.get("puts") or {}
     todo: list[Any] = [dump[part] for part in FROMS]
     seen = set()
     while todo:
@@ -89,14 +94,15 @@ def made(records: Record, pin: Any, dump: str) -> Book:
             said = others.facts(site, statements.get(at, ()), unplaced)
             if said:
                 facts[at] = said
-    forms = _forms(records, Texts(pin), wanted)
+    texts = Texts(pin)
+    forms = _forms(records, texts, wanted)
     return Book(
         dump=dump,
         ways=ways,
         forms=forms,
         earlier=earlier,
         between={at: Between(walk.code, at, puts[at]).to_json() for at in sorted(puts)},
-        own_writes=others.own_writes(records, statements, forms),
+        own_writes=others.own_writes(records, forms, texts),
         reads=others.reads(records["read_sites"]),
         other_rows={
             at: said
@@ -129,6 +135,7 @@ def made(records: Record, pin: Any, dump: str) -> Book:
             },
         },
         by_value={name: one.by_value for name, one in by_name.items()},
+        dropped={name: one.dropped for name, one in by_name.items()},
         schema=others.schema(records["statements"]),
     )
 
@@ -138,6 +145,7 @@ class _Entity:
 
     def __init__(self, walk: Walk, records: Record, entity: Entity):
         self.walk, self.entity = walk, entity
+        self._dropped: dict[str, set[str]] = defaultdict(set)
         found = starts(records, entity)
         handed = self._ends(places(found.handed), "handed")  # the same for each status
         self.by_value = sorted(found.handed | found.by_value)
@@ -157,9 +165,12 @@ class _Entity:
         self.messages[ANY] = [
             {"why": e["why"], "src": e["src"]} for e in handed if e["end"] == "message"
         ]
+        self.dropped = {why: len(at) for why, at in sorted(self._dropped.items())}
 
     def _ends(self, begin: list[Place], src: str) -> list[dict[str, Any]]:
         reached, _ = self.walk.walk(begin, self.entity.name)
+        for why, at in self.walk.dropped.items():
+            self._dropped[why] |= at
         out = [
             {"end": kind, "why": why, "src": src, "way": reached.way(place)}
             for (kind, why), place in sorted(reached.ends.items())

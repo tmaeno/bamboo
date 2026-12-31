@@ -172,12 +172,24 @@ def both_ways(
     return out
 
 
+class _Changed:
+    def __repr__(self) -> str:
+        return "(written before by the same run)"
+
+
+#: What a column holds after a write whose value is not known.
+CHANGED = _Changed()
+
+
 class Rows:
     """The rows read for one question, ``{table: [row]}``; a time is ``{"ago": minutes}``.  A table that is not a key,
     or a column that is not a key of its row, was not read."""
 
     def __init__(self, rows: Mapping[str, list[Mapping[str, Any]]]):
-        self.given = {t.lower(): [dict(r) for r in found] for t, found in rows.items()}
+        self.given = {
+            t.lower(): [{c.lower(): v for c, v in r.items()} for r in found]
+            for t, found in rows.items()
+        }
         self._structured = {
             c
             for found in self.given.values()
@@ -253,7 +265,11 @@ class View:
                 )
                 for row in self.rows.get(table, []):
                     values = [
-                        NOW - v["ago"] / 1440 if isinstance(v, dict) else v
+                        (
+                            NOW - v["ago"] / 1440
+                            if isinstance(v, dict)
+                            else None if v is CHANGED else v
+                        )
                         for v in row.values()
                     ]
                     names_, marks = ",".join(_quoted(k) for k in row), ",".join(
@@ -300,10 +316,8 @@ class Worked:
         known: Mapping[str, Any],
         rows: Rows,
         view: View,
-        written: frozenset[str],
     ):
         self.statement, self.rows, self.view = statement, rows, view
-        self.written = written
         self.known = {k.lower(): v for k, v in known.items()}
         self.columns, self.db = view.database(statement)
         self._shown = 0
@@ -349,11 +363,7 @@ class Worked:
         for col in condition.find_all(exp.Column):
             of, name = col.table.lower(), col.name.lower()
             table = names.get(of)
-            if any(
-                w.rsplit(".", 1)[-1] == name
-                and (table is None or w.rsplit(".", 1)[0] == table)
-                for w in self.written
-            ):
+            if self._changed(table, name):
                 return "written", f"the same run writes {col.name} before it"
             if table is None and (
                 of in inside or not of and len(inside) == 1 and not alias
@@ -395,6 +405,18 @@ class Worked:
         ):
             return "text", "an empty text, which Oracle reads as NULL"
         return None
+
+    def _changed(self, table: str | None, name: str) -> bool:
+        """Whether an earlier write of the run left the column with a value not known.  A column whose table is not
+        read may be any of them under another name."""
+        if table is not None:
+            return any(r.get(name) is CHANGED for r in self.view.rows.get(table, ()))
+        return any(
+            value is CHANGED
+            for of in self.statement.tables
+            for row in self.view.rows.get(of, ())
+            for value in row.values()
+        )
 
     def _kinds(self, side: exp.Expression, names: Mapping[str, str]) -> set[str]:
         """``number`` and/or ``text``: what the values on this side are."""
@@ -565,7 +587,9 @@ class Worked:
             if table in self.view.rows:
                 found = self.view.rows[table][:4]
                 now[f"{table}.{col.name.lower()}"] = [
-                    r.get(col.name.lower(), "(not read)") for r in found
+                    str(v) if v is CHANGED else v
+                    for r in found
+                    for v in [r.get(col.name.lower(), "(not read)")]
                 ]
         known = {b: self.known[b] for b in sorted(binds & set(self.known))}
         out = Condition(one.sql("oracle"), met, failed, why, now, known)
@@ -691,17 +715,13 @@ def worked(
     text: str,
     known: Mapping[str, Any],
     rows: Rows,
-    written: frozenset[str] = frozenset(),
 ) -> Outcome:
-    """The outcome of a text; where a part of it is not read, one open condition that is the whole text.
-
-    written: ``table.column`` that the same run writes before the SELECT.  What the rows hold there now says nothing.
-    """
+    """The outcome of a text; where a part of it is not read, one open condition that is the whole text."""
     said: Exception
     got = reader.read(text)
     if isinstance(got, Statement):
         try:
-            return Worked(got, known, rows, rows.view(text), written).outcome
+            return Worked(got, known, rows, rows.view(text)).outcome
         except (ValueError, KeyError, AttributeError, sqlite3.Error) as err:
             said = err
     else:

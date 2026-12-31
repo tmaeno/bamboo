@@ -9,9 +9,12 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from .before import Write, write_of
 from .entity import ENTITIES, JOB, TASK
 from .fit import Form
+from .forms import forms_of
 from .messages import Send
+from .texts import Texts
 from .values import place_of as read_at
 from .walk import Code, place_of
 
@@ -230,57 +233,80 @@ def reads(sites: Iterable[Record]) -> dict[str, dict[str, Any]]:
 
 
 def own_writes(
-    records: Record,
-    statements: Mapping[str, Mapping[str, Record]],
-    forms: Mapping[str, Iterable[Form]],
-) -> dict[str, list[str]]:
-    """SELECT -> the columns of its conditions that its def itself writes with the same bind.  Not an id, which says
-    which row and not how it is, nor a value the code spells out, which does not hang on the write.
+    records: Record, forms: Mapping[str, Iterable[Form]], texts: Texts
+) -> dict[str, list[Write]]:
+    """SELECT -> the UPDATEs on earlier lines of its def that set a column its conditions name.  With one of them come
+    all the others on its tables, as one may bring a row to where the next one takes it.  And those on later lines that
+    set a column to the very value of the run the SELECT asks for, as a lock's owner: an earlier call may have.
     """
     ids = frozenset().union(*(e.ids for e in ENTITIES.values()))
-    written: dict[tuple[str, str], set[tuple[str, str, str]]] = defaultdict(set)
+    of_def: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
     for one in records["writes"]:
-        bind = (one.get("value") or {}).get("bind")
-        if bind and one["kind"] == "update":
-            file = place_of(one["site"]).rpartition(":")[0]
-            for column in one["columns"]:
-                written[file, one["scope"]["qualname"].split(".")[-1]].add(
-                    (
-                        column["table"]["name"].lower(),
-                        column["column"].lower(),
-                        bind[1:].lower(),
-                    )
-                )
-    out: dict[str, list[str]] = {}
+        if one["kind"] == "update":
+            at = place_of(one["site"])
+            file, _, line = at.rpartition(":")
+            # a SELECT's owner is said without its class
+            name = one["scope"]["qualname"].split(".")[-1]
+            of_def[file, name][at] = int(line)
+    statements = by_place(s for s in records["statements"] if s["op"] == "update")
+    made: dict[str, list[Write]] = {}
+    out: dict[str, list[Write]] = {}
     for site in records["read_sites"]:
         at = read_at(site)
         if at not in forms:
             continue
         file, name = site["owner"].split("::")[:2]
-        mine = written.get((file, name.split(".")[-1]))
-        if not mine:
-            continue
+        line = int(at.rpartition(":")[2])
+        said = " ".join({f.text for f in forms[at]}).lower()
+        words = set(re.findall(r"\w+", said))
+        # a column named only in what a SELECT gives back hangs on nothing
+        asked = set(re.findall(r"\w+", re.split(r"\bwhere\b", said, maxsplit=1)[-1]))
+        # what is asked to be a value of the run that the code does not settle
         settled = set.intersection(*(set(f.known) for f in forms[at]))
-        said = {
-            (table, entity.column)
-            for entity in ENTITIES.values()
-            if entity.status in _of_status(site["restricts"])
-            for table in entity.tables
+        marks = {
+            (column, f":{bind}")
+            for column, bind in re.findall(r"(\w+)\s*=\s*:(\w+)", said)
+            if column not in ids and bind not in settled
         }
-        for text in statements.get(at, ()):
-            where = re.split(r"(?i)\bWHERE\b", text, maxsplit=1)[-1]
-            for column, bind in re.findall(r"(\w+)\s*=\s*:(\w+)", where):
-                if column.lower() in ids or bind.lower() in settled:
-                    continue
-                for table, name_, bind_ in sorted(mine):
-                    if (table, name_) in said:
-                        continue
-                    if (name_, bind_) == (column.lower(), bind.lower()) and re.search(
-                        rf"(?i)(FROM|,|JOIN)\s*(\S+\.)?{table}\b", text
-                    ):
-                        out.setdefault(at, [])
-                        if f"{table}.{name_}" not in out[at]:
-                            out[at].append(f"{table}.{name_}")
+        found = []
+        for place, its in sorted(
+            of_def.get((file, name.split(".")[-1]), {}).items(), key=lambda p: p[1]
+        ):
+            if place not in made:
+                made[place] = _updates(place, statements.get(place, {}), texts)
+            mine = [w for w in made[place] if w.table in words]
+            if its < line:
+                found += mine
+            else:  # another call of the run may have put its own mark there
+                found += [
+                    w.cut({c: t for c, t in w.sets.items() if (c, t.lower()) in marks})
+                    for w in mine
+                ]
+        if any(asked & set(w.sets) for w in found):
+            # the columns no condition names, here or in another UPDATE, change nothing
+            named = asked.union(
+                *(re.findall(r"\w+", (w.takes or "").lower()) for w in found)
+            )
+            named |= {t.lower() for w in found for t in w.sets.values()}
+            kept: list[Write] = []
+            for one in found:
+                sets = {c: t for c, t in one.sets.items() if c in named}
+                if sets and (cut := one.cut(sets)) not in kept:
+                    kept.append(cut)
+            out[at] = kept
+    return out
+
+
+def _updates(at: str, statements: Mapping[str, Record], texts: Texts) -> list[Write]:
+    out = []
+    known: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for form in forms_of(at, texts, None, "update"):
+        known[form.text].append(form.known)
+    for text, statement in statements.items():
+        for values in known.get(text) or [{}]:
+            one = write_of(at, statement, values)
+            if one is not None and one not in out:
+                out.append(one)
     return out
 
 
