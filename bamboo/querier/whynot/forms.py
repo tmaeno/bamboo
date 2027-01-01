@@ -10,7 +10,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Optional
 
 from .fit import Form
-from .texts import Clock, Sent, Texts
+from .statement import Clock
+from .texts import Sent, Texts
 from .values import LIST, Caller, Read, spelled
 
 #: The caller's name where not every caller is known.

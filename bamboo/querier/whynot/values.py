@@ -13,7 +13,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional
 
-from .texts import Clock
+from .statement import Clock
 
 Record = Mapping[str, Any]
 

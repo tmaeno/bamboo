@@ -9,13 +9,24 @@ import functools
 import itertools
 import re
 from collections.abc import Collection, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 import sqlglot
 from sqlglot import exp
 
 #: The present moment, in days: every time is a number of days, and a row's time is this less its age.
 NOW = 1000.0
+
+
+class Clock(NamedTuple):
+    """The time of the run and so many seconds."""
+
+    seconds: float
+
+    @property
+    def day(self) -> float:
+        return NOW + self.seconds / 86400
+
 
 _MARKS = re.compile("[\ue000-\uf8ff]")
 _COMMENT = re.compile(r"/\*.*?\*/", re.S)

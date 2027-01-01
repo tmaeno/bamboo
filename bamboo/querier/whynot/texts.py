@@ -26,20 +26,10 @@ from bamboo.codemap.panda.inlists import InLists
 from bamboo.codemap.panda.rundef import Corpus
 from bamboo.codemap.panda.sqlruns import run_from_json
 
-from .statement import NOW
+from .statement import Clock
 
 #: How far a value handed over is followed from call to call.
 MOST_CALLS = 6
-
-
-class Clock(NamedTuple):
-    """The time of the run and so many seconds."""
-
-    seconds: float
-
-    @property
-    def day(self) -> float:
-        return NOW + self.seconds / 86400
 
 
 class Sent(NamedTuple):

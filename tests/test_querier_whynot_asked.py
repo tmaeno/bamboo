@@ -3,6 +3,8 @@
 import asyncio
 import datetime
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -315,3 +317,16 @@ def test_the_checker_refuses_what_is_said_without_its_ground(way, table):
     result = {"question": question(), "limits": dict.fromkeys(C.WHY_NOT_LIMITS)}
     with pytest.raises(C.WhyNotMismatch):
         C.check_why_not(result | {"why_not": said})
+
+
+def test_asking_and_answering_do_not_load_what_makes_the_book():
+    """Only making the book, once a pin, works on the map's inside."""
+    code = (
+        "import sys, bamboo.querier.whynot.__main__ as _;"
+        "print(*(m for m in ('make', 'texts', 'walk')"
+        " if 'bamboo.querier.whynot.' + m in sys.modules))"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert ran.stdout.strip() == ""
