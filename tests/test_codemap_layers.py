@@ -79,6 +79,11 @@ READERS_NOT_SWITCHED = frozenset(
         "bamboo/querier/sources.py",
         "bamboo/querier/stay_value.py",
         "bamboo/querier/which_ran.py",
+        # What makes the book of "why not on to B", once a pin: off the list when it moves to the map's tools.  No
+        # fourth is added; the move comes first.
+        "bamboo/querier/whynot/make.py",
+        "bamboo/querier/whynot/texts.py",
+        "bamboo/querier/whynot/walk.py",
         "bamboo/scripts/derive_strategy.py",
         "bamboo/scripts/panda/census_code_map.py",
         "bamboo/scripts/panda/fieldtest/census.py",
