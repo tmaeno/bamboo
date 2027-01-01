@@ -162,8 +162,25 @@ class _Entity:
         self.by_value = sorted(found.handed | found.by_value)
         self.ways: dict[str, list[dict[str, Any]]] = {}
         self.messages: dict[str, list[dict[str, Any]]] = {}
+        of: dict[str, set[str]] = defaultdict(set)
+        for status, ats in found.said.items():
+            for at in ats:
+                of[at].add(status)
+        unsaid = found.handed | found.by_value | found.written_back
         for status, ats in sorted(found.said.items()):
             ends = self._ends(places(ats), "const")
+            # the write a way starts at may set one of several statuses, as the code between decides
+            alone = {at for at in ats if len(of[at]) == 1 and at not in unsaid}
+            sure = {(e["end"], e["why"]) for e in self._ends(places(alone), "const")}
+            for end in ends:
+                start = ":".join(end["way"][0].split("|")[1:3]) if end["way"] else None
+                if start and start not in alone:
+                    end["may_set"] = {
+                        "at": start,
+                        "also": sorted(of[start] - {status}),
+                        "any": start in unsaid,
+                        "only": (end["end"], end["why"]) not in sure,
+                    }
             have = {(e["end"], e["why"]) for e in ends}
             ends += [e for e in handed if (e["end"], e["why"]) not in have]
             self.ways[status] = [e for e in ends if e["end"] != "message"]

@@ -100,6 +100,19 @@ class Proxy:
             self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:opened WHERE jediTaskID=:jediTaskID", varMap)
         self.commit()
 
+    def order(self):
+        self.conn.begin()
+        self.cur.execute("SELECT jediTaskID,oldStatus FROM ATLAS_PANDA.JEDI_Tasks WHERE vo=:told", {":told": "told"})
+        res = self.cur.fetchall()
+        for jediTaskID, oldStatus in res:
+            varMap = {":jediTaskID": jediTaskID}
+            if oldStatus == "ready":
+                varMap[":next"] = "toabort"
+            else:
+                varMap[":next"] = "toretry"
+            self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:next WHERE jediTaskID=:jediTaskID", varMap)
+        self.commit()
+
     def countAll(self):
         self.conn.begin()
         self.cur.execute("SELECT COUNT(*) FROM ATLAS_PANDA.JEDI_Tasks WHERE vo='x'", {})
@@ -126,6 +139,10 @@ def finish(conn, cur):
 
 def reopen(conn, cur):
     Proxy(conn, cur).reopen()
+
+
+def order(conn, cur):
+    Proxy(conn, cur).order()
 """
 
 SCHEMA = """\
@@ -202,6 +219,26 @@ def test_it_answers_from_the_row(book, row, says):
     answer = Answerer(book).answer(Question("task", "running", rows, asked))
     way = next(w for w in answer["ways"] if w["at"] == SELECT)
     assert way["says"] == says
+
+
+def test_what_else_the_write_after_a_pick_may_set_is_said(book):
+    rows = {"jedi_tasks": [{"jeditaskid": 7, "oldstatus": "ready", "vo": "told"}]}
+    rows["jedi_tasks"][0]["status"] = "ready"
+    asked = frozenset({("jedi_tasks", "task")})
+    told = at("WHERE vo=:told")
+    for to, also in (("toabort", "toretry"), ("toretry", "toabort")):
+        answer = Answerer(book).answer(Question("task", to, rows, asked))
+        way = next(w for w in answer["ways"] if w["at"] == told)
+        assert way["says"] == "picked"
+        where = at("SET status=:next")
+        assert way["may_set"] == {
+            "at": where,
+            "also": [also],
+            "any": False,
+            "only": True,
+        }
+    answer = Answerer(book).answer(Question("task", "running", rows, asked))
+    assert all("may_set" not in way for way in answer["ways"])
 
 
 @pytest.mark.parametrize(

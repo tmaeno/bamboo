@@ -239,7 +239,8 @@ LISTED: Mapping[str, Listed] = {
                        RECORDING_ON: datetime.datetime(2026, 12, 23)}),
 }
 # v0.10.21 adds the answer to where a row should have gone, and lists the keys v0.10.19 does; v0.10.20 is kept free
-LISTED = {**LISTED, "0.10.21": LISTED["0.10.19"]}
+# v0.10.22 adds to that answer what else the write after a way may set, and no key
+LISTED = {**LISTED, "0.10.21": LISTED["0.10.19"], "0.10.22": LISTED["0.10.19"]}
 #: The contract version DRIVER declares: result.json's ``contract`` itself (R1429 2).  The listed keys decide which
 #: ENDs stand -- a reading rule -- so a revision that moves them moves ``contract`` too (R1417), and the two are one.
 DECLARED = CONTRACT

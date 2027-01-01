@@ -357,6 +357,8 @@ class _Asked:
             "says": got.says,
         }
         out |= {"fails": fails, "open": opens}
+        if end.get("may_set"):
+            out["may_set"] = end["may_set"]
         if got.says == NO_ROW:
             out["no_row"] = sorted({t for w in got.ways for t in w.no_row})
         if got.unread:

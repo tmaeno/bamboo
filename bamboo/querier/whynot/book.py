@@ -14,7 +14,7 @@ from .before import Write
 from .fit import Form
 
 #: Moves when what the book holds, or how it is made, changes.
-VERSION = "4"
+VERSION = "5"
 
 
 #: The status that stands for every status no place spells out: only the writes that are handed one can write it.
@@ -34,7 +34,10 @@ def _write(*held: Any) -> Write:
 class Book:
     """Every place is ``path.py:line``.
 
-    ways: entity -> status (or :data:`ANY`) -> the ends of the ways back from the places that write it, as the walk found them
+    ways: entity -> status (or :data:`ANY`) -> the ends of the ways back from the places that write it, as the walk found them;
+        ``may_set`` on an end whose way starts at a write that may set another status too: the write (``at``), the other
+        statuses it spells (``also``), whether it may set one handed to it (``any``), and whether no write that sets this
+        status alone was come to from the end (``only``)
     forms: SELECT -> the texts its callers send, with the values known
     earlier: SELECT -> entity -> where the id it takes comes from (SELECTs, messages, API calls, stops)
     between: SELECT -> the ifs between a row picked and the row handed on
