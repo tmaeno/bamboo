@@ -36,6 +36,8 @@ PICKS, PICKS_NONE, WAITS, OTHER_ROWS, UNSETTLED, NOT_FOUND = (
 
 #: Values of one column, and sets of values it was compared with, that an answer shows.
 MOST_SHOWN = 10
+#: The kinds of ends that are SELECTs.
+SELECTS = ("select", "by id")
 
 _IS_VALUE = re.compile(
     r"([\w.]+) (?:= :\w+|IN \(:\w+\))"
@@ -63,12 +65,23 @@ class Answerer:
 
     book: Book
     reader: Reader = field(init=False)
+    #: entity -> SELECT -> the statuses spelled at the writes its rows may come to
+    leads: dict[str, dict[str, set[str]]] = field(init=False)
 
     def __post_init__(self) -> None:
+        self.leads = {}
+        for entity, ways in self.book.ways.items():
+            to: dict[str, set[str]] = defaultdict(set)
+            for status, ends in ways.items():
+                for end in ends:
+                    if end["end"] in SELECTS and end.get("src", "const") == "const":
+                        to[end["why"]].add(status)
+            self.leads[entity] = to
         self.reader = Reader({t: set(c) for t, c in self.book.schema.items()})
 
     def answer(self, question: Question) -> dict[str, Any]:
-        return _Asked(self.book, self.reader, question).answer()
+        leads = self.leads[question.entity]
+        return _Asked(self.book, self.reader, question, leads).answer()
 
 
 def _kinds(got: Fit) -> set[str]:
@@ -79,8 +92,21 @@ def _kinds(got: Fit) -> set[str]:
 class _Asked:
     """One question being answered: each SELECT is laid on the rows once."""
 
-    def __init__(self, book: Book, reader: Reader, question: Question):
+    def __init__(
+        self,
+        book: Book,
+        reader: Reader,
+        question: Question,
+        leads: Mapping[str, set[str]],
+    ):
         self.book, self.reader, self.question = book, reader, question
+        self.leads = leads
+        #: the SELECTs whose rows come to a write of a status handed to it
+        self.handed = {
+            e["why"]
+            for e in book.ways[question.entity].get(ANY, [])
+            if e["end"] in SELECTS
+        }
         self.entity: Entity = ENTITIES[question.entity]
         self.rows = Rows(question.rows)
         self._fits: dict[tuple[str, int | None], Fit] = {}
@@ -357,6 +383,10 @@ class _Asked:
             "says": got.says,
         }
         out |= {"fails": fails, "open": opens}
+        out["leads_to"] = {
+            "also": sorted(self.leads.get(at, set()) - {self.question.to}),
+            "handed": at in self.handed,
+        }
         if end.get("may_set"):
             out["may_set"] = end["may_set"]
         if got.says == NO_ROW:
@@ -438,7 +468,7 @@ class _Asked:
         ways: list[dict[str, Any]] = []
         seen: set[str] = set()
         for end in ends:
-            if end["end"] in ("select", "by id"):
+            if end["end"] in SELECTS:
                 if end["why"] not in seen:
                     seen.add(end["why"])
                     ways.append(self._select(end))

@@ -25,8 +25,8 @@ from bamboo.codemap.core import keys as core_keys
 from bamboo.codemap.sql import keys as sql_keys
 
 #: The contract revision this module writes and reads (``result.json``'s ``contract``): the revision that last moved
-#: result.json's form or a reading rule (R1417) -- v0.10.22, by which a way of ``why_not`` says that the write after it
-#: may set another status (``may_set``).  By v0.10.21 a stuck question may say where the row should
+#: result.json's form or a reading rule (R1417) -- v0.10.22, by which a SELECT of ``why_not`` says which other
+#: statuses its rows may go on to (``leads_to``, ``may_set``).  By v0.10.21 a stuck question may say where the row should
 #: have gone (``to``), and is answered in ``why_not``; v0.10.20 is kept free.  v0.10.19 listed job-status-recording-on.
 #: v0.10.18 listed failed-statement-changes-nothing; v0.10.17 listed log-lines-in-order, and reads a stated fact from
 #: the later of the listed start and the one its answers name for the pin; v0.10.16 listed the first four assumptions of
@@ -231,8 +231,11 @@ def check_why_not(result: Mapping[str, Any]) -> None:
         must(way["says"] != "not-picked" or way.get("fails") or way.get("map_says"), f"{at}: not-picked, with no reason")
         must(way["says"] != "depends" or way.get("open"), f"{at}: depends, with nothing open")
         must(way["says"] != "no-row" or not unread & set(way["no_row"]), f"{at}: no row in a table that was not read")
+        leads = way.get("leads_to")
+        must(leads is not None and said["to"] not in leads["also"], f"{at}: which other statuses it leads to is not said")
         after = way.get("may_set")
         must(after is None or after["at"] and (after["also"] or after["any"]), f"{at}: may set another status, and names none")
+        must(after is None or set(after["also"]) <= set(leads["also"]), f"{at}: may set a status it does not lead to")
         must("tie" not in way or way["tie"]["kind"] in WHY_NOT_TIES, f"{at}: a tie that is none")
 
 
@@ -362,10 +365,10 @@ def why_not_lines(result: Mapping[str, Any]) -> list[str]:
             why = way.get("fails") if way["says"] == "not-picked" else way.get("open") if way["says"] == "depends" else ()
             line += f" {way['says']}" + "".join(f"; {one['text'] or one['why']}" for one in why or ())
             line += f"; id: {way['tie']['kind']}" if "tie" in way else ""
-            if "may_set" in way and way["says"] not in ("not-picked", "no-row"):
-                after = way["may_set"]
-                other = [*after["also"], *(["one handed to it"] if after["any"] else [])]
-                line += f"; {after['at']} may set instead: {', '.join(other)}" + ("" if after["only"] else " (another write may follow)")
+            if way["says"] not in ("not-picked", "no-row"):
+                also, handed = way["leads_to"]["also"], way["leads_to"]["handed"]
+                others = also[:10] + ([f"{len(also) - 10} more"] if also[10:] else []) + (["one handed over"] if handed else [])
+                line += f"; may go on to another: {', '.join(others)}" if others else ""
         lines.append(line)
     return lines
 

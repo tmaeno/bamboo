@@ -297,25 +297,39 @@ def test_the_words_of_the_contract_are_those_of_the_code():
     assert set(ENTITIES) == {"task", "job"}
 
 
+LEADS = {"also": ["b"], "handed": False}
+SETS = {"at": "p.py:9", "also": ["b"], "any": False, "only": True}
+
+
 @pytest.mark.parametrize(
-    "way, table",
+    "way, table, why",
     [
-        ({"says": "not-picked"}, {}),
-        ({"says": "depends", "open": []}, {}),
-        ({"says": "maybe"}, {}),
-        ({"says": "no-row", "no_row": ["t"]}, {"state": "cut", "why": "cut"}),
-        ({"says": "picked", "tie": {"kind": "none"}}, {}),
-        ({"says": "picked"}, {"state": "cut", "why": ""}),
+        ({"says": "not-picked"}, {}, "no reason"),
+        ({"says": "depends", "open": []}, {}, "nothing open"),
+        ({"says": "maybe"}, {}, "says"),
+        ({"says": "no-row", "no_row": ["t"]}, {"state": "cut", "why": "c"}, "not read"),
+        ({"tie": {"kind": "none"}}, {}, "tie"),
+        ({}, {"state": "cut", "why": ""}, "no why"),
+        ({"leads_to": None}, {}, "is not said"),
+        ({"leads_to": {"also": ["a"], "handed": False}}, {}, "is not said"),
+        ({"may_set": SETS | {"also": []}}, {}, "names none"),
+        ({"may_set": SETS | {"also": ["c"]}}, {}, "does not lead to"),
+        ({"may_set": SETS}, {}, None),
     ],
 )
-def test_the_checker_refuses_what_is_said_without_its_ground(way, table):
+def test_the_checker_refuses_what_is_said_without_its_ground(way, table, why):
+    good = {"kind": "select", "at": "p.py:1", "says": "picked", "leads_to": LEADS}
     said = {
+        "to": "a",
         "tables": [{"name": "t", "state": "whole", "rows": 0, "why": ""} | table],
         "rows_changed": False,
-        "ways": [{"kind": "select", "at": "p.py:1", **way}],
+        "ways": [good | way],
     }
     result = {"question": question(), "limits": dict.fromkeys(C.WHY_NOT_LIMITS)}
-    with pytest.raises(C.WhyNotMismatch):
+    if why is None:
+        C.check_why_not(result | {"why_not": said})
+        return
+    with pytest.raises(C.WhyNotMismatch, match=why):
         C.check_why_not(result | {"why_not": said})
 
 

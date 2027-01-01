@@ -113,6 +113,18 @@ class Proxy:
             self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status=:next WHERE jediTaskID=:jediTaskID", varMap)
         self.commit()
 
+    def part(self):
+        self.conn.begin()
+        self.cur.execute("SELECT jediTaskID,oldStatus FROM ATLAS_PANDA.JEDI_Tasks WHERE vo=:two", {":two": "two"})
+        res = self.cur.fetchall()
+        for jediTaskID, oldStatus in res:
+            varMap = {":jediTaskID": jediTaskID}
+            if oldStatus == "ready":
+                self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status='kept' WHERE jediTaskID=:jediTaskID", varMap)
+            else:
+                self.cur.execute("UPDATE ATLAS_PANDA.JEDI_Tasks SET status='left' WHERE jediTaskID=:jediTaskID", varMap)
+        self.commit()
+
     def countAll(self):
         self.conn.begin()
         self.cur.execute("SELECT COUNT(*) FROM ATLAS_PANDA.JEDI_Tasks WHERE vo='x'", {})
@@ -142,7 +154,9 @@ def reopen(conn, cur):
 
 
 def order(conn, cur):
-    Proxy(conn, cur).order()
+    proxy = Proxy(conn, cur)
+    proxy.order()
+    proxy.part()
 """
 
 SCHEMA = """\
@@ -231,6 +245,7 @@ def test_what_else_the_write_after_a_pick_may_set_is_said(book):
         way = next(w for w in answer["ways"] if w["at"] == told)
         assert way["says"] == "picked"
         where = at("SET status=:next")
+        assert way["leads_to"] == {"also": [also], "handed": False}
         assert way["may_set"] == {
             "at": where,
             "also": [also],
@@ -239,6 +254,13 @@ def test_what_else_the_write_after_a_pick_may_set_is_said(book):
         }
     answer = Answerer(book).answer(Question("task", "running", rows, asked))
     assert all("may_set" not in way for way in answer["ways"])
+    # two writes after one SELECT: each sets one status, and the code between decides
+    two = at("WHERE vo=:two")
+    for to, also in (("kept", ["left"]), ("left", ["kept"])):
+        answer = Answerer(book).answer(Question("task", to, rows, asked))
+        way = next(w for w in answer["ways"] if w["at"] == two)
+        assert "may_set" not in way
+        assert way["leads_to"] == {"also": also, "handed": False}
 
 
 @pytest.mark.parametrize(
