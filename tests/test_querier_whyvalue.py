@@ -112,6 +112,7 @@ def said(tmp_path_factory):
             "update", "maxAttempt", row={**LOST, "attemptNr": 4, "maxAttempt": 8}
         ),
         "shared": pin.ask("update", "coreCount", row=LOST, task=TODAY),
+        "either": pin.ask("update", "attemptNr", row=LOST),
         "bind": pin.ask("kill", "jobStatus", row={"jobStatus": "cancelled"}, line=kill),
         "sql": pin.ask("kill", "coreCount", row={"coreCount": 3}, line=kill),
         "open": pin.ask(
@@ -221,6 +222,18 @@ def test_a_line_that_reads_the_same_column_of_another_thing_is_not_lost(said):
     """It stands before the other line, so it goes on from none."""
     _, answers = said
     assert formulas(answers["shared"]) == ["self.number()", "taskSpec.coreCount"]
+
+
+def test_only_a_line_that_reads_what_its_own_thing_held_goes_on_from_another(said):
+    """The two arms are two answers, each with the line after them; reading it of another thing goes on from nothing."""
+    _, answers = said
+    found = [
+        [x["formula"] for x in several]
+        for a in answers["either"]["answers"]
+        for several in [a["lines"], *a["same"]]
+    ]
+    for first in ("self.number()", "other.attemptNr"):
+        assert [first, "job.attemptNr + 1"] in found
 
 
 def test_the_binds_and_the_text_of_the_statement_say_it_by_themselves(said):

@@ -120,11 +120,16 @@ class Maker:
             varMap = {f":{name}": values[name], ":jediTaskID": jediTaskID}
             self.cur.execute(sql, varMap)
 
-    def share(self, job: JobSpec, taskSpec: JediTaskSpec, whole):
+    def share(self, job: JobSpec, taskSpec: JediTaskSpec, whole, given, other: JobSpec):
         if whole:
             job.coreCount = taskSpec.coreCount
         else:
             job.coreCount = self.number()
+        if given:
+            job.attemptNr = self.number()
+        else:
+            job.attemptNr = other.attemptNr
+        job.attemptNr = job.attemptNr + 1
         self.update(job)
 
 
@@ -134,7 +139,7 @@ def fill(task: JediTaskSpec, given):
 
 
 def watch(maker, job, task, given):
-    maker.share(job, task, given)
+    maker.share(job, task, given, given, job)
     maker.lost(job)
     maker.again(job)
 """

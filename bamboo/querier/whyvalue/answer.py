@@ -22,7 +22,7 @@ from .pin import Pin
 from .place import ATTRIBUTE, METHOD, OF_STATEMENT, OPEN_BIND, SETATTR, SQL, Place
 from .rows import Rows
 from .source import ancestors, targets
-from .which import Left, hangs_on_itself, narrow
+from .which import Left, narrow
 
 RESTS_ON = "the statement is the one that wrote it"
 #: How a condition round a line stands to the rows.
@@ -499,6 +499,18 @@ def _line(
     }
 
 
+def _goes_on(one: Left, column: str) -> bool:
+    """Whether the line hangs on what the very thing it puts held, not on the same column of another."""
+    line: Any = one.line
+    return isinstance(one.statement, ast.AugAssign) or any(
+        isinstance(z, ast.Attribute)
+        and isinstance(z.ctx, ast.Load)
+        and z.attr.lower() == column
+        and ast.unparse(z.value) == line.thing
+        for z in ast.walk(one.statement.value)
+    )
+
+
 def _groups(left: Sequence[Left], column: str) -> list[list[Left]]:
     """The lines of one def that go together: one, and the later ones that hang on what it put."""
     by_def: dict[tuple[str, Optional[str]], list[Left]] = defaultdict(list)
@@ -506,11 +518,7 @@ def _groups(left: Sequence[Left], column: str) -> list[list[Left]]:
         by_def[(one.place.path, one.place.of)].append(one)
     found = []
     for several in by_def.values():
-        hangs = [
-            one
-            for one in several
-            if one.line and hangs_on_itself(one.statement, column)
-        ]
+        hangs = [one for one in several if one.line and _goes_on(one, column)]
         first = [one for one in several if one not in hangs]
         # with none of the others before it, a line has nothing here to hang on
         alone = [
