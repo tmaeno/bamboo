@@ -181,7 +181,10 @@ class _One:
         self.rows = Rows(self.pin, spec, row, task, asked.site, asked.parameters)
         self.value = self.rows.shown(self.column)
         self.left_out: list[tuple[str, int, str]] = []
-        self.places = answerer.book.of(asked.entity, self.column)
+        declared = {name.lower() for name in self.pin.panda.columns(spec)}
+        self.places = answerer.book.of(
+            asked.entity, self.column, self.column in declared
+        )
         self.by_statement = [p for p in self.places if self._of_statement(p)]
         #: a bind of this very statement says it by itself; without the line it is only one of the candidates
         self.settled = bool(self.by_statement) and asked.line is not None
@@ -509,8 +512,12 @@ def _groups(left: Sequence[Left], column: str) -> list[list[Left]]:
             if one.line and hangs_on_itself(one.statement, column)
         ]
         first = [one for one in several if one not in hangs]
-        if not first:
-            found.append(hangs)
+        # with none of the others before it, a line has nothing here to hang on
+        alone = [
+            h for h in hangs if not any(f.place.line < h.place.line for f in first)
+        ]
+        if alone:
+            found.append(alone)
         for one in first:
             found.append([one, *(h for h in hangs if h.place.line > one.place.line)])
     return found

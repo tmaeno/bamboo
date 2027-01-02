@@ -58,6 +58,11 @@ def answered(answerer: Answerer, asked: dict[str, Any]) -> dict[str, Any]:
             "column": asked["column"],
             "stopped": f"no line puts a column of this name: {e}",
         }
+    except Exception as e:  # the other questions are answered all the same
+        return {
+            "column": asked.get("column"),
+            "failed": f"{type(e).__name__}: {e}",
+        }
 
 
 def main(argv: Optional[list[str]] = None) -> int:

@@ -111,6 +111,7 @@ def said(tmp_path_factory):
         "put over": pin.ask(
             "update", "maxAttempt", row={**LOST, "attemptNr": 4, "maxAttempt": 8}
         ),
+        "shared": pin.ask("update", "coreCount", row=LOST, task=TODAY),
         "bind": pin.ask("kill", "jobStatus", row={"jobStatus": "cancelled"}, line=kill),
         "sql": pin.ask("kill", "coreCount", row={"coreCount": 3}, line=kill),
         "open": pin.ask(
@@ -126,6 +127,8 @@ def said(tmp_path_factory):
             before={"specialHandling": "zz"},
         ),
         "no column": pin.ask("store", "nothing", row=RUN),
+        "no task column": pin.ask("scouts", "nothing", "task", line=scouts),
+        "no entity": pin.ask("store", "maxAttempt", "file", row=RUN),
     }
     answers = pin.answers()
     return pin, {name: answers[n] for name, n in numbers.items()}
@@ -168,11 +171,11 @@ def test_an_input_that_the_row_shows_is_of_then(said):
 
 def test_inputs_of_the_task_and_its_parameters_are_of_today(said):
     _, answers = said
-    (build,), (run,) = lines(answers["cores of a build"]), lines(
-        answers["cores of a run"]
-    )
+    (build,) = lines(answers["cores of a build"])
     assert marks(build) == {"taskSpec.coreCount": ("today", 4)}
-    assert marks(run) == {"taskParamMap['cores']": ("today", 6)}
+    run = {x["formula"]: marks(x) for x in lines(answers["cores of a run"])}
+    asked = "taskParamMap['cores']"
+    assert run[asked] == {asked: ("today", 6)}
 
 
 def test_a_value_of_today_marks_a_line_and_drops_none(said):
@@ -214,6 +217,12 @@ def test_a_column_put_again_after_the_line_is_not_said_to_be_of_then(said):
     assert "ErrorCode.EC_Most" not in formulas(answers["put over"])
 
 
+def test_a_line_that_reads_the_same_column_of_another_thing_is_not_lost(said):
+    """It stands before the other line, so it goes on from none."""
+    _, answers = said
+    assert formulas(answers["shared"]) == ["self.number()", "taskSpec.coreCount"]
+
+
 def test_the_binds_and_the_text_of_the_statement_say_it_by_themselves(said):
     _, answers = said
     (bind,), (sql,) = lines(answers["bind"]), lines(answers["sql"])
@@ -248,10 +257,17 @@ def test_each_item_of_a_joined_column_is_said_for_itself(said):
 
 
 def test_a_column_that_no_line_puts_stops(said):
+    """Also where a line may put any column of the Spec: this is none of them."""
     _, answers = said
-    assert answers["no column"]["stopped"].startswith(
-        "no line puts a column of this name"
-    )
+    for asked in ("no column", "no task column"):
+        said_of_it = answers[asked]["stopped"]
+        assert said_of_it.startswith("no line puts a column of this name")
+
+
+def test_a_question_that_fails_takes_no_other_with_it(said):
+    _, answers = said
+    assert answers["no entity"]["failed"] == "KeyError: 'file'"
+    assert lines(answers["attempts of a run"])
 
 
 def test_the_right_line_is_always_among_those_left(said):
@@ -357,10 +373,11 @@ def test_a_book_is_read_back_as_it_was_written(said, tmp_path):
 
 
 TRIED = """
-import pathlib, socket, subprocess, sys
+import ctypes, os, pathlib, signal, socket, sqlite3, subprocess, sys, tempfile, threading
 from bamboo.querier.whyvalue.panda import Panda, Told, running
 from bamboo.querier.whyvalue.source import Source
 here = pathlib.Path(sys.argv[2])
+tempfile.tempdir = str(here)
 Panda(Source(pathlib.Path(sys.argv[1])))
 def refused(f):
     try:
@@ -368,8 +385,8 @@ def refused(f):
     except PermissionError:
         return True
     return False
-def connects():
-    socket.socket().connect(("127.0.0.1", 9))
+def udp():
+    return socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 def forever():
     try:
         while True:
@@ -378,12 +395,33 @@ def forever():
         pass
     while True:
         pass
-assert refused(connects)
-assert refused(lambda: subprocess.run(["true"]))
-(here / "before").write_text("x")
+there = ("127.0.0.1", 9)
+for reaches in (
+    lambda: socket.socket().connect(there),
+    lambda: udp().sendto(b"x", there),
+    lambda: udp().sendmsg([b"x"], [], 0, there),
+    lambda: socket.getaddrinfo("localhost", 9),
+    lambda: subprocess.run(["true"]),
+    os.fork,
+    os.forkpty,
+    lambda: os.kill(os.getpid(), 0),
+    lambda: ctypes.CDLL(None),
+    lambda: sqlite3.connect(str(here / "db")),
+):
+    assert refused(reaches), reaches
+one = here / "before"
+one.write_text("x")
+threading.Thread(target=print).start()
 with running():
-    assert refused(lambda: (here / "before").unlink())
-    assert refused(lambda: (here / "new").write_text("x"))
+    assert os.listdir(here) and one.read_text()
+    for changes in (
+        one.unlink,
+        lambda: (here / "new").write_text("x"),
+        lambda: os.utime(one),
+        lambda: os.chown(one, -1, -1),
+        lambda: threading.Thread(target=print).start(),
+    ):
+        assert refused(changes), changes
 for ends in (forever, sys.exit):
     try:
         with running(1):
@@ -404,3 +442,6 @@ def test_nothing_of_panda_reaches_out_or_runs_on(said, tmp_path):
         timeout=30,
     )
     assert done.stdout.strip() == "done", done.stderr
+    assert [p.name for p in tmp_path.iterdir()] == [
+        "before"
+    ]  # its own settings too are gone

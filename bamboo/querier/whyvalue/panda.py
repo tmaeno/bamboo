@@ -8,6 +8,8 @@ known.  Once loaded, this process opens no connection and starts no program.
 from __future__ import annotations
 
 import ast
+import atexit
+import ctypes  # noqa: F401 -- to import it later would be refused
 import functools
 import importlib
 import importlib.abc
@@ -17,10 +19,12 @@ import inspect
 import logging
 import os
 import re
+import shutil
 import signal
 import sys
 import tempfile
 import textwrap
+import threading
 import types
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -166,40 +170,54 @@ def _imported(source: Source) -> frozenset[str]:
     return frozenset(n for n in found if importlib.util.find_spec(n) is None)
 
 
-#: Connections and programs: refused from the moment PanDA is loaded.
+#: What reaches out of the process, by the head of python's audit events: refused from the moment PanDA is loaded.  A
+#: driver written in C that connects by itself raises none of them, and is not stopped.
 _REFUSED = (
+    "ctypes.",
     "os.exec",
     "os.fork",
+    "os.kill",
     "os.posix_spawn",
+    "os.spawn",
+    "os.startfile",
     "os.system",
-    "socket.bind",
-    "socket.connect",
-    "subprocess.Popen",
+    "pty.",
+    "signal.pthread_kill",
+    "socket.",
+    "sqlite3.",
+    "subprocess.",
 )
-#: Changes of files: refused while a def of PanDA's runs.
-_CHANGES = (
-    "os.chmod",
-    "os.link",
-    "os.mkdir",
-    "os.remove",
-    "os.rename",
-    "os.rmdir",
-    "os.symlink",
-    "os.truncate",
-    "shutil.",
+_ONLY_ASKS = ("socket.__new__", "socket.gethostname")
+#: Refused besides while a def of PanDA's runs: every change of files, and a thread, which would outlive the run.
+_REFUSED_IN_A_RUN = ("_thread.start", "os.", "shutil.")
+_ONLY_READS = (
+    "os.fwalk",
+    "os.getxattr",
+    "os.listdir",
+    "os.listxattr",
+    "os.scandir",
+    "os.walk",
 )
 _runs = False
 
 
 def _refuse(event: str, given: Any) -> None:
-    if event in _REFUSED:
+    if event.startswith(_REFUSED) and event not in _ONLY_ASKS:
         raise PermissionError(
             f"{event}: nothing of PanDA's reaches out of this process"
         )
-    if _runs and (event.startswith(_CHANGES) or event == "open" and _writes(*given)):
+    if not _runs:
+        return
+    acts = event.startswith(_REFUSED_IN_A_RUN) and event not in _ONLY_READS
+    if acts or event == "open" and _writes(*given):
         raise PermissionError(
-            f"{event}: a def of PanDA's that is tried changes no file"
+            f"{event}: a def of PanDA's that is tried changes nothing"
         )
+
+
+def _no_thread(_: threading.Thread) -> None:
+    """Before python 3.12 the start of a thread is no audit event."""
+    raise PermissionError("a def of PanDA's that is tried starts no thread")
 
 
 def _writes(_: Any, mode: Any, flags: Any) -> bool:
@@ -212,7 +230,8 @@ def _writes(_: Any, mode: Any, flags: Any) -> bool:
 
 @contextmanager
 def running(seconds: int = 4) -> Iterator[None]:
-    """A def of PanDA's is tried: for so long, and changing no file."""
+    """A def of PanDA's is tried: for so long, and changing no file.  One that takes in every exception and goes on for
+    ever is not stopped."""
     global _runs
 
     def stop(*_: Any) -> None:
@@ -222,6 +241,8 @@ def running(seconds: int = 4) -> Iterator[None]:
     signal.setitimer(
         signal.ITIMER_REAL, seconds, 1
     )  # again and again, where a bare except catches it
+    starts = threading.Thread.start
+    threading.Thread.start = _no_thread  # type: ignore[assignment, method-assign]
     _runs = True
     try:
         yield
@@ -229,6 +250,7 @@ def running(seconds: int = 4) -> Iterator[None]:
         raise Told("it ends the process, or does not end") from e
     finally:
         _runs = False
+        threading.Thread.start = starts  # type: ignore[method-assign]
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, before)
 
@@ -237,6 +259,7 @@ def _home(root: Path) -> str:
     """A directory with the settings of the pin's own templates: its modules do not load without any.  What they say is
     never told as a value (:meth:`Panda.fixed`)."""
     home = Path(tempfile.mkdtemp(prefix="whyvalue-"))
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
     settings = home / "etc" / "panda"
     settings.mkdir(parents=True)
     for template in (root / "templates").glob("*.cfg*.template"):

@@ -28,7 +28,10 @@ class NoSuchColumn(ValueError):
 
 class ItemTable(NamedTuple):
     """items: item -> the calls that put it (where, the def called); any: calls that may have put any; taken_away: item ->
-    the calls that take it away; whole: lines that put the whole text"""
+    the calls that take it away; whole: lines that put the whole text
+
+    A line that puts an item into a thing the map knows no class of is in none of them.
+    """
 
     items: dict[str, list[list[str]]]
     any: list[list[str]]
@@ -54,15 +57,18 @@ class Book:
     sent: list[tuple[str, int, str, str, str]]
     items: dict[str, dict[str, ItemTable]]
 
-    def of(self, entity: str, column: str) -> list[Place]:
-        """Every place that puts the column, or may."""
+    def of(self, entity: str, column: str, declared: bool = True) -> list[Place]:
+        """Every place that puts the column, or may.
+
+        declared: whether the Spec has a column of this name; where not, a place that may put any column says nothing
+        """
         found = list(self.places[entity].get(column, ()))
         found += [
             p
             for named, p in self.open_names
             if p.entity == entity and named in (None, column)
         ]
-        if not found:
+        if not found or not declared and all(p.any_column for p in found):
             raise NoSuchColumn(f"{entity}.{column}")
         return found
 
